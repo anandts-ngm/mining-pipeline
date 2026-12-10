@@ -482,16 +482,23 @@ def test_each_cell_is_judged_by_its_own_runs_threshold():
     assert evidence.ip_level(AREA, [high], CUTS.kind_cuts("ip")).levels == ("not_chargeable",)
 
 
+def _resistivity(rho, **extra) -> Cells:
+    """A joint 3-D model's resistivity as the evidence reads it, every cell inside its
+    resistivity DOI."""
+
+    return _cells(rho, method="resistivity_3d", **extra)
+
+
 def test_resistivity_is_read_against_the_shells_the_run_drew():
     from dataclasses import replace
 
-    conductive = _ip(_hot, lambda x, y, d: np.where(_band(x, 400, 550), 50.0, 500.0))
+    conductive = _resistivity(lambda x, y, d: np.where(_band(x, 400, 550), 50.0, 500.0))
     cuts = CUTS.kind_cuts("resistivity")
     no_shell = evidence.resistivity_level(AREA, [conductive], cuts)
     assert no_shell.levels is None and "conductor shell" in no_shell.reason
     shelled = replace(conductive, conductor_ms_m=10.0)
     assert evidence.resistivity_level(AREA, [shelled], cuts).levels == ("conductive",)
-    resistive = replace(shelled, resistivity=np.full(shelled.value.size, 500.0))
+    resistive = replace(shelled, value=np.full(shelled.value.size, 500.0))
     # Without a resistor shell, ground outside the conductors is resistive or neutral.
     assert evidence.resistivity_level(AREA, [resistive], cuts).levels == ("resistive", "neutral")
     assert evidence.resistivity_level(
@@ -1371,8 +1378,10 @@ def test_a_joint_3d_runs_cells_carry_its_threshold_split_and_conductor_shell(tmp
     result = inventory.volume_inventory(model)
     shells = sources.shell_levels(scope)
     assert shells == {"conductor_ms_m": 10.0}
-    cells = sources.ip_volume_cells(model, result, metadata, shells, "IP3D")
+    cells = sources.ip_volume_cells(model, result, metadata, "IP3D")
     assert cells.chargeable_mv_v == 5.0 and cells.resistivity_split_ohm_m == 800.0
+    layer = sources.resistivity_cells(model, metadata, shells, "IP3D resistivity")
+    assert layer is not None and layer.conductor_ms_m == 10.0 and cells.conductor_ms_m is None
     # The chargeable block: columns 2-5 of the 25 m grid from 600,000 E and 5,000,000 N.
     block = Target(
         "area:block", evidence.AREA, "block", "block",
@@ -1380,8 +1389,65 @@ def test_a_joint_3d_runs_cells_carry_its_threshold_split_and_conductor_shell(tmp
     )  # fmt: skip
     ip = evidence.ip_level(block, [cells], CUTS.kind_cuts("ip"))
     assert ip.levels == ("chargeable_conductive",)
-    resistivity = evidence.resistivity_level(block, [cells], CUTS.kind_cuts("resistivity"))
+    resistivity = evidence.resistivity_level(block, [layer], CUTS.kind_cuts("resistivity"))
     assert resistivity.levels == ("conductive",)
+    # The chargeability fit's cells are no resistivity evidence of their own.
+    assert evidence.resistivity_level(block, [cells], CUTS.kind_cuts("resistivity")).levels is None
+
+
+def _grouped_ip3d_run(tmp_path, order):
+    """The joint 3-D run of :func:`_ip3d_run` with its chargeability fitted in two groups,
+    line T1's west of 600,100 E and line T2's east of it, recorded in ``order``, and a
+    resistivity-only line beside them."""
+
+    import pyvista as pv
+
+    run, metadata = _ip3d_run(tmp_path)
+    scope = run / "inversion" / "IP_3D"
+    path = scope / "IP_3D_Chargeability_Model_v01.vtu"
+    grid = pv.read(path)
+    east = np.asarray(grid.cell_centers().points)[:, 0] >= 600_100.0
+    grid.cell_data["chargeability_group"] = np.where(east, 2.0, 1.0)
+    grid.save(path)
+    groups = [
+        {"group": 1, "scope": "IP_3D", "lines": ["T1"], "chargeable_threshold_mv_v": 5.0},
+        {"group": 2, "scope": "IP_3D_G2", "lines": ["T2"], "chargeable_threshold_mv_v": 5.0},
+    ]
+    record = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
+    record["lines"] = [
+        {"line_id": line, "source_sha256": f"{line}-hash"} for line in ("T1", "T2", "T3")
+    ]
+    record["resistivity_only_lines"] = ["T3"]
+    record["chargeability_groups"] = [groups[index] for index in order]
+    (scope / "IP_3D_Inversion_Metadata_v01.json").write_text(json.dumps(record), "utf-8")
+    return run
+
+
+def test_a_joint_models_resistivity_is_read_once_whatever_the_order_of_its_fits(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_hypotheses import read_ip
+
+    # Ground under the east fit's line only: read with the first fit's lattice, the
+    # resistivity there was lost whenever the west fit came first.
+    east = Target(
+        "area:east", evidence.AREA, "east", "east",
+        box(600_125, 5_000_050, 600_200, 5_000_150), 0.0, 200.0,
+    )  # fmt: skip
+    cuts = CUTS.kind_cuts("resistivity")
+    found = []
+    for order in ((0, 1), (1, 0)):
+        notes: list[str] = []
+        fits, layers, _bodies, facts = read_ip(
+            [_grouped_ip3d_run(tmp_path / str(order[0]), order)], [], 32648, notes
+        )
+        assert len(fits) == 2 and len(layers) == 1
+        (layer,) = layers
+        assert layer.method == "resistivity_3d"
+        assert any(item["model"] == "resistivity" and item["read"] for item in facts)
+        found.append(evidence.resistivity_level(east, [layer], cuts))
+    first, second = found
+    assert first.observed and first.levels == second.levels
+    assert first.measure == second.measure
+    assert first.support == second.support
 
 
 def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
@@ -1396,7 +1462,7 @@ def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
     (model,) = inventory.ip_volume_models(scope / "IP_3D_Chargeability_Model_v01.vtu", metadata)
     result = inventory.volume_inventory(model)
-    cells = sources.ip_volume_cells(model, result, metadata, {}, "IP3D")
+    cells = sources.ip_volume_cells(model, result, metadata, "IP3D")
     body = sources.body_target(result.bodies[0], "body:ip", "block")
     assert body.selected == {"ip": ("chargeable_conductive", "chargeable_resistive")}
     found = evidence.assemble(body, evidence.EvidenceInputs(ip=[cells]), compiled)

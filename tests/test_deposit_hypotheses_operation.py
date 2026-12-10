@@ -288,8 +288,11 @@ def test_a_model_its_run_judged_diagnostic_only_gives_no_evidence(tmp_path):
     assert observed.loc[("Slab", "resistivity"), "status"] == "not observed"
     assert result["bodies"] == 0
     facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
-    (model,) = facts["inputs"]["ip_models"]
-    assert (model["read"], model["decision_use"]) == (False, "diagnostic_only")
+    # The DC fit fails the chargeability fit, and the model's resistivity, admitted with its
+    # fits, is not read either.
+    fit, resistivity = facts["inputs"]["ip_models"]
+    assert resistivity["model"] == "resistivity" and resistivity["read"] is False
+    assert (fit["read"], fit["decision_use"]) == (False, "diagnostic_only")
     assert any("diagnostic only (DC fit ITERATION_LIMIT" in n for n in facts["inputs"]["notes"])
 
 

@@ -107,13 +107,14 @@ class Cells:
     """One model's cells in a common form.
 
     ``value`` is the model's own quantity: susceptibility in SI for a magnetic model,
-    chargeability in mV/V for an IP one; ``supported`` marks the cells its depth of investigation
-    and support admit for it. An IP model also carries its ``resistivity`` (ohm m) with the cells
-    its resistivity DOI admits (``dc_supported``), its run's chargeable threshold, the resistivity
-    dividing conductive from resistive chargeable cells, and the levels of the conductor and
-    resistor shells its run drew (``None`` where it drew none). ``z`` is each cell centre's
-    elevation, by which a body's own cells are found and every distance in three dimensions is
-    measured.
+    chargeability in mV/V for an IP one, resistivity in ohm m for a joint 3-D model's resistivity
+    (``method`` ``resistivity_3d``); ``supported`` marks the cells its depth of investigation and
+    support admit for it. An IP model also carries its ``resistivity`` (ohm m) with the cells its
+    resistivity DOI admits (``dc_supported``), its run's chargeable threshold and the resistivity
+    dividing conductive from resistive chargeable cells; a joint model's resistivity carries the
+    levels of the conductor and resistor shells its run drew (``None`` where it drew none).
+    ``z`` is each cell centre's elevation, by which a body's own cells are found and every
+    distance in three dimensions is measured.
     """
 
     source: str
@@ -217,10 +218,15 @@ class Geology:
 
 @dataclass
 class EvidenceInputs:
-    """Every input the evidence is read from; ``missing`` says why an absent one is absent."""
+    """Every input the evidence is read from; ``missing`` says why an absent one is absent.
+
+    ``ip`` holds the chargeability fits and the 2.5-D sections, ``resistivity`` each joint 3-D
+    model's resistivity, read once per model as a layer of its own whatever its chargeability
+    fits (``deposit_sources.resistivity_cells``)."""
 
     magnetic: Sequence[Cells] = ()
     ip: Sequence[Cells] = ()
+    resistivity: Sequence[Cells] = ()
     samples: Any = None
     rocks: Any = None
     systems: Mapping[str, SystemRaster] = field(default_factory=dict)
@@ -722,29 +728,26 @@ def ip_level(
 
 
 def resistivity_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, float]):
-    """Conductive, resistive or neutral from the joint 3-D models' shells (``deposit_models``
-    evidence ``resistivity`` states the rule)."""
+    """Conductive, resistive or neutral from the joint 3-D models' resistivity and the shells
+    their runs drew (``deposit_models`` evidence ``resistivity`` states the rule).
 
-    shelled = [
-        cells
-        for cells in models
-        if cells.conductor_ms_m is not None
-        and cells.resistivity is not None
-        and cells.dc_supported is not None
-    ]
+    Each model's resistivity is a layer of its own (``deposit_sources.resistivity_cells``),
+    interpreted inside its own resistivity DOI wherever the model holds a resistivity, under
+    every chargeability fit's lines and the resistivity-only lines alike."""
+
+    shelled = [cells for cells in models if cells.conductor_ms_m is not None]
     if not shelled:
-        return _unobserved("no joint 3-D IP model with a conductor shell was read")
+        return _unobserved("no joint 3-D model with a conductor shell was read")
     rho, resistors, sources = [], [], []
     seen: list[np.ndarray] = []
     for cells in shelled:
-        assert cells.resistivity is not None and cells.dc_supported is not None
-        keep = cells.dc_supported & np.isfinite(cells.resistivity) & (cells.resistivity > 0)
+        keep = cells.supported & np.isfinite(cells.value) & (cells.value > 0)
         under = _under(cells, target, keep)
         if not under.any():
             continue
         sources.append(cells.source)
         seen.append(np.column_stack((cells.x[under], cells.y[under])))
-        values = cells.resistivity[under]
+        values = cells.value[under]
         rho.append((values, 1000.0 / values >= float(cells.conductor_ms_m or math.inf)))
         if cells.resistor_ohm_m is not None:
             resistors.append(values >= cells.resistor_ohm_m)
@@ -1331,7 +1334,7 @@ def assemble(
         inputs.ip,
         lambda window, models, cuts: ip_level(window, models, cuts, adjacency=body),
     )
-    found["resistivity"] = windowed("resistivity", inputs.ip, resistivity_level)
+    found["resistivity"] = windowed("resistivity", inputs.resistivity, resistivity_level)
     suites = {key: compiled.suites[key] for key in compiled.suites}
     cuts = compiled.kind_cuts("geochemistry")
     reach = cuts["body_reach_m"] if body else 0.0

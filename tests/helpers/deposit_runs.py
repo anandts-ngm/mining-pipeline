@@ -192,7 +192,7 @@ def body_hypotheses_run(
 
     notes: list[str] = []
     _cells, magnetic, _facts = read_magnetics(magnetic_runs, ("SCALAR",), notes)
-    _cells, electrical, _facts = read_ip(ip_volume_runs, (), EPSG, notes)
+    _cells, _resistivity, electrical, _facts = read_ip(ip_volume_runs, (), EPSG, notes)
     scored = [
         (Target(f"area:{name}", AREA, name, name, polygon, 0.0, math.inf), levels.get(name, {}))
         for name, polygon in areas
