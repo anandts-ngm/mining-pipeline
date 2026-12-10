@@ -214,8 +214,9 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
     line's cells, each joint model's resistivity as a layer of its own, the 3-D models' bodies
     and a record of each model read or withheld.
 
-    The resistivity is read once per joint model, whatever its chargeability fits, wherever one
-    of its fits is read."""
+    The resistivity is read once per joint model, whatever its chargeability fits, and is
+    withheld only where its own fit and DC depth of investigation fail
+    (``ip.model_support.resistivity_model_support``)."""
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation.deposit_sources import (
@@ -225,6 +226,7 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
         shell_levels,
     )
     from mining_pipeline.core.ip.contracts import chargeability_views
+    from mining_pipeline.core.ip.model_support import resistivity_model_support
     from mining_pipeline.core.ip.package import read_runs
     from mining_pipeline.core.model_support import ModelSupport
 
@@ -239,7 +241,6 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
             notes.append(f"{run_id}'s joint 3-D model holds no chargeability; it gave no evidence")
             continue
         # Each chargeability fit is read as a model of its own, by its own threshold.
-        fits_read = False
         for model, view in zip(models, chargeability_views(metadata), strict=True):
             label = f"{run_id}:{model.key}"
             withheld = _withheld(label, model.support, notes)
@@ -247,7 +248,6 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
             if result is not None:
                 cells.append(ip_volume_cells(model, result, view, label, record=metadata))
                 bodies += [(label, run_id, body) for body in result.bodies]
-                fits_read = True
             facts.append(
                 {
                     "run": run_id,
@@ -259,10 +259,10 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
             )
         shells = shell_levels(scope)
         label = f"{run_id}:{scope.name}:resistivity"
-        # The model's resistivity is admitted with its chargeability fits: where every fit is
-        # withheld, so is the resistivity.
-        layer = resistivity_cells(models[0], metadata, shells, label) if fits_read else None
-        if layer is None and fits_read:
+        support = resistivity_model_support(metadata)
+        withheld = _withheld(label, support, notes)
+        layer = None if withheld else resistivity_cells(models[0], metadata, shells, label)
+        if layer is None and not withheld:
             notes.append(f"{label}: the model holds no resistivity; it gave no evidence")
         if layer is not None:
             resistivity.append(layer)
@@ -278,6 +278,7 @@ def read_ip(volume_runs: Sequence[Path], line_runs: Sequence[Path], epsg: int, n
                 "model": "resistivity",
                 "shells": shells,
                 "read": layer is not None,
+                **support.fields(),
             }
         )
     lines = read_runs([Path(run) for run in line_runs], epsg) if line_runs else []
