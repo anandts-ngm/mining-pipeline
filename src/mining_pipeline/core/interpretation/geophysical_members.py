@@ -18,6 +18,23 @@ carries what the readings say against a target body there: each member gets a
 :class:`~mining_pipeline.core.interpretation.body_detection.BodyBound` over those cells
 (:mod:`~mining_pipeline.core.interpretation.body_detection`).
 
+A target is rock of a physical kind, so a member's percentile alone should never make one. Held
+to its floor (``floored``, the specification's ``geophysics.physical_floor``,
+:func:`physical_floor_reading`; off until the owner approves it), each member carries the
+physical floor its model's run recorded (a section's or chargeability fit's chargeable floor,
+``ip.contracts.recorded_chargeable_floor``; a magnetic block's lowest fixed body level,
+``target_table.magnetic_level_floor``) and what its values must stand above their background by
+(:class:`ChargeableLeast`, :func:`magnetic_least`). A cell it sees at or above both may be a
+target (``GridMember.positive``), and only such a cell is read through the option's threshold.
+A cell it sees above the floor without standing out, or under the floor
+(``GridMember.below_floor``), is no target, and counts against one only as far as the body
+test shows a body at the target's level would have been seen there, the cell then joining the
+member's bound; without a body test it stays uncommitted. Ground is negative only where
+detectability is shown (the owner's rule for the external review of 10 December 2026, which
+found a section of uniform 2 mV/V ranked 1.0 throughout and committing target mass from it).
+Whether held or not, every line, joint model and block records its floor, backgrounds, least
+targets and the cells it sees in each state.
+
 Where a model holds its linearised posterior and the specification reads it
 (``geophysics.posterior``), each member also carries the readings' information in every cell,
 which weighs the cells it supports (:mod:`~mining_pipeline.core.interpretation.posterior_weight`).
@@ -65,6 +82,7 @@ from mining_pipeline.core.ip.contracts import (
     CHARGEABILITY_GROUP_FIELD,
     IP3D_SCOPE,
     chargeability_views,
+    recorded_chargeable_floor,
 )
 from mining_pipeline.core.ip.iris_binary import REMOTE_M
 from mining_pipeline.core.ip.model_support import (
@@ -80,6 +98,7 @@ __all__ = [
     "MEMBER_DOI_CHOICES",
     "RESISTIVITY_AT_BOUND",
     "VOLUME_MODEL",
+    "ChargeableLeast",
     "IPEvidence",
     "cell_centres",
     "ground_of_cells",
@@ -87,10 +106,13 @@ __all__ = [
     "ip_members",
     "ip_section_members",
     "ip_volume_members",
+    "magnetic_least",
+    "physical_floor_reading",
     "magnetic_members",
     "reading_shares",
     "volume_model_files",
     "volume_model_patterns",
+    "within_line_rank_of",
     "within_line_ranks",
 ]
 
@@ -138,27 +160,159 @@ def ground_of_cells(grid: VoxelGrid, ground: np.ndarray) -> np.ndarray:
     return np.repeat(np.asarray(ground).reshape(-1, 1), grid.shape[2], axis=1).ravel()
 
 
-def within_line_ranks(values, supported, area):
-    """Each value's rank among the supported values of its own line, in (0, 1].
+def _area_ladder(values, supported, area) -> tuple[np.ndarray, np.ndarray]:
+    """The supported values of a line in rising order and the area at or below each step."""
 
-    A cell's rank is the share of the supported section ``area`` whose values are at or below
-    its own, so cells of equal value share a rank. A section's cells grow with depth and away
+    ok = supported & np.isfinite(values)
+    chosen, weight = values[ok], np.asarray(area, dtype=float)[ok]
+    if not (weight > 0).all():
+        raise ValueError("every supported section cell needs a positive area to be ranked by")
+    order = np.argsort(chosen, kind="stable")
+    return chosen[order], np.concatenate([[0.0], np.cumsum(weight[order])])
+
+
+def _mid_rank(level, ordered: np.ndarray, ladder: np.ndarray) -> np.ndarray:
+    below = ladder[np.searchsorted(ordered, level, side="left")]
+    equal = ladder[np.searchsorted(ordered, level, side="right")] - below
+    return (below + equal / 2.0) / ladder[-1]
+
+
+def within_line_ranks(values, supported, area):
+    """Each value's rank among the supported values of its own line, in (0, 1).
+
+    A cell's rank is its mid-rank by section ``area``: the share of the supported area whose
+    values are below its own, plus half the share whose values equal it (the mid-distribution,
+    Parzen 2004, Statistical Science 19, 652-662). A section's cells grow with depth and away
     from the electrodes, and each line's mesh mixes the sizes differently. Ranked by cell
     count, the many small cells near the surface would crowd the ranks, and the ground above
     one percentile would be a different share of the section on every line.
+
+    Cells of equal value share a rank, and a line of one value ranks 0.5 throughout. Taken as
+    the share at or below its own value, as until 10 December 2026, every cell of a uniform
+    line ranked 1.0, the line's top, and a section without contrast read as a target
+    everywhere (the external review of that day).
     """
 
     out = np.full(len(values), np.nan)
     ok = supported & np.isfinite(values)
     if ok.any():
-        chosen, weight = values[ok], np.asarray(area, dtype=float)[ok]
-        if not (weight > 0).all():
-            raise ValueError("every supported section cell needs a positive area to be ranked by")
-        order = np.argsort(chosen, kind="stable")
-        below = np.cumsum(weight[order])
-        last_equal = np.searchsorted(chosen[order], chosen, side="right") - 1
-        out[ok] = below[last_equal] / below[-1]
+        ordered, ladder = _area_ladder(values, supported, area)
+        out[ok] = _mid_rank(values[ok], ordered, ladder)
     return out
+
+
+def within_line_rank_of(level: float, values, supported, area) -> float:
+    """The rank a chargeability ``level`` takes among a line's supported values, by the rule of
+    :func:`within_line_ranks`: a cell at that level would take it. A level above every value
+    ranks 1, one below every value 0."""
+
+    ordered, ladder = _area_ladder(values, supported, area)
+    if not len(ordered):
+        return float("nan")
+    return float(_mid_rank(np.asarray([float(level)]), ordered, ladder)[0])
+
+
+@dataclass(frozen=True)
+class ChargeableLeast:
+    """What a section's or chargeability fit's chargeability must reach for a cell to be a target:
+    its physical floor (``floor``, mV/V, ``ip.contracts.recorded_chargeable_floor``; ``None`` where
+    its run recorded none), and a resolvable excess over the member's background on its line or
+    fit, ``relative`` times the background plus ``noise`` mV/V (:meth:`least`).
+
+    The excess is the run's own error model of one chargeability reading
+    (``ip_relative_error`` and ``ip_noise_floor_mv_v``, ``ip.quality``): an apparent chargeability
+    is a sensitivity-weighted mean of the ground's chargeabilities, the weights summing to one
+    (Seigel 1959, Geophysics 24, 547-565), so a body standing less than one reading's error above
+    its surroundings changes no reading by more than that error, and the fit, which tolerates
+    misfits of about one error, cannot have put it there. It is a least contrast, not a
+    sufficient one. A run without the settings recorded gives none (``basis`` says so).
+    """
+
+    floor: float | None
+    relative: float
+    noise: float
+    basis: str
+
+    @classmethod
+    def of(cls, meta: dict[str, Any]) -> ChargeableLeast:
+        """From a section's record or a chargeability fit's view (``chargeability_views``)."""
+
+        settings = meta.get("settings") or {}
+        relative, noise = settings.get("ip_relative_error"), settings.get("ip_noise_floor_mv_v")
+        recorded = isinstance(relative, int | float) and isinstance(noise, int | float)
+        return cls(
+            recorded_chargeable_floor(meta),
+            float(relative) if recorded else 0.0,
+            float(noise) if recorded else 0.0,
+            "one chargeability reading's error under the run's error model "
+            "(ip_relative_error times the background plus ip_noise_floor_mv_v)"
+            if recorded
+            else "the run recorded no chargeability error model, so no excess over the "
+            "background is asked beyond standing above it",
+        )
+
+    def least(self, background: float) -> float:
+        """The least chargeability a target may have where the member's background is
+        ``background``: the floor, or the background and its resolvable excess, whichever is
+        higher; never the background itself, so a line of one value has no target."""
+
+        excess = self.relative * abs(background) + self.noise
+        stands = background + excess if excess > 0 else float(np.nextafter(background, np.inf))
+        return stands if self.floor is None else max(self.floor, stands)
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "chargeable_floor_mv_v": self.floor,
+            "least_excess": {
+                "relative": self.relative,
+                "noise_mv_v": self.noise,
+                "basis": self.basis,
+            },
+        }
+
+
+def magnetic_least(floor: float | None, background: float) -> float:
+    """The least magnetic value a target may have in a block: its physical floor
+    (``target_table.magnetic_level_floor``), and above the member's background there (its
+    median where it sees the block), whichever is higher. No error model of the magnetic
+    readings is held on the model's scale, so the excess asked is only to stand above it."""
+
+    stands = float(np.nextafter(background, np.inf))
+    return stands if floor is None else max(float(floor), stands)
+
+
+def physical_floor_reading(geophysics: dict[str, Any] | None) -> bool:
+    """The specification's ``geophysics.physical_floor``: whether a member is held to its
+    model's physical floor and to standing out of its background, the three states of the
+    external review of 10 December 2026 (the module's docstring). ``False`` where it sets none,
+    the method of record until the owner has seen its before and after; either way every
+    line, model and block records its floor, background, least target and cell states."""
+
+    floored = (geophysics or {}).get("physical_floor", False)
+    if not isinstance(floored, bool):
+        raise ValueError("geophysics.physical_floor must be true or false")
+    return floored
+
+
+def _held(leasts: list[dict[str, Any]], count: int, floored: bool) -> tuple[Any, Any, Any]:
+    """The least ranks, possible targets and cells under the floor a corridor's members carry
+    (``_LineCells``), over ``count`` model cells; none where the floor is not applied."""
+
+    if not floored:
+        return None, None, None
+    return (
+        [np.broadcast_to(least["rank"], count).astype(float) for least in leasts],
+        [least["positive"] for least in leasts],
+        [least["below"] for least in leasts],
+    )
+
+
+def _states(seen: np.ndarray, positive: np.ndarray, below: np.ndarray) -> dict[str, int]:
+    return {
+        "may_be_target": int((seen & positive).sum()),
+        "above_floor_not_standing_out": int((seen & ~positive & ~below).sum()),
+        "below_floor": int((seen & below).sum()),
+    }
 
 
 def _listed(counts: list[int]) -> str:
@@ -322,14 +476,20 @@ class _BoundPiece:
     #: Each cell's horizontal distance from the line that tested it, which decides between
     #: two lines that both reach the cell; ``None`` where pieces are told apart by their order.
     distance: np.ndarray | None = None
+    #: The least value a target may have on the readings' scale (``ChargeableLeast.least``,
+    #: :func:`magnetic_least`): the body tested is never weaker than it.
+    least: float = -np.inf
 
 
 def _pooled_bound(pieces: list[_BoundPiece], supported: np.ndarray) -> BodyBound | None:
-    """One member's bound from its pieces, leaving out the cells it supports.
+    """One member's bound from its pieces, leaving out the cells ``supported`` marks: those the
+    member reads for itself, a cell it sees that may not be a target, held to its floor, not
+    among them.
 
     A cell several pieces hold goes to the piece nearest it (``_BoundPiece.distance``), and
     between pieces as near, or without distances, to the earliest; a cell listed twice within
-    one piece keeps its first entry.
+    one piece keeps its first entry. The body tested at a threshold is at least each piece's
+    ``least``: a body weaker than a target may be is not what the test rules out.
     """
 
     if not pieces:
@@ -360,11 +520,20 @@ def _pooled_bound(pieces: list[_BoundPiece], supported: np.ndarray) -> BodyBound
     ranked = [piece for piece, _ in kept if len(piece.ranks)]
     if ranked and len(ranked) != len(kept):
         raise ValueError("a member's bound pieces must all or none map ranks to values")
+    floored = any(np.isfinite(piece.least) for piece, _ in kept)
 
     def absolute(threshold: float) -> np.ndarray:
         return np.concatenate(
             [
-                np.full(int(fresh.sum()), np.interp(threshold, piece.ranks, piece.values))
+                np.full(
+                    int(fresh.sum()),
+                    max(
+                        piece.least,
+                        float(np.interp(threshold, piece.ranks, piece.values))
+                        if ranked
+                        else float(threshold),
+                    ),
+                )
                 for piece, fresh in kept
             ]
         )
@@ -376,7 +545,7 @@ def _pooled_bound(pieces: list[_BoundPiece], supported: np.ndarray) -> BodyBound
         ),
         estimate=np.concatenate([piece.estimate[fresh] for piece, fresh in kept]),
         information=np.concatenate([piece.information[fresh] for piece, fresh in kept]),
-        absolute=absolute if ranked else None,
+        absolute=absolute if ranked or floored else None,
     )
 
 
@@ -401,6 +570,12 @@ class _LineCells:
     #: The readings' information in each section cell, from the base fit's posterior, which
     #: every member shares; ``None`` where the line's posterior is not read.
     information: np.ndarray | None = None
+    #: Per accepted member, over the section's cells: the least rank a target may have
+    #: (``ChargeableLeast``), the cells at or above it and the cells it sees under its floor;
+    #: ``None`` where no floor is read, every seen cell then being a possible target.
+    least: list[np.ndarray] | None = None
+    positive: list[np.ndarray] | None = None
+    below: list[np.ndarray] | None = None
 
 
 def _line_options(
@@ -416,20 +591,28 @@ def _line_options(
     line sees is bounded by the nearest line that tested it. Two lines exactly as near go to
     the one whose id sorts first: the result does not depend on the order the specification
     lists the lines in. A cell's information is that of the line it is read from, and 1 from a
-    line whose posterior is not read; an option has none where no line's is.
+    line whose posterior is not read; an option has none where no line's is. So are its least
+    target rank, whether it may be a target and whether it lies under the floor
+    (``GridMember.least``, ``positive``, ``below_floor``); a cell its line sees that may not be a
+    target is bounded, where a piece holds it, as a cell no line sees is.
     """
 
     options = max((len(line.ranks) for line in lines), default=0)
     ordered = sorted(lines, key=lambda line: line.key)
     weighed = any(line.information is not None for line in lines)
+    floored = any(line.least is not None for line in lines)
     members = []
     for number in range(options):
         value = np.full(count, np.nan)
         support = np.zeros(count, dtype=bool)
         distance = np.full(count, np.inf)
         weight = np.ones(count) if weighed else None
+        least = np.full(count, -np.inf)
+        positive = np.zeros(count, dtype=bool)
+        below = np.zeros(count, dtype=bool)
         for line in ordered:
-            rank = line.ranks[number % len(line.ranks)][line.picked]
+            member = number % len(line.ranks)
+            rank = line.ranks[member][line.picked]
             seen = line.supports[number % len(line.supports)][line.picked] & np.isfinite(rank)
             held = support[line.cells]
             take = (seen & ~held) | ((seen == held) & (line.across < distance[line.cells]))
@@ -440,15 +623,28 @@ def _line_options(
                 weight[chosen] = (
                     1.0 if line.information is None else line.information[line.picked][take]
                 )
+            if line.least is None or line.positive is None or line.below is None:
+                least[chosen], positive[chosen], below[chosen] = -np.inf, seen[take], False
+            else:
+                least[chosen] = line.least[member][line.picked][take]
+                positive[chosen] = line.positive[member][line.picked][take] & seen[take]
+                below[chosen] = line.below[member][line.picked][take] & seen[take]
         pieces = [
             piece
             for line in ordered
             if line.pieces
             for piece in line.pieces[number % len(line.pieces)]
         ]
-        bound = _pooled_bound(pieces, support)
+        bound = _pooled_bound(pieces, support & positive)
         members.append(
-            GridMember(f"{label}-{number + 1:02d}", value, support, bound, weight=weight)
+            GridMember(
+                f"{label}-{number + 1:02d}",
+                value,
+                support,
+                bound,
+                weight=weight,
+                **({"least": least, "positive": positive, "below_floor": below} if floored else {}),
+            )
         )
     return members
 
@@ -476,20 +672,33 @@ def _bounded_counts(pieces: list[tuple[_BoundPiece, ...]]) -> list[int]:
 
 
 def _volume_pieces(
-    test: VolumeTest, values: list[np.ndarray], supports, ranks, fits, picked, cells, across, active
+    test: VolumeTest,
+    values: list[np.ndarray],
+    supports,
+    ranks,
+    fits,
+    picked,
+    cells,
+    across,
+    active,
+    reads: list[np.ndarray],
+    leasts: list[dict[int, float]],
 ) -> list[tuple[_BoundPiece, ...]]:
-    """Each member's body bound on a joint model's grid ``cells`` it cannot see, one piece per
-    chargeability fit: a cube there is tested against the fit whose ground holds it, its
-    contrast measured from the member's median where it sees that fit's ground and its
-    threshold turned into that fit's chargeability at the threshold's rank. ``picked`` gives each
-    grid cell's model cell, ``fits`` each model cell's fit and ``test`` each grid cell's cube."""
+    """Each member's body bound on a joint model's grid ``cells`` whose values it does not read
+    (``reads``, over the model's cells: the cells it sees, or held to its floor those it sees
+    that may be a target), one piece per chargeability fit: a cube there is tested against the
+    fit whose ground holds it, its contrast measured from the member's median where it sees that
+    fit's ground and its threshold turned into that fit's chargeability at the threshold's rank,
+    never under the least a target of that fit may have (``leasts``, by fit). ``picked`` gives
+    each grid cell's model cell, ``fits`` each model cell's fit and ``test`` each grid cell's
+    cube."""
 
     out = []
-    for value, ok, rank in zip(values, supports, ranks, strict=True):
+    for value, ok, rank, read, least in zip(values, supports, ranks, reads, leasts, strict=True):
         parts = []
         for fit in np.unique(test.fit[test.fit > 0]):
             seen = ok & (fits == fit) & np.isfinite(value)
-            open_ = ~ok[picked] & (test.fit == fit)
+            open_ = ~read[picked] & (test.fit == fit)
             if active is not None:
                 open_ &= np.asarray(active, dtype=bool)[cells]
             if not seen.any() or not open_.any():
@@ -504,10 +713,41 @@ def _volume_pieces(
                     rank[seen][order],
                     value[seen][order],
                     across[open_],
+                    least.get(int(fit), -np.inf),
                 )
             )
         out.append(tuple(parts))
     return out
+
+
+def _section_least(
+    values: np.ndarray, ok: np.ndarray, area: np.ndarray, chargeable: ChargeableLeast
+) -> dict[str, Any]:
+    """What one member of one line (or one chargeability fit) must reach to be a target there:
+    its background (the median of what it sees), the least chargeability a target may have
+    (:meth:`ChargeableLeast.least`) and the rank that takes in the line, with the cells it sees
+    at or above it (``positive``) and under the floor (``below``)."""
+
+    seen = ok & np.isfinite(values)
+    if not seen.any():
+        empty = np.zeros(len(values), dtype=bool)
+        return {
+            "background": None,
+            "least": None,
+            "rank": np.inf,
+            "positive": empty,
+            "below": empty,
+        }
+    background = float(np.median(values[seen]))
+    least = chargeable.least(background)
+    floor = -np.inf if chargeable.floor is None else chargeable.floor
+    return {
+        "background": background,
+        "least": least,
+        "rank": within_line_rank_of(least, values, ok, area),
+        "positive": seen & (values >= least),
+        "below": seen & (values < floor),
+    }
 
 
 def ip_section_members(
@@ -520,6 +760,7 @@ def ip_section_members(
     active: np.ndarray | None = None,
     posterior: str = "information",
     cache: BodyTestCache | None = None,
+    floored: bool = False,
 ) -> dict[str, Any]:
     """Every accepted 2.5-D section member, lifted onto the grid beside its own line only.
 
@@ -660,13 +901,18 @@ def ip_section_members(
                 )
             # The section's cells are squares ``cell_m`` on a side.
             area = model.cell_m.to_numpy(float) ** 2
+            charges = [
+                model[f"chargeability_mv_v_{item['member_field_suffix']}"].to_numpy(float)
+                for item in accepted_members
+            ]
             ranks = [
-                within_line_ranks(
-                    model[f"chargeability_mv_v_{item['member_field_suffix']}"].to_numpy(float),
-                    ok,
-                    area,
-                )
-                for item, ok in zip(accepted_members, supports, strict=True)
+                within_line_ranks(charge, ok, area)
+                for charge, ok in zip(charges, supports, strict=True)
+            ]
+            chargeable = ChargeableLeast.of(meta)
+            leasts = [
+                _section_least(charge, ok, area, chargeable)
+                for charge, ok in zip(charges, supports, strict=True)
             ]
             cells = np.flatnonzero(near)[inside]
             picked = nearest[inside]
@@ -675,11 +921,13 @@ def ip_section_members(
             if body_test:
                 line_test = ip_line_test(path, body_test, offsets, cache)
                 offset_index = np.abs(across[cells][:, None] - offsets[None, :]).argmin(axis=1)
-                for item, ok, rank in zip(accepted_members, supports, ranks, strict=True):
-                    value = model[f"chargeability_mv_v_{item['member_field_suffix']}"]
-                    value = value.to_numpy(float)
+                for value, ok, rank, least in zip(charges, supports, ranks, leasts, strict=True):
                     seen = ok & np.isfinite(value)
-                    open_ = ~ok[picked]
+                    # Held to its floor, a cell it sees that may not be a target (under the
+                    # floor, or above it without standing out) is bounded as one it cannot
+                    # see: its value says it is no target, and only the readings say whether
+                    # one is ruled out there.
+                    open_ = ~(least["positive"] if floored else ok)[picked]
                     if active is not None:
                         open_ &= np.asarray(active, dtype=bool)[cells]
                     if not seen.any() or not open_.any():
@@ -696,6 +944,7 @@ def ip_section_members(
                                 rank[seen][order],
                                 value[seen][order],
                                 across[cells][open_],
+                                least["least"] if floored else -np.inf,
                             ),
                         )
                     )
@@ -710,6 +959,7 @@ def ip_section_members(
                     supports,
                     pieces,
                     information,
+                    *_held(leasts, len(model), floored),
                 )
             )
             lines_used.append(
@@ -727,6 +977,14 @@ def ip_section_members(
                     "doi_admitted_section_cells_per_member": admitted,
                     "unknown_section_cells_per_member": unknown,
                     "supported_section_cells_per_member": [int(ok.sum()) for ok in supports],
+                    "physical_floor_applied": floored,
+                    **chargeable.record(),
+                    "background_mv_v_per_member": [least["background"] for least in leasts],
+                    "least_target_mv_v_per_member": [least["least"] for least in leasts],
+                    "section_cell_states_per_member": [
+                        _states(ok, least["positive"], least["below"])
+                        for ok, least in zip(supports, leasts, strict=True)
+                    ],
                     "posterior": posterior_record,
                     **(
                         {
@@ -830,6 +1088,37 @@ def _ranks_within_fits(values, supported, volumes, fits) -> np.ndarray:
     return out
 
 
+def _least_within_fits(
+    values, supported, volumes, fits, chargeable: dict[int, ChargeableLeast]
+) -> dict[str, Any]:
+    """:func:`_section_least` for each chargeability fit of a joint model, each by its own floor
+    and error model (``chargeable``, by fit), over the model's cells."""
+
+    rank = np.full(len(values), np.inf)
+    positive = np.zeros(len(values), dtype=bool)
+    below = np.zeros(len(values), dtype=bool)
+    background: dict[int, float | None] = {}
+    least: dict[int, float] = {}
+    unrecorded = ChargeableLeast(None, 0.0, 0.0, "the model records no view of this fit")
+    for fit in np.unique(fits[supported]).astype(int):
+        rule = chargeable.get(int(fit), unrecorded)
+        own = supported & (fits == fit)
+        found = _section_least(values, own, volumes, rule)
+        background[int(fit)] = found["background"]
+        if found["least"] is not None:
+            least[int(fit)] = found["least"]
+        rank[fits == fit] = found["rank"]
+        positive |= found["positive"]
+        below |= found["below"]
+    return {
+        "background": background,
+        "least": least,
+        "rank": rank,
+        "positive": positive,
+        "below": below,
+    }
+
+
 def _volume_id(path: Path) -> str:
     parts = path.parts
     return parts[parts.index("runs") + 1] if "runs" in parts[:-1] else str(path)
@@ -849,6 +1138,7 @@ def _read_volume(
     body_test: dict[str, Any] | None = None,
     active: np.ndarray | None = None,
     cache: BodyTestCache,
+    floored: bool = False,
 ) -> tuple[_LineCells | None, dict[str, Any]]:
     """One joint 3-D model on the grid, as its members read beside its lines, and its record;
     where no member of it is used, no corridor and the record of why it is left out.
@@ -908,7 +1198,13 @@ def _read_volume(
     def values(name: str) -> np.ndarray:
         return np.asarray(fields[name], dtype=float)
 
+    # Each fit's floor and error model, by the value its ground holds in the fit field.
+    chargeable = {
+        int(view["chargeability_group"]): ChargeableLeast.of(view)
+        for view in chargeability_views(meta)
+    }
     ranks, supports, charges, judged_by, unbounded, admitted = [], [], [], set(), [], []
+    leasts: list[dict[str, Any]] = []
     unknown: dict[str, list[int]] = {
         "outside_line_footprint": [],
         **{rule: [] for rule, _ in BOUND_RULES},
@@ -936,6 +1232,7 @@ def _read_volume(
         supports.append(ok)
         charges.append(chargeability)
         ranks.append(_ranks_within_fits(chargeability, ok, volumes, fits))
+        leasts.append(_least_within_fits(chargeability, ok, volumes, fits, chargeable))
     pieces: list[tuple[_BoundPiece, ...]] = []
     tested = None
     if body_test:
@@ -952,6 +1249,11 @@ def _read_volume(
             near[held_by],
             across[held_by],
             active,
+            [
+                least["positive"] if floored else ok
+                for least, ok in zip(leasts, supports, strict=True)
+            ],
+            [least["least"] if floored else {} for least in leasts],
         )
     unfitted = sorted(str(line) for line in meta.get("resistivity_only_lines") or ())
     notes.append(
@@ -993,6 +1295,7 @@ def _read_volume(
         supports,
         pieces,
         information,
+        *_held(leasts, len(fits), floored),
     )
     record = {
         "volume_id": volume_id,
@@ -1011,6 +1314,19 @@ def _read_volume(
         "doi_admitted_model_cells_per_member": admitted,
         "unknown_model_cells_per_member": unknown,
         "supported_model_cells_per_member": [int(ok.sum()) for ok in supports],
+        "physical_floor_applied": floored,
+        "chargeability_fits": {
+            str(fit): {
+                **rule.record(),
+                "background_mv_v_per_member": [least["background"].get(fit) for least in leasts],
+                "least_target_mv_v_per_member": [least["least"].get(fit) for least in leasts],
+            }
+            for fit, rule in chargeable.items()
+        },
+        "model_cell_states_per_member": [
+            _states(ok, least["positive"], least["below"])
+            for ok, least in zip(supports, leasts, strict=True)
+        ],
         "grid_cells_beside_lines": int(held_by.sum()),
         "posterior": posterior_record,
         "body_test_applied": tested is not None,
@@ -1038,6 +1354,7 @@ def ip_volume_members(
     active: np.ndarray | None = None,
     posterior: str = "information",
     cache: BodyTestCache | None = None,
+    floored: bool = False,
 ) -> dict[str, Any]:
     """Every member of the joint 3-D DC/IP models ``spec`` lists (``volume_models``), lifted
     onto the grid beside their lines only, under the rules :func:`ip_section_members` reads a
@@ -1086,6 +1403,7 @@ def ip_volume_members(
                 body_test=spec.get("body_test"),
                 active=active,
                 cache=cache,
+                floored=floored,
             )
             if corridor is None:
                 left_out.append(record)
@@ -1149,6 +1467,7 @@ def ip_members(
     active: np.ndarray | None = None,
     posterior: str = "information",
     cache: BodyTestCache | None = None,
+    floored: bool = False,
 ) -> dict[str, Any]:
     """The IP source's members: the sections' options (:func:`ip_section_members`) and, where
     the specification lists joint 3-D models, theirs (:func:`ip_volume_members`, recorded under
@@ -1162,6 +1481,7 @@ def ip_members(
     exactly the sections, as before. An entry of ``admit_diagnostic`` that admits no section or
     joint model read here is noted, since it admits nothing. ``cache`` (the drill calculation's
     :class:`BodyTestCache`) keeps both readings' body tests for its sensitivity variants.
+    ``floored`` (:func:`physical_floor_reading`) holds both to their physical floors.
     """
 
     cache = BodyTestCache() if cache is None else cache
@@ -1174,6 +1494,7 @@ def ip_members(
         active=active,
         posterior=posterior,
         cache=cache,
+        floored=floored,
     )
     if spec is None or "volume_models" not in spec:
         _note_unused_admissions(spec, [*sections["lines"], *sections["left_out"]], notes)
@@ -1187,6 +1508,7 @@ def ip_members(
         active=active,
         posterior=posterior,
         cache=cache,
+        floored=floored,
     )
     found = {
         **sections,
@@ -1218,6 +1540,7 @@ def magnetic_members(
     active: np.ndarray | None = None,
     posterior: str = "information",
     cache: BodyTestCache | None = None,
+    floored: bool = False,
 ) -> dict[str, Any]:
     """Every accepted magnetic ensemble member resampled onto the grid with its support.
 
@@ -1228,10 +1551,22 @@ def magnetic_members(
     sensitivity DOI hold only the scalar reference-model DOI, which ``doi_from_replace`` lends
     to their vector models. ``spec`` is the specification's ``geophysics.magnetics`` block.
 
+    Each block's physical floor is the lowest fixed body level its run was given
+    (``target_table.magnetic_level_floor``, the floor the body inventory draws its bodies at).
+    Held to it (``floored``, :func:`physical_floor_reading`), only a cell a member sees at or
+    above it and above the member's median in the block may be a target (:func:`magnetic_least`,
+    ``GridMember.positive``) and is read; a cell under it (``GridMember.below_floor``) or above it
+    without standing out is no target, and counts against one only through the body test. A
+    block whose record holds no levels has no floor, and its members are held to standing out
+    alone. Either way each scope records its floor, each member's background and least target,
+    and how many cells it sees in each state.
+
     With a ``body_test`` block every member also bounds the cells inside its model and above the
-    depth limit that it cannot see (within ``active``, where given): a cube
-    ``body_test.body_size_m`` on a side centred on each, magnetised along the inducing field for
-    a scalar model and in any direction for a vector one, tested against the block's readings.
+    depth limit that it cannot see (within ``active``, where given), and, held to the floor,
+    those it sees that may not be a target: a cube ``body_test.body_size_m`` on a side centred on
+    each, magnetised along the inducing field for a scalar model and in any direction for a
+    vector one, and held to the floor never weaker than the member's least target, tested
+    against the block's readings.
 
     With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a model
     holding its base fit's posterior ratio (the susceptibility's, or the MVI amplitude's) gives
@@ -1244,6 +1579,7 @@ def magnetic_members(
 
     import pyvista as pv
 
+    from mining_pipeline.core.interpretation.target_table import LevelFloor, magnetic_level_floor
     from mining_pipeline.core.magnetics.bodies import scope_metadata
     from mining_pipeline.core.magnetics.model_quality import IN_CORE
     from mining_pipeline.core.magnetics.posterior import AMPLITUDE_RATIO, SUSCEPTIBILITY_RATIO
@@ -1254,7 +1590,7 @@ def magnetic_members(
     ratio_fields = {"scalar": SUSCEPTIBILITY_RATIO, "mvi": AMPLITUDE_RATIO}
     centres = cell_centres(grid)
     depth = ground_of_cells(grid, ground) - centres[:, 2]
-    merged: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    merged: dict[tuple[str, str], tuple[np.ndarray, ...]] = {}
     weighed: set[tuple[str, str]] = set()
     body_test = spec.get("body_test")
     tested: dict[tuple[str, str], list[_BoundPiece]] = {}
@@ -1319,9 +1655,45 @@ def magnetic_members(
             doi_field = next((name for name in preference if name in doi_masks), None)
             if doi_field is not None:
                 support = support & doi_masks[doi_field]
+            # The quantities a drill specification reads are in SI (``*_si``); any other is an
+            # amplitude in A/m, whose floor is the SI floor times the inducing field. A floor that
+            # cannot be put in the model's unit is refused where it would be applied and only
+            # recorded as missing where it would not.
+            try:
+                floor = magnetic_level_floor(
+                    scope_metadata(Path(path).parent),
+                    "SI" if str(item["quantity"]).endswith("_si") else "A/m",
+                )
+            except ValueError as error:
+                if floored:
+                    raise
+                floor = LevelFloor(None, str(error))
+            read = {
+                name: np.where(inside, np.asarray(mesh.cell_data[name], dtype=float)[safe], np.nan)
+                for name in fields
+            }
+            seen_by = {name: support & np.isfinite(values) for name, values in read.items()}
+            typical = {
+                name: float(np.median(read[name][seen])) if seen.any() else float("nan")
+                for name, seen in seen_by.items()
+            }
+            least = {name: magnetic_least(floor.value, typical[name]) for name in fields}
+            below_by = {
+                name: seen_by[name] & (read[name] < floor.value)
+                if floor.value is not None
+                else np.zeros(grid.count, dtype=bool)
+                for name in fields
+            }
+            positive_by = {name: seen_by[name] & (read[name] >= least[name]) for name in fields}
             block_test = None
             if body_test:
                 open_ = inside & (depth > 0) & (depth <= float(spec["maximum_depth_m"])) & ~support
+                if floored:
+                    # A cell a member sees that may not be a target is tested as one it cannot
+                    # see.
+                    open_ |= np.logical_or.reduce(
+                        [seen_by[name] & ~positive_by[name] for name in fields]
+                    )
                 if active is not None:
                     open_ &= np.asarray(active, dtype=bool)
                 open_cells = np.flatnonzero(open_)
@@ -1337,7 +1709,11 @@ def magnetic_members(
                 for name in fields:
                     tested.setdefault((item["kind"], name), []).append(
                         _BoundPiece(
-                            open_cells, 0.0, block_test["estimate"], block_test["information"]
+                            open_cells,
+                            0.0,
+                            block_test["estimate"],
+                            block_test["information"],
+                            least=least[name] if floored else -np.inf,
                         )
                     )
             ratio_field = ratio_fields.get(item["kind"], "")
@@ -1352,19 +1728,23 @@ def magnetic_members(
                 posterior_record = information_record(ratio_field, ratio, support)
             else:
                 posterior_record = not_read(NO_FIELD.format(field=ratio_field))
+            states = []
             for name in fields:
-                values = np.where(
-                    inside, np.asarray(mesh.cell_data[name], dtype=float)[safe], np.nan
-                )
-                ok = support & np.isfinite(values)
+                values = read[name]
+                ok = seen_by[name]
+                positive = positive_by[name]
+                states.append(_states(ok, positive, below_by[name]))
                 # One realisation uses member n of every block, so blocks are merged per member;
                 # where blocks overlap, the first block listed keeps its cells.
-                value, kept, weight = merged.setdefault(
+                value, kept, weight, floor_of, may, under = merged.setdefault(
                     (item["kind"], name),
                     (
                         np.full(grid.count, np.nan),
                         np.zeros(grid.count, dtype=bool),
                         np.ones(grid.count),
+                        np.full(grid.count, -np.inf),
+                        np.zeros(grid.count, dtype=bool),
+                        np.zeros(grid.count, dtype=bool),
                     ),
                 )
                 fresh = ok & ~kept
@@ -1372,6 +1752,10 @@ def magnetic_members(
                 if information is not None:
                     weight[fresh] = information[fresh]
                     weighed.add((item["kind"], name))
+                if floored:
+                    floor_of[fresh] = least[name]
+                    may[fresh] = positive[fresh]
+                    under[fresh] = below_by[name][fresh]
                 kept |= fresh
             scopes.append(
                 {
@@ -1381,23 +1765,44 @@ def magnetic_members(
                     "supported_cells": int(support.sum()),
                     "doi_field": doi_field,
                     "doi_borrowed": doi_mesh is not mesh,
+                    "floor": floor.value,
+                    "floor_basis": floor.basis,
+                    "physical_floor_applied": floored,
+                    "background_per_member": [typical[name] for name in fields],
+                    "least_target_per_member": [least[name] for name in fields],
+                    "cell_states_per_member": states,
                     "posterior": posterior_record,
                     **({"body_test": block_test["record"]} if block_test is not None else {}),
                 }
             )
     out: dict[str, list] = {"scalar": [], "mvi": []}
-    for (kind, name), (value, kept, weight) in sorted(merged.items()):
+    for (kind, name), (value, kept, weight, floor_of, may, under) in sorted(merged.items()):
         bound = None
         if body_test and kept.any():
             # The body's contrast is measured from the member's typical value where it can see.
             typical = float(np.median(value[kept]))
             bound = _pooled_bound(
                 [
-                    _BoundPiece(piece.cells, typical, piece.estimate, piece.information)
+                    _BoundPiece(
+                        piece.cells,
+                        typical,
+                        piece.estimate,
+                        piece.information,
+                        least=piece.least,
+                    )
                     for piece in tested.get((kind, name), [])
                 ],
-                kept,
+                kept & may if floored else kept,
             )
         member_weight = weight if (kind, name) in weighed else None
-        out[kind].append(GridMember(f"{kind}:{name}", value, kept, bound, weight=member_weight))
+        out[kind].append(
+            GridMember(
+                f"{kind}:{name}",
+                value,
+                kept,
+                bound,
+                weight=member_weight,
+                **({"least": floor_of, "positive": may, "below_floor": under} if floored else {}),
+            )
+        )
     return {"members": out, "scopes": scopes}

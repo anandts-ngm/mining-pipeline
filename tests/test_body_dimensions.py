@@ -315,7 +315,7 @@ def test_an_inventory_body_s_cells_carry_the_ground_its_depths_were_measured_on(
 
     notes: list[str] = []
     _cells, magnetic_bodies, _facts = read_magnetics([magnetic], ("SCALAR",), notes)
-    _cells, chargeable_bodies, _facts = read_ip([chargeable], (), EPSG, notes)
+    _cells, _resistivity, chargeable_bodies, _facts = read_ip([chargeable], (), EPSG, notes)
     drawn = {
         f"{run_id} {body.body_id}": body
         for _label, run_id, body in (*magnetic_bodies, *chargeable_bodies)

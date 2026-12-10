@@ -240,7 +240,7 @@ def test_a_member_commits_only_against_a_target_in_the_cells_it_bounds():
     # The readings show a body stronger than the threshold there: nothing against it.
     assert layer.against[5] == pytest.approx(0.0)
     overlapping = BodyBound(np.array([3]), np.zeros(1), np.zeros(1), np.ones(1))
-    with pytest.raises(ValueError, match="supports"):
+    with pytest.raises(ValueError, match="reads"):
         geophysical_source(
             "ip",
             [GridMember("m", values, supported, overlapping)],

@@ -225,11 +225,16 @@ def _leading(compiled, scored) -> str | None:
     return next((key for key in scored["ranked"] if key != compiled.barren), None)
 
 
-def evidence_columns(name: str, item, observations, scored) -> dict[str, Any]:
+def evidence_columns(
+    name: str, item, observations, scored, dependence: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     """What an observation rests on and how it was weighed, as the evidence tables write it: its
-    dependency group (``evidence_contract.dependency_group``), its support's count, unit, covered
-    share and weight, its reliability and why, its runs, and the power its likelihood was raised
-    to (``weight``; empty where it was not scored)."""
+    dependency group (``evidence_contract.dependency_group``, under the groups ``dependence``
+    the scoring applied, ``CompiledHypotheses.dependence``) and its share of it
+    (``group_share``), its support's count, unit, covered share and weight, its reliability and
+    why, its runs, which representation of its readings was scored and which was not
+    (:func:`representation_columns`), and the power its likelihood was raised to (``weight``;
+    empty where it was not scored)."""
 
     from mining_pipeline.core.interpretation.evidence_contract import (
         dependency_group,
@@ -238,7 +243,8 @@ def evidence_columns(name: str, item, observations, scored) -> dict[str, Any]:
     support = item.support
     contribution = (scored.get("contributions") or {}).get(name) if item.scored else None
     return {
-        "group": dependency_group(name, observations) if item.observed else None,
+        "group": dependency_group(name, observations, dependence) if item.observed else None,
+        "group_share": (scored.get("group_shares") or {}).get(name),
         "support_count": support.count if support is not None else None,
         "support_unit": support.unit if support is not None else None,
         "covered_share": support.covered_share if support is not None else None,
@@ -247,7 +253,43 @@ def evidence_columns(name: str, item, observations, scored) -> dict[str, Any]:
         "reliability": item.reliability.value if item.observed else None,
         "reliability_basis": item.reliability.basis if item.observed else None,
         "source": "; ".join(item.source),
+        **representation_columns(item),
         "weight": contribution.get("weight") if contribution else None,
+    }
+
+
+def representation_columns(item) -> dict[str, Any]:
+    """Which representation of an observation's readings was scored and which was not
+    (``Observation.representation``), so a change in a target's evidence can be traced to the
+    model that carries it: each scored model with its kind and its weight in the pooled reading;
+    each model whose cells under the target another representation of the same readings owns,
+    with its owners and the key of the rule that gave each its places; what those cells alone
+    would read; and whether it differs from what was scored. Empty for evidence read from no model cells."""
+
+    found = item.representation or {}
+
+    def models(entries, extra) -> str | None:
+        text = "; ".join(
+            f"{entry['model']} ({entry['kind']}, {extra(entry)})" for entry in entries or ()
+        )
+        return text or None
+
+    return {
+        "scored_representation": models(
+            found.get("scored"), lambda entry: f"weight {entry['weight']:.2f}"
+        ),
+        "unscored_representation": models(
+            found.get("unscored"),
+            lambda entry: (
+                "owned by "
+                + ", ".join(
+                    f"{item['model']} by {item['rule']} ({item['cells']} cells)"
+                    for item in entry["owned_by"]
+                )
+            ),
+        ),
+        "unscored_level": found.get("unscored_level"),
+        "representations_disagree": found.get("disagrees"),
     }
 
 
@@ -285,7 +327,7 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                     "levels": _levels(item.levels),
                     "drawn_as": _levels(item.given),
                     "reason": item.reason,
-                    **evidence_columns(name, item, observations, scored),
+                    **evidence_columns(name, item, observations, scored, compiled.dependence),
                     "measure": json.dumps(
                         finite_or_none(item.measure), ensure_ascii=False, allow_nan=False
                     ),
@@ -306,6 +348,9 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                         "observed": _levels(item.levels),
                         "drawn_as": _levels(contribution.get("given")),
                         "group": scored["groups"].get(name),
+                        "group_share": scored["group_shares"].get(name),
+                        "support_weight": item.support.weight if item.support else None,
+                        **representation_columns(item),
                         "model": key,
                         "weight": contribution.get("weight", 1.0),
                         "likelihood": contribution["likelihood"][key],
@@ -669,6 +714,21 @@ class HypothesesRun:
 
         record = (self.facts.get("licence") or {}).get("barren_from_map")
         return with_barren_rows(compiled, record) if record else compiled
+
+    def scored_as(self, compiled):
+        """``compiled`` as this run scored its targets: barren ground's rows as the run took them
+        (:meth:`barren_rows`), and the dependency groups its specification applied beyond the
+        method of record (its facts' ``evidence_settings``, ``evidence_contract.dependence``; a
+        run recorded before the settings applied none). An operation that scores the run's
+        observations again, or weighs a hole or a reading against its targets, reads the
+        licence through it, so the two never weigh the evidence apart."""
+
+        from dataclasses import replace
+
+        from mining_pipeline.core.interpretation.evidence_contract import dependence
+
+        settings = (self.facts.get("inputs") or {}).get("evidence_settings") or {}
+        return replace(self.barren_rows(compiled), dependence=dependence(settings))
 
     def check_licence(self, compiled) -> None:
         """Refuse a run that ranked other models or priors than the licence file ``compiled``

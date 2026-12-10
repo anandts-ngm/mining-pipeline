@@ -30,6 +30,7 @@ __all__ = [
     "halo_values",
     "host_rock_source",
     "indicator_source",
+    "member_cell_states",
     "member_readings",
     "plane_normal",
     "satellite_source",
@@ -49,6 +50,16 @@ class GridMember:
     (:mod:`~mining_pipeline.core.interpretation.posterior_weight`), between 0 and 1: a supported
     cell commits the source's reliability times it. Without it every supported cell commits the
     whole reliability.
+
+    ``least``, ``positive`` and ``below_floor``, where given, hold a target to the physical
+    floor of the member's model and to standing out of its background
+    (``geophysical_members``): ``least`` is each cell's least threshold on the member's own scale
+    (a rank for a ranked member), under which no option's threshold falls; ``positive`` marks
+    the supported cells that reach it, the only ones whose values the member reads
+    (:meth:`reads`). A supported cell short of it, under the floor (``below_floor``) or above it
+    without standing out of its background, commits nothing from its value and counts against
+    a target only through the member's ``bound``, which may hold it: ground is negative only
+    where a body there has been shown detectable.
     """
 
     label: str
@@ -56,6 +67,53 @@ class GridMember:
     supported: np.ndarray
     bound: BodyBound | None = None
     weight: np.ndarray | None = None
+    least: np.ndarray | None = None
+    positive: np.ndarray | None = None
+    below_floor: np.ndarray | None = None
+
+    def reads(self) -> np.ndarray:
+        """The cells whose values the member reads for or against a target: those it supports
+        that reach its least target where it has one (``positive``), and otherwise those it
+        supports above its floor."""
+
+        seen = np.asarray(self.supported, bool)
+        if self.positive is not None:
+            return seen & np.asarray(self.positive, bool)
+        if self.below_floor is not None:
+            return seen & ~np.asarray(self.below_floor, bool)
+        return seen
+
+
+def member_cell_states(members: Sequence[GridMember]) -> dict[str, dict[str, int]]:
+    """For each member, how many grid cells it sees in each state: may be a target (above its
+    floor and standing out of its background, the cells it reads), and, seen above its floor
+    without standing out or seen under it, reached by its body test (``*_tested``: they count
+    against a target as far as the test rules one out) or not (``*_inconclusive``: nothing
+    either way); and the unseen cells its body test reaches."""
+
+    found = {}
+    for member in members:
+        seen = np.asarray(member.supported, bool)
+        count = len(seen)
+        below = (
+            np.zeros(count, bool)
+            if member.below_floor is None
+            else np.asarray(member.below_floor, bool) & seen
+        )
+        reads = member.reads()
+        quiet = seen & ~below & ~reads
+        bounded = np.zeros(count, bool)
+        if member.bound is not None:
+            bounded[member.bound.cells] = True
+        found[member.label] = {
+            "may_be_target": int(reads.sum()),
+            "above_floor_not_standing_out_tested": int((quiet & bounded).sum()),
+            "above_floor_not_standing_out_inconclusive": int((quiet & ~bounded).sum()),
+            "below_floor_tested": int((below & bounded).sum()),
+            "below_floor_inconclusive": int((below & ~bounded).sum()),
+            "unseen_tested": int((~seen & bounded).sum()),
+        }
+    return found
 
 
 def _checked_weight(name: str, member: GridMember) -> np.ndarray | None:
@@ -144,7 +202,7 @@ def geophysical_source(
     ``width_fraction`` times the spread between the lowest and highest brackets, so the step is
     as soft as the disagreement about where it should be.
 
-    A ``ranked`` member's values are already ranks within each line in (0, 1] (the 2.5-D IP
+    A ``ranked`` member's values are already ranks within each line in (0, 1) (the 2.5-D IP
     sections, ``geophysical_members.within_line_ranks``): its threshold at the q-th percentile
     is the rank q/100 itself, so every line is judged by its own percentile. Taken over the
     member's supported grid cells instead, the percentile would pool the lines, weigh each by
@@ -155,6 +213,14 @@ def geophysical_source(
     target mass in them. A member with a ``weight`` commits, in each cell it supports, that
     share of what it would commit without one; the cells it bounds are not weighed, the body
     test measuring there what the readings would have seen.
+
+    A member with a ``least`` is never stepped at a threshold under it in a cell, and one with
+    ``positive`` reads only the cells it marks: a cell of a line without contrast, or under its
+    model's physical floor, is no target however it ranks, and commits nothing from its value;
+    where the member's ``bound`` holds it, it counts against the target as far as the readings
+    rule out a body there, as an unseen cell does, and elsewhere it is inconclusive (the three
+    states of the external review of 10 December 2026: negative only where detectability is
+    shown).
     """
 
     if not members or not threshold_percentiles:
@@ -171,8 +237,8 @@ def geophysical_source(
         if bound is not None:
             if not increasing:
                 raise ValueError(f"{name}: a body bound rules out high values only")
-            if np.asarray(member.supported, bool)[bound.cells].any():
-                raise ValueError(f"{name}: {member.label}'s body bound covers cells it supports")
+            if member.reads()[bound.cells].any():
+                raise ValueError(f"{name}: {member.label}'s body bound covers cells it reads")
         weight = _checked_weight(name, member)
         spread = level(member, high) - level(member, low)
         width = max(abs(spread) * width_fraction, 1e-12)
@@ -180,11 +246,17 @@ def geophysical_source(
             threshold = level(member, q)
 
             def build(member=member, threshold=threshold, width=width, q=q, weight=weight):
+                values = np.asarray(member.values, dtype=float)
+                if member.least is not None:
+                    # Stepping a cell at the higher of the threshold and its least is stepping
+                    # its value, lowered by how far its least stands above the threshold.
+                    raised = np.fmax(threshold, np.asarray(member.least, dtype=float))
+                    values = values - (raised - threshold)
                 layer = belief_from_values(
                     f"{name}:{member.label}:P{q:g}",
                     name,
-                    member.values,
-                    member.supported,
+                    values,
+                    member.reads(),
                     threshold=threshold,
                     width=width,
                     reliability=reliability,
@@ -295,26 +367,28 @@ def halo_values(
 ) -> GridMember:
     """A competing reading of the same model: low values lying close to high ones.
 
-    For a magnetite-destructive alteration halo around a magnetic core, the favourable ground
-    is not the high itself but the low-susceptibility shell within ``distance_m`` of it; for
-    the IP's reading beside the target, ground that is not chargeable within ``distance_m`` of
+    For the magnetic reading of a low beside a high, the favourable ground is not the high
+    itself but the low ground within ``distance_m`` of it (a magnetite-destructive shell is one
+    hypothesis for such a low, not what the model shows); for the IP's reading beside the
+    target, ground that is not chargeable within ``distance_m`` of
     chargeable ground. High is at or above the member's ``high_percentile``-th percentile and
     low at or below its ``low_percentile``-th, each taken as :func:`geophysical_source` takes a
     threshold: the rank q/100 itself for a ``ranked`` member, so every line is judged by its own
     percentile. The result, labelled ``<member>:<label>``, is an indicator (1 favourable, 0 not)
     on the member's own support, read by :func:`indicator_source`, with the member's own
     ``weight``: a cell's reading is as well known as its own low value (judgement: how well the
-    readings fix the nearby high is not carried over).
+    readings fix the nearby high is not carried over). Low ground lies close to high ground by
+    the deposit evidence's own rule (``proximity.halo``), in three dimensions.
     """
 
-    from scipy import ndimage
+    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.proximity import halo
 
     values = np.asarray(member.values, float)
     supported = np.asarray(member.supported, bool) & np.isfinite(values)
     high = supported & (values >= _level(values, supported, high_percentile, ranked=ranked))
     low = supported & (values <= _level(values, supported, low_percentile, ranked=ranked))
-    distance = ndimage.distance_transform_edt(~high.reshape(grid.shape)) * grid.cell
-    indicator = (low & (distance.ravel() <= distance_m)).astype(float)
+    indicator = halo(cell_centres(grid), high, low, distance_m).astype(float)
     return GridMember(f"{member.label}:{label}", indicator, supported, weight=member.weight)
 
 

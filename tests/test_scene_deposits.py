@@ -30,7 +30,7 @@ PRIORS = {"porphyry_cu_mo": 0.25, "cu_au_skarn": 0.25, "barren_lithology": 0.5}
 #: The chargeable body's evidence favours the porphyry over barren ground, the magnetic body's
 #: barren ground. Inside the intrusion is the felsic host read again (the catalogue scores the
 #: band given the host), so the porphyry's lead rests on the host, the conductive split and the
-#: magnetite-destructive halo beside it.
+#: magnetic low beside a magnetic high.
 LEVELS = {
     "G01-SCALAR-01": {
         "magnetic": ["direct"],

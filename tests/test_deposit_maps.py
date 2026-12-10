@@ -312,7 +312,7 @@ def test_ground_no_inverted_magnetic_model_covers_is_not_observed_by_the_magneti
         x=np.repeat(np.linspace(600_400, 600_600, 9), 9),
         y=np.tile(np.linspace(5_000_400, 5_000_600, 9), 9),
         depth=np.full(81, 50.0), value=np.linspace(0, 1, 81),
-        supported=np.ones(81, dtype=bool),
+        supported=np.ones(81, dtype=bool), z=np.full(81, 950.0),
     )  # fmt: skip
     grid = maps.MapGrid.over(box(600_000, 5_000_000, 601_000, 5_001_000), 250.0, EPSG)
     cells = maps.evaluate(

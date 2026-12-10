@@ -1,11 +1,12 @@
 """The body inventory product: one table, one GeoPackage, one manifest and the report sheets.
 
 ``Body_Inventory.csv`` has one row per body with every geometric quantity as its base value and
-the lowest and highest value over the variants (a 3-D body's volume among them, with its cells
-and their size: the geophysical anomaly's on the model's cells, as
-``core.interpretation.body_dimensions`` measures it), the plane of a tabular body, the relation to
-the other method, the rock-class shares, the deposit-model posterior and the elements crossing
-their fences nearby. ``Body_Inventory.gpkg`` carries the same rows on the 3-D bodies' plan
+the lowest and highest value over the variants that test something (a 3-D body's volume among
+them, with its cells and their size: the geophysical anomaly's on the model's cells, as
+``core.interpretation.body_dimensions`` measures it), how many variants detect it and how far its
+geometry holds across them (``body_inventory.stability``), the plane of a tabular body, the
+relation to the other method, the rock-class shares, the deposit-model posterior and the
+elements crossing their fences nearby. ``Body_Inventory.gpkg`` carries the same rows on the 3-D bodies' plan
 footprints (``volume_bodies``) and the 2.5-D zones' plan traces (``section_zones``), with every
 variant (``body_variants``), every overlapping or adjacent pair (``body_relations``) and every
 classed IP section cell (``rock_class_cells``). ``Body_Inventory_Cells.parquet`` holds each
@@ -34,6 +35,8 @@ from mining_pipeline.core.interpretation.body_inventory import (
     persistence,
     plan_footprint,
     plan_trace,
+    stability,
+    tested_variants,
 )
 from mining_pipeline.core.interpretation.rock_classes import ROCK_CLASSES
 from mining_pipeline.products import map_sheets, pdf_map
@@ -74,7 +77,6 @@ def inventory_row(item: Mapping[str, Any], hypothesis_keys: Sequence[str]) -> di
     body = item["body"]
     record = body.record
     attitude = body.attitude
-    present = [variant for variant in body.variants if variant.get("present")]
     relation = item["relation"]
     shares = item["rock_classes"]
     scored = item["hypotheses"]
@@ -126,15 +128,36 @@ def inventory_row(item: Mapping[str, Any], hypothesis_keys: Sequence[str]) -> di
         row[name] = _number(span.get("base"))
         row[f"{name}_low"] = _number(span.get("low"))
         row[f"{name}_high"] = _number(span.get("high"))
+    held = stability(body)
+    tested = tested_variants(body.variants)
     row.update(
         variants=len(body.variants),
-        variants_present=len(present),
+        variants_tested=held["variants_tested"],
+        variants_present=sum(1 for variant in tested if variant.get("present")),
         persistence=persistence(body),
-        variants_merged=sum(1 for variant in present if variant.get("merged_with")),
-        variants_absent="; ".join(
-            variant["name"] for variant in body.variants if not variant.get("present")
+        variants_coinciding="; ".join(
+            f"{variant['name']} (= {variant['coincides_with']})"
+            for variant in body.variants
+            if variant.get("coincides_with")
         ),
+        variants_absent="; ".join(
+            variant["name"] for variant in tested if not variant.get("present")
+        ),
+        kept_share_min=_number(held["kept_share_min"]),
+        jaccard_min=_number(held["jaccard_min"]),
+        jaccard_median=_number(held["jaccard_median"]),
+        size_ratio_low=_number(held["size_ratio_low"]),
+        size_ratio_high=_number(held["size_ratio_high"]),
+        centroid_shift_max_m=_number(held["centroid_shift_max_m"]),
+        long_axis_turn_max_deg=_number(held["long_axis_turn_max_deg"]),
+        plunge_change_max_deg=_number(held["plunge_change_max_deg"]),
+        dip_change_max_deg=_number(held["dip_change_max_deg"]),
+        strike_change_max_deg=_number(held["strike_change_max_deg"]),
+        variants_split=held["variants_split"],
+        variants_merged=held["variants_merged"],
+        merged_with="; ".join(held["merged_with"]),
         threshold_extent_status=record.get("threshold_extent_status"),
+        threshold_volume_ratio=_number(record.get("threshold_volume_ratio")),
         relation=relation.get("relation"),
         relation_partners="; ".join(relation.get("partners", [])),
         relation_adjacent="; ".join(relation.get("adjacent_partners", [])),
@@ -193,6 +216,7 @@ def _variant_rows(assessed) -> list[dict[str, Any]]:
                         for key, value in variant.items()
                         if key != "normal" and not isinstance(value, np.ndarray | list | tuple)
                     },
+                    "merged_with": "; ".join(variant.get("merged_with") or ()),
                 }
             )
     return rows
@@ -321,9 +345,15 @@ def write_inventory(
             "without_sheet": len(assessed) - len(sheeted),
         },
         "variant_families": {
-            "cutoff": "the level moved to the 80th and 95th percentiles (sections: 0.8 and 1.2 times the chargeable threshold)",
+            "cutoff": (
+                "the level moved to each model's 80th and 95th percentiles, never below its "
+                "physical floor but free of its nominal level (sections: 0.8 and 1.2 times the "
+                "line's chargeable threshold, never below its floor); the levels each model "
+                "drew are its variants' level, and a cutoff whose level coincides with the base "
+                "level or another cutoff's is marked coincides_with and tests nothing"
+            ),
             "doi": "the other depth-of-investigation measure, at the base level",
-            "member": "each accepted sensitivity-ensemble member at its own level, judged by the base model's DOI",
+            "member": "each accepted sensitivity-ensemble member at its own level, never below the model's physical floor, judged by the base model's DOI",
         },
         "bodies": [
             {
@@ -333,6 +363,7 @@ def write_inventory(
                 "attitude": item["body"].attitude,
                 "ranges": item["body"].ranges,
                 "variants": item["body"].variants,
+                "stability": stability(item["body"]),
                 "relation": item["relation"],
                 "rock_classes": item["rock_classes"],
                 "elements": item["elements"],
@@ -424,11 +455,78 @@ def _span_text(span: Mapping[str, Any] | None, unit: str = "m", digits: int = 0)
     return text
 
 
+def _long_axis_text(attitude: Mapping[str, Any]) -> str:
+    """A body's long axis in words: its plunge and the bearing of its lower end, a level axis by
+    its bearing (0-180 degrees) and a vertical one without one (``target_geometry.line_attitude``)."""
+
+    plunge = _number(attitude.get("long_axis_plunge_deg"))
+    trend = _number(attitude.get("long_axis_azimuth_deg"))
+    if plunge is None:
+        return "no long axis"
+    if trend is None:
+        return f"long axis vertical (plunge {plunge:.0f} deg), so it has no trend"
+    if round(plunge) == 0:
+        return f"long axis level, bearing {trend:03.0f}-{(trend + 180.0) % 360.0:03.0f} deg"
+    return f"long axis plunging {plunge:.0f} deg towards {trend:03.0f} deg"
+
+
+def _held_text(body) -> str:
+    """Which variants detect a body and how far its geometry holds across them, in words."""
+
+    tested = tested_variants(body.variants)
+    coinciding = [
+        f"{variant['name']} coincides with "
+        + ("the body's level" if variant["coincides_with"] == "base" else variant["coincides_with"])
+        for variant in body.variants
+        if variant.get("coincides_with")
+    ]
+    tail = (
+        f" ({'; '.join(coinciding)}, so {'they test' if len(coinciding) > 1 else 'it tests'} "
+        "nothing)"
+        if coinciding
+        else ""
+    )
+    if not tested:
+        return f"No variant tests anything{tail}: its persistence and stability are unknown."
+    present = sum(1 for variant in tested if variant.get("present"))
+    absent = [variant["name"] for variant in tested if not variant.get("present")]
+    held = stability(body)
+    counted = (
+        f"the {len(tested)} variants that test something"
+        if len(tested) > 1
+        else "the one variant that tests something"
+    )
+    text = (
+        f"Detected in {present} of {counted}"
+        + (f" (absent in {', '.join(absent)})" if absent else "")
+        + tail
+        + "; a detection is one shared cell."
+    )
+    parts = [f"keeps at least {100 * held['kept_share_min']:.0f} % of its cells"]
+    if held["jaccard_min"] is not None:
+        parts.append(
+            f"intersection over union {held['jaccard_min']:.2f} at least, "
+            f"{held['jaccard_median']:.2f} median"
+        )
+    if held["size_ratio_low"] is not None:
+        parts.append(f"size {held['size_ratio_low']:.2f}-{held['size_ratio_high']:.2f} times")
+    if held["centroid_shift_max_m"] is not None:
+        parts.append(f"centroid moves up to {held['centroid_shift_max_m']:.0f} m")
+    if held["long_axis_turn_max_deg"] is not None:
+        parts.append(f"long axis turns up to {held['long_axis_turn_max_deg']:.0f} deg")
+    if held["dip_change_max_deg"] is not None:
+        parts.append(f"dip changes up to {held['dip_change_max_deg']:.0f} deg")
+    if held["variants_split"]:
+        parts.append(f"split in {held['variants_split']}")
+    if held["variants_merged"]:
+        parts.append(f"merged in {held['variants_merged']} (with {', '.join(held['merged_with'])})")
+    return f"{text} Across them it {'; '.join(parts)}."
+
+
 def _facts(item: Mapping[str, Any], document: Mapping[str, Any]) -> list[str]:
     body = item["body"]
     ranges = body.ranges
     attitude = body.attitude
-    present = sum(1 for variant in body.variants if variant.get("present"))
     facts = []
     if body.kind == "3-D volume":
         facts.append(
@@ -451,9 +549,8 @@ def _facts(item: Mapping[str, Any], document: Mapping[str, Any]) -> list[str]:
             facts.append(f"{attitude.get('shape_class')}; {attitude.get('basis')}.")
         else:
             facts.append(
-                f"{attitude.get('shape_class')}: no plane, so no dip or true thickness; long axis "
-                f"towards {attitude.get('long_axis_azimuth_deg', 0.0):.0f} deg, plunging "
-                f"{attitude.get('long_axis_plunge_deg', 0.0):.0f} deg."
+                f"{attitude.get('shape_class')}: no plane, so no dip or true thickness; "
+                f"{_long_axis_text(attitude)}."
             )
     else:
         facts.append(
@@ -468,12 +565,8 @@ def _facts(item: Mapping[str, Any], document: Mapping[str, Any]) -> list[str]:
             "the interpretable ground ends, so its depth to bottom is where the data stop "
             "seeing, not where the body closes."
         )
-    absent = [variant["name"] for variant in body.variants if not variant.get("present")]
     facts.append(
-        f"Present in {present} of {len(body.variants)} variants"
-        + (f" (absent in {', '.join(absent)})" if absent else "")
-        + ". "
-        f"{body.record.get('threshold_extent_qualification') or ''}"
+        f"{_held_text(body)} {body.record.get('threshold_extent_qualification') or ''}".strip()
     )
     relation = item["relation"]
     other = "IP" if body.method == "magnetic" else "magnetics"

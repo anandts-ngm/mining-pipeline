@@ -144,8 +144,8 @@ def test_a_section_cell_commits_its_reliability_times_the_readings_information(t
     # The step is that of the ranks among the cells the DOI admits, as without the posterior:
     # P40 and P60 are 0.4 and 0.6, its width a quarter of their spread.
     supported = ~np.isin(ALONG, (95.0,))
-    rank = np.where(supported, np.arange(1, 11) / 9.0, np.nan)
-    rank_second = np.where(supported, (9 - np.arange(10)) / 9.0, np.nan)
+    rank = np.where(supported, (np.arange(10) + 0.5) / 9.0, np.nan)
+    rank_second = np.where(supported, (8.5 - np.arange(10)) / 9.0, np.nan)
     for row, (member_rank, threshold) in enumerate(
         (r, t) for r in (rank, rank_second) for t in (0.4, 0.6)
     ):

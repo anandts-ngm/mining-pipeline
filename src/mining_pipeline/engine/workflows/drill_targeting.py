@@ -289,22 +289,28 @@ def geology_ensemble(
 
 
 def geophysical_members(ctx: Context) -> dict[str, Any]:
-    """Every accepted geophysical member on the grid, and how the inversions' posteriors were
-    read (``posterior``, ``posterior_weight.posterior_summary``)."""
+    """Every accepted geophysical member on the grid, how the inversions' posteriors were read
+    (``posterior``, ``posterior_weight.posterior_summary``), whether the members are held to
+    their physical floors (``physical_floor``, the specification's ``geophysics.physical_floor``)
+    and how many grid cells each member reads in each state of its floor (``cell_states``,
+    ``target_sources.member_cell_states``)."""
 
     from mining_pipeline.core.interpretation.geophysical_members import (
         ip_members,
         magnetic_members,
+        physical_floor_reading,
     )
     from mining_pipeline.core.interpretation.posterior_weight import (
         posterior_note,
         posterior_reading,
         posterior_summary,
     )
+    from mining_pipeline.core.interpretation.target_sources import member_cell_states
 
     assert ctx.grid is not None and ctx.ground is not None
     spec = ctx.spec["geophysics"]
     reading = posterior_reading(spec)
+    floored = physical_floor_reading(spec)
     members = {
         "ip": ip_members(
             spec.get("ip"),
@@ -315,6 +321,7 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
             active=ctx.active,
             posterior=reading,
             cache=ctx.body_tests,
+            floored=floored,
         ),
         "magnetics": magnetic_members(
             spec["magnetics"],
@@ -324,8 +331,37 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
             active=ctx.active,
             posterior=reading,
             cache=ctx.body_tests,
+            floored=floored,
         ),
     }
+    members["physical_floor"] = floored
+    members["cell_states"] = {
+        "ip": member_cell_states(members["ip"]["members"]),
+        "magnetics": {
+            kind: member_cell_states(found)
+            for kind, found in members["magnetics"]["members"].items()
+        },
+    }
+    ip_states = members["cell_states"]["ip"].values()
+    if not floored:
+        ctx.notes.append(
+            "Geophysics: members are not held to their physical floors "
+            "(geophysics.physical_floor is off, the method of record); each line, joint model "
+            "and magnetic block records the floor, background and cell states it would apply"
+        )
+    elif ip_states:
+
+        def listed(key: str) -> str:
+            return "/".join(str(state[key]) for state in ip_states)
+
+        ctx.notes.append(
+            f"IP: per option, grid cells that may be a target {listed('may_be_target')}; seen "
+            "above the chargeable floor without standing out of their line and tested for a "
+            f"body {listed('above_floor_not_standing_out_tested')} or untested, so uncommitted, "
+            f"{listed('above_floor_not_standing_out_inconclusive')}; seen under the floor and "
+            f"tested {listed('below_floor_tested')} or untested "
+            f"{listed('below_floor_inconclusive')}"
+        )
     members["posterior"] = posterior_summary(
         reading,
         members["ip"]["lines"],

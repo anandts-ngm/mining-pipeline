@@ -140,6 +140,7 @@ CUTS: dict[str, tuple[str, ...]] = {
     "depth": ("buried_from_m",),
     "magnetic": (
         "direct_from_percentile",
+        "halo_high_percentile",
         "halo_below_percentile",
         "halo_within_m",
         "adjacent_within_m",
@@ -186,6 +187,7 @@ CUTS: dict[str, tuple[str, ...]] = {
 _PERCENTILES = frozenset(
     {
         "direct_from_percentile",
+        "halo_high_percentile",
         "halo_below_percentile",
         "fallback_percentile",
         "rock_moderate_percentile",
@@ -520,6 +522,11 @@ class CompiledHypotheses:
     Bayes factor is taken against. ``barren_rows`` records barren ground's rows taken from the
     licence's own maps (:func:`barren_from_shares`), ``None`` while it scores by the catalogue's.
     ``system_labels`` names each linked system as the mineral-systems library does, for pages.
+    ``dependence`` names the dependency groups the scoring applies beyond the method of record
+    (``evidence_contract.ACQUISITION``, ``evidence_contract.MORPHOLOGY``; see
+    ``evidence_contract.dependency_group``), each a scientific-method change off until the owner
+    approves it; a run sets it from its specification, and an operation scoring a run's
+    observations again takes it from the run (``HypothesesRun.scored_as``).
     """
 
     model: HypothesisModel
@@ -533,6 +540,7 @@ class CompiledHypotheses:
     barren: str
     barren_rows: dict[str, Any] | None = None
     system_labels: dict[str, str] = field(default_factory=dict)
+    dependence: frozenset[str] = frozenset()
 
     def system_label(self, system: str) -> str:
         return self.system_labels.get(system, system)

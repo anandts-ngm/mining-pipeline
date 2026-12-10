@@ -98,13 +98,13 @@ def outcome_level(spec: dict[str, Any]) -> float:
 
 
 #: The sources whose mass against the target comes from a reading that is not anomalous (an
-#: IP or magnetic member below its threshold, or outside the magnetic halo or the IP's ground
-#: beside chargeable ground; soil below its anomaly), and
-#: so carries the reliability of an absence: the source's reliability times its
-#: ``absence_share``, which the processing standard lays under each. The geology declares its
-#: absence reliability outright (``absence_reliability``); drilled analyses and the grade model
-#: count a measured low grade against the target at their full reliability, and the satellite
-#: source and the structure never count against it.
+#: IP or magnetic member below its threshold, or outside the magnetic low beside a high or the
+#: IP's ground beside chargeable ground; soil below its anomaly), and so carries the reliability
+#: of an absence: the source's reliability times its ``absence_share``, which the processing
+#: standard lays under each. The geology declares its absence reliability outright
+#: (``absence_reliability``); drilled analyses and the grade model count a measured low grade
+#: against the target at their full reliability, and the satellite source and the structure
+#: never count against it.
 ABSENCE_SOURCES = ("ip", "magnetics", "surface")
 #: The geophysical sources: a drill calculation needs one of them
 #: (``drill_targeting.check_geophysical_evidence``), and a deposit-body hole runs on as deep as
@@ -281,11 +281,15 @@ def calibrated_sources(
 
 
 #: The readings of the magnetic field a specification weighs (``hypothesis_prior``): the
-#: target is magnetite-bearing (``direct``), it lies in a magnetite-destructive halo beside a
-#: magnetic high (``halo``), or it is sulphide with no magnetic expression (``non_magnetic``),
-#: so that the field says nothing about it either way.
+#: target lies in a magnetic high (``direct``), in a magnetic low beside a magnetic high
+#: (``halo``), or it is sulphide with no magnetic expression (``non_magnetic``), so that the
+#: field says nothing about it either way.
 MAGNETIC_HYPOTHESES = ("direct", "halo", "non_magnetic")
 #: The interpretation group each magnetic reading's options belong to, as a realisation names it.
+#: The names are the keys by which licence specifications declare each group's prior
+#: (``deposit_types.sources.magnetics.groups``) and runs record it, so they stay as written
+#: until the specifications are renamed with them (BACKLOG); a group names the hypothesis its
+#: options stand for, and the halo's is a low beside a high, not alteration shown.
 MAGNETIC_GROUPS = {
     "direct": "magnetite-bearing core",
     "halo": "magnetite-destructive halo",

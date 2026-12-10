@@ -98,7 +98,8 @@ def test_a_cube_the_survey_would_have_seen_is_ruled_out_and_one_below_its_reach_
     (record,) = found["volumes"]
     assert record["body_test_applied"]
     bound = member.bound
-    assert bound is not None and not member.supported[bound.cells].any()
+    # It bounds the cells the member cannot see and those it sees under the fit's floor.
+    assert bound is not None and not member.reads()[bound.cells].any()
     assert record["body_test"]["bounded_grid_cells_per_member"] == [len(bound.cells)]
     assert record["body_test"]["fits"][0]["prediction_relative_difference_max"] < 1e-6
     x, _y, z = np.meshgrid(*grid.centres(), indexing="ij")
@@ -112,6 +113,45 @@ def test_a_cube_the_survey_would_have_seen_is_ruled_out_and_one_below_its_reach_
     deep = depth > 250.0
     assert deep.any() and against[deep].max() < 0.05
     assert any("tested for a 40 m cube" in note for note in notes)
+
+
+def test_held_to_its_floor_a_joint_model_tests_the_ground_it_sees_under_the_floor(joint):
+    """The block is chargeable at 80 mV/V in ground of a few: held to its fit's floor, the cells
+    the member sees under the floor read nothing from their values, its body test bounds them
+    as it bounds the unseen ones, and no body weaker than the floor is what it rules out."""
+
+    path, (oe, on, z0) = joint
+    grid = VoxelGrid(origin=(oe - 10.0, on - 20.0, z0 - 400.0), cell=20.0, shape=(10, 5, 20))
+    ground = np.full(grid.shape[:2], z0)
+    spec = {
+        "section_models": [],
+        "lateral_support_m": 15.0,
+        "doi_threshold": 0.4,
+        "volume_models": [str(path)],
+        "body_test": {"body_size_m": 40.0, "basis": "test"},
+    }
+
+    def read(floored):
+        found = ip_volume_members(spec, grid, ground, resolve=Path, notes=[], floored=floored)
+        (member,) = found["members"]
+        (record,) = found["volumes"]
+        return member, record
+
+    member, record = read(True)
+    plain, before = read(False)
+    under = member.below_floor
+    assert under.any() and np.array_equal(member.supported, plain.supported)
+    assert not member.reads()[under].any() and not member.positive[under].any()
+    assert member.bound is not None and plain.bound is not None
+    assert not member.reads()[member.bound.cells].any()
+    held = np.zeros(grid.count, bool)
+    held[member.bound.cells] = True
+    assert held[under].any() and len(member.bound.cells) > len(plain.bound.cells)
+    (fit,) = record["chargeability_fits"].values()
+    floor = fit["chargeable_floor_mv_v"]
+    assert floor is not None and (member.bound.absolute(0.5) >= floor).all()
+    assert record["physical_floor_applied"] and not before["physical_floor_applied"]
+    assert record["model_cell_states_per_member"] == before["model_cell_states_per_member"]
 
 
 def _same_members(first, second):

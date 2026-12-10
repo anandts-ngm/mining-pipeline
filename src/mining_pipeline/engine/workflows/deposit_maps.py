@@ -13,6 +13,7 @@ written by ``products.deposit_maps``. Nothing is re-inverted.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 from mining_pipeline.core.processing_standard import read_specification
-from mining_pipeline.engine.workflows.deposit_hypotheses import MagneticChoice, PopulationChoice
+from mining_pipeline.engine.workflows.deposit_hypotheses import (
+    EvidenceSettings,
+    MagneticChoice,
+    PopulationChoice,
+)
 from mining_pipeline.products import geology_map, sheet_package
 
 __all__ = ["OPERATION_ID", "DepositMapsSpec", "execute", "source_paths"]
@@ -67,14 +72,15 @@ class ValidationChoice(_Block):
     basis: str = Field(min_length=1)
 
 
-class DepositMapsSpec(_Block):
+class DepositMapsSpec(EvidenceSettings):
     """The native specification: the licence's hypotheses, its boundary (``boundary``, and
     ``boundary_layer`` naming its polygon layer where the file holds several; the file's first
     layer, reprojected to ``epsg``, where omitted), the detail areas (whose own maps give the host rock of
     the cells inside them, and which the sheets outline), the maps and the table classing their
     units, the magnetic models and the surface populations read, the grid and window, the
     drilled cuts the maps are tested against, the terrain whose hillshade lies under the sheets,
-    and ``archive_root`` and ``provenance`` for the Sources."""
+    and ``archive_root`` and ``provenance`` for the Sources. The evidence is read under the same
+    settings as the deposit hypotheses (``deposit_hypotheses.EvidenceSettings``)."""
 
     project: str = Field(min_length=1)
     epsg: int
@@ -207,6 +213,7 @@ def execute(
     from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.engine.workflows.deposit_hypotheses import (
         licence_boundary,
+        missing_reasons,
         read_ip,
         read_magnetics,
         read_samples,
@@ -237,8 +244,10 @@ def execute(
         for item in spec.detail_areas
     ]
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
-    magnetic, _bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes)
-    ip, _ip_bodies, ip_facts = read_ip(ip_volume_runs, ip_runs, spec.epsg, notes)
+    magnetic, _bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes, settings=spec)
+    ip, resistivity, _ip_bodies, ip_facts = read_ip(
+        ip_volume_runs, ip_runs, spec.epsg, notes, settings=spec
+    )
     surface = read_samples(
         assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
     )
@@ -259,25 +268,20 @@ def execute(
         if layers and spec.rock_units is not None
         else None
     )
+    compiled = replace(compiled, dependence=spec.dependence())
     if geology is not None:
         compiled = evidence.barren_from_map(compiled, geology, within=boundary)
     inputs = evidence.EvidenceInputs(
         magnetic=magnetic,
         ip=ip,
+        resistivity=resistivity,
         samples=samples,
         rocks=rocks,
         systems=systems,
         geology=geology,
         unjudged=surface.unjudged,
-        missing={
-            "magnetic": "no magnetic run was supplied",
-            "ip": "no IP run was supplied",
-            "resistivity": "no joint 3-D IP run was supplied",
-            "geochemistry": "no soil population was read",
-            "rock_geochemistry": "no rock-chip population was read",
-            "mineral_system": "no mineral-systems run was supplied",
-            "geology": "no geological map was declared",
-        },
+        missing=missing_reasons(magnetic_runs, ip_volume_runs, ip_runs),
+        rule=spec.reading_rule(),
     )
     grid = maps.MapGrid.over(boundary, spec.grid.cell_m, spec.epsg)
     minimum = compiled.cut("geochemistry", "minimum_samples")
@@ -357,6 +361,7 @@ def execute(
             "specification": str(spec_path),
             "magnetic_models": magnetic_facts,
             "ip_models": ip_facts,
+            "evidence_settings": spec.evidence_settings(),
             "populations": surface.populations,
             "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
             "database_run": database_id,

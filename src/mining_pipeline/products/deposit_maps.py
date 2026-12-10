@@ -754,19 +754,27 @@ def _place_table(figure, context, by_model, *, y: float) -> None:
 
 
 def _methods(context) -> list[str]:
+    from mining_pipeline.core.interpretation.evidence_contract import ACQUISITION
+
     compiled = context["compiled"]
+    electrical = (
+        "they come from one survey's readings or the IP reads the resistivity split"
+        if ACQUISITION in compiled.dependence
+        else "the IP reads the resistivity split"
+    )
     return [
         "Each cell of the grid is scored as the centre of a disc of the window radius, read by "
         "the deposit-hypotheses operation's rules for a detail area: the magnetic models' high "
-        "and halo ground and the IP fits' chargeable ground against each run's ground outside "
+        "ground and low ground beside it and the IP fits' chargeable ground against each run's "
+        "ground outside "
         "the window, the resistivity shells, the soils against their fences, the rock chips at "
         "their own percentiles, the map units and intrusion bands, and the mineral systems "
         "against their run's share.",
         "Each level is scored by the catalogue's likelihood rows "
         f"({compiled.catalogue.version}) and weighed by the evidence contract the area ranking "
         "scores by: the members of a dependency group (the suites read from the same samples, "
-        "the systems from the same pixels, the IP and resistivity where the IP reads the "
-        "resistivity split) share one weight, and each observation's likelihood is raised to "
+        f"the systems from the same pixels, the IP and resistivity where {electrical}) share "
+        "one weight, and each observation's likelihood is raised to "
         "its share times its support and its reliability; the groups are treated as "
         "independent given the model. A model's map is its Bayes factor against the others "
         "together (each by its prior) and against barren ground, with its relative weight "

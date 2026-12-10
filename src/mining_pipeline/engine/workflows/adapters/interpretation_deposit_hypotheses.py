@@ -71,6 +71,13 @@ OPERATION = ScientificOperation(
             "geochemistry",
             "archive_root",
             "provenance",
+            "ownership",
+            "ground_weighting",
+            "ip_partial_coverage",
+            "resistivity_without_chargeability",
+            "resistivity_sensitivity_floor",
+            "acquisition_group",
+            "morphology_group",
         }
     ),
     native_sources=_sources,

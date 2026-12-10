@@ -400,3 +400,24 @@ def test_a_bodys_details_give_its_characteristics_in_both_languages(tmp_path):
     node = require_node("a body's characteristics")
     scripts = viewer_scripts("scene_inspection.js", "scene_body_characteristics.js")
     run_node(node, tmp_path, scripts + PAGE, name="characteristics.cjs", timeout=20)
+
+
+def test_a_rod_descending_east_trends_east():
+    """The review of 10 December 2026: a rod descending east at 30 degrees gave trend 270."""
+
+    points = _lattice(220.0)
+    axis = np.array((math.cos(math.radians(30.0)), 0.0, -math.sin(math.radians(30.0))))
+    along = points @ axis
+    across = np.linalg.norm(points - np.outer(along, axis), axis=1)
+    rod = points[(np.abs(along) <= 200.0) & (across <= 15.0)]
+    found = bc.of_cells(rod, CELL)
+    assert found["shape"] == "pipe-like"
+    assert (found["plunge_deg"], found["trend_deg"]) == pytest.approx((30.0, 90.0), abs=1.0)
+
+
+def test_a_level_rod_has_an_axial_bearing():
+    points = _lattice(220.0)
+    rod = points[(np.abs(points[:, 0]) <= 200.0) & (np.hypot(points[:, 1], points[:, 2]) <= 15.0)]
+    found = bc.of_cells(rod, CELL)
+    assert found["plunge_deg"] == pytest.approx(0.0, abs=0.1)
+    assert found["trend_deg"] == pytest.approx(90.0, abs=0.1)

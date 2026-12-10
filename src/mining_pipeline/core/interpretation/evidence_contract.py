@@ -6,10 +6,12 @@ hypotheses (areas and bodies) and the deposit maps (each cell a window), the dep
 update after drilling, the stability of the ranking and the value of information. Each kind of
 evidence is read once, by one reader (``deposit_evidence``), into an :class:`Observation` that
 carries, beside its levels, the support it rests on (:class:`Support`), the runs it was read
-from and its reliability (:class:`Reliability`). It is scored with one exponent
-(:func:`weights`): its dependency group's share (:func:`dependency_group`) times its support's
-weight times its reliability. One without a reliability is set aside: recorded with its levels,
-never scored. :func:`score` is the one scorer, over the existing posterior
+from, which representation of its readings was scored where several stand for them
+(:attr:`Observation.representation`) and its reliability (:class:`Reliability`). It is scored
+with one exponent (:func:`weights`): its dependency group's share (:func:`group_shares`,
+:func:`dependency_group`) times its support's weight times its reliability. One without a
+reliability is set aside: recorded with its levels, never scored. :func:`score` is the one
+scorer, over the existing posterior
 (:func:`~mining_pipeline.core.interpretation.deposit_hypotheses.posterior`). A run writes each
 observation whole (:meth:`Observation.record`), and every consumer reads it back exactly
 (:meth:`Observation.from_record`).
@@ -18,7 +20,7 @@ observation whole (:meth:`Observation.record`), and every consumer reads it back
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -26,8 +28,12 @@ from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
 from mining_pipeline.core.interpretation.deposit_models import CompiledHypotheses
 
 __all__ = [
+    "ACQUISITION",
     "DECLARED",
+    "DEPENDENCE_SETTINGS",
     "ELECTRICAL",
+    "MORPHOLOGY",
+    "MORPHOLOGY_KINDS",
     "NOT_OBSERVED_STATUS",
     "OBSERVED",
     "SATELLITE_SET_ASIDE",
@@ -37,7 +43,9 @@ __all__ = [
     "Reliability",
     "Support",
     "bayes_factors",
+    "dependence",
     "dependency_group",
+    "group_shares",
     "score",
     "weights",
 ]
@@ -136,6 +144,19 @@ class Observation:
     whole observation), ``source`` the runs or models it was read from, and ``reliability`` how
     far its source is trusted: an observation whose reliability is none is set aside, recorded
     with its levels and never scored.
+
+    ``representation``, for a kind read from model cells, records which representation of the
+    readings was scored under the target and which was not, where several models stand for the
+    same readings (``deposit_evidence.one_per_place``): ``scored``, each model scored with its
+    kind, cells, physical support and the share of the level it carries; ``unscored``, each
+    model whose cells under the target another representation of the same readings owns, with
+    the models that own them; ``unscored_level``, what those cells alone would read, and
+    ``disagrees``, whether that differs from what was scored. It is a record and is never
+    scored.
+
+    ``readings`` names the readings the models it was scored from were fitted to
+    (``deposit_evidence.Cells.readings``), by which two kinds read from one acquisition are
+    known to depend on each other (:func:`dependency_group`).
     """
 
     levels: tuple[str, ...] | None
@@ -145,6 +166,8 @@ class Observation:
     support: Support | None = None
     source: tuple[str, ...] = ()
     reliability: Reliability = DECLARED
+    representation: Mapping[str, Any] | None = None
+    readings: tuple[str, ...] = ()
 
     @property
     def observed(self) -> bool:
@@ -181,6 +204,8 @@ class Observation:
             "support": None if self.support is None else self.support.record(),
             "source": list(self.source),
             "reliability": self.reliability.record(),
+            "representation": None if self.representation is None else dict(self.representation),
+            "readings": list(self.readings),
         }
 
     @classmethod
@@ -190,6 +215,7 @@ class Observation:
 
         support = record.get("support")
         reliability = record.get("reliability")
+        representation = record.get("representation")
         return cls(
             levels(record.get("levels")),
             str(record.get("reason") or ""),
@@ -197,16 +223,41 @@ class Observation:
             support=None if support is None else Support.from_record(support),
             source=tuple(str(item) for item in record.get("source") or ()),
             reliability=DECLARED if reliability is None else Reliability.from_record(reliability),
+            representation=None if representation is None else dict(representation),
+            readings=tuple(str(item) for item in record.get("readings") or ()),
         )
 
 
 #: The IP levels that split chargeable ground by the resistivity of the same model.
 SPLIT_BY_RESISTIVITY = ("chargeable_conductive", "chargeable_resistive")
-#: The dependency group the IP and the resistivity form where both read one model's resistivity.
+#: The dependency group the IP and the resistivity form where the IP reads the resistivity of
+#: its own model, and, where the scoring applies :data:`ACQUISITION`, where they are read from
+#: one acquisition.
 ELECTRICAL = "electrical"
+#: The kinds measured on one body's cells as its model drew them at one threshold, and the
+#: dependency group they form where the scoring applies it.
+MORPHOLOGY_KINDS = ("shape", "size", "depth")
+MORPHOLOGY = "morphology"
+#: The name under which a scoring applies the acquisition rule of :data:`ELECTRICAL`.
+ACQUISITION = "acquisition"
+#: The setting of the deposit specifications (``deposit_hypotheses.EvidenceSettings``) that
+#: applies each dependency group beyond the method of record.
+DEPENDENCE_SETTINGS = {ACQUISITION: "acquisition_group", MORPHOLOGY: "morphology_group"}
 
 
-def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
+def dependence(settings: Mapping[str, Any]) -> frozenset[str]:
+    """The dependency groups beyond the method of record that ``settings``, a specification's
+    evidence settings as a run records them, apply (``CompiledHypotheses.dependence``); none
+    for a run recorded before the settings were."""
+
+    return frozenset(group for group, key in DEPENDENCE_SETTINGS.items() if settings.get(key))
+
+
+def dependency_group(
+    name: str,
+    observations: Mapping[str, Observation],
+    dependence: Collection[str] = frozenset(),
+) -> str:
     """The dependency group of the observation ``name`` among ``observations``: the observations
     of one group are read from the same samples or the same model cells, so together they count
     as one observation, sharing its weight (:func:`weights`).
@@ -221,50 +272,85 @@ def dependency_group(name: str, observations: Mapping[str, Observation]) -> str:
     - The IP and the resistivity are one group (``electrical``) where the target is chargeable
       and its IP level reads the split: chargeable ground is conductive or resistive by the
       median resistivity of the same model's chargeable cells, which the resistivity evidence
-      reads again from that model's shells. Where the IP allows both chargeable levels it read no
-      resistivity, and where it is not chargeable it says nothing of the split, so the two count
-      apart.
+      reads again. Where ``dependence`` holds :data:`ACQUISITION` they are one group too where
+      they were read from one acquisition, models fitted to common readings
+      (:attr:`Observation.readings`): a joint model's chargeability fits and its resistivity, or
+      a 2.5-D section of one of its lines and its resistivity. A line's chargeability and
+      resistivity are measured together, by the same electrodes in the same readings, so they
+      share its errors, its coverage and its depth of investigation, and two kinds read from
+      them are not independent evidence. Otherwise the two count apart.
+    - Where ``dependence`` holds :data:`MORPHOLOGY`, a body's shape, plan size and depth to top
+      are one group (``morphology``): all three are measured on the same cells, those its model
+      holds at or above the one threshold the body was drawn at, so a choice of threshold or a
+      smooth model's spread moves them together, and counted apart they would credit one
+      thresholded body three times over. Without it each is a group of its own.
     - Every other kind is a group of its own. The host rock and the intrusion proximity, read
       from the same polygons, are joined by the chain rule (the catalogue's ``given``) rather than
       by a shared weight. Different methods on different samples or cells are taken as
       independent given the deposit model, the naive-Bayes assumption of weights of evidence
       (Bonham-Carter 1994, ch. 9), which Agterberg and Cheng's (2002) test can check.
+
+    ``dependence`` names the groups of the external review of 10 December 2026 the scoring
+    applies (``CompiledHypotheses.dependence``), each a scientific-method change off until the
+    owner approves it.
     """
 
     if ":" in name:
         return name.split(":", 1)[0]
-    if name in ("ip", "resistivity") and _split_by_resistivity(observations):
+    if name in MORPHOLOGY_KINDS and MORPHOLOGY in dependence:
+        return MORPHOLOGY
+    if name in ("ip", "resistivity") and _electrical(observations, ACQUISITION in dependence):
         return ELECTRICAL
     return name
 
 
-def _split_by_resistivity(observations: Mapping[str, Observation]) -> bool:
+def _electrical(observations: Mapping[str, Observation], acquisition: bool) -> bool:
+    """Whether the IP and the resistivity, both scored, are one group: the IP reading the split
+    by its own model's resistivity, or, by the ``acquisition`` rule, read from common
+    readings."""
+
     ip, resistivity = observations.get("ip"), observations.get("resistivity")
     if ip is None or resistivity is None or not ip.scored or not resistivity.scored:
         return False
     levels = set(ip.levels or ())
-    return len(levels) == 1 and levels <= set(SPLIT_BY_RESISTIVITY)
+    split = len(levels) == 1 and levels <= set(SPLIT_BY_RESISTIVITY)
+    return split or (acquisition and bool(set(ip.readings) & set(resistivity.readings)))
 
 
-def weights(
+def group_shares(
     compiled: CompiledHypotheses, observations: Mapping[str, Observation]
 ) -> dict[str, float]:
-    """The power each scored observation's likelihood is raised to: its dependency group's
-    total weight (1, the rock chips the declared ``rock_family_weight``, so that selective
-    sampling of mineralised outcrop supports the soils rather than dominating them) split evenly
-    over the group's scored members (:func:`dependency_group`), times the observation's own
-    weight, its support's weight times its reliability (:attr:`Observation.weight`). An
-    observation not observed, or set aside, is no member of any group and has no weight."""
+    """Each scored observation's share of its dependency group (:func:`dependency_group`): the
+    group's total weight split evenly over its scored members, so the members of a group
+    together never weigh more than the group. The total is 1, and for the rock chips the
+    declared ``rock_family_weight``, so that selective sampling of mineralised outcrop supports
+    the soils rather than dominating them. An observation not observed, or set aside, is no
+    member of any group."""
 
     totals = {"rock_geochemistry": compiled.cut("geochemistry", "rock_family_weight")}
     members: dict[str, list[str]] = {}
     for name, item in observations.items():
         if item.scored and name in compiled.model.likelihoods:
-            members.setdefault(dependency_group(name, observations), []).append(name)
+            group = dependency_group(name, observations, compiled.dependence)
+            members.setdefault(group, []).append(name)
     return {
-        name: float(totals.get(group, 1.0)) / len(names) * observations[name].weight
+        name: float(totals.get(group, 1.0)) / len(names)
         for group, names in members.items()
         for name in names
+    }
+
+
+def weights(
+    compiled: CompiledHypotheses, observations: Mapping[str, Observation]
+) -> dict[str, float]:
+    """The power each scored observation's likelihood is raised to: its share of its
+    dependency group (:func:`group_shares`) times its own weight, its support's weight times its
+    reliability (:attr:`Observation.weight`). An observation not observed, or set aside, has no
+    weight."""
+
+    return {
+        name: share * observations[name].weight
+        for name, share in group_shares(compiled, observations).items()
     }
 
 
@@ -275,8 +361,9 @@ def score(
     priors: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """The posterior over the licence's models given what was observed, with every scored
-    observation's contribution and dependency group (``groups``), each model's Bayes factor
-    against barren ground, and for each kind of evidence the level each model expects.
+    observation's contribution, dependency group (``groups``) and share of it
+    (``group_shares``), each model's Bayes factor against barren ground, and for each kind of
+    evidence the level each model expects.
 
     Each observation's likelihood is raised to its weight (:func:`weights`); one set aside is
     not scored. The intrusion proximity is scored given the host rock (the catalogue's
@@ -298,7 +385,10 @@ def score(
         weights=exponents,
         given={name: item.given for name, item in observations.items() if item.given},
     )
-    scored["groups"] = {name: dependency_group(name, observations) for name in exponents}
+    scored["groups"] = {
+        name: dependency_group(name, observations, compiled.dependence) for name in exponents
+    }
+    scored["group_shares"] = group_shares(compiled, observations)
     scored["bayes_factors"] = bayes_factors(scored["log_likelihood"], compiled.barren)
     scored["expected_levels"] = {
         name: {

@@ -22,9 +22,10 @@ the value of information.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -36,10 +37,14 @@ from mining_pipeline.core.interpretation.evidence_contract import (
     Observation,
     Support,
 )
+from mining_pipeline.core.interpretation.proximity import halo, within
 
 __all__ = [
     "AREA",
     "BODY",
+    "OWNERSHIP",
+    "REPRESENTATION",
+    "SECTION_METHODS",
     "Cells",
     "EvidenceInputs",
     "Geology",
@@ -56,8 +61,11 @@ __all__ = [
     "ip_level",
     "magnetic_level",
     "MagneticBackground",
+    "Ownership",
+    "ReadingRule",
     "magnetic_background",
     "mapped_shares",
+    "one_per_place",
     "rock_levels",
     "rock_suite_levels",
     "mineral_system_levels",
@@ -101,17 +109,69 @@ def _unobserved(reason: str, **measure) -> Observation:
     return Observation(None, reason, measure)
 
 
+#: The methods whose cells are a 2.5-D section's: each stands for an area in its line's plane,
+#: not a volume.
+SECTION_METHODS = frozenset({"ip_2d"})
+#: What the evidence calls each method's model where it names the representation it scored.
+REPRESENTATION = {
+    "magnetic": "3-D magnetic model",
+    "ip_3d": "joint 3-D model",
+    "ip_2d": "2.5-D section",
+    "resistivity_3d": "joint 3-D model's resistivity",
+}
+
+#: How a place several models of the same readings interpret is read: by every model that
+#: interprets it (``off``, the method of record), or by one of them (:func:`one_per_place`),
+#: given by the provisional rule or by its reverse, for the sensitivity of the results to the
+#: rule (the owner's decision of 10 December 2026: the rule is provisional, for the comparison
+#: only; reading each place once is a scientific-method change, off until the owner approves
+#: it). The specifications of deposit hypotheses and deposit maps choose it (``ownership``,
+#: ``off`` by default).
+Ownership = Literal["off", "provisional", "reversed"]
+#: The keys of each rule in the order they are compared, as each is recorded with the places it
+#: decided (:attr:`Cells.owner_rule`).
+OWNERSHIP: dict[str, tuple[str, ...]] = {
+    "provisional": (
+        "3-D model before 2.5-D section",
+        "finer inversion cell",
+        "nearer core centre",
+        "model name",
+    ),
+    "reversed": (
+        "2.5-D section before 3-D model",
+        "coarser inversion cell",
+        "farther core centre",
+        "model name",
+    ),
+}
+
+
 @dataclass(frozen=True)
 class Cells:
     """One model's cells in a common form.
 
     ``value`` is the model's own quantity: susceptibility in SI for a magnetic model,
-    chargeability in mV/V for an IP one; ``supported`` marks the cells its depth of investigation
-    and support admit for it. An IP model also carries its ``resistivity`` (ohm m) with the cells
-    its resistivity DOI admits (``dc_supported``), its run's chargeable threshold, the resistivity
-    dividing conductive from resistive chargeable cells, and the levels of the conductor and
-    resistor shells its run drew (``None`` where it drew none). ``z`` is each cell centre's
-    elevation, by which a body's own cells are found.
+    chargeability in mV/V for an IP one, resistivity in ohm m for a joint 3-D model's resistivity
+    (``method`` ``resistivity_3d``); ``supported`` marks the cells its depth of investigation and
+    support admit for it. An IP model also carries its ``resistivity`` (ohm m) with the cells its
+    resistivity DOI admits (``dc_supported``), its run's chargeable threshold and the resistivity
+    dividing conductive from resistive chargeable cells; a joint model's resistivity carries the
+    levels of the conductor and resistor shells its run drew (``None`` where it drew none).
+    ``z`` is each cell centre's elevation, by which a body's own cells are found and every
+    distance in three dimensions is measured.
+
+    ``cell_m`` is each cell's edge (a lattice cell's, a section cell's; one number or one per
+    cell): a cell's physical support is its volume, or for a 2.5-D section its area in the
+    line's plane (:meth:`support`), so a model's share of anything is a share of ground and not
+    of cells. ``model_cell_m`` is the edge of the inversion's own cell each was read from, the
+    inversion's discretisation there, which says nothing of what the model resolves.
+    ``readings`` names the readings the model was fitted to (each
+    source file by its hash), by which two models are known to stand for the same readings.
+    Where they do, ``owner`` says which of this model's places another of them owns
+    (:func:`one_per_place`): -1 where this model owns the place, else the index in ``owners`` of
+    the model that does; ``None`` where no other model stands for its readings. ``owner_rule``
+    says, for each place another model owns, which key of the rule in force (``ownership``,
+    :data:`OWNERSHIP`) gave it that place, -1 elsewhere.
     """
 
     source: str
@@ -128,6 +188,62 @@ class Cells:
     conductor_ms_m: float | None = None
     resistor_ohm_m: float | None = None
     z: np.ndarray | None = None
+    cell_m: Any = None
+    model_cell_m: np.ndarray | None = None
+    readings: tuple[str, ...] = ()
+    owner: np.ndarray | None = None
+    owners: tuple[str, ...] = ()
+    owner_rule: np.ndarray | None = None
+    ownership: Ownership = "provisional"
+
+    @property
+    def section(self) -> bool:
+        return self.method in SECTION_METHODS
+
+    def support(self) -> np.ndarray:
+        """Each cell's physical support: its volume in m³, or a section cell's area in m²
+        (equal where no cell size is given)."""
+
+        count = self.value.size
+        if self.cell_m is None:
+            return np.ones(count)
+        edge = np.broadcast_to(np.asarray(self.cell_m, dtype=float), (count,))
+        return edge ** (2 if self.section else 3)
+
+    def owned(self, judging: Collection[str] | None = None) -> np.ndarray:
+        """The cells this model scores: those whose place it owns, and, where ``judging`` names
+        the models that judge the present target, those whose owner does not judge it (a model
+        of which the target holds most, say), so that ground is read by the next representation
+        of the same readings rather than by none."""
+
+        count = self.value.size
+        if self.owner is None:
+            return np.ones(count, dtype=bool)
+        mine = self.owner < 0
+        if judging is None:
+            return mine
+        silent = np.array([name not in judging for name in self.owners], dtype=bool)
+        index = np.where(mine, 0, self.owner)
+        return mine | (silent[index] if silent.size else mine)
+
+    def owned_by(self, mask: np.ndarray) -> list[dict[str, Any]]:
+        """Which models own the places of the cells ``mask`` marks, each with the key of the
+        rule that gave them those places (:attr:`owner_rule`) and how many cells: one entry per
+        model and key, in the order of their names. Empty where no other model stands for this
+        model's readings."""
+
+        if self.owner is None:
+            return []
+        taken = np.asarray(mask, dtype=bool) & (self.owner >= 0)
+        rule = self.owner_rule if self.owner_rule is not None else np.full(self.owner.size, -1)
+        keys = OWNERSHIP[self.ownership]
+        found = Counter(zip(self.owner[taken].tolist(), rule[taken].tolist(), strict=True))
+        return [
+            {"model": self.owners[k], "rule": keys[r] if r >= 0 else None, "cells": count}
+            for (k, r), count in sorted(
+                found.items(), key=lambda item: (self.owners[item[0][0]], item[0][1])
+            )
+        ]
 
 
 @dataclass(frozen=True)
@@ -213,12 +329,52 @@ class Geology:
         return self._kept[key]
 
 
+@dataclass(frozen=True)
+class ReadingRule:
+    """How the geophysical readers count model cells, where the method of record and a change
+    of the external review of 10 December 2026 differ. Each change is a scientific-method change,
+    off until the owner approves it, and is set by the deposit specifications' setting of the
+    same name.
+
+    ``ground_weighting`` (fix 6): within a model every cell counts by its physical support (a
+    volume, a 2.5-D section cell's area; :meth:`Cells.support`), models are pooled by the share
+    of a target's plan each sees, and a magnetic run's levels are percentiles of its ground by
+    volume (``section_products.weighted_percentile``); off, every cell counts once, the models'
+    cells are pooled as one population, and a run's levels are percentiles of its cells
+    (``numpy.percentile``, linear between ranks).
+
+    ``ip_partial_coverage``: the IP counts as the share of a target's plan its fits see, however
+    small; off, it is not observed where they see less than the catalogue's
+    ``minimum_coverage`` of it.
+
+    ``resistivity_sensitivity_floor`` says whether the resistivity layers were cut to their DC
+    fit's sensitivity floor (``deposit_sources.resistivity_keep``), which the workflow does
+    before the readers see them; the resistivity reader only names it when it says why it read
+    nothing."""
+
+    ground_weighting: bool = False
+    ip_partial_coverage: bool = False
+    resistivity_sensitivity_floor: bool = False
+
+    def weights(self, cells: Cells, keep: np.ndarray) -> np.ndarray:
+        """Each cell's weight in its model's shares: its physical support, or 1, and 0 outside
+        ``keep``."""
+
+        return np.where(keep, cells.support() if self.ground_weighting else 1.0, 0.0)
+
+
 @dataclass
 class EvidenceInputs:
-    """Every input the evidence is read from; ``missing`` says why an absent one is absent."""
+    """Every input the evidence is read from; ``missing`` says why an absent one is absent.
+
+    ``ip`` holds the chargeability fits and the 2.5-D sections, ``resistivity`` each joint 3-D
+    model's resistivity, read once per model as a layer of its own whatever its chargeability
+    fits (``deposit_sources.resistivity_cells``). ``rule`` says how the geophysical readers
+    count cells (:class:`ReadingRule`)."""
 
     magnetic: Sequence[Cells] = ()
     ip: Sequence[Cells] = ()
+    resistivity: Sequence[Cells] = ()
     samples: Any = None
     rocks: Any = None
     systems: Mapping[str, SystemRaster] = field(default_factory=dict)
@@ -231,6 +387,7 @@ class EvidenceInputs:
     unjudged: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     #: Each magnetic run's background, computed once and kept between targets.
     cache: dict = field(default_factory=dict)
+    rule: ReadingRule = ReadingRule()
 
 
 # --------------------------------------------------------------------------- shared geometry
@@ -281,6 +438,17 @@ def _under(cells: Cells, target: Target, mask: np.ndarray) -> np.ndarray:
 
 
 def _near(cells: Cells, target: Target, mask: np.ndarray, distance: float) -> np.ndarray:
+    """The cells of ``mask`` within ``distance`` of the target. A body's distance is measured in
+    three dimensions from its own cells, each centre standing for its whole cell, so half a cell
+    farther; an area's within ``distance`` of its footprint in plan and of its depths below
+    ground, since an area is itself a slab that follows the ground."""
+
+    if target.points is not None and cells.z is not None:
+        reach = distance + target.cell_m / 2.0
+        selected = mask.copy()
+        selected[selected] = _within(target.footprint, cells.x[selected], cells.y[selected], reach)
+        selected[selected] = within(_xyz(cells, selected), np.asarray(target.points, float), reach)
+        return selected
     in_depth = (cells.depth >= target.depth_from_m - distance) & (
         cells.depth <= target.depth_to_m + distance
     )
@@ -289,8 +457,19 @@ def _near(cells: Cells, target: Target, mask: np.ndarray, distance: float) -> np
     return selected
 
 
-def _xyz(cells: Cells, mask: np.ndarray) -> np.ndarray:
-    return np.column_stack((cells.x[mask], cells.y[mask], -cells.depth[mask]))
+def _xyz(cells: Cells, mask: np.ndarray | None = None) -> np.ndarray:
+    """Easting, northing and elevation of the cells of ``mask`` (all where ``None``). Distances
+    in three dimensions are measured in elevation, never in depth below ground: under sloping
+    ground two cells at one depth can lie far apart, and two at different depths side by side."""
+
+    if cells.z is None:
+        raise ValueError(
+            f"{cells.source}: its cells carry no elevation, so no distance in three dimensions "
+            "can be measured between them"
+        )
+    if mask is None:
+        return np.column_stack((cells.x, cells.y, cells.z))
+    return np.column_stack((cells.x[mask], cells.y[mask], cells.z[mask]))
 
 
 def coverage(footprint, xy: np.ndarray, within: float) -> float:
@@ -326,7 +505,8 @@ def _covered(
 ) -> Support | None:
     """The support of a level read from ``cells`` model cells at the plan positions ``xy``: the
     share of the target's plan they see, which the observation counts as (a power prior whose
-    weight is that share; Ibrahim and Chen 2000). ``None`` where they see none of it."""
+    weight is that share; Ibrahim and Chen 2000), however small. ``None`` where they see none
+    of it."""
 
     seen = np.concatenate(xy) if xy else np.empty((0, 2))
     share = coverage(target.footprint, seen, cuts["coverage_within_m"])
@@ -345,6 +525,380 @@ def _covered(
     )
 
 
+# --------------------------------------------------------------------------- one representation
+
+
+def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional") -> list[Cells]:
+    """``models`` with every place that several of them interpret from the same readings owned
+    by one of them (:attr:`Cells.owner`).
+
+    Eligibility comes before any rule: only a model admitted for its fit and its depth of
+    investigation is given here at all (the workflow's ``_withheld`` leaves the rest out),
+    and only the places it interprets, inside its depth of investigation, core and qualified
+    support (``supported``), take part, so a cell outside them neither owns a place nor gives
+    one up, and no rule hands ground to a model that does not interpret it.
+
+    Two models stand for the same readings where they were fitted to a common source file
+    (:attr:`Cells.readings`): a joint 3-D model and the 2.5-D section of one of its lines, or
+    two magnetic models inverted from one survey over overlapping ground. Read both, the same
+    readings would corroborate themselves and the place would count twice, so a place where
+    an interpreted cell of one holds the centre of an interpreted cell of the other (both
+    inside their depth of investigation and core) is owned by one, by this rule, in order:
+
+    1. a 3-D model before a 2.5-D section: it inverted the readings of every line around the
+       place together, where a section sees its own line's plane alone;
+    2. the model whose own inversion cell there is finer (:attr:`Cells.model_cell_m`): a
+       deterministic tie-break between models the first key leaves level, not a judgement that
+       the finer cell resolves the place better (a cell's size is the inversion's
+       discretisation; what a model resolves depends on the readings, their geometry and the
+       regularisation, which no key here measures);
+    3. the model whose core's centre lies nearest the place in plan: the farther from it, the
+       nearer the edge of the model, where its data end and its padding begins;
+    4. the model's name, so the owner never depends on the order the models were read in.
+
+    Models fitted to different readings, independent acquisitions such as a flown and a walked
+    survey or two lines, keep every place they interpret: each is evidence of its own. The rule
+    acts on the finished models alone and changes no inversion.
+
+    Sharing some readings is not holding the same information: a joint model of three lines
+    and the section of one of them share that line's readings alone, and two magnetic models
+    of overlapping blocks share the survey files of the overlap. The rule treats any shared
+    readings as one acquisition for the places both models interpret, a recorded limitation
+    (BACKLOG) rather than a measure of how much the two depend on each other.
+
+    The rule is provisional, for the owner's comparison (the owner's target order, in BACKLOG,
+    puts acquisition geometry and demonstrated local resolution before cell size). ``ownership``
+    ``reversed`` takes the first three keys the other way (a section before a 3-D model, the
+    coarser cell, the farther core centre), the name still last, for the sensitivity of the
+    results to the rule; ``off``, the method of record, gives no place to one model and returns
+    ``models`` as they are, every place read by every model that interprets it. Each place
+    another model owns records which key gave it that place (:attr:`Cells.owner_rule`), and the
+    other model's reading there is kept beside the one scored (``Observation.representation``).
+    """
+
+    from scipy.spatial import KDTree
+
+    if ownership == "off":
+        return list(models)
+    if ownership not in OWNERSHIP:
+        raise ValueError(f"ownership is one of {sorted(OWNERSHIP)}, not {ownership!r}")
+    sign = -1.0 if ownership == "reversed" else 1.0
+    models = list(models)
+    shared = [
+        [
+            j
+            for j, other in enumerate(models)
+            if j != i and set(cells.readings) & set(other.readings)
+        ]
+        for i, cells in enumerate(models)
+    ]
+    if not any(shared):
+        return models
+    order = sorted(range(len(models)), key=lambda i: (models[i].source, i))
+    named = np.empty(len(models))
+    named[order] = np.arange(len(models))
+    interpreted = [cells.supported & np.isfinite(cells.value) for cells in models]
+    centres = [_core_centre(cells, held) for cells, held in zip(models, interpreted, strict=True)]
+    trees: dict[int, tuple[Any, np.ndarray]] = {}
+
+    def holder(j: int, points: np.ndarray) -> np.ndarray:
+        # The interpreted cell of model j whose cube holds each point, -1 for none.
+        if j not in trees:
+            index = np.flatnonzero(interpreted[j])
+            tree = KDTree(_xyz(models[j], interpreted[j])) if index.size else None
+            trees[j] = (tree, index)
+        tree, index = trees[j]
+        found = np.full(len(points), -1, dtype=np.int64)
+        if tree is None or not len(points):
+            return found
+        half = _edges(models[j])[index] / 2.0
+        distance, nearest = tree.query(
+            points, k=1, p=np.inf, distance_upper_bound=_reach(float(half.max()))
+        )
+        hit = np.isfinite(distance)
+        hit[hit] = distance[hit] <= _reach(half[nearest[hit]])
+        found[hit] = index[nearest[hit]]
+        return found
+
+    def rank(j: int, points: np.ndarray, held: np.ndarray) -> tuple[np.ndarray, ...]:
+        cells, count = models[j], len(points)
+        apart = np.hypot(points[:, 0] - centres[j][0], points[:, 1] - centres[j][1])
+        return (
+            np.full(count, sign * (1.0 if cells.section else 0.0)),
+            sign * np.round(_inversion_cell(cells)[held], 6),
+            sign * np.round(apart, 6),
+            np.full(count, named[j]),
+        )
+
+    found = []
+    for i, cells in enumerate(models):
+        if not shared[i]:
+            found.append(cells)
+            continue
+        index = np.flatnonzero(interpreted[i])
+        points = _xyz(cells, interpreted[i])
+        mine = rank(i, points, index)
+        best = tuple(key.copy() for key in mine)
+        owner = np.full(cells.value.size, -1, dtype=np.int64)
+        place = np.full(index.size, -1, dtype=np.int64)
+        for k, j in enumerate(shared[i]):
+            held = holder(j, points)
+            hit = np.flatnonzero(held >= 0)
+            if not hit.size:
+                continue
+            theirs = rank(j, points[hit], held[hit])
+            better = _before(theirs, tuple(key[hit] for key in best))
+            where = hit[better]
+            place[where] = k
+            for key, their in zip(best, theirs, strict=True):
+                key[where] = their[better]
+        owner[index] = place
+        rule = np.full(cells.value.size, -1, dtype=np.int64)
+        rule[index] = _deciding_key(best, mine, place >= 0)
+        owners = tuple(models[j].source for j in shared[i])
+        found.append(
+            replace(cells, owner=owner, owners=owners, owner_rule=rule, ownership=ownership)
+        )
+    return found
+
+
+def _deciding_key(
+    owner: Sequence[np.ndarray], own: Sequence[np.ndarray], taken: np.ndarray
+) -> np.ndarray:
+    """For each place another model owns (``taken``), the first key of the rule at which its
+    owner's rank (``owner``) differs from this model's own (``own``): the key that decided it.
+    -1 elsewhere."""
+
+    found = np.full(taken.shape, -1, dtype=np.int64)
+    for key in reversed(range(len(own))):
+        found[taken & (owner[key] != own[key])] = key
+    return found
+
+
+def _reach(half):
+    # A lattice puts centres at exact multiples of its cell, which floating point need not
+    # reproduce exactly; a centre on a cell's face is held by it.
+    return half * (1.0 + 1e-9) + 1e-9
+
+
+def _edges(cells: Cells) -> np.ndarray:
+    if cells.cell_m is None:
+        return np.zeros(cells.value.size)
+    return np.broadcast_to(np.asarray(cells.cell_m, dtype=float), (cells.value.size,))
+
+
+def _inversion_cell(cells: Cells) -> np.ndarray:
+    if cells.model_cell_m is not None:
+        return np.asarray(cells.model_cell_m, dtype=float)
+    return _edges(cells)
+
+
+def _core_centre(cells: Cells, interpreted: np.ndarray) -> tuple[float, float]:
+    """The centre in plan of the ground a model interprets, its core inside its depth of
+    investigation: the padding around a core holds cells too, which would pull the centre
+    toward whichever side was padded more."""
+
+    held = interpreted if interpreted.any() else np.ones(cells.value.size, dtype=bool)
+    x, y = cells.x[held], cells.y[held]
+    return float((x.min() + x.max()) / 2.0), float((y.min() + y.max()) / 2.0)
+
+
+def _before(first: Sequence[np.ndarray], second: Sequence[np.ndarray]) -> np.ndarray:
+    """Where the rank ``first`` comes before ``second``, compared key by key."""
+
+    before = np.zeros(first[0].shape, dtype=bool)
+    decided = np.zeros(first[0].shape, dtype=bool)
+    for a, b in zip(first, second, strict=True):
+        before |= ~decided & (a < b)
+        decided |= a != b
+    return before
+
+
+@dataclass(frozen=True)
+class _Part:
+    """One model's cells under a target as a reading pools them: ``mask`` the cells, ``weight``
+    each cell's weight in its model's shares (:meth:`ReadingRule.weights`: its physical support,
+    or 1, and zero outside the model's interpretable ground) and ``plan`` the share of the
+    target's plan they see within ``coverage_within_m``. ``flags`` marks, for each kind of
+    ground the reading counts, which of the model's cells are of it, ``expected`` the model's
+    own share of that ground outside the target, and ``record`` the model's facts.
+
+    By ground (``by_ground``, :attr:`ReadingRule.ground_weighting`), within a model each cell
+    counts by its support, so refining a mesh changes no share, and models are pooled by
+    ``plan``, the ground of the target each sees, so a model counts by what it sees of the
+    target and not by how many cells it has there. Otherwise, the method of record, every cell
+    counts once and the models' cells are pooled as one population."""
+
+    cells: Cells
+    mask: np.ndarray
+    weight: np.ndarray
+    plan: float
+    flags: Mapping[str, np.ndarray]
+    expected: Mapping[str, float]
+    record: Mapping[str, Any]
+    by_ground: bool = False
+
+    @property
+    def count(self) -> int:
+        return int(self.mask.sum())
+
+    @property
+    def support(self) -> float:
+        return float(self.weight[self.mask].sum())
+
+    def amount(self, name: str) -> float:
+        """The weight of the part's cells of the ground ``name``."""
+
+        return float((self.weight[self.mask] * self.flags[name][self.mask]).sum())
+
+    def share(self, name: str) -> float:
+        weight = self.weight[self.mask]
+        return float((weight * self.flags[name][self.mask]).sum() / weight.sum())
+
+    def xy(self) -> np.ndarray:
+        return np.column_stack((self.cells.x[self.mask], self.cells.y[self.mask]))
+
+    def entry(self) -> dict[str, Any]:
+        cells = self.cells
+        sized = self.by_ground and cells.cell_m is not None
+        unit = "m2" if sized and cells.section else "m3" if sized else "cells"
+        return {
+            "model": cells.source,
+            "kind": REPRESENTATION.get(cells.method, cells.method),
+            "cells": self.count,
+            "support": self.support,
+            "support_unit": unit,
+            "plan_share": self.plan,
+        }
+
+
+def _part(
+    target: Target,
+    cells: Cells,
+    mask: np.ndarray,
+    weight: np.ndarray,
+    flags: Mapping[str, np.ndarray],
+    expected: Mapping[str, float],
+    record: Mapping[str, Any],
+    cuts: Mapping[str, float],
+    rule: ReadingRule,
+) -> _Part:
+    xy = np.column_stack((cells.x[mask], cells.y[mask]))
+    plan = coverage(target.footprint, xy, cuts["coverage_within_m"])
+    return _Part(cells, mask, weight, plan, flags, expected, record, rule.ground_weighting)
+
+
+def _pool(parts: Sequence[_Part], value: Callable[[_Part], float]) -> float:
+    """``value`` of each part, pooled over the parts by the share of the target's plan each
+    sees."""
+
+    total = sum(part.plan for part in parts)
+    return sum(part.plan * value(part) for part in parts) / total if total > 0 else 0.0
+
+
+def _share(parts: Sequence[_Part], name: str, by_ground: bool) -> float:
+    """The share of the parts' ground of the kind ``name``: by ground, each part's own share
+    pooled by the share of the target's plan it sees (:func:`_pool`); otherwise the share of
+    the parts' cells, pooled as one population."""
+
+    if by_ground:
+        return _pool(parts, lambda part: part.share(name))
+    total = sum(part.support for part in parts)
+    return sum(part.amount(name) for part in parts) / total if total > 0 else 0.0
+
+
+def _expected(parts: Sequence[_Part], name: str, by_ground: bool) -> float:
+    """The parts' own models' shares of the ground ``name`` outside the target, pooled as
+    :func:`_share` pools the target's: by the plan each sees, or by its cells."""
+
+    if by_ground:
+        return _pool(parts, lambda part: part.expected[name])
+    total = sum(part.count for part in parts)
+    return sum(part.count * part.expected[name] for part in parts) / total if total else 0.0
+
+
+def _ground(rule: ReadingRule) -> str:
+    # A share of ground where cells count by their size, else a share of the cells themselves.
+    return "the ground of " if rule.ground_weighting else ""
+
+
+def _its(rule: ReadingRule) -> str:
+    return "its ground lies" if rule.ground_weighting else "its cells lie"
+
+
+def _cell_weights(parts: Sequence[_Part], pick: Callable[[_Part], np.ndarray]) -> np.ndarray:
+    """Each cell's weight in the pooled reading, for the cells ``pick`` takes from each part:
+    its part's plan share spread over the part's cells by their support, as :func:`_pool`
+    weighs them."""
+
+    found = []
+    for part in parts:
+        own = part.weight[part.mask].sum()
+        found.append(part.plan * part.weight[pick(part)] / own if own > 0 else np.zeros(0))
+    return np.concatenate(found) if found else np.empty(0)
+
+
+def _readings(
+    reads: Sequence[tuple[Cells, np.ndarray]], build: Callable[[Cells, np.ndarray], _Part]
+) -> tuple[list[_Part], list[_Part]]:
+    """The scored and the unscored parts of the models that judge a target (``reads``, each
+    model with its interpreted cells under the target): a model scores the places it owns, and
+    those whose owner does not judge the target (:meth:`Cells.owned`); the rest are another
+    representation's, recorded and not scored. ``build(cells, mask)`` makes a part.
+
+    Where every cell under the target lies in places another representation owns, and that
+    representation's own cells there fall just outside the target, the cells are scored as they
+    are rather than leaving the ground unread."""
+
+    judging = {cells.source for cells, _ in reads}
+    scored: list[_Part] = []
+    unscored: list[_Part] = []
+    for cells, under in reads:
+        owned = cells.owned(judging)
+        if (under & owned).any():
+            scored.append(build(cells, under & owned))
+        if (under & ~owned).any():
+            unscored.append(build(cells, under & ~owned))
+    if not scored:
+        return unscored, []
+    return scored, unscored
+
+
+def _read_from(parts: Sequence[_Part]) -> tuple[str, ...]:
+    """The readings the scored models were fitted to, each once (``Observation.readings``)."""
+
+    return tuple(sorted({reading for part in parts for reading in part.cells.readings}))
+
+
+def _representation(
+    scored: Sequence[_Part], unscored: Sequence[_Part], level: Callable[[Sequence[_Part]], str]
+) -> dict[str, Any]:
+    """Which representation was scored under the target, each model with its weight in the
+    pooled reading, and which was not: the models whose cells there another representation of
+    the same readings owns, what those cells alone would read (``level``) and whether that
+    differs from what was scored. A record only: nothing here is scored."""
+
+    def pooled(part: _Part) -> float:
+        return part.plan if part.by_ground else float(part.count)
+
+    total = sum(pooled(part) for part in scored)
+    found: dict[str, Any] = {
+        "scored": [
+            {**part.entry(), "weight": pooled(part) / total if total else 0.0} for part in scored
+        ],
+        "scored_level": level(scored),
+        "unscored": [
+            {**part.entry(), "owned_by": part.cells.owned_by(part.mask)} for part in unscored
+        ],
+        "unscored_level": None,
+        "disagrees": None,
+    }
+    if unscored and sum(part.plan for part in unscored) > 0:
+        found["unscored_level"] = level(unscored)
+        found["disagrees"] = found["unscored_level"] != found["scored_level"]
+    return found
+
+
 # --------------------------------------------------------------------------- geophysics
 
 
@@ -353,6 +907,8 @@ def magnetic_level(
     models: Sequence[Cells],
     cuts: Mapping[str, float],
     cache: dict | None = None,
+    *,
+    rule: ReadingRule = ReadingRule(),
 ):
     """``direct``, ``halo``, ``adjacent`` or ``absent`` from the magnetic models' interpreted
     cells under the target (``deposit_models`` evidence ``magnetic`` states the rule).
@@ -361,112 +917,132 @@ def magnetic_level(
     ground and of halo ground are judged against the shares its runs hold in their interpretable
     core outside the target (:func:`magnetic_background`): a percentile leaves a fixed share of
     every run above it, so only a share above that of the run's other ground says the target
-    stands out. A run of which the target holds more than half cannot judge it
+    stands out. Halo ground is low ground beside the run's ground at or above its
+    ``halo_high_percentile``-th percentile, a cut of its own so that the high a low is measured
+    beside can be compared without moving the direct level. A run of which the target holds
+    more than half cannot judge it
     (:func:`_holds_most`) and is left out; where no run can, the level is not observed. The
     levels, the runs' shares and the ratios are recorded with the observation. A cell its fit
     held at a bound lies outside the inventory's interpretable mask (``body_inventory._keep``),
     so it is unknown here: neither high nor low (halo) ground, and out of the run's percentiles.
-    ``cache`` keeps each run's levels, its high and halo cells and the search tree over the
-    runs' high cells between targets, since none of them depends on the target.
+
+    With ``rule.ground_weighting`` every share is a share of ground: within a run each cell
+    counts by its volume, and the runs are pooled by the share of the target's plan each sees;
+    without it, the method of record, every cell counts once (:class:`ReadingRule`). A place two
+    runs of one survey both interpret is read from the run that owns it, where a rule gives it
+    one (:func:`one_per_place`), the other's reading recorded beside it
+    (``Observation.representation``). Halo ground is a run's own low ground near its own high
+    ground, in three dimensions (``proximity.halo``). ``cache`` keeps each run's levels and its
+    high and halo cells between targets, since none of them depends on the target.
     """
 
-    from scipy.spatial import KDTree
-
     direct_q, low_q = cuts["direct_from_percentile"], cuts["halo_below_percentile"]
-    highs_under, lows_under, points, highs, near_high = [], [], [], [], 0
-    expected_direct = expected_halo = 0.0
-    record: list[dict[str, Any]] = []
-    apart: list[dict[str, Any]] = []
     cache = {} if cache is None else cache
-    run_keys = []
+    reads: list[tuple[Cells, np.ndarray]] = []
+    backgrounds: dict[str, tuple[MagneticBackground, np.ndarray, float]] = {}
+    apart: list[dict[str, Any]] = []
     for cells in models:
         keep = cells.supported & np.isfinite(cells.value)
         if not keep.any():
             continue
-        key = (id(cells), cells.source, *(cuts[name] for name in _MAGNETIC_BACKGROUND))
+        key = (
+            id(cells),
+            cells.source,
+            rule.ground_weighting,
+            *(cuts[name] for name in _MAGNETIC_BACKGROUND),
+        )
         if key not in cache:
-            found = magnetic_background(cells, cuts)
-            cache[key] = (found, _xyz(cells, found.high))
-        background, high_xyz = cache[key]
+            cache[key] = magnetic_background(cells, cuts, rule)
+        background = cache[key]
         under = _under(cells, target, keep)
-        count = int(under.sum())
-        held = count / background.cells
-        if _holds_most(count, background.cells):
-            apart.append({"model": cells.source, "cells": count, "share_of_run": held})
+        held = background.held(under)
+        if _holds_most(held):
+            apart.append({"model": cells.source, "cells": int(under.sum()), "share_of_run": held})
             continue
-        run_keys.append(key)
-        highs.append(high_xyz)
-        near_high += int(_near(cells, target, background.high, cuts["adjacent_within_m"]).sum())
-        if count:
-            run_direct, run_halo = background.outside(under)
-            highs_under.append(background.high[under])
-            lows_under.append(cells.value[under] < background.halo_below)
-            points.append(_xyz(cells, under))
-            expected_direct += count * run_direct
-            expected_halo += count * run_halo
-            record.append(
-                {
-                    "model": cells.source,
-                    "direct_from": background.direct_from,
-                    "halo_below": background.halo_below,
-                    "run_direct_share": run_direct,
-                    "run_halo_share": run_halo,
-                    "cells": count,
-                    "share_of_run": held,
-                }
-            )
-    if not points:
+        reads.append((cells, under))
+        backgrounds[cells.source] = (background, under, held)
+
+    def build(cells: Cells, mask: np.ndarray) -> _Part:
+        background, under, held = backgrounds[cells.source]
+        run_direct, run_halo = background.outside(under)
+        record = {
+            "model": cells.source,
+            "direct_from": background.direct_from,
+            "halo_high_from": background.halo_high,
+            "halo_below": background.halo_below,
+            "run_direct_share": run_direct,
+            "run_halo_share": run_halo,
+            "share_of_run": held,
+        }
+        flags = {"direct": background.high, "halo": background.halo}
+        expected = {"direct": run_direct, "halo": run_halo}
+        return _part(target, cells, mask, background.weight, flags, expected, record, cuts, rule)
+
+    scored, unscored = _readings(reads, build)
+    judging = {cells.source for cells, _ in reads}
+    near_high = 0
+    for cells, _ in reads:
+        high = backgrounds[cells.source][0].high & cells.owned(judging)
+        near_high += int(_near(cells, target, high, cuts["adjacent_within_m"]).sum())
+    if not scored:
         if apart:
-            return _none_judges("magnetic model", apart, "share_of_run", "models_not_judging")
+            return _none_judges("magnetic model", apart, "share_of_run", "models_not_judging", rule)
         return _unobserved("no magnetic model interprets the ground under it")
-    high_flag, low_flag = np.concatenate(highs_under), np.concatenate(lows_under)
-    point = np.concatenate(points)
-    support = _covered(target, [point[:, :2]], cuts, high_flag.size, "magnetic models")
+    count = sum(part.count for part in scored)
+    support = _covered(target, [part.xy() for part in scored], cuts, count, "magnetic models")
     if support is None:
         return _unobserved("the magnetic cells under it see none of its plan")
-    direct_share = float(high_flag.mean())
-    expected_direct /= high_flag.size
-    direct_ratio = _ratio(direct_share, expected_direct)
+
+    def stands_out(parts: Sequence[_Part], name: str) -> tuple[float, float, float]:
+        share = _share(parts, name, rule.ground_weighting)
+        expected = _expected(parts, name, rule.ground_weighting)
+        return share, expected, _ratio(share, expected)
+
+    def concentrated(parts: Sequence[_Part]) -> str:
+        if stands_out(parts, "direct")[2] >= cuts["direct_from_ratio"]:
+            return "direct"
+        if stands_out(parts, "halo")[2] >= cuts["halo_from_ratio"]:
+            return "halo"
+        return "neither high ground nor low ground beside it concentrated"
+
+    direct_share, expected_direct, direct_ratio = stands_out(scored, "direct")
     measure: dict[str, Any] = {
-        "cells": int(high_flag.size),
+        "cells": count,
         "direct_from_percentile": direct_q,
+        "halo_high_percentile": cuts["halo_high_percentile"],
         "halo_below_percentile": low_q,
-        "models": record,
+        "models": [
+            {**part.record, "cells": part.count, "plan_share": part.plan} for part in scored
+        ],
         "models_not_judging": apart,
         "direct_share": direct_share,
         "run_direct_share": expected_direct,
         "direct_ratio": direct_ratio,
     }
-    sources = tuple(item["model"] for item in record)
+    sources = tuple(part.cells.source for part in scored)
+    representation = _representation(scored, unscored, concentrated)
 
     def judged(level: str, reason: str) -> Observation:
-        return Observation((level,), reason, measure, support=support, source=sources)
+        return Observation(
+            (level,), reason, measure, support=support, source=sources,
+            representation=representation, readings=_read_from(scored),
+        )  # fmt: skip
 
     if direct_ratio >= cuts["direct_from_ratio"]:
         return judged(
             "direct",
-            f"{100 * direct_share:.0f} % of {high_flag.size} interpreted cells at or above their "
-            f"run's P{direct_q:g}, {direct_ratio:.1f} times the {100 * expected_direct:.0f} % of "
-            "the same runs' ground outside it",
+            f"{100 * direct_share:.0f} % of {_ground(rule)}{count} interpreted cells at or above "
+            f"their run's P{direct_q:g}, {direct_ratio:.1f} times the "
+            f"{100 * expected_direct:.0f} % of the same runs' ground outside it",
         )
-    halo = 0
-    if sum(len(found) for found in highs) and low_flag.any():
-        tree_key = ("high cells", *run_keys)
-        if tree_key not in cache:
-            cache[tree_key] = KDTree(np.concatenate(highs))
-        distance, _ = cache[tree_key].query(
-            point[low_flag], k=1, distance_upper_bound=cuts["halo_within_m"]
-        )
-        halo = int(np.isfinite(distance).sum())
-    halo_share = halo / high_flag.size
-    expected_halo /= high_flag.size
-    halo_ratio = _ratio(halo_share, expected_halo)
+    halo_share, expected_halo, halo_ratio = stands_out(scored, "halo")
     measure.update(halo_share=halo_share, run_halo_share=expected_halo, halo_ratio=halo_ratio)
     if halo_ratio >= cuts["halo_from_ratio"]:
         return judged(
             "halo",
-            f"{100 * halo_share:.0f} % of its cells lie below their run's P{low_q:g} within "
-            f"{cuts['halo_within_m']:g} m of a high cell, {halo_ratio:.1f} times the "
+            f"{100 * halo_share:.0f} % of {_its(rule)} below its run's P{low_q:g} within "
+            f"{cuts['halo_within_m']:g} m of the same run's ground at or above its "
+            f"P{cuts['halo_high_percentile']:g}, {halo_ratio:.1f} times the "
             f"{100 * expected_halo:.0f} % of the same runs' ground outside it",
         )
     measure["cells_reaching_direct_nearby"] = near_high
@@ -474,18 +1050,22 @@ def magnetic_level(
         return judged(
             "adjacent",
             f"{near_high} cells at or above their run's P{direct_q:g} lie within "
-            f"{cuts['adjacent_within_m']:g} m; neither high nor halo ground is concentrated "
-            f"under it (ratios {direct_ratio:.1f} and {halo_ratio:.1f})",
+            f"{cuts['adjacent_within_m']:g} m; neither high ground nor low ground beside it is "
+            f"concentrated under it (ratios {direct_ratio:.1f} and {halo_ratio:.1f})",
         )
     return judged(
         "absent",
-        f"the models interpret {high_flag.size} cells under it and no high ground lies under "
-        "it or nearby",
+        f"the models interpret {count} cells under it and no high ground lies under it or nearby",
     )
 
 
 #: The cut values a run's magnetic background depends on, which key its cache.
-_MAGNETIC_BACKGROUND = ("direct_from_percentile", "halo_below_percentile", "halo_within_m")
+_MAGNETIC_BACKGROUND = (
+    "direct_from_percentile",
+    "halo_high_percentile",
+    "halo_below_percentile",
+    "halo_within_m",
+)
 
 
 def _ratio(share: float, expected: float) -> float:
@@ -496,8 +1076,8 @@ def _ratio(share: float, expected: float) -> float:
     return math.inf if share > 0 else 0.0
 
 
-def _holds_most(count: int, total: int) -> bool:
-    """Whether a target's ``count`` cells are more than half of the ``total`` a model interprets.
+def _holds_most(share: float) -> bool:
+    """Whether a target holds more than half (``share``) of the ground a model interprets.
 
     Such a model cannot say whether the target stands out. A target is judged by how many times
     the model's ordinary share of high or chargeable ground it holds, and that ordinary share
@@ -505,20 +1085,26 @@ def _holds_most(count: int, total: int) -> bool:
     too little is left outside to stand for ordinary ground. Reading the ordinary share over
     the whole model instead would be no remedy: a target holding the share f of a model can
     hold at most 1/f times the model's own share of anything, so above one half it could never
-    reach twice it, whatever lay in it."""
+    reach twice it, whatever lay in it. The share is one of ground, each cell counted by its
+    volume (a section's by its area), where the reading weighs cells by their size
+    (:class:`ReadingRule`), else of cells."""
 
-    return 2 * count > total
+    return share > 0.5
 
 
-def _none_judges(what: str, apart: Sequence[Mapping[str, Any]], share: str, key: str):
+def _none_judges(
+    what: str, apart: Sequence[Mapping[str, Any]], share: str, key: str, rule: ReadingRule
+):
     """The level is not observed: the target holds most of every model that reaches it
-    (``apart``, each with the share of it the target holds under ``share``)."""
+    (``apart``, each with the share of it the target holds under ``share``, of its ground or
+    of its cells as ``rule`` counts them)."""
 
     # Shares are written as fractions: the deposit-hypotheses summary prints these reasons and
     # keeps every percentage out, so that none is read as a probability of a deposit.
     held = ", ".join(f"{item[share]:.2f} of {item['model']}" for item in apart)
     return _unobserved(
-        f"it holds more than half of the interpreted cells of every {what} that reaches it "
+        f"it holds more than half of the interpreted "
+        f"{'ground' if rule.ground_weighting else 'cells'} of every {what} that reaches it "
         f"({held}), which leaves too little of their ground outside it to judge it against",
         **{key: list(apart)},
     )
@@ -528,46 +1114,71 @@ def _none_judges(what: str, apart: Sequence[Mapping[str, Any]], share: str, key:
 class MagneticBackground:
     """One magnetic run's levels in its own quantity's unit, and which of its interpretable
     core cells (``cells`` of them) are high (``high``) and which are halo ground (``halo``: low
-    and within the halo distance of a high cell)."""
+    and within the halo distance of a cell at or above ``halo_high``). ``weight`` is each cell's
+    weight (:meth:`ReadingRule.weights`: its volume, or 1), zero outside the interpretable core,
+    by which every share of the run is taken."""
 
     direct_from: float
+    halo_high: float
     halo_below: float
     high: np.ndarray
     halo: np.ndarray
     cells: int
+    weight: np.ndarray
+
+    def held(self, under: np.ndarray) -> float:
+        """The share of the run's interpretable ground that ``under`` (a target's cells) holds."""
+
+        return float(self.weight[under].sum() / self.weight.sum())
 
     def outside(self, under: np.ndarray) -> tuple[float, float]:
         """The shares of the run's interpretable core outside ``under`` (a target's own cells)
         that are high and that are halo ground: the run's ordinary ground, against which the
         target's own shares are judged."""
 
-        rest = self.cells - int(under.sum())
-        high = int(self.high.sum()) - int(self.high[under].sum())
-        halo = int(self.halo.sum()) - int(self.halo[under].sum())
-        return high / rest, halo / rest
+        weight = self.weight
+        rest = weight.sum() - weight[under].sum()
+        high = (weight * self.high).sum() - (weight * self.high)[under].sum()
+        halo = (weight * self.halo).sum() - (weight * self.halo)[under].sum()
+        return float(high / rest), float(halo / rest)
 
 
-def magnetic_background(cells: Cells, cuts: Mapping[str, float]) -> MagneticBackground:
+def magnetic_background(
+    cells: Cells, cuts: Mapping[str, float], rule: ReadingRule = ReadingRule()
+) -> MagneticBackground:
     """The high and low levels of one magnetic run, the declared percentiles of its
-    interpretable core cells, and which of those cells are high and which are halo ground. A
-    cell is high at or above the high level and above the low one, so a run without contrast,
-    whose percentiles coincide, has no high ground."""
+    interpretable core, and which of those cells are high and which are halo ground
+    (``proximity.halo``: low and within ``halo_within_m`` of a cell at or above the
+    ``halo_high_percentile``-th percentile, in three dimensions). A cell is high, for the direct
+    level or the halo, at or above its level and above the low one, so a run without contrast,
+    whose percentiles coincide, has no high ground. With the two high percentiles equal, as the
+    catalogue declares them, the halo is measured beside the direct level's high ground.
 
-    from scipy.spatial import KDTree
+    With ``rule.ground_weighting`` the percentiles are taken by volume
+    (``section_products.weighted_percentile``, each a cell's own value, so refining the mesh
+    moves none); without it, the method of record, over the cells (``numpy.percentile``)."""
+
+    from mining_pipeline.core.ip.section_products import weighted_percentile
 
     keep = cells.supported & np.isfinite(cells.value)
-    values = cells.value[keep]
-    direct_from = float(np.percentile(values, cuts["direct_from_percentile"]))
-    halo_below = float(np.percentile(values, cuts["halo_below_percentile"]))
+    weight = rule.weights(cells, keep)
+    values, sizes = cells.value[keep], weight[keep]
+
+    def level(q: float) -> float:
+        if rule.ground_weighting:
+            return weighted_percentile(values, sizes, q)
+        return float(np.percentile(values, q))
+
+    direct_from = level(cuts["direct_from_percentile"])
+    halo_high = level(cuts["halo_high_percentile"])
+    halo_below = level(cuts["halo_below_percentile"])
     high = keep & (cells.value >= direct_from) & (cells.value > halo_below)
+    beside = keep & (cells.value >= halo_high) & (cells.value > halo_below)
     low = keep & (cells.value < halo_below)
-    halo = np.zeros(keep.size, dtype=bool)
-    if high.any() and low.any():
-        distance, _ = KDTree(_xyz(cells, high)).query(
-            _xyz(cells, low), k=1, distance_upper_bound=cuts["halo_within_m"]
-        )
-        halo[np.flatnonzero(low)[np.isfinite(distance)]] = True
-    return MagneticBackground(direct_from, halo_below, high, halo, int(values.size))
+    found = halo(_xyz(cells), beside, low, cuts["halo_within_m"])
+    return MagneticBackground(
+        direct_from, halo_high, halo_below, high, found, int(keep.sum()), weight
+    )
 
 
 def ip_level(
@@ -576,6 +1187,7 @@ def ip_level(
     cuts: Mapping[str, float],
     *,
     adjacency: bool = True,
+    rule: ReadingRule = ReadingRule(),
 ):
     """The chargeability level from the IP models' cells under the target, each cell judged by
     its own fit's chargeable threshold (``deposit_models`` evidence ``ip`` states the rule).
@@ -588,10 +1200,21 @@ def ip_level(
     target (a 2.5-D line being a fit of its own): chargeable only where it is at least
     ``chargeable_from_ratio`` times that background and at least ``chargeable_minimum_share``.
     A fit of which the target holds more than half cannot judge it (:func:`_holds_most`) and is
-    left out; where no fit can, the level is not observed. Nor is it where the fits that judge
-    the target see less than ``minimum_coverage`` of its plan (:func:`coverage`); above that the
-    observation counts as the share they see. Chargeable ground is conductive or resistive by
-    the median resistivity of its cells inside their model's resistivity DOI only.
+    left out; where no fit can, the level is not observed. The observation counts as the share
+    of the target's plan the fits that judge it see (:func:`coverage`): with
+    ``rule.ip_partial_coverage`` however small, a line speaking for the strip it sees and no
+    more; without it, the method of record, the level is not observed where they see less than
+    ``minimum_coverage`` of it. Chargeable ground is conductive or resistive by the median
+    resistivity of its cells inside their model's resistivity DOI only.
+
+    With ``rule.ground_weighting`` every share is a share of ground: within a fit each cell
+    counts by its volume (a section's by its area), and the fits are pooled by the share of the
+    target's plan each sees, so neither a fine mesh nor a section's many small cells outweigh a
+    coarse model; the median resistivity is taken by the same weights. Without it, the method of
+    record, every cell counts once (:class:`ReadingRule`). A place a joint 3-D model and a 2.5-D
+    section of the same line both interpret is read once, from the representation that owns it,
+    where a rule gives it one (:func:`one_per_place`), the other's reading recorded beside it
+    (``Observation.representation``).
 
     Without ``adjacency`` (an area), a target that is not chargeable is not told apart into
     ``adjacent_chargeable`` and ``not_chargeable``: an area of hundreds of cells always holds
@@ -600,88 +1223,119 @@ def ip_level(
     one minus the model's chargeable levels, the catalogue's own rows with no new number.
     """
 
-    charged, ratios, near, cells_seen, record, unjudged, apart = [], [], 0, 0, [], [], []
-    seen: list[np.ndarray] = []
-    expected = 0.0
+    from mining_pipeline.core.ip.section_products import weighted_percentile
+
+    reads: list[tuple[Cells, np.ndarray]] = []
+    fits: dict[str, tuple[np.ndarray, np.ndarray, float, float]] = {}
+    apart: list[dict[str, Any]] = []
+    unjudged: list[str] = []
     for cells in models:
         if cells.chargeable_mv_v is None or not math.isfinite(cells.chargeable_mv_v):
             unjudged.append(cells.source)
             continue
         keep = cells.supported & np.isfinite(cells.value)
+        if not keep.any():
+            continue
+        weight = rule.weights(cells, keep)
         flag = keep & (cells.value >= cells.chargeable_mv_v)
         under = _under(cells, target, keep)
-        count, total = int(under.sum()), int(keep.sum())
-        if _holds_most(count, total):
-            apart.append({"model": cells.source, "cells": count, "share_of_fit": count / total})
+        total, inside = float(weight.sum()), float(weight[under].sum())
+        held = inside / total
+        if _holds_most(held):
+            apart.append({"model": cells.source, "cells": int(under.sum()), "share_of_fit": held})
             continue
+        background = float(weight[flag].sum() - weight[flag & under].sum()) / (total - inside)
+        reads.append((cells, under))
+        fits[cells.source] = (weight, flag, background, held)
+
+    def build(cells: Cells, mask: np.ndarray) -> _Part:
+        weight, flag, background, held = fits[cells.source]
+        record = {
+            "model": cells.source,
+            "chargeable_mv_v": cells.chargeable_mv_v,
+            "run_chargeable_share": background,
+            "share_of_fit": held,
+        }
+        flags, expected = {"chargeable": flag}, {"chargeable": background}
+        return _part(target, cells, mask, weight, flags, expected, record, cuts, rule)
+
+    scored, unscored = _readings(reads, build)
+    judging = {cells.source for cells, _ in reads}
+    near = 0
+    for cells, _ in reads:
+        flag = fits[cells.source][1] & cells.owned(judging)
         near += int(_near(cells, target, flag, cuts["adjacent_within_m"]).sum())
-        if not count:
-            continue
-        background = float(flag.sum() - flag[under].sum()) / (total - count)
-        cells_seen += count
-        expected += count * background
-        record.append(
-            {
-                "model": cells.source,
-                "chargeable_mv_v": cells.chargeable_mv_v,
-                "run_chargeable_share": background,
-                "cells": count,
-                "share_of_fit": count / total,
-            }
-        )
-        charged.append(flag[under])
-        seen.append(np.column_stack((cells.x[under], cells.y[under])))
-        split = cells.resistivity_split_ohm_m
-        if (
-            cells.resistivity is not None
-            and cells.dc_supported is not None
-            and split is not None
-            and split > 0
-        ):
-            # Only a resistivity its own DOI admits can say whether chargeable ground is
-            # conductive or resistive; outside it the inversion's resistivity is its starting
-            # model or its smoothing, not the ground.
-            rho = cells.resistivity[under & flag & cells.dc_supported]
-            rho = rho[np.isfinite(rho) & (rho > 0)]
-            ratios.append(rho / split)
-    if not charged:
+    if not scored:
         if apart:
-            return _none_judges("IP fit", apart, "share_of_fit", "fits_not_judging")
+            return _none_judges("IP fit", apart, "share_of_fit", "fits_not_judging", rule)
         why = "no IP cell inside its depth of investigation lies under it"
         if unjudged:
             why += f" ({', '.join(unjudged)} record no chargeable threshold)"
         return _unobserved(why)
-    share = float(np.concatenate(charged).mean())
-    expected /= cells_seen
-    ratio = _ratio(share, expected)
+    count = sum(part.count for part in scored)
+    support = _covered(target, [part.xy() for part in scored], cuts, count, "IP fits")
+
+    def chargeable(parts: Sequence[_Part]) -> tuple[float, float, float, bool]:
+        share = _share(parts, "chargeable", rule.ground_weighting)
+        expected = _expected(parts, "chargeable", rule.ground_weighting)
+        ratio = _ratio(share, expected)
+        found = ratio >= cuts["chargeable_from_ratio"]
+        return share, expected, ratio, found and share >= cuts["chargeable_minimum_share"]
+
+    share, expected, ratio, is_chargeable = chargeable(scored)
+    covered = support.covered_share if support is not None else 0.0
     measure: dict[str, Any] = {
-        "cells": cells_seen,
-        "models": record,
+        "cells": count,
+        "models": [
+            {**part.record, "cells": part.count, "plan_share": part.plan} for part in scored
+        ],
         "fits_not_judging": apart,
         "chargeable_share": share,
         "run_chargeable_share": expected,
         "chargeable_ratio": ratio,
+        "covered_share": covered,
     }
-    support = _covered(target, seen, cuts, cells_seen, "IP fits")
-    covered = support.covered_share if support is not None else 0.0
-    measure["covered_share"] = covered
-    if support is None or covered is None or covered < cuts["minimum_coverage"]:
+    if not rule.ip_partial_coverage and (covered is None or covered < cuts["minimum_coverage"]):
         return _unobserved(
             f"the IP fits that judge it see {100 * (covered or 0.0):.0f} % of its plan within "
             f"{cuts['coverage_within_m']:g} m of a cell they interpret, less than the "
             f"{100 * cuts['minimum_coverage']:.0f} % needed to speak for it",
             **measure,
         )
-    sources = tuple(item["model"] for item in record)
+    if support is None:
+        return _unobserved("the IP cells under it see none of its plan")
+    sources = tuple(part.cells.source for part in scored)
+    representation = _representation(
+        scored,
+        unscored,
+        lambda parts: "chargeable" if chargeable(parts)[3] else "not chargeable",
+    )
 
     def judged(levels: tuple[str, ...], reason: str) -> Observation:
-        return Observation(levels, reason, measure, support=support, source=sources)
+        return Observation(
+            levels, reason, measure, support=support, source=sources,
+            representation=representation, readings=_read_from(scored),
+        )  # fmt: skip
 
     against = (
-        f"{100 * share:.0f} % of {cells_seen} cells at or above their fit's chargeable threshold, "
-        f"{ratio:.1f} times the {100 * expected:.0f} % of the same fits' ground outside it"
+        f"{100 * share:.0f} % of {_ground(rule)}{count} cells at or above their fit's chargeable "
+        f"threshold, {ratio:.1f} times the {100 * expected:.0f} % of the same fits' ground "
+        "outside it"
     )
-    if ratio >= cuts["chargeable_from_ratio"] and share >= cuts["chargeable_minimum_share"]:
+    if is_chargeable:
+        # Only a resistivity its own DOI admits can say whether chargeable ground is conductive
+        # or resistive; outside it the inversion's resistivity is its starting model or its
+        # smoothing, not the ground.
+        ratios: list[np.ndarray] = []
+        weights: list[np.ndarray] = []
+        for part in scored:
+            cells, cut = part.cells, part.cells.resistivity_split_ohm_m
+            if cells.resistivity is None or cells.dc_supported is None or not cut or cut <= 0:
+                continue
+            rho = cells.resistivity
+            usable = part.flags["chargeable"] & cells.dc_supported & np.isfinite(rho) & (rho > 0)
+            ratios.append(rho[part.mask & usable] / cut)
+            weights.append(_cell_weights([part], lambda own, usable=usable: own.mask & usable))
         values = np.concatenate(ratios) if ratios else np.empty(0)
         measure["split_cells"] = int(values.size)
         if not values.size:
@@ -690,7 +1344,11 @@ def ip_level(
                 f"{against}; no chargeable cell lies inside its model's resistivity DOI, so "
                 "conductive or resistive",
             )
-        median = float(np.median(values))
+        median = (
+            weighted_percentile(values, np.concatenate(weights), 50.0)
+            if rule.ground_weighting
+            else float(np.median(values))
+        )
         measure["resistivity_over_split"] = median
         level = "chargeable_conductive" if median < 1.0 else "chargeable_resistive"
         return judged(
@@ -713,75 +1371,118 @@ def ip_level(
         )
     return judged(
         ("not_chargeable",),
-        f"none of {cells_seen} cells under it, and none nearby, is chargeable",
+        f"none of {count} cells under it, and none nearby, is chargeable",
     )
 
 
-def resistivity_level(target: Target, models: Sequence[Cells], cuts: Mapping[str, float]):
-    """Conductive, resistive or neutral from the joint 3-D models' shells (``deposit_models``
-    evidence ``resistivity`` states the rule)."""
+def resistivity_level(
+    target: Target,
+    models: Sequence[Cells],
+    cuts: Mapping[str, float],
+    *,
+    rule: ReadingRule = ReadingRule(),
+):
+    """Conductive, resistive or neutral from the joint 3-D models' resistivity and the shells
+    their runs drew (``deposit_models`` evidence ``resistivity`` states the rule).
 
-    shelled = [
-        cells
-        for cells in models
-        if cells.conductor_ms_m is not None
-        and cells.resistivity is not None
-        and cells.dc_supported is not None
-    ]
+    Each model's resistivity is a layer of its own (``deposit_sources.resistivity_cells``),
+    interpreted wherever its own DC fit sees the ground (its resistivity DOI and core, and its
+    sensitivity floor where the specification applies it, ``deposit_sources.resistivity_keep``),
+    under every chargeability fit's lines and the resistivity-only lines alike. With
+    ``rule.ground_weighting`` each cell counts by its volume within its model and the models are
+    pooled by the share of the target's plan each sees; without it, the method of record, every
+    cell counts once (:class:`ReadingRule`). A place two models of the same lines interpret is
+    read once where a rule gives it to one (:func:`one_per_place`)."""
+
+    from mining_pipeline.core.ip.section_products import weighted_percentile
+
+    shelled = [cells for cells in models if cells.conductor_ms_m is not None]
     if not shelled:
-        return _unobserved("no joint 3-D IP model with a conductor shell was read")
-    rho, resistors, sources = [], [], []
-    seen: list[np.ndarray] = []
+        return _unobserved("no joint 3-D model with a conductor shell was read")
+    reads: list[tuple[Cells, np.ndarray]] = []
+    layers: dict[str, tuple[np.ndarray, dict[str, np.ndarray]]] = {}
     for cells in shelled:
-        assert cells.resistivity is not None and cells.dc_supported is not None
-        keep = cells.dc_supported & np.isfinite(cells.resistivity) & (cells.resistivity > 0)
-        under = _under(cells, target, keep)
-        if not under.any():
+        keep = cells.supported & np.isfinite(cells.value) & (cells.value > 0)
+        if not keep.any():
             continue
-        sources.append(cells.source)
-        seen.append(np.column_stack((cells.x[under], cells.y[under])))
-        values = cells.resistivity[under]
-        rho.append((values, 1000.0 / values >= float(cells.conductor_ms_m or math.inf)))
+        rho = np.where(keep, cells.value, np.inf)
+        flags = {"conductive": keep & (1000.0 / rho >= float(cells.conductor_ms_m or math.inf))}
         if cells.resistor_ohm_m is not None:
-            resistors.append(values >= cells.resistor_ohm_m)
-        else:
-            resistors.append(None)
-    if not rho:
-        return _unobserved("no joint 3-D model's resistivity DOI reaches the ground under it")
-    conductive = np.concatenate([flag for _, flag in rho])
-    share = float(conductive.mean())
+            flags["resistive"] = keep & (rho >= cells.resistor_ohm_m)
+        reads.append((cells, _under(cells, target, keep)))
+        layers[cells.source] = (rule.weights(cells, keep), flags)
+
+    def build(cells: Cells, mask: np.ndarray) -> _Part:
+        weight, flags = layers[cells.source]
+        record = {
+            "model": cells.source,
+            "conductor_ms_m": cells.conductor_ms_m,
+            "resistor_ohm_m": cells.resistor_ohm_m,
+        }
+        return _part(target, cells, mask, weight, flags, {}, record, cuts, rule)
+
+    scored, unscored = _readings(reads, build)
+    if not scored:
+        return _unobserved(
+            "no joint 3-D model interprets its resistivity under it (inside its DC fit's depth "
+            "of investigation, core and sensitivity floor)"
+            if rule.resistivity_sensitivity_floor
+            else "no joint 3-D model's resistivity DOI reaches the ground under it"
+        )
+    count = sum(part.count for part in scored)
+    minimum = cuts["shell_minimum_share"]
+
+    def shells(parts: Sequence[_Part]) -> tuple[float, float | None, tuple[str, ...]]:
+        conductive = _share(parts, "conductive", rule.ground_weighting)
+        if conductive >= minimum:
+            return conductive, None, ("conductive",)
+        if any("resistive" not in part.flags for part in parts):
+            return conductive, None, ("resistive", "neutral")
+        resistive = _share(parts, "resistive", rule.ground_weighting)
+        return conductive, resistive, ("resistive",) if resistive >= minimum else ("neutral",)
+
+    share, resistive, levels = shells(scored)
+    values = np.concatenate([part.cells.value[part.mask] for part in scored])
     measure: dict[str, Any] = {
-        "cells": int(conductive.size),
-        "models": sources,
+        "cells": count,
+        "models": [
+            {**part.record, "cells": part.count, "plan_share": part.plan} for part in scored
+        ],
         "conductor_shell_share": share,
-        "median_ohm_m": float(np.median(np.concatenate([values for values, _ in rho]))),
+        "median_ohm_m": weighted_percentile(
+            values, _cell_weights(scored, lambda part: part.mask), 50.0
+        )
+        if rule.ground_weighting
+        else float(np.median(values)),
     }
-    support = _covered(target, seen, cuts, int(conductive.size), "joint 3-D models' resistivity")
+    support = _covered(
+        target, [part.xy() for part in scored], cuts, count, "joint 3-D models' resistivity"
+    )
     if support is None:
         return _unobserved("the resistivity cells under it see none of its plan", **measure)
+    representation = _representation(scored, unscored, lambda parts: " or ".join(shells(parts)[2]))
+    sources = tuple(part.cells.source for part in scored)
 
-    def judged(levels: tuple[str, ...], reason: str) -> Observation:
-        return Observation(levels, reason, measure, support=support, source=tuple(sources))
+    def judged(reason: str) -> Observation:
+        return Observation(
+            levels, reason, measure, support=support, source=sources,
+            representation=representation, readings=_read_from(scored),
+        )  # fmt: skip
 
-    minimum = cuts["shell_minimum_share"]
-    if share >= minimum:
+    if levels == ("conductive",):
         return judged(
-            ("conductive",),
-            f"{100 * share:.0f} % of {conductive.size} cells lie in their run's conductor shell",
+            f"{100 * share:.0f} % of {_ground(rule)}{count} cells "
+            f"{'lies' if rule.ground_weighting else 'lie'} in their run's conductor shell"
         )
-    if any(flag is None for flag in resistors):
+    if resistive is None:
         return judged(
-            ("resistive", "neutral"),
             f"{100 * share:.0f} % in the conductor shell; the run drew no resistor shell, so "
-            "resistive or neutral",
+            "resistive or neutral"
         )
-    resistive = float(np.concatenate([flag for flag in resistors if flag is not None]).mean())
     measure["resistor_shell_share"] = resistive
-    level = "resistive" if resistive >= minimum else "neutral"
     return judged(
-        (level,),
         f"{100 * share:.0f} % in the conductor shell and {100 * resistive:.0f} % in the "
-        "resistor shell",
+        "resistor shell"
     )
 
 
@@ -1317,17 +2018,22 @@ def assemble(
         window = target if body else replace(target, depth_to_m=cuts["area_depth_m"])
         return read(window, models, cuts)
 
+    rule = inputs.rule
     found["magnetic"] = windowed(
         "magnetic",
         inputs.magnetic,
-        lambda window, models, cuts: magnetic_level(window, models, cuts, inputs.cache),
+        lambda window, models, cuts: magnetic_level(window, models, cuts, inputs.cache, rule=rule),
     )
     found["ip"] = windowed(
         "ip",
         inputs.ip,
-        lambda window, models, cuts: ip_level(window, models, cuts, adjacency=body),
+        lambda window, models, cuts: ip_level(window, models, cuts, adjacency=body, rule=rule),
     )
-    found["resistivity"] = windowed("resistivity", inputs.ip, resistivity_level)
+    found["resistivity"] = windowed(
+        "resistivity",
+        inputs.resistivity,
+        lambda window, models, cuts: resistivity_level(window, models, cuts, rule=rule),
+    )
     suites = {key: compiled.suites[key] for key in compiled.suites}
     cuts = compiled.kind_cuts("geochemistry")
     reach = cuts["body_reach_m"] if body else 0.0

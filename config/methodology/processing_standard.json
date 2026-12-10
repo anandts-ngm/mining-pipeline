@@ -734,7 +734,7 @@
         "rock_classes.magnetic_models": "Scalar susceptibility is read beside chargeability and resistivity because it is the quantity a rock's magnetite content sets directly; the MVI amplitude carries remanence as well.",
         "geochemistry?.reach_m": "A drilled composite speaks for a body within 50 m of its cells, twice the 25 m model cell.",
         "geochemistry?.fences": "The follow-up levels the drill studies use (Mo 0.01 %, Ag 10 g/t) and conventional anomaly levels for Cu, Zn and Pb.",
-        "sheets.minimum_persistence": "A body gets a report sheet only where every declared variant (cutoff, DOI measure, ensemble member) draws it, so it depends on none of those choices.",
+        "sheets.minimum_persistence": "A body gets a report sheet where every declared variant that tests something (cutoff, DOI measure, ensemble member) detects it: a detection is one shared cell, so this says the body is found whichever of those choices is made, not that its geometry is stable, which each body's stability (kept share, intersection over union, size ratio, centroid shift, turn of its axes, splits and merges) states beside it. A cutoff whose level coincides with the body's own, where the floor sets both, tests nothing and is not counted; a body no variant tests is not called persistent (external review of 10 December 2026).",
         "sheets.decision_use": "A body gets a report sheet only where its model may carry a drill decision."
       }
     },
@@ -745,10 +745,24 @@
             "SCALAR"
           ],
           "basis": "The scalar susceptibility model of each block, the model the body inventory's rock classes read; the MVI amplitude of the same block would draw the same bodies a second time."
-        }
+        },
+        "ownership": "off",
+        "ground_weighting": false,
+        "ip_partial_coverage": false,
+        "resistivity_without_chargeability": false,
+        "resistivity_sensitivity_floor": false,
+        "acquisition_group": false,
+        "morphology_group": false
       },
       "basis": {
-        "magnetics.models": "See magnetics.basis."
+        "magnetics.models": "See magnetics.basis.",
+        "ownership": "Off, the method of record: every model that interprets a place reads it. The owner's decision of 10 December 2026 keeps reading a place two models of the same readings interpret once as a rule that is provisional, for the comparison only (provisional: a 3-D model before a 2.5-D section, the finer inversion cell as a deterministic tie-break and no measure of resolution, the nearer core centre, then the name; deposit_evidence.OWNERSHIP); reversed takes the first three keys the other way, for the sensitivity of the results to the rule. Any shared readings make two models one acquisition for the places both interpret, though sharing some readings is not holding the same information, a limitation recorded in BACKLOG. The owner's target order, which the rule does not yet follow, is in BACKLOG. Off until the owner approves it after the before-and-after comparison of 10 December 2026 (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
+        "ground_weighting": "Fix 6 of the external review of 10 December 2026: each model cell counted by its physical size (a volume, a 2.5-D section cell's area), the models pooled by the share of a target's plan each sees, and a magnetic run's percentiles taken by volume, so that refining a mesh or adding a section's many small cells moves no share. Off, the method of record: every interpreted cell counts once and a run's percentiles are those of its cells. Off until the owner approves it after the before-and-after comparison of 10 December 2026 (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
+        "ip_partial_coverage": "The owner's decision of 10 December 2026 to let the IP count as the share of a target's plan its fits see, however small, as the magnetic and resistivity levels do. Off, the method of record: the IP is not observed where the fits that judge a target see less than the catalogue's minimum_coverage of its plan. Off until the owner approves it after the before-and-after comparison of 10 December 2026 (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
+        "resistivity_without_chargeability": "Fix 5's extension: a joint 3-D model's resistivity read wherever its own DC fit and DC depth of investigation admit it (ip.model_support.resistivity_model_support), even where every chargeability fit of the model is withheld. Off, the method of record: the resistivity is read only with a chargeability fit of its model. Off until the owner approves it after the before-and-after comparison of 10 December 2026 (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
+        "resistivity_sensitivity_floor": "Fix 5's condition: a joint 3-D model's resistivity, and the split of its chargeable ground, read only where its DC fit's own sensitivity reaches the floor the body inventory reads every model above (body_inventory.sensitivity_admits). Off, the method of record: the resistivity is read inside its DC depth of investigation and core whatever its sensitivity. Off until the owner approves it after the before-and-after comparison of 10 December 2026 (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
+        "acquisition_group": "Fix 5's condition: the IP and the resistivity read from one acquisition (models fitted to common readings) count as one dependency group, since a line's chargeability and resistivity are measured together. Off, the method of record: they are one group only where the IP level reads the resistivity split. Off until the owner approves it after the before-and-after comparison of 10 December 2026 (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
+        "morphology_group": "Fix 7: a body's shape, plan size and depth to top, measured on the same thresholded cells, count as one dependency group. Off, the method of record: each is a group of its own. Off until the owner approves it after the before-and-after comparison of 10 December 2026 (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason."
       }
     },
     "interpretation.deposit-maps": {
@@ -767,7 +781,14 @@
         "validation?": {
           "draws": 999,
           "seed": 0
-        }
+        },
+        "ownership": "off",
+        "ground_weighting": false,
+        "ip_partial_coverage": false,
+        "resistivity_without_chargeability": false,
+        "resistivity_sensitivity_floor": false,
+        "acquisition_group": false,
+        "morphology_group": false
       },
       "basis": {
         "grid.cell_m": "Judgement: a fifth of the window's radius, so that the window, not the cell, sets what a map resolves and a map of 50 km2 is about 20,000 windows; no published source sets it.",
@@ -775,7 +796,14 @@
         "grid.depth_from_m": "The catalogue's areas are read from the ground down to each kind's area_depth_m; a map reads its windows the same way.",
         "magnetics.models": "See magnetics.basis.",
         "validation?.draws": "999 permutations of the holes' labels and 999 shifts of the map, the draws the mineral-systems chance test makes (library null.draws); a p-value then resolves 0.001.",
-        "validation?.seed": "A fixed seed, so a rerun on the same inputs draws the same references."
+        "validation?.seed": "A fixed seed, so a rerun on the same inputs draws the same references.",
+        "ownership": "See interpretation.deposit-hypotheses.",
+        "ground_weighting": "See interpretation.deposit-hypotheses.",
+        "ip_partial_coverage": "See interpretation.deposit-hypotheses.",
+        "resistivity_without_chargeability": "See interpretation.deposit-hypotheses.",
+        "resistivity_sensitivity_floor": "See interpretation.deposit-hypotheses.",
+        "acquisition_group": "See interpretation.deposit-hypotheses.",
+        "morphology_group": "See interpretation.deposit-hypotheses."
       }
     },
     "interpretation.area-ranking": {

@@ -1,8 +1,8 @@
 """The drill calculation's link to the deposit models: a deposit type for every realisation.
 
 Without the link a drill calculation draws every source's option on its own, and a source whose
-readings stand for deposit models (the magnetic field's magnetite core, magnetite-destructive
-halo or silence; the IP's chargeable ground at the target, beside it or nowhere) weighs them by
+readings stand for deposit models (the magnetic field's high at the target, a low beside a
+high, or silence; the IP's chargeable ground at the target, beside it or nowhere) weighs them by
 one declared prior: the deposit models' mixture over the area.
 No realisation then carries a deposit type, and meeting the target is no likelier under one type
 than under another.

@@ -11,6 +11,7 @@ from mining_pipeline.core.interpretation.target_sources import (
     halo_values,
     host_rock_source,
     indicator_source,
+    member_cell_states,
     plane_normal,
     structural_source,
     surface_source,
@@ -74,6 +75,87 @@ def test_a_line_ranked_within_itself_keeps_its_threshold_whatever_lines_lie_else
     )
 
 
+def test_a_member_held_to_its_floor_commits_by_the_state_of_each_cell():
+    """The three states of the review of 10 December 2026, negative only where detectability is
+    shown, on nine cells ranked within their line at a 90th-percentile threshold. Cells 0 and 1
+    are seen under the floor; cells 2 and 3 rank high on a line where nothing stands out (their
+    least rank is 1), quiet ground above the floor. Of each pair the body test reaches the
+    second, which counts against as far as the test rules a body out, and not the first, which
+    commits nothing. Cells 4 to 6 may be targets and are judged as without the floor; cell 7 is
+    unseen and tested, cell 8 unseen and untested."""
+
+    from mining_pipeline.core.interpretation.body_detection import BodyBound
+
+    values = np.array([0.95, 0.95, 0.95, 0.95, 0.95, 0.92, 0.5, np.nan, np.nan])
+    supported = np.array([True] * 7 + [False] * 2)
+    below = np.array([True, True] + [False] * 7)
+    positive = np.array([False] * 4 + [True] * 3 + [False] * 2)
+    least = np.array([0.5, 0.5, 1.0, 1.0, 0.5, 0.5, 0.5, -np.inf, -np.inf])
+    bound = BodyBound(
+        cells=np.array([1, 3, 7]),
+        background=np.full(3, 2.0),
+        estimate=np.zeros(3),
+        information=np.full(3, 4.0),
+        absolute=lambda threshold: np.full(3, 8.0),
+    )
+
+    def layer(member):
+        return geophysical_source(
+            "ip",
+            [member],
+            threshold_percentiles=[90.0],
+            reliability=0.6,
+            width_fraction=0.25,
+            ranked=True,
+        ).layer(0)
+
+    held = GridMember(
+        "m", values, supported, bound, least=least, positive=positive, below_floor=below
+    )
+    found = layer(held)
+    plain = layer(
+        GridMember(
+            "m",
+            values,
+            supported & positive,
+            BodyBound(
+                np.array([7]),
+                np.array([2.0]),
+                np.zeros(1),
+                np.full(1, 4.0),
+                absolute=lambda threshold: np.array([8.0]),
+            ),
+        )
+    )
+    ruled_out = 0.6 * bound.against(0.9)
+    assert found.target[[0, 1, 2, 3, 7, 8]] == pytest.approx(0.0)
+    # Untested, ground under the floor and quiet ground above it are inconclusive.
+    assert found.against[[0, 2, 8]] == pytest.approx(0.0)
+    # Tested, both count against as far as the readings rule a body out.
+    assert found.against[[1, 3, 7]] == pytest.approx(ruled_out) and (ruled_out > 0.5).all()
+    assert found.target[4:7] == pytest.approx(plain.target[4:7])
+    assert found.against[4:7] == pytest.approx(plain.against[4:7])
+    assert found.target[4] > 0.3
+    assert member_cell_states([held]) == {
+        "m": {
+            "may_be_target": 3,
+            "above_floor_not_standing_out_tested": 1,
+            "above_floor_not_standing_out_inconclusive": 1,
+            "below_floor_tested": 1,
+            "below_floor_inconclusive": 1,
+            "unseen_tested": 1,
+        }
+    }
+    # A bound may hold a seen cell that may not be a target, never one the member reads.
+    reads_one = BodyBound(np.array([4]), np.zeros(1), np.zeros(1), np.ones(1))
+    with pytest.raises(ValueError, match="reads"):
+        layer(
+            GridMember(
+                "m", values, supported, reads_one, least=least, positive=positive, below_floor=below
+            )
+        )
+
+
 def test_halo_marks_low_cells_beside_a_high_and_nothing_far_away():
     values = np.zeros(GRID.shape)
     values[4:6, 4:6, 4:6] = 10.0
@@ -84,6 +166,22 @@ def test_halo_marks_low_cells_beside_a_high_and_nothing_far_away():
     assert grid[3, 4, 4] == 1.0
     assert grid[5, 5, 5] == 0.0
     assert grid[0, 9, 9] == 0.0
+
+
+def test_the_drill_calculation_marks_halo_ground_by_the_deposit_evidences_rule():
+    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.proximity import halo
+
+    values = np.zeros(GRID.shape)
+    values[4:6, 4:6, 4:6] = 10.0
+    member = GridMember("mag", values.ravel(), np.ones(GRID.count, bool))
+    found = halo_values(member, GRID, high_percentile=99.5, low_percentile=60, distance_m=15.0)
+    high, low = values.ravel() >= 10.0, values.ravel() <= 0.0
+    assert np.array_equal(found.values.astype(bool), halo(cell_centres(GRID), high, low, 15.0))
+    grid = found.values.reshape(GRID.shape)
+    # In three dimensions: a cell diagonal to the high block in plan (14.1 m) is halo, one
+    # diagonal in all three (17.3 m) is not.
+    assert grid[3, 3, 4] == 1.0 and grid[3, 3, 3] == 0.0
 
 
 MAGNETIC_SPEC = {

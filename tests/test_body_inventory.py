@@ -267,7 +267,8 @@ def test_a_body_carries_its_volume_on_its_cells_and_no_resource_figure(tmp_path)
     assert not [key for key in keys if "tonn" in key or "grade" in key or "resource" in key]
     assert ANOMALY_STATEMENT in inventory.NO_RESOURCE_STATEMENT
     assert "No tonnage" in inventory.NO_RESOURCE_STATEMENT
-    assert body.record["threshold_extent_status"] in {"unresolved", "below_large_change_criterion"}
+    # The sheet is constant, so its 95th percentile is its own level: only the 80th tests its edge.
+    assert body.record["threshold_extent_status"] == "one_sided"
 
 
 def test_a_scope_that_declares_its_reference_pair_unusable_is_judged_by_sensitivity(tmp_path):
@@ -388,6 +389,169 @@ def test_a_variant_that_removes_a_body_keeps_none_of_it(tmp_path):
     body = inventory.volume_inventory(model).bodies[0]
     (doi,) = [item for item in body.variants if item["family"] == "doi"]
     assert not doi["present"] and doi["base_cells_kept_share"] == 0.0
+
+
+def _box(centre: np.ndarray, half_m: float = 50.0, value: float = 0.05):
+    """A cube of ``value`` SI, four 25 m cells a side at the default size, in ground of 0.001 SI."""
+
+    def values(centres: np.ndarray) -> np.ndarray:
+        inside = np.all(np.abs(centres - centre) <= half_m, axis=1)
+        return np.where(inside, value, 0.001)
+
+    return values
+
+
+def _either(*parts):
+    def values(centres: np.ndarray) -> np.ndarray:
+        return np.max([part(centres) for part in parts], axis=0)
+
+    return values
+
+
+FLOOR = {"body_absolute_levels_si": [0.01]}
+
+
+def test_cutoffs_the_floor_sets_at_the_body_level_test_nothing_and_say_so(tmp_path):
+    """A cube under a twentieth of the ground: its 80th, 90th and 95th percentiles are the
+    ground's, so the floor sets the body level and both cutoffs. Neither tests anything, so no
+    volume ratio is stated, and persistence counts the DOI variant alone."""
+
+    paths = _write_scope(tmp_path, values=_box(CENTRE), constrained_m=10_000.0, record=FLOOR)
+    (model,) = _models(paths)
+    result = inventory.volume_inventory(model)
+    (body,) = result.bodies
+    assert result.level == pytest.approx(0.01) and result.facts["threshold_physical"] == 0.01
+    assert [item["level"] for item in result.facts["cutoff_levels"]] == [0.01, 0.01]
+    cutoffs = [item for item in body.variants if item["family"] == "cutoff"]
+    assert [item["coincides_with"] for item in cutoffs] == ["base", "base"]
+    assert all(item["set_by"] == "floor" for item in cutoffs)
+    assert body.record["threshold_extent_status"] == "not_tested"
+    assert body.record["threshold_volume_ratio"] is None
+    assert (
+        "No meaningful threshold variation tested"
+        in (body.record["threshold_extent_qualification"])
+    )
+    held = inventory.stability(body)
+    assert (held["variants_tested"], held["variants_coinciding"]) == (1, 2)
+    assert inventory.persistence(body) == 1.0
+    # The interpreted-body table draws the same levels and says the same.
+    from mining_pipeline.core.interpretation import target_table
+
+    targets, _masks, _lattices, table = target_table._volume_targets_for(tmp_path, "MAG_B01")
+    scalar = table["MAG_B01:SCALAR"]
+    assert [item["coincides_with"] for item in scalar["bracket_levels"]] == ["base", "base"]
+    assert targets[0].threshold_extent_status == "not_tested"
+
+
+def test_a_line_whose_floor_sets_its_threshold_has_no_lower_cutoff(tmp_path):
+    """Sections: 0.8 times a threshold the floor set would be under the floor, where no cell is
+    chargeable; the lower cutoff is the threshold itself and tests nothing."""
+
+    model = _write_section(tmp_path)
+    metadata_path = Path(str(model).replace("_Model_v01.parquet", "_Metadata_v01.json"))
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["chargeable_zones"]["threshold_mv_v"] = 8.0
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    section = inventory_sections.section_model(model)
+    result = inventory.section_inventory(section)
+    levels = {item["name"]: item for item in result.facts["variants"]}
+    assert levels["cutoff x0.8"]["level"] == 8.0
+    assert levels["cutoff x0.8"]["coincides_with"] == "base"
+    assert levels["cutoff x1.2"]["level"] == pytest.approx(9.6)
+    assert levels["cutoff x1.2"]["coincides_with"] is None
+    assert (result.facts["threshold_physical"], result.facts["threshold_nominal"]) == (8.0, 8.0)
+    assert result.bodies and all(
+        inventory.stability(body)["variants_coinciding"] == 1 for body in result.bodies
+    )
+    from mining_pipeline.core.interpretation.target_table import section_bracket
+
+    assert section_bracket(8.0, 8.0) == (8.0, pytest.approx(9.6))
+    assert section_bracket(20.0, 8.0) == (16.0, 24.0)
+    assert section_bracket(5.0, None) == (4.0, 6.0)
+
+
+def test_a_variant_sharing_one_cell_is_a_detection_but_keeps_almost_nothing(tmp_path):
+    """A member whose cube is moved three cells along every axis shares one cell with the body:
+    it is detected there (persistence 1), and its stability says how little is left."""
+
+    moved = CENTRE + 3 * CELL
+    paths = _write_scope(
+        tmp_path,
+        values=_box(CENTRE),
+        constrained_m=10_000.0,
+        record=FLOOR,
+        members={"member_01": _box(moved)},
+    )
+    (model,) = _models(paths)
+    (body,) = inventory.volume_inventory(model).bodies
+    (member,) = [item for item in body.variants if item["family"] == "member"]
+    assert member["present"] and member["base_cells_kept_share"] == pytest.approx(1 / 64)
+    assert member["jaccard"] == pytest.approx(1 / 127)
+    assert member["size_ratio"] == pytest.approx(1.0)
+    assert member["centroid_shift_m"] == pytest.approx(3 * CELL * np.sqrt(3))
+    assert member["topology"] == "separate" and member["merged_with"] == []
+    assert inventory.persistence(body) == 1.0
+    held = inventory.stability(body)
+    assert held["kept_share_min"] == pytest.approx(1 / 64)
+    assert held["jaccard_min"] == pytest.approx(1 / 127)
+    assert held["centroid_shift_max_m"] == pytest.approx(3 * CELL * np.sqrt(3))
+    assert "Persistence counts detections" in inventory.PRESENCE_BASIS
+
+
+def test_a_variant_that_joins_two_bodies_or_splits_one_says_so(tmp_path):
+    """Two cubes a 100 m gap apart. One member fills the gap, merging them, so each is merged
+    with the other there; another cuts the west cube in two, each part a drawable body."""
+
+    west, east = CENTRE - np.array([100.0, 0.0, 0.0]), CENTRE + np.array([100.0, 0.0, 0.0])
+    cubes = _either(_box(west), _box(east))
+    bridge = _box(CENTRE, half_m=50.0)
+
+    def cut(centres: np.ndarray) -> np.ndarray:
+        values = cubes(centres)
+        gap = np.abs(centres[:, 0] - (west[0] - 12.5)) < 1.0
+        return np.where(gap, 0.001, values)
+
+    paths = _write_scope(
+        tmp_path,
+        values=cubes,
+        constrained_m=10_000.0,
+        record=FLOOR,
+        members={"member_01": _either(cubes, bridge), "member_02": cut},
+    )
+    (model,) = _models(paths)
+    result = inventory.volume_inventory(model)
+    first, second = result.bodies
+    for body, other in ((first, second), (second, first)):
+        (joined,) = [item for item in body.variants if item["name"] == "member 01"]
+        assert joined["topology"] == "merged" and joined["merged_with"] == [other.body_id]
+        assert joined["size_ratio"] == pytest.approx(3.0)
+        assert inventory.stability(body)["merged_with"] == [other.body_id]
+    cut_body = min(result.bodies, key=lambda body: float(body.points[:, 0].mean()))
+    (parted,) = [item for item in cut_body.variants if item["name"] == "member 02"]
+    assert parted["split_into"] == 2 and parted["topology"] == "split"
+    assert inventory.stability(cut_body)["variants_split"] == 1
+
+
+def test_a_variants_turn_of_its_long_axis_is_that_of_a_line():
+    """Rods plunging 30 degrees east and west are 60 degrees apart; a level axis read at 0 or
+    180 degrees has not turned at all."""
+
+    rod = {"length_to_width": 4.0, "long_axis_plunge_deg": 30.0}
+    east, west = {**rod, "long_axis_azimuth_deg": 90.0}, {**rod, "long_axis_azimuth_deg": 270.0}
+    turned = inventory._turned(east, west)
+    assert turned["long_axis_turn_deg"] == pytest.approx(60.0)
+    assert turned["plunge_change_deg"] == pytest.approx(0.0)
+    level = {"length_to_width": 4.0, "long_axis_plunge_deg": 0.0}
+    assert inventory._turned(
+        {**level, "long_axis_azimuth_deg": 0.0}, {**level, "long_axis_azimuth_deg": 180.0}
+    )["long_axis_turn_deg"] == pytest.approx(0.0, abs=1e-6)
+    # A nearly round body's long axis is any direction, so its turn is not given.
+    assert inventory._turned({**east, "length_to_width": 1.2}, west)["long_axis_turn_deg"] is None
+    planes = inventory._turned(
+        {"dip_deg": 40.0, "strike_deg": 10.0}, {"dip_deg": 55.0, "strike_deg": 185.0}
+    )
+    assert planes["dip_change_deg"] == pytest.approx(15.0)
+    assert planes["strike_change_deg"] == pytest.approx(5.0)
 
 
 def test_a_bodys_plan_footprint_is_drawn_around_its_own_cells():
@@ -1325,11 +1489,19 @@ def test_a_sheet_rule_needs_a_proper_share_and_its_basis():
         cell=25.0,
     )
     assert inventory.persistence(body) == 0.75
-    assert rule.reasons(body) == ["persistent: present in 3 of 4 variants"]
+    assert rule.reasons(body) == ["persistent: detected in 3 of the 4 variants that test something"]
     body.variants = [{"present": True}, {"present": False}]
     assert rule.reasons(body) == []
     body.record["decision_use"] = "eligible"
     assert rule.reasons(body) == ["decision use eligible"]
+    # A cutoff that draws the body at its own level is no test: a body only such cutoffs draw
+    # has no persistence and is not called persistent.
+    body.record["decision_use"] = "diagnostic_only"
+    body.variants = [{"present": True, "coincides_with": "base"}] * 2
+    assert inventory.persistence(body) is None and rule.reasons(body) == []
+    body.variants = [{"present": True, "coincides_with": "base"}, {"present": False}]
+    assert inventory.persistence(body) == 0.0
+    assert "variants that test something" in rule.statement()
 
 
 def test_a_joint_chargeability_fits_bodies_keep_to_its_runs_chargeable_threshold():
@@ -1340,15 +1512,47 @@ def test_a_joint_chargeability_fits_bodies_keep_to_its_runs_chargeable_threshold
     # Altan Jim's joint model reached its 90th percentile at 5.09 mV/V; its run called nothing
     # under 8 mV/V chargeable, so no body is drawn under it.
     population = np.r_[np.full(90, 2.0), np.full(10, 5.09)]
-    assert floor.level(population, 90.0) == 8.0
+    assert floor.level(population, 90.0, nominal=True) == 8.0
     assert floor.facts(population)["level_set_by"] == "floor"
-    assert "8 mV/V" in floor.basis and "90th percentile by volume" in floor.basis
+    assert "8 mV/V" in floor.basis and "chargeability definition" in floor.basis
+    assert "90th percentile by volume" in floor.nominal_basis
     # A fit above its floor is cut at its own percentile, which its threshold already is.
     above = np.r_[np.full(80, 2.0), np.full(20, 13.0)]
     assert chargeability_level_floor({"chargeable_threshold_mv_v": 12.55}).level(
-        above, 90.0
+        above, 90.0, nominal=True
     ) == pytest.approx(13.0)
     assert chargeability_level_floor({}).value is None
+    assert chargeability_level_floor({}).nominal is None
+
+
+def test_a_cutoff_under_a_fits_recorded_threshold_is_held_to_its_definitions_floor_alone():
+    """T_nominal = max(T_physical, Q90, the recorded threshold); T_variant(q) = max(T_physical,
+    Q_q). Held to the recorded threshold, as before 10 December 2026, the 80th-percentile cutoff
+    of a fit whose threshold lay above its 80th percentile was its body level again."""
+
+    from mining_pipeline.core.interpretation.target_table import chargeability_level_floor
+
+    floor = chargeability_level_floor(
+        {"chargeable_threshold_mv_v": 12.0, "chargeable_floor_mv_v": 8.0}
+    )
+    assert (floor.value, floor.nominal) == (8.0, 12.0)
+    # Q80 5.2, Q90 10.5 and Q95 15 mV/V.
+    population = np.r_[np.full(80, 4.0), np.full(10, 10.0), np.full(10, 15.0)]
+    level = floor.level(population, 90.0, nominal=True)
+    assert level == 12.0 and floor.facts(population)["level_set_by"] == "recorded threshold"
+    assert "recorded chargeable threshold of 12" in floor.lead(population, "mV/V")
+    p80, p95 = floor.bracket(population, level)
+    assert (p80["level"], p80["set_by"], p80["coincides_with"]) == (8.0, "floor", None)
+    assert p80["percentile_value"] == pytest.approx(5.2)
+    assert (p95["level"], p95["set_by"], p95["coincides_with"]) == (15.0, "percentile", None)
+    # The nominal level is not the variants' minimum, and no level is under the physical floor.
+    assert p80["level"] < level < p95["level"]
+    uniform = np.full(100, 3.0)
+    assert [item["level"] for item in floor.bracket(uniform, 12.0)] == [8.0, 8.0]
+    assert [item["coincides_with"] for item in floor.bracket(uniform, 12.0)] == [
+        None,
+        "cutoff p80",
+    ]
 
 
 def test_a_bodys_peak_depth_median_and_supporting_lines():
