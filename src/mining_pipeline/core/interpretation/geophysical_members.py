@@ -1574,7 +1574,7 @@ def magnetic_members(
 
     import pyvista as pv
 
-    from mining_pipeline.core.interpretation.target_table import magnetic_level_floor
+    from mining_pipeline.core.interpretation.target_table import LevelFloor, magnetic_level_floor
     from mining_pipeline.core.magnetics.bodies import scope_metadata
     from mining_pipeline.core.magnetics.model_quality import IN_CORE
     from mining_pipeline.core.magnetics.posterior import AMPLITUDE_RATIO, SUSCEPTIBILITY_RATIO
@@ -1651,11 +1651,18 @@ def magnetic_members(
             if doi_field is not None:
                 support = support & doi_masks[doi_field]
             # The quantities a drill specification reads are in SI (``*_si``); any other is an
-            # amplitude in A/m, whose floor is the SI floor times the inducing field.
-            floor = magnetic_level_floor(
-                scope_metadata(Path(path).parent),
-                "SI" if str(item["quantity"]).endswith("_si") else "A/m",
-            )
+            # amplitude in A/m, whose floor is the SI floor times the inducing field. A floor that
+            # cannot be put in the model's unit is refused where it would be applied and only
+            # recorded as missing where it would not.
+            try:
+                floor = magnetic_level_floor(
+                    scope_metadata(Path(path).parent),
+                    "SI" if str(item["quantity"]).endswith("_si") else "A/m",
+                )
+            except ValueError as error:
+                if floored:
+                    raise
+                floor = LevelFloor(None, str(error))
             read = {
                 name: np.where(inside, np.asarray(mesh.cell_data[name], dtype=float)[safe], np.nan)
                 for name in fields

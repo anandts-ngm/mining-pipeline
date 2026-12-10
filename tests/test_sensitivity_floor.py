@@ -360,3 +360,46 @@ def test_held_to_its_floor_a_magnetic_member_is_no_target_under_its_runs_lowest_
     assert unfloored["physical_floor_applied"] is False
     assert unfloored["cell_states_per_member"] == scope["cell_states_per_member"]
     assert median < 0.002 and before.target[weak].max() > 0.5
+
+
+def test_a_floor_that_cannot_be_put_in_the_models_unit_is_recorded_missing_unless_applied(
+    tmp_path,
+):
+    """An amplitude read in A/m from a block whose record holds its body levels but not the
+    inducing field: not held to the floor, the block is read as before and its scope says the
+    floor is missing and why; held to it, the block is refused, since no floor can be applied."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.interpretation.geophysical_members import magnetic_members
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    grid = VoxelGrid(origin=(WEST, SOUTH, TOP - CORE_DEPTH), cell=CELL, shape=(16, 16, 8))
+    ground = np.full((16, 16), TOP)
+    path, record = _write_model(tmp_path / "inversion" / SCOPE, 1)
+    model = pv.read(path)
+    model.cell_data["magnetization_amplitude"] = model.cell_data["susceptibility_si"]
+    model.save(path)
+    (path.parent / f"{SCOPE}_Inversion_Metadata_v01.json").write_text(
+        json.dumps({**record, "body_absolute_levels_si": [0.01, 0.02, 0.05]}), encoding="utf-8"
+    )
+    spec = {
+        "doi_threshold": 0.2,
+        "maximum_depth_m": 400.0,
+        "sensitivity_percentile": PERCENTILE,
+        "models": [
+            {
+                "pattern": str(path),
+                "quantity": "magnetization_amplitude",
+                "kind": "scalar",
+                "sensitivity_field": "sensitivity",
+            }
+        ],
+    }
+    found = magnetic_members(spec, grid, ground, resolve=lambda p: p)
+    (scope,) = found["scopes"]
+    assert found["members"]["scalar"][0].supported.any()
+    assert scope["floor"] is None and scope["physical_floor_applied"] is False
+    assert "inducing field" in scope["floor_basis"]
+    with pytest.raises(ValueError, match="inducing field"):
+        magnetic_members(spec, grid, ground, resolve=lambda p: p, floored=True)
