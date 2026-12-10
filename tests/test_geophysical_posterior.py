@@ -303,7 +303,7 @@ def _magnetics(path: Path, posterior: str = "information"):
 
 
 def test_a_magnetic_model_s_posterior_weighs_its_direct_and_halo_readings(tmp_path):
-    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.target_model import cell_centres
 
     # The model's cells in VTK order run east fastest, the grid's up fastest.
     vtk_order = np.linspace(0.0, 0.95, 48)

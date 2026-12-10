@@ -16,7 +16,6 @@ from mining_pipeline.core.interpretation.geophysical_members import (
     CHARGEABILITY_AT_BOUND,
     RESISTIVITY_AT_BOUND,
     VOLUME_MODEL,
-    cell_centres,
     ip_members,
     ip_section_members,
     ip_volume_members,
@@ -28,6 +27,7 @@ from mining_pipeline.core.interpretation.posterior_weight import (
     posterior_note,
     posterior_summary,
 )
+from mining_pipeline.core.interpretation.target_model import cell_centres
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 from mining_pipeline.core.ip.contracts import CHARGEABILITY_GROUP_FIELD
 from mining_pipeline.core.ip.results import POSTERIOR_RATIO_CHARGEABILITY

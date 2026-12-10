@@ -33,6 +33,7 @@ from mining_pipeline.core.drilling.positions import position_draws
 from mining_pipeline.core.interpretation.target_model import (
     ActiveCells,
     SourceModel,
+    cell_centres,
     grid_cell_index,
 )
 from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, VoxelGrid
@@ -1022,7 +1023,6 @@ def grade_evidence(
     """
 
     from mining_pipeline.core.drilling.grade_cache import GradeFitCache, digest
-    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
     from mining_pipeline.core.interpretation.target_sources import grade_source
 
     settings = spec["grade_model"]
@@ -1142,7 +1142,6 @@ def cross_fitted_support(
     """
 
     from mining_pipeline.core.drilling.grade_cache import GradeFitCache
-    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
     from mining_pipeline.core.interpretation.source_calibration import unit_masses
 
     sources_spec = spec["targets"]["sources"]

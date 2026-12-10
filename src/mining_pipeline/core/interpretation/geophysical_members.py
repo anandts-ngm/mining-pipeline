@@ -75,6 +75,7 @@ from mining_pipeline.core.interpretation.section_cells import (
     set_aside,
     volume_set_aside,
 )
+from mining_pipeline.core.interpretation.target_model import cell_centres, ground_of_cells
 from mining_pipeline.core.interpretation.target_sources import GridMember
 from mining_pipeline.core.interpretation.volume_body_test import VolumeTest
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
@@ -100,8 +101,6 @@ __all__ = [
     "VOLUME_MODEL",
     "ChargeableLeast",
     "IPEvidence",
-    "cell_centres",
-    "ground_of_cells",
     "ip_evidence",
     "ip_members",
     "ip_section_members",
@@ -146,18 +145,6 @@ VOLUME_TRACE_COLUMNS = (
 #: can disagree widely on one line, and the sensitivity DOI's IP calibration is weak (kappa
 #: 0.34), so a study declares which it trusts and tests the others as sensitivity variants.
 MEMBER_DOI_CHOICES = ("member_sensitivity", "base_judged", "base_judged_ip")
-
-
-def cell_centres(grid: VoxelGrid) -> np.ndarray:
-    """(cells, 3) cell-centre coordinates in the grid's flat order."""
-
-    return np.column_stack([axis.ravel() for axis in np.meshgrid(*grid.centres(), indexing="ij")])
-
-
-def ground_of_cells(grid: VoxelGrid, ground: np.ndarray) -> np.ndarray:
-    """(cells,) the ground elevation of each cell's column."""
-
-    return np.repeat(np.asarray(ground).reshape(-1, 1), grid.shape[2], axis=1).ravel()
 
 
 def _area_ladder(values, supported, area) -> tuple[np.ndarray, np.ndarray]:

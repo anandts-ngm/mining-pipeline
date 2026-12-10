@@ -13,7 +13,11 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from mining_pipeline.core.interpretation.body_detection import BodyBound
-from mining_pipeline.core.interpretation.target_model import SourceModel, SourceReading
+from mining_pipeline.core.interpretation.target_model import (
+    SourceModel,
+    SourceReading,
+    cell_centres,
+)
 from mining_pipeline.core.interpretation.volume_stack import (
     BeliefLayer,
     VoxelGrid,
@@ -381,7 +385,6 @@ def halo_values(
     the deposit evidence's own rule (``proximity.halo``), in three dimensions.
     """
 
-    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
     from mining_pipeline.core.interpretation.proximity import halo
 
     values = np.asarray(member.values, float)

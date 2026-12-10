@@ -56,7 +56,9 @@ __all__ = [
     "SourceModel",
     "SourceReading",
     "build_realisations",
+    "cell_centres",
     "draw_options",
+    "ground_of_cells",
     "grid_cell_index",
     "persistence_rule",
     "realisation_family",
@@ -451,6 +453,18 @@ def grid_cell_index(grid: VoxelGrid, xyz) -> np.ndarray:
     i, j, k = ijk[inside].T
     flat[inside] = (i * shape[1] + j) * shape[2] + k
     return flat
+
+
+def cell_centres(grid: VoxelGrid) -> np.ndarray:
+    """(cells, 3) cell-centre coordinates in the grid's flat order."""
+
+    return np.column_stack([axis.ravel() for axis in np.meshgrid(*grid.centres(), indexing="ij")])
+
+
+def ground_of_cells(grid: VoxelGrid, ground: np.ndarray) -> np.ndarray:
+    """(cells,) the ground elevation of each cell's column."""
+
+    return np.repeat(np.asarray(ground).reshape(-1, 1), grid.shape[2], axis=1).ravel()
 
 
 @dataclass(frozen=True, eq=False)

@@ -843,7 +843,7 @@ def target_model(
         ctx.notes.append(f"Target attainability: {attainability['statement']}")
     # Where the highest belief any realisation reached lies, so that ground can be found.
     if ctx.ground is not None:
-        from mining_pipeline.core.interpretation.geophysical_members import (
+        from mining_pipeline.core.interpretation.target_model import (
             cell_centres,
             ground_of_cells,
         )
@@ -1029,7 +1029,7 @@ def design_programme(
         region_geometry,
         select_programme,
     )
-    from mining_pipeline.core.interpretation.geophysical_members import (
+    from mining_pipeline.core.interpretation.target_model import (
         cell_centres,
         ground_of_cells,
     )

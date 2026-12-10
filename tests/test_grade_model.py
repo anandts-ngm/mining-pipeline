@@ -835,7 +835,7 @@ def test_a_weighted_mixture_weighs_its_components():
 
 
 def test_cells_the_screen_skips_are_never_informed_and_change_no_evidence():
-    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.target_model import cell_centres
 
     model, _ = _interval_fit()
     centres = cell_centres(GRID)

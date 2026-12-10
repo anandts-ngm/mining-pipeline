@@ -79,11 +79,11 @@ def survey_options(ctx: Context, targets: dict[str, Any], geophysics) -> dict[st
         undecided_cells,
     )
     from mining_pipeline.core.drilling.survey_value import prepare_valuation
-    from mining_pipeline.core.interpretation.geophysical_members import (
+    from mining_pipeline.core.interpretation.target_model import (
         cell_centres,
         ground_of_cells,
+        persistence_rule,
     )
-    from mining_pipeline.core.interpretation.target_model import persistence_rule
 
     designs = ctx.spec.get("designs") or {}
     search = check_surveys(ctx.spec)

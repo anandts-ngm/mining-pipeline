@@ -245,10 +245,8 @@ def test_an_extent_takes_a_models_outline_above_the_same_floor_whatever_the_padd
 
 
 def test_a_drill_calculation_reads_a_model_inside_its_core_above_the_same_floor(tmp_path):
-    from mining_pipeline.core.interpretation.geophysical_members import (
-        cell_centres,
-        magnetic_members,
-    )
+    from mining_pipeline.core.interpretation.geophysical_members import magnetic_members
+    from mining_pipeline.core.interpretation.target_model import cell_centres
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
     # A drill grid of 25 m cells over the core and 200 m of its padding on every side.

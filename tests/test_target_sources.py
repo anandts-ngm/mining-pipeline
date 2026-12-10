@@ -169,8 +169,8 @@ def test_halo_marks_low_cells_beside_a_high_and_nothing_far_away():
 
 
 def test_the_drill_calculation_marks_halo_ground_by_the_deposit_evidences_rule():
-    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
     from mining_pipeline.core.interpretation.proximity import halo
+    from mining_pipeline.core.interpretation.target_model import cell_centres
 
     values = np.zeros(GRID.shape)
     values[4:6, 4:6, 4:6] = 10.0

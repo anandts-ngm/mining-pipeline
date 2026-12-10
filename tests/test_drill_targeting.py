@@ -487,7 +487,7 @@ def _section_with_padding(tmp_path):
 def test_a_section_cell_beyond_the_electrodes_or_at_a_chosen_limit_is_unknown(tmp_path):
     from scipy.stats import rankdata
 
-    from mining_pipeline.core.interpretation.geophysical_members import cell_centres
+    from mining_pipeline.core.interpretation.target_model import cell_centres
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
     found, notes = _section_with_padding(tmp_path)
