@@ -25,14 +25,15 @@ physical floor its model's run recorded (a section's or chargeability fit's char
 ``ip.contracts.recorded_chargeable_floor``; a magnetic block's lowest fixed body level,
 ``target_table.magnetic_level_floor``) and what its values must stand above their background by
 (:class:`ChargeableLeast`, :func:`magnetic_least`). A cell it sees at or above both may be a
-target (``GridMember.positive``); a cell it sees above the floor but not standing out is
-ordinary ground; a cell it sees under the floor is no target, and counts against one only as
-far as the body test shows a body at the target's level would have been seen there, the cell
-then joining the member's bound; without a body test it stays uncommitted
-(``GridMember.below_floor``). The external review of 10 December 2026 found a section of
-uniform 2 mV/V ranked 1.0 throughout and committing target mass from it. Whether held or not,
-every line, joint model and block records its floor, backgrounds, least targets and the cells
-it sees in each state.
+target (``GridMember.positive``), and only such a cell is read through the option's threshold.
+A cell it sees above the floor without standing out, or under the floor
+(``GridMember.below_floor``), is no target, and counts against one only as far as the body
+test shows a body at the target's level would have been seen there, the cell then joining the
+member's bound; without a body test it stays uncommitted. Ground is negative only where
+detectability is shown (the owner's rule for the external review of 10 December 2026, which
+found a section of uniform 2 mV/V ranked 1.0 throughout and committing target mass from it).
+Whether held or not, every line, joint model and block records its floor, backgrounds, least
+targets and the cells it sees in each state.
 
 Where a model holds its linearised posterior and the specification reads it
 (``geophysics.posterior``), each member also carries the readings' information in every cell,
@@ -482,7 +483,8 @@ class _BoundPiece:
 
 def _pooled_bound(pieces: list[_BoundPiece], supported: np.ndarray) -> BodyBound | None:
     """One member's bound from its pieces, leaving out the cells ``supported`` marks: those the
-    member sees and reads for itself, a cell it sees under its floor not among them.
+    member reads for itself, a cell it sees that may not be a target, held to its floor, not
+    among them.
 
     A cell several pieces hold goes to the piece nearest it (``_BoundPiece.distance``), and
     between pieces as near, or without distances, to the earliest; a cell listed twice within
@@ -591,8 +593,8 @@ def _line_options(
     lists the lines in. A cell's information is that of the line it is read from, and 1 from a
     line whose posterior is not read; an option has none where no line's is. So are its least
     target rank, whether it may be a target and whether it lies under the floor
-    (``GridMember.least``, ``positive``, ``below_floor``); a cell its line sees under the floor is
-    bounded, where a piece holds it, as a cell no line sees is.
+    (``GridMember.least``, ``positive``, ``below_floor``); a cell its line sees that may not be a
+    target is bounded, where a piece holds it, as a cell no line sees is.
     """
 
     options = max((len(line.ranks) for line in lines), default=0)
@@ -633,7 +635,7 @@ def _line_options(
             if line.pieces
             for piece in line.pieces[number % len(line.pieces)]
         ]
-        bound = _pooled_bound(pieces, support & ~below)
+        bound = _pooled_bound(pieces, support & positive)
         members.append(
             GridMember(
                 f"{label}-{number + 1:02d}",
@@ -679,11 +681,12 @@ def _volume_pieces(
     cells,
     across,
     active,
-    belows: list[np.ndarray],
+    reads: list[np.ndarray],
     leasts: list[dict[int, float]],
 ) -> list[tuple[_BoundPiece, ...]]:
-    """Each member's body bound on a joint model's grid ``cells`` it cannot see or sees under
-    its floor (``belows``), one piece per chargeability fit: a cube there is tested against the
+    """Each member's body bound on a joint model's grid ``cells`` whose values it does not read
+    (``reads``, over the model's cells: the cells it sees, or held to its floor those it sees
+    that may be a target), one piece per chargeability fit: a cube there is tested against the
     fit whose ground holds it, its contrast measured from the member's median where it sees that
     fit's ground and its threshold turned into that fit's chargeability at the threshold's rank,
     never under the least a target of that fit may have (``leasts``, by fit). ``picked`` gives
@@ -691,11 +694,11 @@ def _volume_pieces(
     cube."""
 
     out = []
-    for value, ok, rank, below, least in zip(values, supports, ranks, belows, leasts, strict=True):
+    for value, ok, rank, read, least in zip(values, supports, ranks, reads, leasts, strict=True):
         parts = []
         for fit in np.unique(test.fit[test.fit > 0]):
             seen = ok & (fits == fit) & np.isfinite(value)
-            open_ = (~ok[picked] | below[picked]) & (test.fit == fit)
+            open_ = ~read[picked] & (test.fit == fit)
             if active is not None:
                 open_ &= np.asarray(active, dtype=bool)[cells]
             if not seen.any() or not open_.any():
@@ -920,12 +923,11 @@ def ip_section_members(
                 offset_index = np.abs(across[cells][:, None] - offsets[None, :]).argmin(axis=1)
                 for value, ok, rank, least in zip(charges, supports, ranks, leasts, strict=True):
                     seen = ok & np.isfinite(value)
-                    # Held to its floor, a cell it sees under the floor is bounded as one it
-                    # cannot see: its value says it is no target, and only the readings say
-                    # whether one is ruled out there.
-                    open_ = ~ok[picked]
-                    if floored:
-                        open_ |= least["below"][picked]
+                    # Held to its floor, a cell it sees that may not be a target (under the
+                    # floor, or above it without standing out) is bounded as one it cannot
+                    # see: its value says it is no target, and only the readings say whether
+                    # one is ruled out there.
+                    open_ = ~(least["positive"] if floored else ok)[picked]
                     if active is not None:
                         open_ &= np.asarray(active, dtype=bool)[cells]
                     if not seen.any() or not open_.any():
@@ -1248,8 +1250,8 @@ def _read_volume(
             across[held_by],
             active,
             [
-                least["below"] if floored else np.zeros(len(least["below"]), dtype=bool)
-                for least in leasts
+                least["positive"] if floored else ok
+                for least, ok in zip(leasts, supports, strict=True)
             ],
             [least["least"] if floored else {} for least in leasts],
         )
@@ -1551,17 +1553,20 @@ def magnetic_members(
 
     Each block's physical floor is the lowest fixed body level its run was given
     (``target_table.magnetic_level_floor``, the floor the body inventory draws its bodies at).
-    Held to it (``floored``, :func:`physical_floor_reading`), a cell a member sees under it is no
-    target (``GridMember.below_floor``), and only a cell at or above it and above the member's
-    median in the block may be one (:func:`magnetic_least`, ``GridMember.positive``). A block
-    whose record holds no levels has no floor. Either way each scope records its floor, each
-    member's background and least target, and how many cells it sees in each state.
+    Held to it (``floored``, :func:`physical_floor_reading`), only a cell a member sees at or
+    above it and above the member's median in the block may be a target (:func:`magnetic_least`,
+    ``GridMember.positive``) and is read; a cell under it (``GridMember.below_floor``) or above it
+    without standing out is no target, and counts against one only through the body test. A
+    block whose record holds no levels has no floor, and its members are held to standing out
+    alone. Either way each scope records its floor, each member's background and least target,
+    and how many cells it sees in each state.
 
     With a ``body_test`` block every member also bounds the cells inside its model and above the
     depth limit that it cannot see (within ``active``, where given), and, held to the floor,
-    those it sees under it: a cube ``body_test.body_size_m`` on a side centred on each,
-    magnetised along the inducing field for a scalar model and in any direction for a vector
-    one, and held to the floor never weaker than it, tested against the block's readings.
+    those it sees that may not be a target: a cube ``body_test.body_size_m`` on a side centred on
+    each, magnetised along the inducing field for a scalar model and in any direction for a
+    vector one, and held to the floor never weaker than the member's least target, tested
+    against the block's readings.
 
     With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a model
     holding its base fit's posterior ratio (the susceptibility's, or the MVI amplitude's) gives
@@ -1679,13 +1684,16 @@ def magnetic_members(
                 else np.zeros(grid.count, dtype=bool)
                 for name in fields
             }
-            applied = floored and floor.value is not None
+            positive_by = {name: seen_by[name] & (read[name] >= least[name]) for name in fields}
             block_test = None
             if body_test:
                 open_ = inside & (depth > 0) & (depth <= float(spec["maximum_depth_m"])) & ~support
-                if applied:
-                    # A cell a member sees under the floor is tested as one it cannot see.
-                    open_ |= np.logical_or.reduce(list(below_by.values()))
+                if floored:
+                    # A cell a member sees that may not be a target is tested as one it cannot
+                    # see.
+                    open_ |= np.logical_or.reduce(
+                        [seen_by[name] & ~positive_by[name] for name in fields]
+                    )
                 if active is not None:
                     open_ &= np.asarray(active, dtype=bool)
                 open_cells = np.flatnonzero(open_)
@@ -1705,7 +1713,7 @@ def magnetic_members(
                             0.0,
                             block_test["estimate"],
                             block_test["information"],
-                            least=float(floor.value) if applied else -np.inf,
+                            least=least[name] if floored else -np.inf,
                         )
                     )
             ratio_field = ratio_fields.get(item["kind"], "")
@@ -1724,7 +1732,7 @@ def magnetic_members(
             for name in fields:
                 values = read[name]
                 ok = seen_by[name]
-                positive = ok & (values >= least[name])
+                positive = positive_by[name]
                 states.append(_states(ok, positive, below_by[name]))
                 # One realisation uses member n of every block, so blocks are merged per member;
                 # where blocks overlap, the first block listed keeps its cells.
@@ -1759,7 +1767,7 @@ def magnetic_members(
                     "doi_borrowed": doi_mesh is not mesh,
                     "floor": floor.value,
                     "floor_basis": floor.basis,
-                    "physical_floor_applied": applied,
+                    "physical_floor_applied": floored,
                     "background_per_member": [typical[name] for name in fields],
                     "least_target_per_member": [least[name] for name in fields],
                     "cell_states_per_member": states,
@@ -1784,7 +1792,7 @@ def magnetic_members(
                     )
                     for piece in tested.get((kind, name), [])
                 ],
-                kept & ~under,
+                kept & may if floored else kept,
             )
         member_weight = weight if (kind, name) in weighed else None
         out[kind].append(

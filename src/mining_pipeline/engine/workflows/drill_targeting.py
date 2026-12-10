@@ -350,15 +350,17 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
             "and magnetic block records the floor, background and cell states it would apply"
         )
     elif ip_states:
+
+        def listed(key: str) -> str:
+            return "/".join(str(state[key]) for state in ip_states)
+
         ctx.notes.append(
-            "IP: per option, grid cells that may be a target "
-            + "/".join(str(state["may_be_target"]) for state in ip_states)
-            + "; seen above the chargeable floor without standing out of their line "
-            + "/".join(str(state["above_floor_not_standing_out"]) for state in ip_states)
-            + "; seen under the floor and tested for a body "
-            + "/".join(str(state["below_floor_tested"]) for state in ip_states)
-            + " or untested, so uncommitted, "
-            + "/".join(str(state["below_floor_inconclusive"]) for state in ip_states)
+            f"IP: per option, grid cells that may be a target {listed('may_be_target')}; seen "
+            "above the chargeable floor without standing out of their line and tested for a "
+            f"body {listed('above_floor_not_standing_out_tested')} or untested, so uncommitted, "
+            f"{listed('above_floor_not_standing_out_inconclusive')}; seen under the floor and "
+            f"tested {listed('below_floor_tested')} or untested "
+            f"{listed('below_floor_inconclusive')}"
         )
     members["posterior"] = posterior_summary(
         reading,

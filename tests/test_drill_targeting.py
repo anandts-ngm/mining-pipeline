@@ -711,15 +711,21 @@ def test_a_uniform_section_under_its_floor_is_neither_a_target_nor_evidence_agai
 
 def test_a_uniform_section_above_its_floor_stands_out_nowhere_and_is_no_target(tmp_path):
     """A line of 20 mV/V throughout is chargeable everywhere but holds nothing standing above
-    its own ground by more than one reading's error (3 % of 20 and 0.2 mV/V): no target, and
-    every cell, seen and without contrast, counts against one."""
+    its own ground by more than one reading's error (3 % of 20 and 0.2 mV/V): no target, and,
+    with no body test to show a target there would have been seen, nothing against one either.
+    Not held to its floor, the method of record, every cell counts against."""
 
     member, line, layer = _floored_line(tmp_path, np.full(10, 20.0))
     assert member.supported.all() and not member.below_floor.any() and not member.positive.any()
+    assert not member.reads().any()
     assert line["background_mv_v_per_member"] == [20.0]
     assert line["least_target_mv_v_per_member"] == pytest.approx([20.0 + 0.6 + 0.2])
-    assert layer.target == pytest.approx(0.0)
-    assert (layer.against > 0.5).all()
+    assert line["section_cell_states_per_member"] == [
+        {"may_be_target": 0, "above_floor_not_standing_out": 10, "below_floor": 0}
+    ]
+    assert layer.target == pytest.approx(0.0) and layer.against == pytest.approx(0.0)
+    _member, _line, unfloored = _floored_line(tmp_path, np.full(10, 20.0), floored=False)
+    assert (unfloored.against > 0.5).all()
 
 
 def test_on_a_line_with_contrast_only_ground_above_the_floor_and_its_background_may_be_a_target(

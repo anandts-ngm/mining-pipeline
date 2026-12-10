@@ -76,26 +76,27 @@ def test_a_line_ranked_within_itself_keeps_its_threshold_whatever_lines_lie_else
 
 
 def test_a_member_held_to_its_floor_commits_by_the_state_of_each_cell():
-    """The three states of the review of 10 December 2026, on eight cells ranked within their
-    line at a 90th-percentile threshold: cell 0 is seen under the floor and not tested, so it
-    commits nothing; cell 1 is seen under it and tested, so it counts against as far as the
-    test rules a body out; cell 2 ranks high on a line where nothing stands out (its least rank
-    is 1), so it is no target and counts against; cells 3 to 5 may be targets and are judged as
-    without the floor; cell 6 is unseen and tested, cell 7 unseen and untested."""
+    """The three states of the review of 10 December 2026, negative only where detectability is
+    shown, on nine cells ranked within their line at a 90th-percentile threshold. Cells 0 and 1
+    are seen under the floor; cells 2 and 3 rank high on a line where nothing stands out (their
+    least rank is 1), quiet ground above the floor. Of each pair the body test reaches the
+    second, which counts against as far as the test rules a body out, and not the first, which
+    commits nothing. Cells 4 to 6 may be targets and are judged as without the floor; cell 7 is
+    unseen and tested, cell 8 unseen and untested."""
 
     from mining_pipeline.core.interpretation.body_detection import BodyBound
 
-    values = np.array([0.95, 0.95, 0.95, 0.95, 0.92, 0.5, np.nan, np.nan])
-    supported = np.array([True] * 6 + [False] * 2)
-    below = np.array([True, True] + [False] * 6)
-    positive = np.array([False, False, False, True, True, True, False, False])
-    least = np.array([0.5, 0.5, 1.0, 0.5, 0.5, 0.5, -np.inf, -np.inf])
+    values = np.array([0.95, 0.95, 0.95, 0.95, 0.95, 0.92, 0.5, np.nan, np.nan])
+    supported = np.array([True] * 7 + [False] * 2)
+    below = np.array([True, True] + [False] * 7)
+    positive = np.array([False] * 4 + [True] * 3 + [False] * 2)
+    least = np.array([0.5, 0.5, 1.0, 1.0, 0.5, 0.5, 0.5, -np.inf, -np.inf])
     bound = BodyBound(
-        cells=np.array([1, 6]),
-        background=np.array([2.0, 2.0]),
-        estimate=np.array([0.0, 0.0]),
-        information=np.array([4.0, 4.0]),
-        absolute=lambda threshold: np.array([8.0, 8.0]),
+        cells=np.array([1, 3, 7]),
+        background=np.full(3, 2.0),
+        estimate=np.zeros(3),
+        information=np.full(3, 4.0),
+        absolute=lambda threshold: np.full(3, 8.0),
     )
 
     def layer(member):
@@ -116,9 +117,9 @@ def test_a_member_held_to_its_floor_commits_by_the_state_of_each_cell():
         GridMember(
             "m",
             values,
-            supported & ~below,
+            supported & positive,
             BodyBound(
-                np.array([6]),
+                np.array([7]),
                 np.array([2.0]),
                 np.zeros(1),
                 np.full(1, 4.0),
@@ -126,24 +127,27 @@ def test_a_member_held_to_its_floor_commits_by_the_state_of_each_cell():
             ),
         )
     )
-    assert found.target[[0, 1, 2, 6, 7]] == pytest.approx(0.0)
-    assert found.against[0] == 0.0 and found.against[7] == 0.0
-    assert found.against[1] == pytest.approx(0.6 * bound.against(0.9)[0]) and found.against[1] > 0.5
-    assert found.against[2] > 0.5
-    assert found.target[3:6] == pytest.approx(plain.target[3:6])
-    assert found.against[3:6] == pytest.approx(plain.against[3:6])
-    assert found.target[3] > 0.3
+    ruled_out = 0.6 * bound.against(0.9)
+    assert found.target[[0, 1, 2, 3, 7, 8]] == pytest.approx(0.0)
+    # Untested, ground under the floor and quiet ground above it are inconclusive.
+    assert found.against[[0, 2, 8]] == pytest.approx(0.0)
+    # Tested, both count against as far as the readings rule a body out.
+    assert found.against[[1, 3, 7]] == pytest.approx(ruled_out) and (ruled_out > 0.5).all()
+    assert found.target[4:7] == pytest.approx(plain.target[4:7])
+    assert found.against[4:7] == pytest.approx(plain.against[4:7])
+    assert found.target[4] > 0.3
     assert member_cell_states([held]) == {
         "m": {
             "may_be_target": 3,
-            "above_floor_not_standing_out": 1,
+            "above_floor_not_standing_out_tested": 1,
+            "above_floor_not_standing_out_inconclusive": 1,
             "below_floor_tested": 1,
             "below_floor_inconclusive": 1,
             "unseen_tested": 1,
         }
     }
-    # A bound may hold a cell seen under the floor, never one the member reads.
-    reads_one = BodyBound(np.array([2]), np.zeros(1), np.zeros(1), np.ones(1))
+    # A bound may hold a seen cell that may not be a target, never one the member reads.
+    reads_one = BodyBound(np.array([4]), np.zeros(1), np.zeros(1), np.ones(1))
     with pytest.raises(ValueError, match="reads"):
         layer(
             GridMember(

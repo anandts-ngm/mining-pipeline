@@ -55,9 +55,11 @@ class GridMember:
     floor of the member's model and to standing out of its background
     (``geophysical_members``): ``least`` is each cell's least threshold on the member's own scale
     (a rank for a ranked member), under which no option's threshold falls; ``positive`` marks
-    the cells that reach it, the only ones that may commit target mass; ``below_floor`` marks
-    the supported cells under the floor, which commit nothing from their values and count
-    against a target only through the member's ``bound``, which may hold them.
+    the supported cells that reach it, the only ones whose values the member reads
+    (:meth:`reads`). A supported cell short of it, under the floor (``below_floor``) or above it
+    without standing out of its background, commits nothing from its value and counts against
+    a target only through the member's ``bound``, which may hold it: ground is negative only
+    where a body there has been shown detectable.
     """
 
     label: str
@@ -70,21 +72,24 @@ class GridMember:
     below_floor: np.ndarray | None = None
 
     def reads(self) -> np.ndarray:
-        """The cells whose values the member reads for or against a target: those it supports,
-        less those under its floor."""
+        """The cells whose values the member reads for or against a target: those it supports
+        that reach its least target where it has one (``positive``), and otherwise those it
+        supports above its floor."""
 
         seen = np.asarray(self.supported, bool)
-        if self.below_floor is None:
-            return seen
-        return seen & ~np.asarray(self.below_floor, bool)
+        if self.positive is not None:
+            return seen & np.asarray(self.positive, bool)
+        if self.below_floor is not None:
+            return seen & ~np.asarray(self.below_floor, bool)
+        return seen
 
 
 def member_cell_states(members: Sequence[GridMember]) -> dict[str, dict[str, int]]:
-    """For each member, how many grid cells it reads in each state: may be a target (above its
-    floor and standing out of its background), above its floor but not standing out, under its
-    floor with a body test (``below_floor_tested``: they count against a target as far as the
-    test rules one out) or without one (``below_floor_inconclusive``: nothing either way), and
-    unseen cells its body test bounds."""
+    """For each member, how many grid cells it sees in each state: may be a target (above its
+    floor and standing out of its background, the cells it reads), and, seen above its floor
+    without standing out or seen under it, reached by its body test (``*_tested``: they count
+    against a target as far as the test rules one out) or not (``*_inconclusive``: nothing
+    either way); and the unseen cells its body test reaches."""
 
     found = {}
     for member in members:
@@ -95,13 +100,15 @@ def member_cell_states(members: Sequence[GridMember]) -> dict[str, dict[str, int
             if member.below_floor is None
             else np.asarray(member.below_floor, bool) & seen
         )
-        positive = seen & ~below if member.positive is None else seen & member.positive
+        reads = member.reads()
+        quiet = seen & ~below & ~reads
         bounded = np.zeros(count, bool)
         if member.bound is not None:
             bounded[member.bound.cells] = True
         found[member.label] = {
-            "may_be_target": int(positive.sum()),
-            "above_floor_not_standing_out": int((seen & ~below & ~positive).sum()),
+            "may_be_target": int(reads.sum()),
+            "above_floor_not_standing_out_tested": int((quiet & bounded).sum()),
+            "above_floor_not_standing_out_inconclusive": int((quiet & ~bounded).sum()),
             "below_floor_tested": int((below & bounded).sum()),
             "below_floor_inconclusive": int((below & ~bounded).sum()),
             "unseen_tested": int((~seen & bounded).sum()),
@@ -208,11 +215,12 @@ def geophysical_source(
     test measuring there what the readings would have seen.
 
     A member with a ``least`` is never stepped at a threshold under it in a cell, and one with
-    ``positive`` commits target mass only in the cells it marks: a cell of a line without
-    contrast, or under its model's physical floor, is no target however it ranks. A cell under
-    the floor (``below_floor``) commits nothing from its value; where the member's ``bound``
-    holds it, it counts against the target as far as the readings rule out a body there, as an
-    unseen cell does (the three states of the external review of 10 December 2026).
+    ``positive`` reads only the cells it marks: a cell of a line without contrast, or under its
+    model's physical floor, is no target however it ranks, and commits nothing from its value;
+    where the member's ``bound`` holds it, it counts against the target as far as the readings
+    rule out a body there, as an unseen cell does, and elsewhere it is inconclusive (the three
+    states of the external review of 10 December 2026: negative only where detectability is
+    shown).
     """
 
     if not members or not threshold_percentiles:
@@ -254,11 +262,6 @@ def geophysical_source(
                     reliability=reliability,
                     increasing=increasing,
                 )
-                if member.positive is not None:
-                    layer = replace(
-                        layer,
-                        target=np.where(np.asarray(member.positive, bool), layer.target, 0.0),
-                    )
                 if weight is not None:
                     layer = replace(
                         layer, target=layer.target * weight, against=layer.against * weight
