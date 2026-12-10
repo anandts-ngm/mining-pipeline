@@ -44,9 +44,10 @@ MONGOLIAN = [
     "ӨТ шугам дээрх хөндлөн зураас ба сум: шугамын цэгүүд ба зай өсөх чиглэл",
     "Огтлол дээрх хар шатлалт шугам: судалгааны гүн",
 ]
-#: The bodies the view adds to the colour bars' view, by index: the susceptibility shell, with
-#: cells beyond the depth of investigation and its surface, replaces the colour bars' own.
-SUSCEPTIBILITY, MVI, CORE, COINCIDENCE = 9, 11, 12, 13
+#: The bodies the key is tested on, by index: the magnetisation amplitude shell, inserted after
+#: the seven deposit bodies, the colour bars' susceptibility shell, its certain core and the
+#: coincidence volume.
+MVI, SUSCEPTIBILITY, CORE, COINCIDENCE = 7, 10, 12, 13
 
 
 def _shell_beyond(centre, radius: float = 60.0, cell: float = 10.0) -> dict:
@@ -66,19 +67,24 @@ def _marks_view() -> dict:
     """The colour bars' view (seven deposit bodies, chargeability and susceptibility shells, a
     hidden resistivity shell and the hung IP sections, which record their faint cells and their
     line), its susceptibility shell with cells beyond the depth of investigation and a surface,
-    and, hidden, a magnetisation amplitude shell, the susceptibility shell's certain core and a
-    coincidence volume; its IP line carries its stations."""
+    and, hidden, a magnetisation amplitude shell before the other shells, with cells beyond the
+    depth of investigation too, the susceptibility shell's certain core and a coincidence volume;
+    its IP line carries its stations."""
 
     scene = colour_bar_view()
-    shell = scene["bodies"][SUSCEPTIBILITY]
-    mask = _shell_beyond((-500.0, 250.0, -150.0))
-    shell.update(node_id="shell:susceptibility", cell_mask=mask, surface=cell_surface(mask))
     hidden = {"level_kind": "absolute", "visible_default": False, "parts": []}
-    scene["bodies"] += [
+    scene["bodies"].insert(
+        MVI,
         {**hidden, "name": "MVI amplitude 0.01", "quantity": "mvi_amplitude", "level": 0.01,
          "unit": "SI", "colour": list(shell_colour("mvi_amplitude", 0.01, "SI")), "pattern": "stripes",
          "category": "magnetics", "scope": "West model", "scope_area": "West", "scope_method": "MVI",
-         **shell_scale_place("mvi_amplitude", 0.01, "SI"), "cell_mask": ball_cells((-300.0, -250.0, -150.0))},
+         **shell_scale_place("mvi_amplitude", 0.01, "SI"), "cell_mask": _shell_beyond((-300.0, -250.0, -150.0))},
+    )  # fmt: skip
+    shell = scene["bodies"][SUSCEPTIBILITY]
+    assert shell["quantity"] == "susceptibility"
+    mask = _shell_beyond((-500.0, 250.0, -150.0))
+    shell.update(node_id="shell:susceptibility", cell_mask=mask, surface=cell_surface(mask))
+    scene["bodies"] += [
         {**hidden, "name": "Certain core", "quantity": "susceptibility", "level": 0.01, "unit": "SI",
          "colour": shell["colour"], "category": "magnetics", "scope": "West model", "scope_area": "West",
          "scope_method": "3-D", "certainty": "core", "certainty_of": "shell:susceptibility",
@@ -89,6 +95,10 @@ def _marks_view() -> dict:
          "cell_mask": ball_cells((100.0, -250.0, -150.0), 30.0)},
     ]  # fmt: skip
     scene["overlays"][0]["rings"][0]["stations"] = [0.0, 600.0]
+    assert [scene["bodies"][i]["quantity"] for i in (CORE, COINCIDENCE)] == [
+        "susceptibility",
+        "coincidence",
+    ]
     assert all(layer.get("beyond_doi") and layer.get("doi_line") for layer in scene["textured"])
     return scene
 
@@ -112,16 +122,16 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.nothing=[await only([]),key()];
   result.alone={
    deposits:await only(deposits),
-   susceptibility:await only(['#hud input[data-i="9"]']),
-   mvi:await only(['#hud input[data-i="11"]']),
-   core:await only(['#hud input[data-i="12"]']),
-   coincidence:await only(['#hud input[data-i="13"]']),
+   susceptibility:await only(['#hud input[data-i="__SUSCEPTIBILITY__"]']),
+   mvi:await only(['#hud input[data-i="__MVI__"]']),
+   core:await only(['#hud input[data-i="__CORE__"]']),
+   coincidence:await only(['#hud input[data-i="__COINCIDENCE__"]']),
    sections:await only(['#hud input[data-tx]']),
    lines:await only(['#hud input[data-ov="0"]']),
    boundary:await only(['#bnd']),
   };
   // The drawing row follows Show bodies as blocks.
-  await only(['#hud input[data-i="9"]']);
+  await only(['#hud input[data-i="__SUSCEPTIBILITY__"]']);
   const blocks=document.getElementById('body-blocks');
   set(blocks,true);await sleep(50);
   const cellsRow=rows().find(row=>row.querySelector('[data-icon="volume"]'));
@@ -132,13 +142,18 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.all=words();
   const swatchOf=text=>rows().find(row=>row.textContent===text);
   const striped=swatchOf('Diagonal stripes: magnetisation amplitude (MVI)').querySelector('.sw');
-  const treeStripes=document.querySelector('#hud input[data-i="11"]').parentElement.querySelector('.sw');
+  const treeStripes=document.querySelector('#hud input[data-i="__MVI__"]').parentElement.querySelector('.sw');
   result.stripes=[getComputedStyle(striped).backgroundImage.startsWith('repeating-linear-gradient('),striped.style.background===treeStripes.style.background];
   const opacity=text=>+getComputedStyle(swatchOf(text).querySelector('.sw')).opacity;
+  // The faint swatch is a plain body's, though the striped shell before it has faint cells too.
+  result.faintPlain=!getComputedStyle(swatchOf('Faint: cells beyond the depth of investigation').querySelector('.sw')).backgroundImage.includes('repeating');
   result.faint=[opacity('Faint: cells beyond the depth of investigation'),FAINT_BEYOND];
   result.seeThrough=[opacity("See-through: a shell's certain core or widest extent"),FAINT_ENSEMBLE];
   result.glow=[...swatchOf("White glow, in three strengths: a deposit-hypothesis body's evidence").querySelectorAll('.sw')].map(sw=>sw.classList.contains('glow'));
   result.dot=swatchOf("Coloured dot on a label: the body's leading deposit model").querySelector('.sw').classList.contains('dot');
+  // Each row's words beside its swatches, the glow's three included, not wrapped under them.
+  result.beside=rows().filter(row=>{const swatches=row.querySelectorAll('.sw'),last=swatches[swatches.length-1].getBoundingClientRect(),words=row.querySelector(':scope>span:not(.sw)').getBoundingClientRect();
+   return !(words.left>=last.right&&words.top<last.bottom);}).map(row=>row.textContent);
   result.symbols=rows().map(row=>{const sw=row.querySelector('.sw');return sw.dataset.icon||[...sw.classList].filter(c=>!['sw','chip'].includes(c)).join(' ');});
   // What a mark means is said in the key alone: the entries below it keep their names and values.
   const said=host=>{const clone=host.cloneNode(true);clone.querySelector('#legend-marks')?.remove();
@@ -161,7 +176,15 @@ def _rows(*names: str) -> list[str]:
 
 def test_the_key_of_marks_says_what_each_mark_shown_means(tmp_path):
     browser = require_browser("the legend's key of marks")
-    page = before_first_draw(render_scene_html(_marks_view()), CHECKS)
+    checks = CHECKS
+    for name, index in (
+        ("MVI", MVI),
+        ("SUSCEPTIBILITY", SUSCEPTIBILITY),
+        ("CORE", CORE),
+        ("COINCIDENCE", COINCIDENCE),
+    ):
+        checks = checks.replace(f"__{name}__", str(index))
+    page = before_first_draw(render_scene_html(_marks_view()), checks)
     path = tmp_path / "marks.html"
     result = browser_result(
         browser,
@@ -188,7 +211,7 @@ def test_the_key_of_marks_says_what_each_mark_shown_means(tmp_path):
     assert result["alone"] == {
         "deposits": _rows("plain", "glow", "dot", "cells"),
         "susceptibility": _rows("plain", "faint", "surface"),
-        "mvi": _rows("stripes", "cells"),
+        "mvi": _rows("stripes", "faint", "cells"),
         "core": _rows("see-through", "cells"),
         "coincidence": _rows("sky blue", "cells"),
         "sections": _rows("faint", "doi line"),
@@ -204,12 +227,14 @@ def test_the_key_of_marks_says_what_each_mark_shown_means(tmp_path):
     # stripes are the striped swatch the layer tree draws the shell with.
     assert result["all"] == list(ROWS.values())
     assert result["stripes"] == [True, True]
+    assert result["faintPlain"] is True
     faint, at = result["faint"]
     assert abs(faint - at) < 1e-6
     see_through, at = result["seeThrough"]
     assert abs(see_through - at) < 1e-6
     assert result["glow"] == [True, True, True]
     assert result["dot"] is True
+    assert result["beside"] == []
     assert result["symbols"] == [
         "", "", "", "", "glow", "dot", "", "surface", "volume",
         "line solid", "line ticked", "line stepped",

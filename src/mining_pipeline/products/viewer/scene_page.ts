@@ -1379,7 +1379,9 @@ function followLegendView(){if(!legend||legendViewKey()===legendView)return;clea
 function marksEntry(): LegendEntry | null{
  const shown=meshes.map((_,i)=>i).filter(i=>visible[i]&&!ghostBody(i)&&inView(`body:${i}`)),first=(test: (i: number)=>boolean)=>shown.find(test);
  const plain=first(i=>!meshes[i].stripes&&certaintyOf[i]<0&&!isCoincidence(i)),striped=first(i=>!!meshes[i].stripes);
- const beyond=first(i=>!!(S.bodies[i].cell_mask?.beyond||S.bodies[i].surface?.beyond)),certain=first(i=>certaintyOf[i]>=0),coincidence=first(isCoincidence);
+ const faintCells=(i: number)=>!!(S.bodies[i].cell_mask?.beyond||S.bodies[i].surface?.beyond);
+ // The faint swatch is a plain body's where one is shown, so it shows faintness alone.
+ const beyond=first(i=>faintCells(i)&&!meshes[i].stripes)??first(faintCells),certain=first(i=>certaintyOf[i]>=0),coincidence=first(isCoincidence);
  const deposits=shown.filter(isDeposit),glowing=deposits.some(i=>glowOf(i)>0);
  // The hung IP sections shown that record their cells beyond the depth of investigation and
  // the line along them (a page written before 10 December 2026 records neither, and says both
@@ -1392,7 +1394,7 @@ function marksEntry(): LegendEntry | null{
  const doiLine=hung.some(i=>S.textured![i].doi_line)||!!sections?.drawn();
  const ipLine=(S.overlays||[]).find((ov,oi)=>{if(!overlayVisible[oi]||ov.label_role!=='line')return false;const rings=Array.isArray(ov.rings)?ov.rings:overlayRings[oi];return !rings||rings.some(r=>!!r.stations);});
  const sw=(background: string,opacity=1)=>`<span class="sw" style="background:${background}${opacity<1?`;opacity:${opacity}`:''}"></span>`;
- const row=(symbol: string,words: string,tip='')=>`<div${tip?` title="${escapeHTML(tip)}"`:''}>${symbol}${escapeHTML(words)}</div>`;
+ const row=(symbol: string,words: string,tip='')=>`<div${tip?` title="${escapeHTML(tip)}"`:''}>${symbol}<span>${escapeHTML(words)}</span></div>`;
  const rows: string[]=[];
  if(plain!==undefined)rows.push(row(sw(swatchBackground(rgb(meshes[plain].colour),false)),say('Plain fill: a geophysical anomaly body or a deposit-hypothesis body'),
   say("A shell of susceptibility, chargeability, resistivity or conductivity, or a deposit-hypothesis body. A shell's colour says what was measured and its level on the quantity's fixed scale, which the colour bars below give; a deposit-hypothesis body's colour is named in its entry.")));
@@ -1402,7 +1404,7 @@ function marksEntry(): LegendEntry | null{
   format('Faint, at {0} %: cells beyond the depth of investigation, which the readings constrain too weakly to draw as a body',Math.round(100*FAINT_BEYOND))));
  if(certain!==undefined)rows.push(row(sw(swatchBackground(rgb(meshes[certain].colour),!!meshes[certain].stripes),FAINT_ENSEMBLE),say("See-through: a shell's certain core or widest extent"),
   say("Drawn see-through in its shell's colour, over the shell.")));
- if(glowing)rows.push(row(Object.keys(GLOW).map(glowSwatch).join(''),say("White glow, in three strengths: a deposit-hypothesis body's evidence"),
+ if(glowing)rows.push(row(['very strong','strong','positive'].map(glowSwatch).join(''),say("White glow, in three strengths: a deposit-hypothesis body's evidence"),
   say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour.")));
  // A deposit body is labelled, its dot before its name, while it glows or Label everything is on.
  const labelled=deposits.find(i=>labelEverything||!tooWeak(i));

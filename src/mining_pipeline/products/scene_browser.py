@@ -525,6 +525,8 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #legend :is(.entry,.entry>div):has(>.sw:first-child){display:grid;grid-template-columns:12px minmax(0,1fr);column-gap:8px;align-items:start;margin:2px 0}
 #legend :is(.entry,.entry>div):has(>.sw:first-child)>:not(.sw){grid-column:2}
 #legend :is(.entry,.entry>div):has(>.sw+.sw){display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:6px}
+#legend #legend-marks>div:has(>.sw+.sw){display:grid;grid-template-columns:repeat(3,12px) minmax(0,1fr);column-gap:6px}
+#legend #legend-marks>div>:not(.sw){grid-column:-2}
 #legend .sw{margin-right:0}
 #legend .ramp{height:10px;margin:6px 0 4px;border-radius:3px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.15)}
 #legend .scale-bar{margin:4px 0 6px}#legend .scale-bar .ramp{position:relative;margin:2px 0 0}
