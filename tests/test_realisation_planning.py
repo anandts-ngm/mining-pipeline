@@ -11,12 +11,12 @@ from mining_pipeline.core.drilling.planning import (
     REGION_GEOMETRY_COLUMNS,
     admit_regions,
     deviation_intervals,
-    directions,
     rank_designs,
     scoring_mask,
     search_region,
     select_programme,
 )
+from mining_pipeline.core.drilling.trajectories import directions
 from mining_pipeline.core.interpretation.target_model import (
     SourceModel,
     build_realisations,

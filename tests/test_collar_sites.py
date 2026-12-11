@@ -38,11 +38,11 @@ from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
 from mining_pipeline.core.drilling.planning import (
     collar_slopes,
     declared_design,
-    directions,
     search_region,
     slopes_on_inset,
     trajectories_below_terrain,
 )
+from mining_pipeline.core.drilling.trajectories import directions
 from mining_pipeline.core.drilling.trench_design import ACCESS_REFUSALS, TRENCH_COLUMNS
 from mining_pipeline.core.interpretation.target_model import target_regions
 from tests.helpers.rasters import write_raster

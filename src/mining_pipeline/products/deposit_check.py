@@ -260,7 +260,7 @@ def _layers(
     import geopandas as gpd
     import shapely
 
-    from mining_pipeline.core.drilling.hole_database import trace_points
+    from mining_pipeline.core.drilling.trajectories import trace_points
     from mining_pipeline.products.drill_style import campaign_qml
     from mining_pipeline.products.qgis_project import (
         categorized_qml,

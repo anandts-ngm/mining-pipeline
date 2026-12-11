@@ -38,7 +38,8 @@ from mining_pipeline.core.drilling.hole_tiers import (
     TARGET,
     tier_of,
 )
-from mining_pipeline.core.drilling.package_models import num, vertical
+from mining_pipeline.core.drilling.package_models import num
+from mining_pipeline.core.drilling.trajectories import vertical
 from mining_pipeline.core.interpretation.deposit_bands import factor_text
 
 if TYPE_CHECKING:

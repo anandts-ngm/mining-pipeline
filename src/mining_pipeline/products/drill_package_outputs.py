@@ -24,12 +24,13 @@ from shapely.ops import substring
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, SITE_FLAG, flagged
 from mining_pipeline.core.drilling.hole_tiers import TARGET
-from mining_pipeline.core.drilling.package_models import num, text, vertical
+from mining_pipeline.core.drilling.package_models import num, text
 from mining_pipeline.core.drilling.package_scene import (
     PackageScene,
     composite_words,
     region_footprint,
 )
+from mining_pipeline.core.drilling.trajectories import vertical
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 from mining_pipeline.products.drill_package_bodies import dimensions_method
 from mining_pipeline.products.drill_package_contingent import design_stage, plan_methods

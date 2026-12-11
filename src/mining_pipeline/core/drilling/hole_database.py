@@ -38,15 +38,15 @@ from mining_pipeline.core.drilling.log_features import (
     read_log_features,
 )
 from mining_pipeline.core.drilling.rock_classes import RockClasses, RockClassSpec, classify
-from mining_pipeline.core.drilling.trajectories import desurvey
+from mining_pipeline.core.drilling.trajectories import trace_points
 
 __all__ = [
     "DatabaseSpec",
     "HoleDatabase",
     "IntervalTable",
+    "collar_points",
     "read_database",
     "source_paths",
-    "trace_points",
 ]
 
 
@@ -200,16 +200,16 @@ def source_paths(spec: dict[str, Any], resolve: Callable[[Any], Path]) -> list[P
     return list(dict.fromkeys(path.resolve() for path in found))
 
 
-def trace_points(collar: tuple[float, float, float], azimuth_deg, dip_deg, depths) -> np.ndarray:
-    """(len(depths), 3) points on the straight path from ``collar`` (dip positive down)."""
+def collar_points(collar, depths) -> np.ndarray:
+    """(len(depths), 3) points ``depths`` m down the straight path of a ``Collars.csv`` record
+    (``easting``, ``northing``, ``elevation_m``, ``azimuth_deg``, ``dip_deg`` positive down)."""
 
-    return desurvey(
-        np.asarray(collar, float)[None, :],
-        np.zeros(1),
-        np.full((1, 1), float(azimuth_deg)),
-        np.full((1, 1), float(dip_deg)),
-        np.asarray(depths, float),
-    )[0]
+    return trace_points(
+        (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"])),
+        float(collar["azimuth_deg"]),
+        float(collar["dip_deg"]),
+        depths,
+    )
 
 
 @dataclass

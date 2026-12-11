@@ -48,7 +48,6 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from mining_pipeline.core.drilling.hole_database import trace_points
 from mining_pipeline.core.drilling.package_models import (
     MAGNETIC_DOI_FIELDS,
     IPLine,
@@ -59,6 +58,7 @@ from mining_pipeline.core.drilling.package_models import (
     runs_of,
     sample_cells,
 )
+from mining_pipeline.core.drilling.trajectories import trace_points
 from mining_pipeline.core.drilling.validation import grouped_auc_interval
 from mining_pipeline.core.sensitivity_doi import ELECTRICAL_DOI_THRESHOLD, MAGNETIC_DOI_THRESHOLD
 

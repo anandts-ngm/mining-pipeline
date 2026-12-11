@@ -538,7 +538,7 @@ def _plan_sheet(c: _Context):
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
 
-    from mining_pipeline.core.drilling.hole_database import trace_points
+    from mining_pipeline.core.drilling.trajectories import trace_points
 
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.spec.project, "Drill holes: collars and traces")

@@ -762,8 +762,8 @@ def tested_targets(
         bodies_crossed,
         body_crossings,
     )
-    from mining_pipeline.core.drilling.hole_database import trace_points
     from mining_pipeline.core.drilling.model_check import hole_samples
+    from mining_pipeline.core.drilling.trajectories import trace_points
 
     found: dict[str, list[tuple[str, str]]] = {str(hole): [] for hole in holes["hole_id"]}
     entry = pd.to_numeric(holes["entry_m"], errors="coerce").to_numpy(float)

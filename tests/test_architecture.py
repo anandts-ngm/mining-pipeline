@@ -146,7 +146,7 @@ def test_finished_runs_are_read_through_core_never_through_a_product_module():
 #: 30 October 2026. They may only shrink: split one, then lower or remove its
 #: entry here.
 LARGE_MODULES = {
-    "core/drilling/package_scene.py": 1700,
+    "core/drilling/package_scene.py": 1625,
     "core/geology/geological_model.py": 2575,
     "engine/workflows/magnetics.py": 1650,
     "products/inversion_figures.py": 2150,

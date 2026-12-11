@@ -52,21 +52,12 @@ def _collars(collars: pd.DataFrame) -> dict[str, Any]:
     return {str(row["hole_id"]): row for row in collars.to_dict("records")}
 
 
-def _trace(collar, depths) -> np.ndarray:
-    from mining_pipeline.core.drilling.hole_database import trace_points
-
-    return trace_points(
-        (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"])),
-        float(collar["azimuth_deg"]),
-        float(collar["dip_deg"]),
-        depths,
-    )
-
-
 def interval_lines(table: pd.DataFrame, collars: pd.DataFrame):
     """A 3-D line per interval along its hole's trace; none where the interval has no depths."""
 
     from shapely.geometry import LineString
+
+    from mining_pipeline.core.drilling.hole_database import collar_points
 
     by_hole = _collars(collars)
     lines = []
@@ -76,7 +67,7 @@ def interval_lines(table: pd.DataFrame, collars: pd.DataFrame):
         if collar is None or not (math.isfinite(start) and math.isfinite(end)):
             lines.append(None)
             continue
-        lines.append(LineString([tuple(point) for point in _trace(collar, [start, end])]))
+        lines.append(LineString([tuple(point) for point in collar_points(collar, [start, end])]))
     return lines
 
 
@@ -86,12 +77,14 @@ def depth_points(table: pd.DataFrame, collars: pd.DataFrame):
 
     from shapely.geometry import Point
 
+    from mining_pipeline.core.drilling.hole_database import collar_points
+
     by_hole = _collars(collars)
     points = []
     for row in table.to_dict("records"):
         collar = by_hole.get(str(row["hole_id"]))
         points.append(
-            None if collar is None else Point(*_trace(collar, [float(row["depth_m"])])[0])
+            None if collar is None else Point(*collar_points(collar, [float(row["depth_m"])])[0])
         )
     return points
 

@@ -313,15 +313,16 @@ class StripLog:
 
 def _sampling(row: dict[str, Any], step: float) -> tuple[float, int]:
     """The run's sampling of a trench: the spacing of the samples its search scored (the
-    searched line, ``line_length_m``, cut into ``ceil(length / step)`` equal samples) and the
-    number of them the dug stretch holds."""
+    searched line, ``line_length_m``, sampled as the search samples it,
+    ``trench_design.sampling``) and the number of them the dug stretch holds."""
+
+    from mining_pipeline.core.drilling.trench_design import sampling
 
     length = _number(row.get("length_m"))
     line = _number(row.get("line_length_m"))
     if not math.isfinite(line):
         line = length
-    count = max(1, int(math.ceil(line / step)))
-    spacing = line / count
+    _, spacing = sampling(line, step)
     return spacing, max(1, int(round(length / spacing)))
 
 
@@ -334,10 +335,11 @@ def _strip(S: PackageScene, t: dict, grounds: GroundColumns) -> StripLog:
     """A trench's sampling and what the run's own records give along it."""
 
     from mining_pipeline.core.drilling.trench_grounds import DEPOSIT_BODY_GROUND
+    from mining_pipeline.core.drilling.trench_settings import TrenchSearch
 
     row = t["row"]
     settings = S.trench_record.get("settings") or {}
-    step = float(settings.get("step_m", 1.0))
+    step = float(settings.get("step_m", TrenchSearch.step_m))
     spacing, count = _sampling(row, step)
     edges = np.arange(count + 1) * spacing
     chainage = (np.arange(count) + 0.5) * spacing

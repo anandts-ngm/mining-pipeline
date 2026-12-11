@@ -1,14 +1,16 @@
-"""Hole directions and rig envelopes keep their meaning."""
+"""Hole directions, straight and drawn paths, and rig envelopes keep their meaning."""
 
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
 
 from mining_pipeline.core.drilling.contracts import Rig
-from mining_pipeline.core.drilling.planning import directions
+from mining_pipeline.core.drilling.trajectories import directions
 
 
 def test_rig_envelope_uses_rope_and_downhole_length():
@@ -34,3 +36,73 @@ def test_rig_envelope_uses_rope_and_downhole_length():
 )
 def test_hole_directions_match_analytical_geometry(inclination, azimuth, expected):
     np.testing.assert_allclose(directions(azimuth, inclination) * 100.0, expected, atol=1e-9)
+
+
+def test_one_straight_path_is_the_single_station_desurvey_bit_for_bit():
+    """``trace_points`` is the straight path every reader of a hole uses; it gives the very
+    points minimum curvature gives a hole surveyed once at its collar."""
+
+    from mining_pipeline.core.drilling.trajectories import desurvey, trace_points
+
+    rng = np.random.default_rng(3)
+    depths = np.r_[0.0, rng.uniform(0.0, 800.0, 40), -2.0]
+    for azimuth, dip in zip(rng.uniform(0, 360, 50), rng.uniform(-90, 90, 50), strict=True):
+        collar = rng.uniform([-1e6, 4e6, 200.0], [1e6, 6e6, 3000.0])
+        surveyed = desurvey(
+            collar[None, :], np.zeros(1), np.full((1, 1), azimuth), np.full((1, 1), dip), depths
+        )[0]
+        assert trace_points(collar, azimuth, dip, depths).tobytes() == surveyed.tobytes()
+
+
+def test_the_packages_straight_trace_is_the_same_path_with_either_dip_sign():
+    """The packages' trace keeps its own order of arithmetic (bit for bit what sealed packages
+    drew) but is the same path as ``trace_points``; a design row's dip, negative down, and a
+    hole record's, positive down, both run the hole downwards."""
+
+    from mining_pipeline.core.drilling.trajectories import straight_trace, trace_points, vertical
+
+    for dip in (-60.0, 60.0, -90.0, 45.0):
+        md, east, north, rl = straight_trace(1000.0, 2000.0, 900.0, 225.0, dip, 300.0)
+        assert md[0] == 0.0 and md[-1] == 300.0 and np.all(np.diff(md) > 0)
+        points = trace_points((1000.0, 2000.0, 900.0), 225.0, abs(dip), md)
+        np.testing.assert_allclose(np.c_[east, north, rl], points, atol=1e-9)
+        assert np.all(np.diff(rl) < 0)
+        np.testing.assert_allclose(900.0 - rl, vertical(md, dip), atol=1e-9)
+
+
+def _scene(search: dict) -> Any:
+    """A package scene of a run whose specification declares ``search``."""
+
+    return SimpleNamespace(spec={"designs": {"search": search}})
+
+
+def test_a_package_draws_its_paths_by_the_run_s_declared_search():
+    """A package's deviation envelope is drawn by the calculation's own function from the run's
+    declared search, so a search without deviation or set-out error draws every path on the
+    planned trace, and one leaving the count out draws the search's own default count."""
+
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.drilling.package_scene import deviation_paths
+    from mining_pipeline.core.drilling.trajectories import trace_points
+
+    hole = {"collar": [500.0, 600.0, 1200.0], "azimuth_grid": 135.0, "dip": -60.0, "length": 212.0}
+    still = {"deviation_draws": 5, "setout_sd_m": 0.0, "sd_azimuth_deg_per_100m": 0.0,
+             "sd_dip_deg_per_100m": 0.0}  # fmt: skip
+    paths, depths = deviation_paths(_scene(still), hole, 1)
+    assert paths.shape == (5, len(depths), 3) and depths[0] == 0.0 and depths[-1] == 212.0
+    planned = trace_points(hole["collar"], 135.0, 60.0, depths)
+    for path in paths:
+        np.testing.assert_allclose(path, planned, atol=1e-6)
+    paths, _ = deviation_paths(_scene({}), hole, 1)
+    assert len(paths) == TrajectorySearch().deviation_draws
+    # Drawn again from the same seed, the paths repeat; from another, they differ.
+    again, _ = deviation_paths(_scene({}), hole, 1)
+    other, _ = deviation_paths(_scene({}), hole, 2)
+    assert again.tobytes() == paths.tobytes() and not np.allclose(other, paths)
+
+
+def test_the_interval_probability_is_read_one_way():
+    from mining_pipeline.core.drilling.grade_model import INTERVAL_PROBABILITY, interval_probability
+
+    assert interval_probability({}) == INTERVAL_PROBABILITY == 0.5
+    assert interval_probability({"interval_probability": 0.8}) == 0.8

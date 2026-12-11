@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.drilling.grade_model import interval_probability
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, core_pxrf_sources
 from mining_pipeline.core.drilling.information import interpretation_entropy
 from mining_pipeline.core.drilling.positions import (
@@ -1181,7 +1182,7 @@ def design_programme(
             grade,
             pooled,
             search,
-            probability=float(ctx.spec["grade_model"].get("interval_probability", 0.5)),
+            probability=interval_probability(ctx.spec["grade_model"]),
         )
         option_grades.to_csv(out / "Design_Option_Grades.csv", index=False)
         option_runs.to_csv(out / "Design_Option_Grade_Intervals.csv", index=False)

@@ -59,8 +59,6 @@ from mining_pipeline.core.drilling.package_models import (
     runs_of,
     sample_magnetics,
     source_words,
-    straight_trace,
-    vertical,
 )
 from mining_pipeline.core.drilling.package_plans import RunPlans, drawn_designs, read_plans
 from mining_pipeline.core.drilling.package_tiers import (
@@ -73,6 +71,7 @@ from mining_pipeline.core.drilling.package_tiers import (
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.package_volumes import JointModel
 from mining_pipeline.core.drilling.target_volumes import region_ranks
+from mining_pipeline.core.drilling.trajectories import straight_trace, vertical
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
 from mining_pipeline.core.sensitivity_doi import MAGNETIC_DOI_THRESHOLD
 
@@ -1240,29 +1239,18 @@ def renumbered(S: PackageScene, programme: pd.DataFrame) -> pd.DataFrame:
 
 
 def deviation_paths(S: PackageScene, d: dict, seed: int):
-    """Plausible drilled paths of a planned hole: the run's random-walk deviation and set-out
-    error."""
+    """Plausible drilled paths of a planned hole, every 5 m: the run's random-walk deviation and
+    set-out error, drawn as the calculation draws them (``planning.drawn_paths``)."""
 
-    from mining_pipeline.core.drilling.trajectories import DeviationModel, desurvey, deviation_draws
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch
+    from mining_pipeline.core.drilling.planning import drawn_paths
 
-    search = S.spec["designs"]["search"]
-    generator = np.random.default_rng(seed)
-    draws = int(search.get("deviation_draws", 64))
-    md, azimuth, dip = deviation_draws(
-        d["azimuth_grid"],
-        abs(d["dip"]),
-        d["length"],
-        DeviationModel(
-            float(search.get("sd_azimuth_deg_per_100m", 2.0)),
-            float(search.get("sd_dip_deg_per_100m", 1.0)),
-        ),
-        draws=draws,
-        rng=generator,
-    )
-    collars = np.tile(np.asarray(d["collar"], float), (draws, 1))
-    collars[:, :2] += generator.normal(0.0, float(search.get("setout_sd_m", 2.0)), (draws, 2))
+    search = TrajectorySearch.declared(S.spec["designs"]["search"])
     depths = np.r_[np.arange(0.0, d["length"], 5.0), d["length"]]
-    paths = desurvey(collars, md, azimuth, dip, depths)
+    paths = drawn_paths(
+        d["collar"], d["azimuth_grid"], abs(d["dip"]), d["length"], depths, search,
+        rng=np.random.default_rng(seed),
+    )  # fmt: skip
     return paths, depths
 
 

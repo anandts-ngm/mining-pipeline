@@ -32,7 +32,6 @@ from mining_pipeline.core.drilling.package_models import (
     num,
     rng,
     sample_magnetics,
-    vertical,
     within_spread,
 )
 from mining_pipeline.core.drilling.package_scene import (
@@ -41,6 +40,7 @@ from mining_pipeline.core.drilling.package_scene import (
     fmt_q,
     grid_fields,
 )
+from mining_pipeline.core.drilling.trajectories import drawn_points, vertical
 from mining_pipeline.core.ip.model_support import at_bound
 from mining_pipeline.products import color_ramps, map_sheets, section_interpolation, section_panel
 from mining_pipeline.products import package_frame as frame
@@ -856,13 +856,8 @@ def envelope(sec: Section, d: dict):
     """The deviation envelope in the section: p5-p95 of the drawn paths across the planned path."""
 
     paths, depths = d["paths"], d["path_depths"]
-    a, p = math.radians(d["azimuth_grid"]), math.radians(abs(d["dip"]))
     e0, n0, z0 = d["collar"]
-    nominal = np.c_[
-        e0 + depths * math.cos(p) * math.sin(a),
-        n0 + depths * math.cos(p) * math.cos(a),
-        z0 - depths * math.sin(p),
-    ]
+    nominal = np.c_[drawn_points(e0, n0, z0, d["azimuth_grid"], d["dip"], depths)]
     # Every path is laid along the one tangent the hole's own trace is drawn along
     # (:func:`draw_design`), so the envelope stands round the trace as drawn.
     tangent = sec.plane.tangent(d["e"], d["n"])

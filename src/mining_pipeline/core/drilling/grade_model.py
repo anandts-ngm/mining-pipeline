@@ -97,6 +97,7 @@ __all__ = [
     "grade_data",
     "grade_inputs",
     "grade_intervals",
+    "interval_probability",
     "path_grades",
 ]
 
@@ -105,6 +106,10 @@ AXES = ("major", "semi_major", "minor")
 #: The seed a grade model's draws take when no specification gives one, the drill
 #: calculation's own default.
 DEFAULT_SEED = 20261012
+
+#: Judgement: the chance a bin must reach above a cutoff to join a predicted interval where a
+#: specification's ``grade_model`` declares no ``interval_probability``: more likely than not.
+INTERVAL_PROBABILITY = 0.5
 
 #: The stream of the specification's seed that grade-model draws use, apart from every other
 #: draw of a drill calculation.
@@ -975,6 +980,13 @@ def path_grades(models: dict[str, ElementModel], paths: np.ndarray, edges) -> pd
         for cutoff in model.cutoffs:
             table[f"{element}_p_above_{cutoff:g}"] = known(model.exceedance(cutoff, pooled))
     return pd.DataFrame(table)
+
+
+def interval_probability(settings: dict[str, Any]) -> float:
+    """The chance a bin must reach above a cutoff to join a predicted interval
+    (:func:`grade_intervals`), as a specification's ``grade_model`` block declares it."""
+
+    return float(settings.get("interval_probability", INTERVAL_PROBABILITY))
 
 
 def grade_intervals(

@@ -448,7 +448,7 @@ def test_a_hole_reports_where_a_cutoff_is_expected_and_its_true_thickness():
 
 
 def test_an_inclined_hole_reports_vertical_depths_and_its_angle_to_the_vein():
-    from mining_pipeline.core.drilling.planning import directions
+    from mining_pipeline.core.drilling.trajectories import directions
 
     models, _ = fit_grade_models(_settings(), _evidence(), terrain=_terrain)
     # Drilled west at 60 degrees from (560, 425), against the vein's eastward dip: it meets

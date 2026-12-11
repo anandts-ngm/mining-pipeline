@@ -38,7 +38,7 @@ from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, marked, site
 from mining_pipeline.core.drilling.contracts import TrajectorySearch
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
 from mining_pipeline.core.drilling.information import information_words
-from mining_pipeline.core.drilling.package_models import num, text, vertical
+from mining_pipeline.core.drilling.package_models import num, text
 from mining_pipeline.core.drilling.package_scene import (
     LOG_WORDS,
     PackageScene,
@@ -65,6 +65,7 @@ from mining_pipeline.core.drilling.package_tiers import (
     unsited_note,
 )
 from mining_pipeline.core.drilling.package_trenches import drill_view
+from mining_pipeline.core.drilling.trajectories import vertical
 from mining_pipeline.products import (
     drill_model_test,
     drill_package_bodies,

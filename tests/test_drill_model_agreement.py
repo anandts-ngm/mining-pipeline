@@ -44,7 +44,7 @@ def _drawable(database: Path) -> Path:
     """The deposit check's database run with what the package draws besides: each collar's toe,
     the logs of the two logged holes, and the rock classes its composites were read as."""
 
-    from mining_pipeline.core.drilling.hole_database import trace_points
+    from mining_pipeline.core.drilling.trajectories import trace_points
 
     path = database / "csv" / "Collars.csv"
     collars = pd.read_csv(path)

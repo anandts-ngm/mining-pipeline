@@ -65,10 +65,6 @@ def text(value) -> str:
     return str(value).strip()
 
 
-def vertical(md, dip):
-    return np.asarray(md, float) * math.sin(math.radians(abs(dip)))
-
-
 def nice(value: float, up: bool) -> float:
     """The nearest 1, 2 or 5 times a power of ten above (``up``) or below ``value``."""
 
@@ -222,19 +218,6 @@ class StraightPlane:
         """A path laid onto the plane, which is straight (:meth:`StationLine.path`)."""
 
         return self.project(e, n)
-
-
-def straight_trace(e0, n0, z0, azimuth, dip, length, step=2.5):
-    """A planned hole's straight path every ``step`` m: along-hole depth, easting, northing and RL."""
-
-    md = np.r_[np.arange(0.0, length, step), length]
-    a, p = math.radians(azimuth), math.radians(abs(dip))
-    return (
-        md,
-        e0 + md * math.cos(p) * math.sin(a),
-        n0 + md * math.cos(p) * math.cos(a),
-        z0 - md * math.sin(p),
-    )
 
 
 def runs_of(mask, md) -> list[tuple[float, float]]:

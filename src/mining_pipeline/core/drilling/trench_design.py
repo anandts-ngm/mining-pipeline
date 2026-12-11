@@ -87,6 +87,7 @@ __all__ = [
     "ground_columns",
     "ground_strike",
     "reach_cells",
+    "sampling",
     "strike_length",
     "trench_columns",
 ]
@@ -488,6 +489,15 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
     return list(zip(edges[::2].tolist(), edges[1::2].tolist(), strict=True))
 
 
+def sampling(length: float, step: float) -> tuple[int, float]:
+    """How the search samples a line ``length`` m long: ``ceil(length / step)`` equal samples,
+    at least one, and their spacing. The trench packages lay a trench's strip log on the same
+    samples (``trench_strip``)."""
+
+    count = max(1, int(math.ceil(length / step)))
+    return count, length / count
+
+
 class _Scorer:
     """Reads a line against the layer: the columns its dug samples and pits cross, the terrain
     under it, and what it would cost to dig and sample."""
@@ -526,8 +536,7 @@ class _Scorer:
             return "too_long"
         if not self.boundary.covers(LineString([start, end])):
             return "outside_boundary"
-        count = max(1, int(math.ceil(length / search.step_m)))
-        spacing = length / count
+        count, spacing = sampling(length, search.step_m)
         along = (end - start) / length
         t = (np.arange(count) + 0.5) * spacing
         xy = start[None, :] + t[:, None] * along[None, :]

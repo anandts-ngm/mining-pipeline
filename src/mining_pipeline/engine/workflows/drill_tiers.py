@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.collar_sites import beyond_limits
+from mining_pipeline.core.drilling.grade_model import interval_probability
 from mining_pipeline.engine.workflows import drill_body_holes
 from mining_pipeline.engine.workflows.drill_context import (
     Context,
@@ -528,7 +529,7 @@ def _write(ctx: Context, out, targets, designs, proposed, options, outcomes, reg
             grade,
             options,
             search,
-            probability=float(ctx.spec["grade_model"].get("interval_probability", 0.5)),
+            probability=interval_probability(ctx.spec["grade_model"]),
         )
         _save(out / "Design_Option_Grades.csv", option_grades, append)
         _save(out / "Design_Option_Grade_Intervals.csv", option_runs, append)

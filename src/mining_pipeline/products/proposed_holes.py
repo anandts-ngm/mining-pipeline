@@ -16,7 +16,7 @@ aimed through (``deposit_body``) and its stretch through it as an interval. A ru
 no hole, or none to draw, draws nothing and says so.
 
 Nothing is recalculated. Each hole stands on its straight planned path from the run's collar
-(``package_models.straight_trace``); its entry, exit, hit fractions, predicted log and grade
+(``trajectories.straight_trace``); its entry, exit, hit fractions, predicted log and grade
 intervals are the run's, and its class and values are the hole-value run's.
 """
 
@@ -300,7 +300,7 @@ def _hole(
         site_footnote,
     )
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, tier_of
-    from mining_pipeline.core.drilling.package_models import straight_trace
+    from mining_pipeline.core.drilling.trajectories import straight_trace
     from mining_pipeline.products.hole_value import at_base_rates
 
     name = _name(row, programme)
@@ -432,7 +432,7 @@ def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, 
     the hole and below the collar."""
 
     from mining_pipeline.core.drilling.design_records import merged_rocks, predicted_log
-    from mining_pipeline.core.drilling.package_models import vertical
+    from mining_pipeline.core.drilling.trajectories import vertical
 
     def span(kind: str, a, b, **values) -> dict:
         return {

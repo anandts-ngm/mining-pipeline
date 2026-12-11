@@ -107,7 +107,7 @@ def drilled_intervals(
     unknown."""
 
     from mining_pipeline.core.drilling.hole_analyses import composite_range
-    from mining_pipeline.core.drilling.hole_database import trace_points
+    from mining_pipeline.core.drilling.trajectories import trace_points
 
     columns = [
         "hole_id", "depth_m", "from_m", "to_m", "easting", "northing", "vertical_m", *cuts,

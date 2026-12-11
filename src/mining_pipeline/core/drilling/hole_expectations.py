@@ -24,8 +24,8 @@ from mining_pipeline.core.drilling.package_models import (
     runs_of,
     source_class_runs,
     threshold_words,
-    vertical,
 )
+from mining_pipeline.core.drilling.trajectories import vertical
 
 if TYPE_CHECKING:
     from mining_pipeline.core.drilling.package_scene import PackageScene

@@ -24,7 +24,7 @@ __all__ = ["design_grades", "log_rows", "programme_grades", "programme_records",
 def _straight_bins(row: dict, bin_m: float) -> tuple[np.ndarray, np.ndarray]:
     """Bin edges along a design and its direction (east, north, up)."""
 
-    from mining_pipeline.core.drilling.planning import directions
+    from mining_pipeline.core.drilling.trajectories import directions
 
     length = float(row["planned_depth_m"])
     edges = np.append(np.arange(0.0, length, bin_m), length)
@@ -46,13 +46,14 @@ def design_grades(
     """
 
     from mining_pipeline.core.drilling.grade_model import grade_intervals, path_grades
+    from mining_pipeline.core.drilling.trajectories import points_along
 
     tables, totals, runs = [], [], []
     for row in designs.to_dict("records"):
         edges, vector = _straight_bins(row, search.bin_m)
         collar = np.array([row["easting"], row["northing"], row["rl_m"]], dtype=float)
         centres = (edges[:-1] + edges[1:]) / 2.0
-        table = path_grades(grade.models, (collar + centres[:, None] * vector)[None], edges)
+        table = path_grades(grade.models, points_along(collar, vector, centres)[None], edges)
         lengths = np.diff(edges)
         total = {"design_id": row["design_id"]}
         for element, model in grade.models.items():
@@ -83,33 +84,32 @@ def programme_grades(ctx: Context, grade, row: dict, search, *, index: int, stre
     deviation draws of declared holes and of each tier's holes apart from those of programme
     holes."""
 
-    from mining_pipeline.core.drilling.grade_model import grade_intervals, path_grades
-    from mining_pipeline.core.drilling.trajectories import (
-        DeviationModel,
-        desurvey,
-        deviation_draws,
+    from mining_pipeline.core.drilling.grade_model import (
+        grade_intervals,
+        interval_probability,
+        path_grades,
     )
+    from mining_pipeline.core.drilling.planning import drawn_paths
 
     edges, vector = _straight_bins(row, search.bin_m)
     centres = (edges[:-1] + edges[1:]) / 2.0
     # A generator of its own, so adding grades leaves every other draw of the run unchanged.
     rng = np.random.default_rng((ctx.seed, stream, index))
-    draws = search.deviation_draws
-    md, azimuth, dip = deviation_draws(
+    collar = [row["easting"], row["northing"], row["rl_m"]]
+    paths = drawn_paths(
+        collar,
         row["azimuth_deg"],
         -row["dip_deg"],
         row["planned_depth_m"],
-        DeviationModel(search.sd_azimuth_deg_per_100m, search.sd_dip_deg_per_100m),
-        draws=draws,
+        centres,
+        search,
         rng=rng,
     )
-    collars = np.tile([row["easting"], row["northing"], row["rl_m"]], (draws, 1)).astype(float)
-    collars[:, :2] += rng.normal(0.0, search.setout_sd_m, (draws, 2))
-    table = path_grades(grade.models, desurvey(collars, md, azimuth, dip, centres), edges)
+    table = path_grades(grade.models, paths, edges)
     runs = grade_intervals(
         table,
         grade.models,
-        probability=float(ctx.spec["grade_model"].get("interval_probability", 0.5)),
+        probability=interval_probability(ctx.spec["grade_model"]),
         direction=vector,
     )
     hole = {"drill_hole_id": row["drill_hole_id"], "design_id": row["design_id"]}

@@ -324,17 +324,6 @@ def _rgba(colour: str) -> str:
     return f"{red},{green},{blue},255"
 
 
-def _trace(collar: Mapping[Any, Any], depths) -> np.ndarray:
-    from mining_pipeline.core.drilling.hole_database import trace_points
-
-    return trace_points(
-        (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"])),
-        float(collar["azimuth_deg"]),
-        float(collar["dip_deg"]),
-        depths,
-    )
-
-
 def _frame(frame: pd.DataFrame, geometry, epsg: int):
     import geopandas as gpd
 
@@ -348,11 +337,13 @@ def _intervals(frame: pd.DataFrame, collars: pd.DataFrame, epsg: int):
 
     from shapely.geometry import LineString
 
+    from mining_pipeline.core.drilling.hole_database import collar_points
+
     by_hole = {str(row["hole_id"]): row for row in collars.to_dict("records")}
     return _frame(
         frame,
         (
-            LineString(_trace(by_hole[str(row["hole_id"])], [row["from_m"], row["to_m"]]))
+            LineString(collar_points(by_hole[str(row["hole_id"])], [row["from_m"], row["to_m"]]))
             for row in frame.to_dict("records")
         ),
         epsg,
@@ -468,6 +459,7 @@ def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], ep
                 style=views[0].style if views else None,
             )
         )
+    from mining_pipeline.core.drilling.hole_database import collar_points
     from mining_pipeline.core.drilling.model_check import COLLAR_COLUMNS
 
     placed = ["hole_id", "easting", "northing", "elevation_m", "azimuth_deg", "dip_deg", "length_m"]
@@ -476,7 +468,7 @@ def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], ep
     layers.append(
         package_outputs.Layer(
             name="collars",
-            frame=_frame(holes, (Point(*_trace(r, [0.0])[0]) for r in records), epsg),
+            frame=_frame(holes, (Point(*collar_points(r, [0.0])[0]) for r in records), epsg),
             title="Collars",
             group="Holes",
             style=single_symbol_qml(point_symbol(_rgba(HOLE_COLOUR), 2.4), geometry_type=0),
@@ -486,7 +478,9 @@ def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], ep
         package_outputs.Layer(
             name="traces",
             frame=_frame(
-                holes, (LineString(_trace(r, [0.0, float(r["length_m"])])) for r in records), epsg
+                holes,
+                (LineString(collar_points(r, [0.0, float(r["length_m"])])) for r in records),
+                epsg,
             ),
             title="Traces",
             group="Holes",

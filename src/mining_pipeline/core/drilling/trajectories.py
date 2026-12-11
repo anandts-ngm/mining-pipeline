@@ -3,6 +3,9 @@
 One minimum-curvature routine serves measured surveys, the display of logged holes and the
 Monte Carlo draws that stand in for surveys a hole never had. A draw is a plausible path, not a
 measurement: an unsurveyed hole's position at depth is uncertain, and the draws carry that.
+
+Every direction and straight path is drawn here. A design row stores its dip negative down
+(``dip_deg``), as the sealed runs hold it, and each caller turns it positive at the call.
 """
 
 import math
@@ -11,11 +14,56 @@ from dataclasses import dataclass
 import numpy as np
 
 
-def _unit_vectors(azimuth_deg, dip_deg):
+def directions(azimuth_deg, dip_deg):
+    """Unit vectors (east, north, up) at grid azimuth ``azimuth_deg`` and ``dip_deg`` below
+    horizontal, for any shapes that broadcast."""
+
     azimuth, dip = np.deg2rad(azimuth_deg), np.deg2rad(dip_deg)
     return np.stack(
         (np.cos(dip) * np.sin(azimuth), np.cos(dip) * np.cos(azimuth), -np.sin(dip)), axis=-1
     )
+
+
+def points_along(collar, vector, depths) -> np.ndarray:
+    """(len(depths), 3) points ``depths`` m from ``collar`` along the unit ``vector``."""
+
+    origin = np.asarray(collar, dtype=float)
+    return origin[None, :] + np.asarray(depths, dtype=float)[:, None] * np.asarray(vector)[None, :]
+
+
+def trace_points(collar, azimuth_deg, dip_deg, depths) -> np.ndarray:
+    """(len(depths), 3) points on the straight path from ``collar`` (dip positive down)."""
+
+    return points_along(collar, directions(float(azimuth_deg), float(dip_deg)), depths)
+
+
+def straight_trace(e0, n0, z0, azimuth, dip, length, step=2.5):
+    """A planned hole's straight path every ``step`` m as the packages draw it: along-hole
+    depth, easting, northing and RL (``dip`` of either sign, taken as down)."""
+
+    md = np.r_[np.arange(0.0, length, step), length]
+    return (md, *drawn_points(e0, n0, z0, azimuth, dip, md))
+
+
+def drawn_points(e0, n0, z0, azimuth, dip, md):
+    """Easting, northing and RL ``md`` m along a straight hole as the packages draw it
+    (``dip`` of either sign, taken as down)."""
+
+    # The packages multiply the depth by the dip's cosine and then the azimuth's sine, an order
+    # that differs from trace_points's depth times the direction in the last bit. It is kept so
+    # a package made again from a sealed run draws and quotes the very points it drew before.
+    a, p = math.radians(azimuth), math.radians(abs(dip))
+    return (
+        e0 + md * math.cos(p) * math.sin(a),
+        n0 + md * math.cos(p) * math.cos(a),
+        z0 - md * math.sin(p),
+    )
+
+
+def vertical(md, dip):
+    """The vertical depth ``md`` m along a straight hole at ``dip`` of either sign."""
+
+    return np.asarray(md, float) * math.sin(math.radians(abs(dip)))
 
 
 def desurvey(collars, md, azimuth_deg, dip_deg, depths):
@@ -28,23 +76,21 @@ def desurvey(collars, md, azimuth_deg, dip_deg, depths):
 
     origin = np.atleast_2d(np.asarray(collars, dtype=float))
     stations = np.asarray(md, dtype=float)
-    directions = _unit_vectors(np.atleast_2d(azimuth_deg), np.atleast_2d(dip_deg))
+    unit = directions(np.atleast_2d(azimuth_deg), np.atleast_2d(dip_deg))
     requested = np.asarray(depths, dtype=float)
-    draws, count = directions.shape[:2]
+    draws, count = unit.shape[:2]
     lengths = np.diff(stations)
-    cosine = np.clip(np.sum(directions[:, :-1] * directions[:, 1:], axis=-1), -1.0, 1.0)
+    cosine = np.clip(np.sum(unit[:, :-1] * unit[:, 1:], axis=-1), -1.0, 1.0)
     angles = np.arccos(cosine)
     straight = angles < 1e-8
     safe = np.where(straight, 1.0, angles)
-    perpendicular = (directions[:, 1:] - cosine[..., None] * directions[:, :-1]) / np.sin(safe)[
-        ..., None
-    ]
+    perpendicular = (unit[:, 1:] - cosine[..., None] * unit[:, :-1]) / np.sin(safe)[..., None]
 
     def displacement(index, length):
         # ``index`` and ``length`` broadcast over draws; the last station continues straight.
         last = index >= count - 1
         clipped = np.minimum(index, count - 2) if count > 1 else np.zeros_like(index)
-        t0 = np.take_along_axis(directions, index[..., None, None].repeat(3, -1), axis=1)[:, 0]
+        t0 = np.take_along_axis(unit, index[..., None, None].repeat(3, -1), axis=1)[:, 0]
         if count == 1:
             return length[:, None] * t0
         angle = np.take_along_axis(angles, clipped[:, None], axis=1)[:, 0]
@@ -96,8 +142,8 @@ def minimum_curvature(collar, stations, depths):
         raise ValueError("survey depths must start at zero and strictly increase")
     if (np.abs(dip) > 90).any() or ((azimuth < 0) | (azimuth >= 360)).any():
         raise ValueError("survey angles are outside their declared range")
-    directions = _unit_vectors(azimuth, dip)
-    angles = np.arccos(np.clip(np.sum(directions[:-1] * directions[1:], axis=1), -1, 1))
+    unit = directions(azimuth, dip)
+    angles = np.arccos(np.clip(np.sum(unit[:-1] * unit[1:], axis=1), -1, 1))
     if (angles > math.pi - 1e-6).any():
         raise ValueError("opposed survey directions do not define a unique spherical arc")
     return desurvey(origin[None, :], md, azimuth[None, :], dip[None, :], requested)[0]

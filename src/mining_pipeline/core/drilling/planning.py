@@ -1,7 +1,7 @@
 """Straight drill-trajectory geometry and the realisation search for complete hole designs.
 
-``directions``, ``collar_slopes`` and ``trajectories_below_terrain`` are shared trajectory
-geometry. The realisation search scores every rig-compatible design aimed at a target region
+``collar_slopes`` and ``trajectories_below_terrain`` are shared trajectory geometry, on the
+directions and straight paths of ``trajectories``. The realisation search scores every rig-compatible design aimed at a target region
 against the plausible models and ranks the designs over a sweep of trade-offs.
 
 A target region's shape (:func:`region_geometry`) decides how it should be crossed. Through a
@@ -21,15 +21,10 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.drilling.contracts import Rig
+from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
+from mining_pipeline.core.drilling.trajectories import directions, points_along
 from mining_pipeline.core.interpretation import target_geometry
 from mining_pipeline.core.terrain.terrain_sampling import InsetTerrain
-
-
-def directions(azimuth, inclination):
-    a, d = np.radians(azimuth), np.radians(inclination)
-    return np.stack((np.sin(a) * np.cos(d), np.cos(a) * np.cos(d), -np.sin(d)), axis=-1)
-
 
 #: Judgement: the slope a collar or a trench stands on is read across 25 m, about the footprint
 #: of a diamond-drill pad and the search's collar spacing, and about one cell of the global
@@ -530,7 +525,7 @@ def _trimmed(model, starts, vectors, lengths, ends, search) -> np.ndarray:
 
 def _path_samples(collar, vector, length, step):
     depths = np.arange(step / 2, length, step)
-    return depths, collar[None, :] + depths[:, None] * vector[None, :]
+    return depths, points_along(collar, vector, depths)
 
 
 def design_path(row, search) -> np.ndarray:
@@ -1236,17 +1231,33 @@ def deviated_paths(row, search, *, rng) -> tuple[np.ndarray, np.ndarray]:
     ``setout_sd_m`` horizontal error and drilled with the declared random-walk deviation, sampled
     every ``step_m`` along the hole; returns the depths and the (draws, depths, 3) points."""
 
+    depths = np.arange(search.step_m / 2, row["planned_depth_m"], search.step_m)
+    collar = [row["easting"], row["northing"], row["rl_m"]]
+    paths = drawn_paths(
+        collar, row["azimuth_deg"], -row["dip_deg"], row["planned_depth_m"], depths, search, rng=rng
+    )
+    return depths, paths
+
+
+def drawn_paths(
+    collar, azimuth_deg, dip_deg, length_m, depths, search: TrajectorySearch, *, rng
+) -> np.ndarray:
+    """(``search.deviation_draws``, len(depths), 3) plausible drilled paths of a hole planned
+    straight from ``collar`` at ``azimuth_deg`` and ``dip_deg`` (positive down) for ``length_m``:
+    each set out with ``setout_sd_m`` horizontal error and drilled with the declared random-walk
+    deviation. The calculation's forecasts and grades and the packages' envelopes all draw
+    their paths here, in this order of draws from ``rng``."""
+
     from mining_pipeline.core.drilling.trajectories import DeviationModel, desurvey, deviation_draws
 
     draws = search.deviation_draws
     deviation = DeviationModel(search.sd_azimuth_deg_per_100m, search.sd_dip_deg_per_100m)
     md, azimuth, dip = deviation_draws(
-        row["azimuth_deg"], -row["dip_deg"], row["planned_depth_m"], deviation, draws=draws, rng=rng
+        azimuth_deg, dip_deg, length_m, deviation, draws=draws, rng=rng
     )
-    collars = np.tile([row["easting"], row["northing"], row["rl_m"]], (draws, 1)).astype(float)
+    collars = np.tile(np.asarray(collar, dtype=float), (draws, 1))
     collars[:, :2] += rng.normal(0.0, search.setout_sd_m, (draws, 2))
-    depths = np.arange(search.step_m / 2, row["planned_depth_m"], search.step_m)
-    return depths, desurvey(collars, md, azimuth, dip, depths)
+    return desurvey(collars, md, azimuth, dip, depths)
 
 
 def deviation_intervals(model, row, region, search, *, rng):

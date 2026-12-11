@@ -967,7 +967,7 @@ def _holes(collars: pd.DataFrame | None, validation: Mapping[str, Any]) -> pd.Da
     """Each hole tested: its collar and the end of its straight trace in plan, the place it
     belongs to, that place's score per model and whether it reaches the cut for each."""
 
-    from mining_pipeline.core.drilling.hole_database import trace_points
+    from mining_pipeline.core.drilling.trajectories import trace_points
 
     if collars is None or not len(collars):
         return None

@@ -478,3 +478,25 @@ def test_the_samples_track_keys_only_the_shades_it_draws():
     assert key(tested, "background", pits=True) == (
         "2 samples: grey in the ground tested, blue in background, squares from pits"
     )
+
+
+def test_a_strip_log_lays_a_trench_on_the_samples_its_search_scored():
+    """The strip log samples a trench as the search scored its line (``trench_design.sampling``):
+    the searched line cut into equal samples no longer than the step, the dug stretch holding as
+    many of them as fit."""
+
+    import math
+
+    from mining_pipeline.core.drilling.trench_design import sampling
+    from mining_pipeline.core.drilling.trench_strip import _sampling
+
+    for line in (0.4, 1.0, 9.99, 10.0, 10.01, 37.3, 300.0):
+        for step in (0.5, 1.0, 2.5):
+            count, spacing = sampling(line, step)
+            assert count == max(1, math.ceil(line / step)) and spacing <= step
+            assert spacing * count == pytest.approx(line)
+            assert _sampling({"length_m": line, "line_length_m": line}, step) == (spacing, count)
+    # Dug along part of its searched line, a trench keeps the line's spacing, not its own.
+    assert _sampling({"length_m": 5.0, "line_length_m": 10.4}, 1.0) == (10.4 / 11, 5)
+    # A run that recorded no searched line is read along the dug length.
+    assert _sampling({"length_m": 10.4}, 1.0) == (10.4 / 11, 11)

@@ -17,13 +17,14 @@ import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import numpy as np
 
-from mining_pipeline.core.drilling.package_models import num, vertical
+from mining_pipeline.core.drilling.package_models import num
 from mining_pipeline.core.drilling.package_scene import fmt_q, quantiles
 from mining_pipeline.core.drilling.package_tiers import (
     NO_TARGET_ALONG,
     expected_target,
     meets_no_target,
 )
+from mining_pipeline.core.drilling.trajectories import vertical
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products import section_panel
 from mining_pipeline.products.drill_package_section_marks import (

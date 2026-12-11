@@ -22,7 +22,8 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY
-from mining_pipeline.core.drilling.package_models import num, text, vertical
+from mining_pipeline.core.drilling.package_models import num, text
+from mining_pipeline.core.drilling.trajectories import vertical
 from mining_pipeline.core.interpretation.body_dimensions import ANOMALY_STATEMENT
 from mining_pipeline.core.interpretation.deposit_bands import factor_text
 
