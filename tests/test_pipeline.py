@@ -219,6 +219,31 @@ def test_unrecordable_startup_cleanup_preserves_unrelated_files(literal, monkeyp
     assert pipeline_module.logging.getLogger("mining_pipeline").handlers == []
 
 
+def test_an_interrupted_manifest_write_leaves_the_previous_manifest_whole(literal, monkeypatch):
+    from mining_pipeline.core.datasets import atomic
+
+    config, register, spec = literal
+    manifest = _run(config, register, spec)
+    layout = RunLayout(config.runs_root, manifest.run_id)
+    before = layout.manifest_path.read_bytes()
+    manifest.warnings.append("a change the interrupted write would have recorded")
+
+    def interrupted(source, target):  # noqa: ARG001
+        raise OSError("synthetic interruption before the replacement")
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(atomic.os, "replace", interrupted)
+        with pytest.raises(OSError, match="synthetic interruption"):
+            pipeline_module._write_manifest(layout, manifest)
+
+    assert layout.manifest_path.read_bytes() == before
+    assert sorted(path.name for path in layout.run_dir.iterdir() if path.is_file()) == [
+        "run_manifest.json"
+    ]
+    pipeline_module._write_manifest(layout, manifest)
+    assert load_run_manifest(layout).warnings == manifest.warnings
+
+
 def test_resume_startup_validation_failure_preserves_manifest_and_closes_logger(
     literal, monkeypatch
 ):

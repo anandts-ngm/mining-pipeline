@@ -17,6 +17,7 @@ from typing import cast
 
 from mining_pipeline import __version__
 from mining_pipeline.config import InputRecord, ProjectConfig, load_config, load_register
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.code_identity import CODE_IDENTITY_ALGORITHM, scoped_code_digest
 from mining_pipeline.core.datasets.environment_identity import execution_environment
 from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_json
@@ -203,7 +204,7 @@ def _discard_unrecordable_new_run(layout: RunLayout) -> None:
         return
     # A failed startup owns only these initial files and empty directories. Anything else
     # could be unrelated work or a completed artifact and must survive cleanup.
-    allowed_files = {layout.log_path, root / ".run_manifest.json.tmp"}
+    allowed_files = {layout.log_path}
     allowed_directories = {layout.logs_dir, layout.staging_root, layout.phases_root}
     for path in root.rglob("*"):
         if has_symlink_component(path) or (path.is_file() and path not in allowed_files):
@@ -507,12 +508,8 @@ def _write_phase_qaqc(ctx: RunContext, phase_id: str, report: QAQCReport) -> Pat
 
 def _write_manifest(layout: RunLayout, manifest: RunManifest) -> Path:
     path = layout.manifest_path
-    temporary = layout.run_dir / ".run_manifest.json.tmp"
-    temporary.write_text(
-        json.dumps(manifest.as_dict(), indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(path)
+    payload = json.dumps(manifest.as_dict(), indent=2, allow_nan=False) + "\n"
+    atomic_bytes(path, payload.encode("utf-8"))
     return path
 
 
