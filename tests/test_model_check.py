@@ -710,7 +710,9 @@ def _section(folder: Path, support=ELIGIBLE_SUPPORT) -> Path:
     ).to_parquet(folder / "L1_Data_v01.parquet")  # fmt: skip
     (folder / "L1_Metadata_v01.json").write_text(
         json.dumps(
-            {"class_section": {"chargeable_threshold_mv_v": 15.0}, "model_support": support,
+            {"class_section": {"chargeable_threshold_mv_v": 15.0,
+                               "weakly_chargeable_threshold_mv_v": 7.5},
+             "model_support": support,
              "dc": {"status": "FIT_TARGET_REACHED", "bounds": [-12.0, 2.0]},
              "ip": {"status": "FIT_TARGET_REACHED", "bounds": [0.0, 0.1]}}
         ),
@@ -737,6 +739,28 @@ def test_a_section_cell_past_the_electrode_span_or_held_at_a_bound_is_unknown(tm
         "set_aside_samples": {"outside_electrode_span": 1, "held_at_bound": 1},
         "electrode_span_m": {"L1": [0.0, 100.0]},
     }
+
+
+def test_a_section_without_its_class_thresholds_is_refused(tmp_path):
+    """A section's chargeable and weakly chargeable thresholds are the ones its class section
+    records (the area-weighted P90 inside the DOI over the definition's floor, without the cells
+    held at the ceiling, and its declared fraction of that). No other rule stands in for them, so
+    a section recording neither, or only one, is refused rather than given a threshold of the
+    reader's own (an unweighted P90 with no floor, and half of it)."""
+
+    from mining_pipeline.core.drilling.package_models import read_ip_line
+
+    for name, classes in (("none", None), ("chargeable", {"chargeable_threshold_mv_v": 15.0})):
+        path = _section(tmp_path / name / "ip" / "inversion" / "IP_2D")
+        record = path.with_name("L1_Metadata_v01.json")
+        meta = json.loads(record.read_text(encoding="utf-8"))
+        if classes is None:
+            meta.pop("class_section")
+        else:
+            meta["class_section"] = classes
+        record.write_text(json.dumps(meta), encoding="utf-8")
+        with pytest.raises(ValueError, match="records no chargeable and weakly chargeable"):
+            read_ip_line(path, lambda e, n: np.full(np.shape(e), 20.0), 50.0, 0.4, None)
 
 
 def _joint(folder: Path, support) -> Path:

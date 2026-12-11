@@ -502,15 +502,16 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
 
     The section's cells carry their own positions, including the in-core cells beyond the end
     electrodes, so the line is built from them: along_m is the station inside the electrode spread
-    and continues beyond it. Where the section records no chargeable threshold, the 90th
-    percentile of its cells inside the DOI at ``doi_level`` stands for it. ``read_stations`` reads a
-    GeoPackage layer (the located stations, when the section's IP run wrote them). The DOI
-    level is the one the section's run recorded, or ``doi_level`` for a section that records none.
-    The cells the
-    calculation sets aside, outside the electrode span of the readings its chargeability fit used
-    or held at a bound its fits record, are set aside by the calculation's own rules
-    (``section_cells``) and painted into the model (``IPModel.SET_ASIDE``); a section written
-    without its fitted readings takes its located stations' span, else its cells'.
+    and continues beyond it. Its chargeable and weakly chargeable thresholds are the ones its
+    class section records (``section_products.chargeable_threshold`` and ``weakly_chargeable``);
+    a section that records neither is refused (ValueError), since no other rule may stand in for
+    them. ``read_stations`` reads a GeoPackage layer (the located stations, when the section's IP
+    run wrote them). The DOI level is the one the section's run recorded, or ``doi_level`` for a
+    section that records none. The cells the calculation sets aside, outside the electrode span
+    of the readings its chargeability fit used or held at a bound its fits record, are set aside
+    by the calculation's own rules (``section_cells``) and painted into the model
+    (``IPModel.SET_ASIDE``); a section written without its fitted readings takes its located
+    stations' span, else its cells'.
     """
 
     import json
@@ -536,13 +537,15 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
     model = IPModel(path, line, ground, lateral_m)
     meta_path = path.with_name(path.name.replace("_Model_v01.parquet", "_Metadata_v01.json"))
     meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-    classes = meta.get("class_section", {})
+    classes = meta.get("class_section") or {}
     chargeable = num(classes.get("chargeable_threshold_mv_v"))
-    if not np.isfinite(chargeable):
-        inside = model.cells.doi_ip_index <= doi_level
-        chargeable = float(np.nanpercentile(model.cells.chargeability_mv_v[inside], 90))
     weak = num(classes.get("weakly_chargeable_threshold_mv_v"))
-    weak = weak if np.isfinite(weak) else chargeable / 2
+    if not (np.isfinite(chargeable) and np.isfinite(weak)):
+        raise ValueError(
+            f"{path.name}: the section records no chargeable and weakly chargeable thresholds "
+            "(its class section), so the drill calculation cannot read it; run its IP "
+            "processing again"
+        )
     line_id = str(cells.line_id.iloc[0])
     stations = None
     support = next(iter(sorted(path.parents[2].glob("*IP_Line_Support_v01.gpkg"))), None)

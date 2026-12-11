@@ -73,7 +73,10 @@ def _section(folder: Path, support=ELIGIBLE_SUPPORT) -> Path:
     (folder / "L1_Metadata_v01.json").write_text(
         json.dumps(
             {
-                "class_section": {"chargeable_threshold_mv_v": 15.0},
+                "class_section": {
+                    "chargeable_threshold_mv_v": 15.0,
+                    "weakly_chargeable_threshold_mv_v": 7.5,
+                },
                 "model_support": support,
             }
         ),
