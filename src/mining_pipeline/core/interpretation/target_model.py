@@ -52,6 +52,7 @@ __all__ = [
     "PackedTargets",
     "PersistenceRule",
     "READING_ENDS",
+    "VOLUME_ARRAYS",
     "RealisationSet",
     "SourceModel",
     "SourceReading",
@@ -60,10 +61,14 @@ __all__ = [
     "draw_options",
     "ground_of_cells",
     "grid_cell_index",
+    "model_volume_labels",
     "persistence_rule",
     "realisation_family",
+    "stored_volume_labels",
+    "target_labels",
     "target_regions",
     "undecided_regions",
+    "volume_labels",
 ]
 
 
@@ -787,6 +792,128 @@ def decided_cells(
     return lower, upper, lower >= persistence_threshold
 
 
+#: The arrays of ``Target_Model.npz`` that hold each cell's target and undecided volume number
+#: (:func:`volume_labels`). A run written before 11 December 2026 holds neither, and its volumes
+#: are outlined again from its persistence (:func:`stored_volume_labels`).
+VOLUME_ARRAYS = ("target_volume", "undecided_volume")
+
+
+def _numbered(
+    mask: np.ndarray,
+    shape: tuple[int, ...],
+    minimum_cells: int,
+    *,
+    exclude: np.ndarray | None = None,
+) -> np.ndarray:
+    """Each cell's group number, flat: the 26-connected groups of ``mask`` of at least
+    ``minimum_cells`` cells (:func:`~volume_stack.target_components`), numbered from one largest
+    first, leaving out every group that holds a cell of ``exclude``."""
+
+    labels, kept = target_components(
+        np.asarray(mask, bool).reshape(shape), minimum_cells=minimum_cells
+    )
+    flat = labels.ravel()
+    if exclude is not None:
+        held = set(np.unique(flat[exclude]).tolist())
+        kept = [label for label in kept if label not in held]
+    number = np.zeros(int(flat.max(initial=0)) + 1, np.int32)
+    number[kept] = np.arange(1, len(kept) + 1, dtype=np.int32)
+    return number[flat]
+
+
+def target_labels(
+    lower: np.ndarray,
+    shape: tuple[int, ...],
+    *,
+    persistence_threshold: float,
+    minimum_cells: int,
+) -> np.ndarray:
+    """Each cell's target volume number, flat in the grid's cell order: ``r`` in every cell of
+    ``TV<r>`` and zero elsewhere (:func:`volume_labels`)."""
+
+    return _numbered(np.asarray(lower) >= persistence_threshold, shape, minimum_cells)
+
+
+def volume_labels(
+    lower: np.ndarray,
+    upper: np.ndarray,
+    shape: tuple[int, ...],
+    *,
+    persistence_threshold: float,
+    minimum_cells: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each cell's target volume and undecided volume number, the one rule by which the
+    calculation and every reader of its run outline them.
+
+    Both are flat in the grid's cell order, ``r`` in every cell of ``TV<r>`` (``UV<r>``) and zero
+    elsewhere. A target volume is a 26-connected group of at least ``minimum_cells`` cells whose
+    ``lower`` end of the persistence interval reaches ``persistence_threshold``; an undecided
+    volume is such a group of cells whose ``upper`` end reaches it, holding no cell of a target
+    volume. Each kind is numbered largest first (ties in scan order). Without an interval the
+    persistence is both ends, and there is no undecided volume.
+    """
+
+    target = target_labels(
+        lower, shape, persistence_threshold=persistence_threshold, minimum_cells=minimum_cells
+    )
+    undecided = _numbered(
+        np.asarray(upper) >= persistence_threshold, shape, minimum_cells, exclude=target > 0
+    )
+    return target, undecided
+
+
+def model_volume_labels(
+    model: RealisationSet,
+    *,
+    persistence_threshold: float,
+    minimum_cells: int,
+    rule: PersistenceRule | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """:func:`volume_labels` of a realisation set's cells, decided by ``rule``
+    (:func:`decided_cells`)."""
+
+    lower, upper, _ = decided_cells(model, persistence_threshold, rule)
+    return volume_labels(
+        lower,
+        upper,
+        model.grid.shape,
+        persistence_threshold=persistence_threshold,
+        minimum_cells=minimum_cells,
+    )
+
+
+def stored_volume_labels(
+    arrays, *, persistence_threshold: float, minimum_cells: int
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """The target and undecided volume numbers of a run's ``Target_Model.npz`` (``arrays``, as
+    ``np.load`` gives it).
+
+    A run that stored them (:data:`VOLUME_ARRAYS`) is read as it stored them. A run written before
+    is outlined again by :func:`volume_labels` from the interval it stored, with the run's own bar
+    and minimum cells; one written before the interval drew its target volumes on the persistence
+    itself and outlined no undecided volume, so its undecided numbers are None.
+    """
+
+    if VOLUME_ARRAYS[0] in arrays.files:
+        return (
+            np.asarray(arrays[VOLUME_ARRAYS[0]], np.int32),
+            np.asarray(arrays[VOLUME_ARRAYS[1]], np.int32),
+        )
+    shape = tuple(int(v) for v in arrays["shape"])
+    # The run stored its interval in single precision, so a cell within that rounding of the bar
+    # can fall on the other side of it than the run decided; that is why a run now stores its
+    # numbers. The lower end is compared as stored and the upper end in double precision, as the
+    # drill and trench packages read them before, so a sealed run's packages draw the volumes
+    # they drew.
+    lower = np.asarray(
+        arrays["persistence_lower" if "persistence_lower" in arrays.files else "persistence"]
+    )
+    rule = {"persistence_threshold": persistence_threshold, "minimum_cells": minimum_cells}
+    if "persistence_upper" not in arrays.files:
+        return target_labels(lower, shape, **rule), None
+    return volume_labels(lower, np.asarray(arrays["persistence_upper"], float), shape, **rule)
+
+
 def target_regions(
     model: RealisationSet,
     *,
@@ -805,15 +932,18 @@ def target_regions(
 
     import pandas as pd
 
-    shape = model.grid.shape
-    lower, _upper, decided = decided_cells(model, persistence_threshold, rule)
+    lower, _upper, _decided = decided_cells(model, persistence_threshold, rule)
     errors = PersistenceRule.standard_error(model.persistence, model.count)
-    labels, kept = target_components(decided.reshape(shape), minimum_cells=minimum_cells)
-    flat = labels.ravel()
+    number = target_labels(
+        lower,
+        model.grid.shape,
+        persistence_threshold=persistence_threshold,
+        minimum_cells=minimum_cells,
+    )
     centres = model.centres()
     regions, rows = [], []
-    for rank, label in enumerate(kept, start=1):
-        cells = np.flatnonzero(flat == label)
+    for rank in range(1, int(number.max(initial=0)) + 1):
+        cells = np.flatnonzero(number == rank)
         weight = model.persistence[cells]
         centroid = (centres[cells] * weight[:, None]).sum(axis=0) / weight.sum()
         evidence = {}
@@ -914,25 +1044,24 @@ def undecided_regions(
 
     import pandas as pd
 
-    shape = model.grid.shape
     lower, upper, decided = decided_cells(model, persistence_threshold, rule)
     errors = PersistenceRule.standard_error(model.persistence, model.count)
-    decided_labels, _ = target_components(decided.reshape(shape), minimum_cells=minimum_cells)
-    in_target = decided_labels.ravel() > 0
-    could = upper >= persistence_threshold
-    labels, kept = target_components(could.reshape(shape), minimum_cells=minimum_cells)
-    flat = labels.ravel()
+    _, number = volume_labels(
+        lower,
+        upper,
+        model.grid.shape,
+        persistence_threshold=persistence_threshold,
+        minimum_cells=minimum_cells,
+    )
     centres = model.centres()
     rows = []
-    for label in kept:
-        cells = np.flatnonzero(flat == label)
-        if in_target[cells].any():
-            continue
+    for rank in range(1, int(number.max(initial=0)) + 1):
+        cells = np.flatnonzero(number == rank)
         weight = np.maximum(model.persistence[cells], 1e-9)
         centroid = (centres[cells] * weight[:, None]).sum(axis=0) / weight.sum()
         rows.append(
             {
-                "region_id": f"UV{len(rows) + 1:02d}",
+                "region_id": f"UV{rank:02d}",
                 "status": "undecided",
                 "cells": int(len(cells)),
                 "decided_cells": int(decided[cells].sum()),

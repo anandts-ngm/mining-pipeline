@@ -581,24 +581,18 @@ class FocusRegion:
 
 
 def undecided_cells(model, *, bar: float, minimum_cells: int, rule) -> list[dict[str, Any]]:
-    """The undecided volumes' ids and cells, outlined and named exactly as
-    ``target_model.undecided_regions`` outlines and names them."""
+    """The undecided volumes' ids and cells, by the rule that outlines and names them
+    (``target_model.model_volume_labels``)."""
 
-    from mining_pipeline.core.interpretation.target_model import decided_cells
-    from mining_pipeline.core.interpretation.volume_stack import target_components
+    from mining_pipeline.core.interpretation.target_model import model_volume_labels
 
-    shape = model.grid.shape
-    _, upper, decided = decided_cells(model, bar, rule)
-    decided_labels, _ = target_components(decided.reshape(shape), minimum_cells=minimum_cells)
-    in_target = decided_labels.ravel() > 0
-    labels, kept = target_components((upper >= bar).reshape(shape), minimum_cells=minimum_cells)
-    flat = labels.ravel()
-    found = []
-    for label in kept:
-        cells = np.flatnonzero(flat == label)
-        if not in_target[cells].any():
-            found.append({"region_id": f"UV{len(found) + 1:02d}", "cells": cells})
-    return found
+    _, number = model_volume_labels(
+        model, persistence_threshold=bar, minimum_cells=minimum_cells, rule=rule
+    )
+    return [
+        {"region_id": f"UV{rank:02d}", "cells": np.flatnonzero(number == rank)}
+        for rank in range(1, int(number.max(initial=0)) + 1)
+    ]
 
 
 def focus_regions(

@@ -230,7 +230,7 @@ def decided_regions(drill: Path) -> dict[str, bool]:
     every region is; for an earlier run, which drew them on the persistence itself, each region
     is judged again from its persistence and the realisations it drew."""
 
-    from mining_pipeline.core.drilling.package_scene import region_ranks
+    from mining_pipeline.core.drilling.target_volumes import region_ranks
     from mining_pipeline.core.interpretation.target_model import persistence_rule
     from mining_pipeline.core.interpretation.volume_stack import target_components
 

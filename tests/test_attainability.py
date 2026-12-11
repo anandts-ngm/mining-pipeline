@@ -372,7 +372,8 @@ def test_the_statement_names_each_source_in_words_also_for_a_run_sealed_before(t
     )
     read = attainability(tmp_path)
     assert read is not None and read["statement"] == words
-    assert why_no_hole(tmp_path, {})["attainability"]["statement"] == words
+    spec = {"targets": {"persistence_threshold": 0.5, "minimum_cells": 8}}
+    assert why_no_hole(tmp_path, spec)["attainability"]["statement"] == words
     assert attainability(tmp_path / "older") is None
 
 

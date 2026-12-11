@@ -12,7 +12,8 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.package_models import num
-from mining_pipeline.core.drilling.package_scene import PackageScene, region_ranks
+from mining_pipeline.core.drilling.package_scene import PackageScene
+from mining_pipeline.core.drilling.target_volumes import region_ranks
 from mining_pipeline.products.package_pages import table_pages
 
 __all__ = ["compare_runs", "comparison_pages", "paired_regions"]

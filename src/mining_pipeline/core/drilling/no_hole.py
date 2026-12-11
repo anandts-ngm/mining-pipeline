@@ -84,9 +84,9 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
     folder = Path(folder)
     if spec is None:
         spec = _json(folder / "Operation_Native_Spec.json")
-    targets_spec = spec.get("targets", {})
-    bar = _number(targets_spec.get("persistence_threshold"), 0.5)
-    minimum_cells = int(targets_spec.get("minimum_cells", 8))
+    targets_spec = spec["targets"]
+    bar = float(targets_spec["persistence_threshold"])
+    minimum_cells = int(targets_spec["minimum_cells"])
     depth = _number(spec.get("designs", {}).get("minimum_target_depth_m"))
     summary = _json(folder / "05_targets" / "Target_Summary.json")
     rule = summary.get("persistence_decision", {})

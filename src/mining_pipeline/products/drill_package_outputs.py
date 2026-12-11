@@ -943,14 +943,24 @@ def volume_method(S: PackageScene) -> str:
     """How the target volumes are drawn, in the words of the Methods sheet."""
 
     return (
-        "Target volumes: the run's regions rebuilt from Target_Model.npz (26-connected cells whose "
+        f"Target volumes: the run's regions {_volumes_read(S)} (26-connected cells whose "
         "persistence is decided at or above the run's threshold, the lower end of its 95 % "
         "interval over the run's realisations reaching it, at least its minimum cells, ranked "
-        "largest first, checked cell for cell against Target_Regions.csv), each named by the "
+        "largest first, each checked by its cell count against Target_Regions.csv), each named by the "
         "nearest IP line and station (line@station) where a line passes within twice its lateral "
         f"support, else by its centre; its dashed extent is the union of the regions of the run's "
         f"other {S.sets} that share a cell with it."
     )
+
+
+def _volumes_read(S: PackageScene) -> str:
+    """How the package has the run's volumes: as the run stored them, or, for a run made before
+    it stored them, outlined again by its rule (``target_model.stored_volume_labels``)."""
+
+    from mining_pipeline.core.interpretation.target_model import VOLUME_ARRAYS
+
+    stored = VOLUME_ARRAYS[0] in getattr(S.target, "files", ())
+    return "as Target_Model.npz holds them" if stored else "rebuilt from Target_Model.npz"
 
 
 def site_methods(record: dict, *, trench: bool) -> list[str]:
@@ -1225,8 +1235,9 @@ def no_hole_methods(S: PackageScene) -> list[str]:
 
     out = [
         "Undecided volumes (cells whose persistence interval could reach the bar but does not "
-        "decide it, 26-connected, at least the run's minimum cells, rebuilt from Target_Model.npz "
-        "and checked against Undecided_Regions.csv) are outlined dotted"
+        "decide it, 26-connected, at least the run's minimum cells, "
+        f"{_volumes_read(S)}, each checked by its cell count against Undecided_Regions.csv) are "
+        "outlined dotted"
         + (
             f"; every column whose persistence reaches {S.near_miss['floor']:g} somewhere down it "
             "is shaded on the plan by the largest it reaches, in steps of a tenth, on the "

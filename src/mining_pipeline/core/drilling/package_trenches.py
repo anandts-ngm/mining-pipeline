@@ -6,9 +6,10 @@ its programme first, with what its designs stage recorded of the search for each
 (``Designs_Summary.json``); why no hole was designed is ``core.drilling.no_hole``'s reading of the
 run's records, and why no trench was, :func:`why_no_trench`'s; the near-miss ground is every
 column whose persistence reaches the package's ``near_miss_persistence`` somewhere down it (in a
-package of no hole), and the undecided volumes are rebuilt from the run's persistence interval the
-way the calculation outlined them and checked against ``Undecided_Regions.csv``. Nothing is
-recalculated.
+package of no hole), and the undecided volumes are the run's own (``Target_Model.npz``; for a run
+made before it stored them, outlined again from its persistence interval by the calculation's
+rule, ``target_model.stored_volume_labels``), checked against ``Undecided_Regions.csv``. Nothing
+else is recalculated.
 
 One loaded scene serves both packages, each drawing its own programme from it:
 :func:`drill_view` the holes and :func:`trench_view` the trenches.
@@ -132,7 +133,7 @@ def _listed(value) -> list | None:
 
 
 def _read_near_miss(S: PackageScene, spec: dict[str, Any]) -> None:
-    from mining_pipeline.core.interpretation.volume_stack import target_components
+    from mining_pipeline.core.drilling.target_volumes import checked_volumes, run_volumes
 
     shape = S.grid.shape
     persistence = np.asarray(S.target["persistence"], float).reshape(shape)
@@ -143,34 +144,21 @@ def _read_near_miss(S: PackageScene, spec: dict[str, Any]) -> None:
     i, j = np.nonzero((column >= floor) & (not S.no_hole["designed"]))
     S.near_miss = {"floor": floor, "i": i, "j": j, "persistence": column[i, j]}
     S.undecided = []
-    if "persistence_upper" not in S.target.files:
+    # ``spec`` already holds the variant's overrides.
+    number = run_volumes(spec, S.target)[1]
+    if number is None:
         return
-    targets = spec.get("targets", {})
-    bar = float(targets.get("persistence_threshold", 0.5))
-    minimum = int(targets.get("minimum_cells", 8))
-    upper = np.asarray(S.target["persistence_upper"], float).reshape(shape)
-    labels, kept = target_components(upper >= bar, minimum_cells=minimum)
     table = S.design_root / "05_targets" / "Undecided_Regions.csv"
     try:
         recorded = pd.read_csv(table) if table.is_file() else pd.DataFrame()
     except pd.errors.EmptyDataError:
         recorded = pd.DataFrame()
-    decided = S.region.reshape(shape) > 0
-    for value in kept:
-        cells = labels == value
-        if decided[cells].any():
-            continue
-        region_id = f"UV{len(S.undecided) + 1:02d}"
-        flat = np.flatnonzero(cells.ravel())
-        if len(recorded) and (recorded.region_id == region_id).any():
-            row = recorded[recorded.region_id == region_id].iloc[0].to_dict()
-            if int(row["cells"]) != len(flat):
-                raise ValueError(
-                    f"{region_id}: {len(flat)} cells rebuilt, {int(row['cells'])} in "
-                    "Undecided_Regions.csv"
-                )
-        else:
-            row = {"region_id": region_id, "cells": len(flat)}
+    checked_volumes(number, recorded, "UV", "Undecided_Regions.csv")
+    for rank in range(1, int(number.max(initial=0)) + 1):
+        region_id = f"UV{rank:02d}"
+        flat = np.flatnonzero(number == rank)
+        own = recorded[recorded.region_id == region_id] if len(recorded) else recorded
+        row = own.iloc[0].to_dict() if len(own) else {"region_id": region_id, "cells": len(flat)}
         S.undecided.append({"region_id": region_id, "cells": flat, "row": row})
 
 

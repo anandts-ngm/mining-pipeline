@@ -706,10 +706,12 @@ def target_model(
         grade_evidence,
     )
     from mining_pipeline.core.interpretation.target_model import (
+        VOLUME_ARRAYS,
         build_realisations,
         persistence_rule,
         target_regions,
         undecided_regions,
+        volume_labels,
     )
 
     out = ctx.stage(f"05_targets{label}") if write else ctx.output
@@ -855,10 +857,21 @@ def target_model(
     )
     undecided.to_csv(out / "Undecided_Regions.csv", index=False)
     lower, upper = rule.bounds(model.persistence, model.count)
+    # Each cell's volume numbers as this run decided them, so a reader takes them as they are
+    # rather than outlining them again from the single-precision interval.
+    target_volume, undecided_volume = volume_labels(
+        lower,
+        upper,
+        model.grid.shape,
+        persistence_threshold=bar,
+        minimum_cells=int(spec["minimum_cells"]),
+    )
     arrays: dict[str, Any] = {
         "persistence": model.persistence.astype(np.float32),
         "persistence_lower": lower.astype(np.float32),
         "persistence_upper": upper.astype(np.float32),
+        VOLUME_ARRAYS[0]: target_volume,
+        VOLUME_ARRAYS[1]: undecided_volume,
         "realisations": np.int64(model.count),
         "belief": model.belief_mean.astype(np.float32),
         "plausibility": model.plausibility_mean.astype(np.float32),
