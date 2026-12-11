@@ -186,8 +186,8 @@ def test_leaving_the_magnetics_out_scores_as_a_run_that_never_read_them(packaged
 
 
 def test_an_unobserved_family_is_listed_unobserved_and_contributes_nothing(packaged):
-    from mining_pipeline.products.hypothesis_evidence import (
-        account,
+    from mining_pipeline.products.hypothesis_evidence import account
+    from mining_pipeline.products.hypothesis_evidence_pages import (
         family_rows,
         matrix_rows,
         stance_rows,
@@ -215,7 +215,8 @@ def test_an_unobserved_family_is_listed_unobserved_and_contributes_nothing(packa
 
 
 def test_a_variant_no_run_scored_reads_not_tested(packaged):
-    from mining_pipeline.products.hypothesis_evidence import NOT_TESTED, account, variant_rows
+    from mining_pipeline.products.hypothesis_evidence import account
+    from mining_pipeline.products.hypothesis_evidence_pages import NOT_TESTED, variant_rows
 
     run, compiled, _facts, _folder, _ = packaged
     result = account(run, compiled, str(run.bodies["target"].iloc[0]))
@@ -233,7 +234,7 @@ def test_a_variant_no_run_scored_reads_not_tested(packaged):
 
 
 def test_the_pages_never_call_a_body_what_the_jorc_code_reserves():
-    from mining_pipeline.products.hypothesis_evidence import check_wording
+    from mining_pipeline.products.hypothesis_evidence_pages import check_wording
 
     check_wording(
         "Leading deposit model porphyry Mo; deposit-hypotheses run; deposit:run:IP3D-01; "
