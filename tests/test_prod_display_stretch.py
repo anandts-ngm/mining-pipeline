@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -108,7 +109,7 @@ def test_dem_underlay_lights_the_slope_facing_the_light(tmp_path):
     components, which lit the map from the south-east and inverted the relief.
     """
 
-    extent = magnetic_maps._Bounds(500_000.0, 5_000_000.0, 500_800.0, 5_000_800.0)
+    extent = SimpleNamespace(xmin=500_000.0, ymin=5_000_000.0, xmax=500_800.0, ymax=5_000_800.0)
     grey = {}
     for facing, rises in (("north-west", "south-east"), ("south-east", "north-west")):
         path = tmp_path / f"faces_{facing}.tif"

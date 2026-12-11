@@ -1263,9 +1263,9 @@ def test_the_run_s_own_ip_model_page_paints_its_cells_where_they_lie():
     """The IP model page paints the run's cells on the lattice the sections share: from the
     cells' own lowest edge, so an edge off the step's multiples is drawn where it lies."""
 
-    from mining_pipeline.products.inversion_figures import _cells_to_grid
+    from mining_pipeline.products.ip_section_display import cells_to_grid
 
-    grid, origin, step = _cells_to_grid(_refined_cells(), "chargeability_mv_v")
+    grid, origin, step = cells_to_grid(_refined_cells(), "chargeability_mv_v")
     assert origin == pytest.approx((3.7, 980.0)) and step == 10.0
     assert grid.tolist() == [[1.0, 1.0, 4.0, 5.0], [1.0, 1.0, 2.0, 3.0]]
 

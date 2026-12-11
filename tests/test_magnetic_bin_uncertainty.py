@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.magnetics.numerical_inversion import _bin_spread
+from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 
 
 def _groups(count: int, per_bin: int) -> dict[tuple[int, int], np.ndarray]:
@@ -16,14 +16,14 @@ def test_a_field_that_changes_linearly_across_a_bin_adds_no_uncertainty():
     x, y = rng.uniform(0, 25, 40), rng.uniform(0, 25, 40)
     # The bin mean of a planar field is its value at the bin's mean position, however steep.
     planar = 300.0 + 40.0 * x - 25.0 * y
-    assert _bin_spread(x, y, planar, _groups(2, 20)) == pytest.approx([0.0, 0.0], abs=1e-9)
+    assert bin_planes(x, y, planar, _groups(2, 20))[0] == pytest.approx([0.0, 0.0], abs=1e-9)
 
 
 def test_curvature_across_a_bin_becomes_its_uncertainty_and_too_few_readings_show_none():
     rng = np.random.default_rng(1)
     x, y = rng.uniform(-12.5, 12.5, 23), rng.uniform(-12.5, 12.5, 23)
     curved = 2.0 * (x**2 + y**2)
-    spread = _bin_spread(x, y, curved, {(0, 0): np.arange(20), (1, 0): np.arange(20, 23)})
+    spread = bin_planes(x, y, curved, {(0, 0): np.arange(20), (1, 0): np.arange(20, 23)})[0]
     # The curvature, which the model cannot reproduce at the bin's centre, is of the size of the
     # readings' scatter about their plane; three readings fit a plane exactly.
     design = np.column_stack((np.ones(20), x[:20], y[:20]))

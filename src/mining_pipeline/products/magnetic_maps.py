@@ -986,55 +986,12 @@ def _coverage_alpha(valid: np.ndarray) -> bytes | None:
     return None if valid.all() else np.where(valid, 255, 0).astype(np.uint8).tobytes()
 
 
-def grid_extent(shape: tuple[int, int], transform) -> tuple[float, float, float, float]:
-    """World extent (xmin, ymin, xmax, ymax) of a south-first grid with a north-up transform."""
-
-    return _grid_extent(shape, transform)
-
-
 MERGED_TAG = "Merged"
 
 
-def residual_rgb(grid: np.ndarray) -> np.ndarray:
-    """Top-first RGB rendering of a residual field with the atlas' symmetric diverging stretch."""
+def grid_extent(shape: tuple[int, int], transform) -> tuple[float, float, float, float]:
+    """World extent (xmin, ymin, xmax, ymax) of a south-first grid with a north-up transform."""
 
-    top_first = np.flipud(np.asarray(grid, dtype=float))
-    vmin, vmax = color_ramps.stretch_limits(top_first, "signed")
-    lookup = _ramp(DIVERGING)
-    scaled = (top_first - vmin) / (vmax - vmin if vmax > vmin else 1.0)
-    index = np.clip(np.round(scaled * 255.0), 0, 255)
-    finite = np.isfinite(top_first)
-    rgb = np.empty((*top_first.shape, 3), dtype=np.uint8)
-    rgb[...] = BACKGROUND
-    rgb[finite] = lookup[index[finite].astype(int)]
-    return rgb
-
-
-def residual_rgba(grid: np.ndarray) -> np.ndarray:
-    """:func:`residual_rgb` with an alpha channel that is zero wherever the grid has no data.
-
-    The 3-D scene hangs this image over the bodies. Painting unsurveyed ground in the flat
-    background colour would hide whatever sits beneath it, so those pixels are made transparent.
-    """
-
-    top_first = np.flipud(np.asarray(grid, dtype=float))
-    rgba = np.empty((*top_first.shape, 4), dtype=np.uint8)
-    rgba[..., :3] = residual_rgb(grid)
-    rgba[..., 3] = np.where(np.isfinite(top_first), 255, 0).astype(np.uint8)
-    return rgba
-
-
-@dataclass(frozen=True)
-class _Bounds:
-    """The four attributes a map frame carries, for an extent given on its own."""
-
-    xmin: float
-    ymin: float
-    xmax: float
-    ymax: float
-
-
-def _grid_extent(shape: tuple[int, int], transform) -> tuple[float, float, float, float]:
     rows, columns = shape
     xmin = float(transform.c)
     xmax = xmin + columns * float(transform.a)

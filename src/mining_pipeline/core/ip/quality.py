@@ -37,7 +37,7 @@ REPEAT_SPREAD_DC = "r_repeat_spread_ohm"
 REPEAT_SPREAD_IP = "m_repeat_spread_mv_v"
 
 #: The QC columns holding the chargeability noise floor of each reading's line in mV/V, which
-#: rule gave it (``FLOOR_BASES``) and how many repeat pairs of chargeability the line has,
+#: rule gave it (one of the ``FLOOR_*`` bases below) and how many repeat pairs of chargeability the line has,
 #: written where ``repeat_uncertainty`` is set (``chargeability_floors``).
 IP_NOISE_FLOOR = "m_noise_floor_mv_v"
 IP_NOISE_FLOOR_BASIS = "m_noise_floor_basis"
@@ -51,7 +51,6 @@ FLOOR_FROM_REPEATS = "repeat_pairs"
 FLOOR_STANDARD = "standard"
 FLOOR_STANDARD_CAP = "standard_cap"
 FLOOR_STANDARD_IDENTICAL = "standard_identical_pairs"
-FLOOR_BASES = (FLOOR_FROM_REPEATS, FLOOR_STANDARD, FLOOR_STANDARD_CAP, FLOOR_STANDARD_IDENTICAL)
 
 #: A median absolute deviation times 1.4826 is the standard deviation of normally distributed
 #: values: half of them lie within 0.6745 standard deviations of their median, and 1 / 0.6745 is
@@ -347,7 +346,7 @@ def _judge(values, used, keys, model) -> tuple[np.ndarray, np.ndarray]:
 
 
 def chargeability_floors(values, used, keys, lines, settings):
-    """Each reading's chargeability noise floor in mV/V, its basis (one of ``FLOOR_BASES``) and
+    """Each reading's chargeability noise floor in mV/V, its basis (one of the ``FLOOR_*`` bases) and
     the number of repeat pairs of its line.
 
     A repeat pair is two successive ``used`` readings of one quadripole. Their difference has

@@ -35,6 +35,7 @@ from mining_pipeline.core.magnetics.model_quality import mvi_model_stage
 from mining_pipeline.core.sensitivity_doi import ELECTRICAL_DOI_THRESHOLD, MAGNETIC_DOI_THRESHOLD
 from mining_pipeline.products import color_ramps, data_marks, ip_fit_panels, map_sheets, pdf_map
 from mining_pipeline.products.ip_package_outputs import line_title
+from mining_pipeline.products.ip_section_display import cells_to_grid
 
 PAGE_WIDTH, PAGE_HEIGHT = 842.0, 595.0
 LEGEND_X = 664.0
@@ -43,11 +44,6 @@ DIVERGING = color_ramps.palette_of("residual")
 #: The palette of Euler solution depths, a magnitude.
 DEPTH = color_ramps.palette_of("depth_below_ground")
 FOOTER = "Provisional, non-scoring magnetic interpretation."
-RTP_CAVEAT = (
-    "Reduction to the pole assumes the sources are magnetised along the inducing field; where "
-    "the total magnetisation differs in direction, the pole-reduced source position may be biased. "
-    "Compare with the MVI angle to the inducing field."
-)
 SI_MARKERS = {1.0: "square", 2.0: "diamond", 3.0: "circle"}
 
 
@@ -1273,18 +1269,6 @@ def euler_page(
 # --------------------------------------------------------------------------- IP inversion
 
 
-def _cells_to_grid(cells, column: str, step: float | None = None):
-    """2-D model cells painted cell for cell onto a regular grid
-    (``ip_section_display.cells_to_grid``, shared with every product drawing a section).
-
-    Returns ``(grid, (x0, z0), step)`` with ``grid[iz, ix]`` and NaN where no cell paints.
-    """
-
-    from mining_pipeline.products.ip_section_display import cells_to_grid
-
-    return cells_to_grid(cells, column, step)
-
-
 def _ip_line_geometry(stations):
     """Chainage of the first station, a SectionLine along the stations and the ground profile."""
 
@@ -1472,10 +1456,10 @@ def _ip_model_page(
             column, label, units, log = "resistivity_ohm_m", "Resistivity", "log10 ohm-m", True
         else:
             column, label, units, log = "chargeability_mv_v", "Chargeability", "mV/V", False
-        grid, origin, step = _cells_to_grid(cells, column)
+        grid, origin, step = cells_to_grid(cells, column)
         doi_column = "doi_dc_index" if slot_index == 0 else "doi_ip_index"
         if doi_column in cells:
-            doi_grid, doi_origin, step = _cells_to_grid(cells, doi_column)
+            doi_grid, doi_origin, step = cells_to_grid(cells, doi_column)
         else:
             doi_grid, doi_origin = np.full_like(grid, np.nan), origin
         doi_mask = np.isfinite(grid) & (

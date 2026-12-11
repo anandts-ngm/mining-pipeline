@@ -1011,19 +1011,6 @@ def _data_reference(observed: np.ndarray, level) -> dict:
     }
 
 
-def _bin_spread(x: np.ndarray, y: np.ndarray, values: np.ndarray, groups) -> np.ndarray:
-    """Each bin's readings' scatter about a plane fitted to them, in nT; 0 where a bin has too
-    few readings to show any.
-
-    The model is evaluated at the bin's mean position. A field that changes linearly across the
-    bin averages exactly to its value there, but its curvature does not, and over a steep
-    near-surface source the curvature is far larger than the sensor noise. The scatter about the
-    plane is of the order of that difference, so it is the bin's representation error.
-    """
-
-    return bin_planes(x, y, values, groups)[0]
-
-
 def _bin_gradients(gradient: np.ndarray, keys) -> np.ndarray:
     """Each bin's horizontal gradient: its own plane's, else the median of its neighbours' (a
     bin of fewer than four readings has no plane), else zero."""
@@ -1087,7 +1074,8 @@ def _prepare_block_averaged(frame, settings: CampaignSettings, *, level=None, po
     All contributing readings are retained through their means. Aggregate uncertainties include
     correlated base, line and position errors, so averaging cannot divide them by sqrt(n). Each
     bin's uncertainty is its readings' (at least the noise floor), the bin's horizontal gradient
-    times the position error of a reading, and its representation error (:func:`_bin_spread`,
+    times the position error of a reading, and its representation error (its readings' scatter about a plane fitted to them,
+    ``repeat_pairs.bin_planes``,
     borrowed by a bin of under four readings, :func:`_bin_spreads`),
     added in quadrature: the model is evaluated at the bin's mean position, which a bin mean over
     a steep source does not equal, and a reading recorded a few metres from where it was taken

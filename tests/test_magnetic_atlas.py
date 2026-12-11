@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -299,19 +300,6 @@ def test_picks_take_their_block_from_the_survey_coverage(boundary, lines):
     assert picks["qualification"].eq(anomalies.INTERPRETATION_CAVEAT).all()
 
 
-def test_residual_rgba_makes_unsurveyed_ground_transparent():
-    """The 3-D scene hangs this over the bodies; no-data must not paint over them."""
-
-    grid = np.full((4, 3), 20.0)
-    grid[0, 0] = np.nan  # south-west corner has no data
-    rgba = magnetic_maps.residual_rgba(grid)
-    rgb = magnetic_maps.residual_rgb(grid)
-    assert rgba.shape == (4, 3, 4) and rgba.dtype == np.uint8
-    assert (rgba[..., :3] == rgb).all()  # colours are unchanged
-    assert rgba[-1, 0, 3] == 0  # top-first: the NaN cell is the last row
-    assert (np.delete(rgba[..., 3].ravel(), -3) == 255).all()
-
-
 def _write_context_raster(path, *, values, epsg=EPSG):
     return write_raster(
         path,
@@ -495,7 +483,7 @@ def test_raster_to_frame_keeps_north_up_and_east_right(tmp_path):
     source = _write_context_raster(tmp_path / "corner.tif", values=values)
     with rasterio.open(source) as dataset:
         west, south, east, north = dataset.bounds
-    bounds = magnetic_maps._Bounds(west, south, east, north)
+    bounds = SimpleNamespace(xmin=west, ymin=south, xmax=east, ymax=north)
     stack, _cell = map_sheets.raster_to_frame(source, bounds, EPSG, bands=[1], pixels=40)
     warped = stack[0]
     rows, columns = warped.shape

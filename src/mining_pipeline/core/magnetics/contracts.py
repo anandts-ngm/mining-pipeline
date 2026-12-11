@@ -40,7 +40,6 @@ class CampaignStage(StrEnum):
     LEVELLED = "LEVELLED"
     INTERPRETATION_READY = "INTERPRETATION_READY"
     INVERSION_READY = "INVERSION_READY"
-    INTEGRATED = "INTEGRATED"
 
 
 class CampaignStatus(StrEnum):
@@ -101,7 +100,6 @@ TARGET_COVERAGE_FIELDS = (
 class CampaignSettings:
     target_epsg: int
     grid_spacing_m: float = 10.0
-    output_rates_hz: tuple[int, ...] = (10, 100, 1000)
     production_speed_min_knots: float = 3.0
     production_speed_max_knots: float = 9.0
     line_heading_tolerance_deg: float = 25.0
