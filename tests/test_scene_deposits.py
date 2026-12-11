@@ -280,13 +280,13 @@ def test_a_run_whose_model_files_cannot_be_read_is_recorded_and_any_other_error_
 
     run = tmp_path / "ip"
     wanted = {("ip", "IP3D")}
-    painted, unread = scene_deposits._painted([], [("ip", run)], wanted)
+    painted, unread = scene_deposits.painted_models([], [("ip", run)], wanted)
     assert painted == {} and "IP_3D_Inversion_Metadata_v01.json" in unread["ip"]
 
     record = run / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json"
     record.parent.mkdir(parents=True)
     record.write_text("{", encoding="utf-8")
-    painted, unread = scene_deposits._painted([], [("ip", run)], wanted)
+    painted, unread = scene_deposits.painted_models([], [("ip", run)], wanted)
     assert painted == {} and set(unread) == {"ip"}
 
     def broken(kind, folder):
@@ -294,7 +294,7 @@ def test_a_run_whose_model_files_cannot_be_read_is_recorded_and_any_other_error_
 
     monkeypatch.setattr(scene_characteristics, "run_models", broken)
     with pytest.raises(type(defect)):
-        scene_deposits._painted([], [("ip", run)], wanted)
+        scene_deposits.painted_models([], [("ip", run)], wanted)
 
 
 def test_bodies_are_ranked_in_their_areas_and_banded_by_their_evidence():

@@ -941,7 +941,7 @@ def sheets(
 
 
 def _discrimination_rows(result: BodyAccount) -> list[dict[str, Any]]:
-    from mining_pipeline.core.drilling.deposit_check import UNSEEN
+    from mining_pipeline.core.interpretation.evidence_contract import HOLE_UNSEEN as UNSEEN
 
     rows = []
     for row in result.discriminating:
