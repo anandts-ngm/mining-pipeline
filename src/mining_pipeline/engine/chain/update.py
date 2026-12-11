@@ -38,6 +38,7 @@ from typing import Any, cast
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.paths import beside, comparison_key
+from mining_pipeline.engine import phase_registry
 from mining_pipeline.engine.chain.chain_file import (
     CHAIN_SPEC_SUFFIX,
     ChainCode,
@@ -178,14 +179,21 @@ def _strings(value: object) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _bound_files(manifest: RunManifest) -> Iterator[str]:
+def _bound_entries(manifest: RunManifest) -> Iterator[tuple[str, tuple[str, ...]]]:
+    """Each file the run's input snapshots hold, with the inputs it was read through."""
+
     for snapshot in manifest.input_snapshots:
         for entry in snapshot.entries:
             text = entry.configured_path
             if comparison_key(text) is None and entry.resolved_path:
                 text = entry.resolved_path
             if comparison_key(text) is not None:
-                yield text
+                yield text, tuple(entry.source_keys)
+
+
+def _bound_files(manifest: RunManifest) -> Iterator[str]:
+    for text, _keys in _bound_entries(manifest):
+        yield text
 
 
 def _runs_read(
@@ -460,17 +468,33 @@ class _Binding:
         return f"{bound}/{item.path}" if item.path else bound
 
     def producer_of(self, value: RunValue) -> Producer | None:
+        producers = self.producers_of(value)
+        return producers[0] if producers else None
+
+    def producers_of(self, value: RunValue) -> list[Producer]:
+        """The producers of the series a bound value stands for: a new run paired with earlier
+        runs stands for each of their series (one run may take the place of two, such as a
+        line fit with its ensembles replacing a fit and an ensemble made from it)."""
+
         if isinstance(value, StepRun):
-            return self.steps[value.step].producer
+            return [self.steps[value.step].producer]
         run = self.runs.named(value)
         if run is None:
-            return None
-        # A new run paired with an earlier one stands for the earlier run's series.
+            return []
         key = comparison_key(str(run.path))
-        for producer, new in self.external.items():
-            if comparison_key(str(new.path)) == key:
-                return producer
-        return self.runs.producer(run)
+        paired = [
+            producer
+            for producer, new in self.external.items()
+            if comparison_key(str(new.path)) == key
+        ] + [
+            self.steps[owner].producer
+            for owner, new in self.replaced.items()
+            if comparison_key(str(new.path)) == key
+        ]
+        if paired:
+            return paired
+        own = self.runs.producer(run)
+        return [own] if own is not None else []
 
     def named_runs(self, step: GraphStep) -> _Named:
         """The run folders the step's invocation, with its chain inputs, and its native
@@ -640,7 +664,7 @@ class _Binding:
         covered = {
             self.series(producer)
             for value in bound.values()
-            if (producer := self.producer_of(value)) is not None
+            for producer in self.producers_of(value)
         }
         covered |= {
             ref.step
@@ -651,11 +675,31 @@ class _Binding:
             if producer is None or self.series(producer) == step.graph.name:
                 continue
             if self.series(producer) in changed and self.series(producer) not in covered:
+                if self.through_dropped_inputs(step, run):
+                    continue
                 self.problems.append(
                     f"step {step.graph.name} read {run.run_id} ({producer.describe()}) through "
                     "a file that neither its invocation nor its native specification names, so "
                     "the update cannot point it at the new run"
                 )
+
+    def through_dropped_inputs(self, step: _Step, run: RunFolder) -> bool:
+        """Whether the step's last run read ``run`` only through inputs its operation no longer
+        declares. An operation refuses an input it does not declare, so its rerun cannot read
+        ``run`` that way: the reading went with the input (the 3-D view stopped taking the
+        ground images' runs on 9 December 2026, say), rather than through a file the update
+        cannot see. An input still declared but no longer given is not enough, since an
+        operation may find a run another way where an input is left out."""
+
+        try:
+            declared = set(phase_registry.operation_spec(step.graph.workflow).input_keys)
+        except ValueError, ImportError:
+            return False
+        manifest = self.runs.manifest(step.graph.run.folder)
+        if manifest is None:
+            return False
+        through = [keys for text, keys in _bound_entries(manifest) if self.runs.named(text) == run]
+        return bool(through) and all(keys and not set(keys) & declared for keys in through)
 
     def stale(self, step: _Step) -> None:
         """Refuse a run the step read that no step of the pipeline makes when it read, itself or

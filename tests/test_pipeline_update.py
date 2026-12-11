@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
 from mining_pipeline.core.datasets.paths import comparison_key
+from mining_pipeline.engine import phase_registry
 from mining_pipeline.engine.chain.chain_file import ChainFile, StepRun, load_chain
 from mining_pipeline.engine.chain.run_graph import (
     RunGraph,
@@ -32,6 +34,7 @@ from mining_pipeline.engine.chain.update import plan_update, write_update
 from mining_pipeline.engine.chain.update_record import record_update, repoint
 from mining_pipeline.engine.storage.run_inventory import RunFolder
 from tests.helpers.runs import (
+    LITERAL_OPERATION,
     LITERAL_WORKFLOW,
     literal_operation,
     run_under,
@@ -271,9 +274,12 @@ def test_a_run_from_a_copied_invocation_replaces_the_series_it_is_paired_with(li
     assert superseded[licence.external.as_posix()] == {"run": newer.as_posix()}
 
 
-def _a_reader_of_a_copied_model_run(licence: Licence) -> tuple[RunGraph, RunFolder]:
+def _a_reader_of_a_copied_model_run(
+    licence: Licence, *, reads_copy: bool = True
+) -> tuple[RunGraph, RunFolder]:
     """The graph with a step ``reader`` that reads, by its folder, a run of model made from a copy
-    of model's invocation (as on another machine) that read survey's run; and that run."""
+    of model's invocation (as on another machine) that read survey's run, or model's own run where
+    ``reads_copy`` is false; and the copied run."""
 
     graph = licence.graph()
     model = licence.run(graph, "model")
@@ -289,7 +295,9 @@ def _a_reader_of_a_copied_model_run(licence: Licence) -> tuple[RunGraph, RunFold
             "spec": str(copy),
             "run_id_stem": "t-model-copy",
         },
-        licence.step("reader", inputs={"terrain_run": copied.path.as_posix()}),
+        licence.step(
+            "reader", inputs={"terrain_run": (copied if reads_copy else model).path.as_posix()}
+        ),
     ]
     path = licence.specs / "t_copy_chain.json"
     document = {"name": "t-copy", "code": {"repository": str(REPO_ROOT)}, "steps": steps}
@@ -332,6 +340,79 @@ def test_a_step_whose_run_came_from_a_copied_invocation_owns_that_copys_series(l
     reader = next(step for step in plan.chain.steps if step.name == "reader")
     assert reader.rebind == {copied.path.as_posix(): StepRun(step="model")}
     assert "reader" in licence.plan(["survey"], graph=graph).affected
+
+
+def test_a_copied_run_paired_with_a_steps_run_is_read_by_the_steps_naming_that_run(licence):
+    # A step's run remade on another machine from a copy of its invocation: every step that names
+    # the step's run by its folder reads the copy instead, as the steps reading the step do.
+    graph, copied = _a_reader_of_a_copied_model_run(licence, reads_copy=False)
+    model = licence.run(graph, "model")
+
+    plan = licence.plan([f"{copied.path}={model.path}"], graph=graph)
+
+    assert {"reader", "package", "view"} <= set(plan.affected)
+    reader = next(step for step in plan.chain.steps if step.name == "reader")
+    assert reader.rebind == {model.path.as_posix(): copied.path.as_posix()}
+
+
+def _copied_run(licence: Licence, root: str, name: str, run_id: str) -> Path:
+    """A run made from a copy of the literal invocation named ``name``, a series of its own."""
+
+    copy = licence.work / "elsewhere" / f"{name}.json"
+    copy.parent.mkdir(exist_ok=True)
+    shutil.copyfile(licence.literal, copy)
+    _manifest, runs_root = run_under(
+        licence.monkeypatch, licence.config, licence.work / "roots" / root, copy, run_id
+    )
+    return runs_root / run_id
+
+
+def test_one_run_paired_with_two_earlier_runs_takes_the_place_of_both(licence):
+    # A fit made with its ensembles replaces both the fit and the ensembles made from it.
+    other = _copied_run(licence, "other", "other_copy", "oth-r1")
+    inputs = {"terrain_run": other.as_posix(), "satellite_run": licence.external.as_posix()}
+    path = licence.specs / "t_both_chain.json"
+    document = {
+        "name": "t-both",
+        "code": {"repository": str(REPO_ROOT)},
+        "steps": [licence.step("reader", inputs=inputs)],
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    summary = run_chain(load_chain(path), launcher=InProcess(licence.monkeypatch))
+    assert summary["succeeded"] == 1, summary
+    graph = capture([licence.chain_path, path], licence="test_licence")
+    both = _copied_run(licence, "both", "both_copy", "both-r1")
+
+    plan = licence.plan([f"{both}={licence.external}", f"{both}={other}"], graph=graph)
+
+    reader = next(step for step in plan.chain.steps if step.name == "reader")
+    assert reader.rebind == {
+        licence.external.as_posix(): both.as_posix(),
+        other.as_posix(): both.as_posix(),
+    }
+
+
+def test_a_run_read_through_an_input_the_operation_no_longer_takes_holds_no_update(licence):
+    # The package's run read ext-r1 through satellite_run, an input its operation has since
+    # dropped (as the 3-D view dropped the ground images' runs), so no rerun can read the run that
+    # way. An input still declared but left out is refused instead (the refusals' test), since
+    # the operation may then find the run another way.
+    _manifest, runs_root = run_under(
+        licence.monkeypatch,
+        licence.config,
+        licence.work / "roots" / "external",
+        licence.literal,
+        "ext-r2",
+    )
+    licence.invocation("package", {})
+    narrower = replace(LITERAL_OPERATION, input_keys=("terrain_run", "geology_run", "boundary"))
+    licence.monkeypatch.setattr(phase_registry, "operation_spec", lambda _workflow: narrower)
+
+    plan = licence.plan([str(runs_root / "ext-r2")])
+
+    assert plan.affected["package"] == "read ext-r1, which ext-r2 replaces"
+    package = next(step for step in plan.chain.steps if step.name == "package")
+    assert package.rebind == {}
 
 
 def _a_package_sharing_its_drill_calculations_specification(
