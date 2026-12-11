@@ -654,17 +654,15 @@ def _as_fenced(observations: pd.DataFrame) -> pd.DataFrame:
 
 
 def _screen(results: pd.DataFrame, fence) -> pd.Series:
-    fence = pd.Series(fence, index=results.index, dtype=float)
-    value = results.value_ppm.astype(float)
-    censored = results.censored.astype(bool)
-    over = results.over_limit.astype(bool)
-    limit = results.detection_limit_ppm.astype(float)
-    screened = pd.Series(pd.NA, index=results.index, dtype="boolean")
-    measured = fence.notna() & ~censored & ~over & value.notna()
-    screened[measured] = (value > fence)[measured]
-    screened[fence.notna() & over & (value > fence)] = True
-    screened[fence.notna() & censored & (limit <= fence)] = False
-    return screened
+    from mining_pipeline.core.geochemistry.geochem import screen
+
+    return screen(
+        results.value_ppm.astype(float),
+        pd.Series(fence, index=results.index, dtype=float),
+        censored=results.censored.astype(bool),
+        limits=results.detection_limit_ppm.astype(float),
+        over_range=results.over_limit.astype(bool),
+    )
 
 
 def _respell(

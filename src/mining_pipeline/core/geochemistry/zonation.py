@@ -576,10 +576,14 @@ def _normal_score_surface(
 def _indicator_surface(points, located, bounds, quantity, settings, xs, ys, summary) -> Surface:
     level = float(quantity.level_ppm or 0.0)
     state = bounds["state"]
-    values = np.where(state.eq("measured"), bounds["lower"], np.nan)
+    # An over-range reading ("lower") is known to exceed its ceiling, its lower bound.
+    over = state.eq("lower").to_numpy()
+    values = np.where(state.eq("measured") | over, bounds["lower"], np.nan)
     censored = state.eq("upper").to_numpy()
     limits = np.where(censored, bounds["upper"], np.nan)
-    indicator = censored_indicator(values, level, detection_limits=limits, censored=censored)
+    indicator = censored_indicator(
+        values, level, detection_limits=limits, censored=censored, over_range=over
+    )
     keep = located & np.isfinite(indicator)
     xy, z = points[keep], indicator[keep]
     summary["indicator"] = {

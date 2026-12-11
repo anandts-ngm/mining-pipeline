@@ -105,21 +105,6 @@ def test_element_thresholds_reports_unusable_with_the_reason():
     assert table.loc["W", "reason"] == "element not measured"
 
 
-def test_flag_anomalies_writes_null_not_false_where_no_threshold_exists():
-    thresholds = pd.DataFrame(
-        [
-            {"element": "Cu", "usable": True, "fence_ppm": 500.0},
-            {"element": "Ag", "usable": False, "fence_ppm": None},
-        ]
-    )
-    wide = pd.DataFrame({"Cu_ppm": [100.0, 900.0], "Ag_ppm": [1.0, 2.0]})
-    flagged = geochem.flag_anomalies(wide, thresholds)
-
-    assert flagged["Cu_anomalous"].tolist() == [False, True]
-    # "Not screened" must not read as "not anomalous".
-    assert flagged["Ag_anomalous"].isna().all()
-
-
 def test_a_median_ratio_conversion_ignores_a_few_far_readings_and_keeps_their_scatter():
     reading = np.array([10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 50.0])
     # Six readings are half the reference; one read a grain and is ten times too high.

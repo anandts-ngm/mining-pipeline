@@ -545,9 +545,9 @@ def _indicator(
     frame = pairs[["first", "second"]].reset_index(drop=True)
     frame.attrs["element"] = element
     precision = repeat_precision(frame, pairs_per_bin=plan.pairs_per_bin)
-    indicator = censored_indicator(values, fence, detection_limits=limits, censored=censored)
-    # An over-range result is only known to exceed its ceiling.
-    indicator[over & ~(values > fence)] = np.nan
+    indicator = censored_indicator(
+        values, fence, detection_limits=limits, censored=censored, over_range=over
+    )
     keep = np.isfinite(indicator)
     xy = stations.loc[keep, ["easting", "northing"]].to_numpy(float)
     z = indicator[keep]

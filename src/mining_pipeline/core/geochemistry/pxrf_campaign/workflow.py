@@ -117,7 +117,8 @@ def aggregate_samples(pop: PopulationReadings, elements: tuple[str, ...]):
 def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
     """The wide sample table (:func:`aggregate_samples`, screened) as one row per sample and
     element it reports: ``population``, ``sample_id``, ``easting``, ``northing``, ``element``,
-    ``value_ppm`` (empty below detection), ``censored``, ``limit_ppm`` and ``anomalous``, the
+    ``value_ppm`` (empty below detection), ``censored``, ``limit_ppm``, ``over_range`` (no
+    pXRF reading is over range) and ``anomalous``, the
     verdict :func:`screen_samples` wrote: true, false, or missing where the fence could not
     judge the sample.
 
@@ -152,13 +153,14 @@ def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
                     "value_ppm": value.where(~censored),
                     "censored": censored,
                     "limit_ppm": limit,
+                    "over_range": False,
                     "anomalous": anomalous,
                 }
             )[reported]
         )
     columns = [
         "population", "sample_id", "easting", "northing", "element", "value_ppm", "censored",
-        "limit_ppm", "anomalous",
+        "limit_ppm", "over_range", "anomalous",
     ]  # fmt: skip
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=columns)
 
@@ -183,10 +185,16 @@ def screen_samples(
     population,
     held_out: Mapping[str, str] | None = None,
     rule: geochem.FenceRule = geochem.FenceRule(),
+    below_limit_judged: bool = False,
 ):
     """Each element's fence (``rule``) over the population's sample values, and each sample's
-    flag against it. An element in ``held_out`` (element: why) gets no fence and that reason,
-    so no sample is anomalous in it.
+    flag against it (``geochem.screen``). An element in ``held_out`` (element: why) gets no
+    fence and that reason, so no sample is anomalous in it.
+
+    A sample read without detecting the element is flagged unknown, whatever its limit: the
+    pXRF rule since the flags were first written. The laboratory rule would judge one whose
+    recorded limit lies at or below the fence not above it (``below_limit_judged``); taking it
+    for pXRF changes the populations' verdicts and awaits the owner's decision.
 
     A sample read without detecting the element (its ``<El>_raw`` is ``<LOD``) is part of the
     background the fence describes. It is counted under its recorded limit by the reverse
@@ -209,6 +217,7 @@ def screen_samples(
             errors="coerce",
         )[below]
         recorded = limits.notna() & (limits > 0)
+        recorded_limits = limits.where(recorded).reindex(samples.index)
         # Leaving a sample with no recorded limit out would draw the quartiles from the upper
         # part of the background alone and set the fence low.
         limits = limits.where(recorded, smallest_detected(detected))
@@ -218,10 +227,13 @@ def screen_samples(
             fence, reason = geochem.background_fence(
                 detected, detection_limits=limits.dropna().to_numpy(float), rule=rule
             )
-        samples[f"{element}_anomalous"] = pd.array(
-            (values > fence).where(values.notna()) if fence is not None else [pd.NA] * len(samples),
-            dtype="boolean",
-        )
+        samples[f"{element}_anomalous"] = geochem.screen(
+            values,
+            fence,
+            censored=below,
+            limits=recorded_limits,
+            below_limit_judged=below_limit_judged,
+        ).array
         rows.append(
             {
                 "population": population,

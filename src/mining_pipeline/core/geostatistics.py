@@ -833,28 +833,26 @@ def cross_validate(xy, values, model: CovarianceModel, *, groups=None, error_var
     )
 
 
-def censored_indicator(values, threshold: float, *, detection_limits=None, censored=None):
-    """One where a reading exceeds ``threshold``, zero where it cannot, NaN where unknown.
+def censored_indicator(
+    values, threshold: float, *, detection_limits=None, censored=None, over_range=None
+):
+    """One where a reading exceeds ``threshold``, zero where it cannot, NaN where unknown, by
+    the one rule every verdict against a fence follows (``geochem.screen``).
 
     A reading below a detection limit at or under the threshold is known not to exceed it. One
     below a detection limit above the threshold could be on either side, so it stays unknown
-    rather than being forced to zero.
+    rather than being forced to zero. An over-range reading (``over_range``, its value its
+    ceiling) exceeds the threshold where its ceiling does, and is unknown otherwise.
     """
 
+    from mining_pipeline.core.geochemistry.geochem import screen
+
     z = np.asarray(values, dtype=float)
-    result = np.where(np.isfinite(z), (z > threshold).astype(float), np.nan)
-    if censored is None:
-        return result
-    flags = np.asarray(censored, dtype=bool)
-    limits = (
-        np.full(z.shape, np.nan)
-        if detection_limits is None
-        else np.asarray(detection_limits, dtype=float)
+    finite = np.where(np.isfinite(z), z, np.nan)
+    verdict = screen(
+        finite, threshold, censored=censored, limits=detection_limits, over_range=over_range
     )
-    known_below = flags & np.isfinite(limits) & (limits <= threshold)
-    result = np.where(flags, np.nan, result)
-    result[known_below] = 0.0
-    return result
+    return verdict.to_numpy(dtype=float, na_value=np.nan)
 
 
 def _tail_slope(values: np.ndarray, scores: np.ndarray) -> float:

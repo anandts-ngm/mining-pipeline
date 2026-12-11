@@ -403,18 +403,20 @@ def fences(readings: pd.DataFrame, unusable: Mapping[str, str]) -> pd.DataFrame:
 
 def judge_readings(readings: pd.DataFrame, table: pd.DataFrame, population: str) -> pd.DataFrame:
     """Each reading above its element's fence (true), at or below it, or below a detection limit
-    at or below it (false), or unknown: no fence, or a limit above the fence."""
+    at or below it (false), or unknown: no fence, a limit above the fence, or over range at a
+    ceiling not above it (``geochem.screen``, with ``over_limit`` where the readings carry it)."""
+
+    from mining_pipeline.core.geochemistry.geochem import screen
 
     fence = readings["element"].map(dict(zip(table["element"], table["fence_ppm"], strict=True)))
     fence = pd.to_numeric(fence, errors="coerce")
-    value = readings["value_ppm"].astype(float)
-    limit = pd.to_numeric(readings["detection_limit_ppm"], errors="coerce")
-    censored = readings["censored"].astype(bool)
-    above = (~censored) & (value > fence)
-    below = ((~censored) & (value <= fence)) | (censored & (limit <= fence))
-    anomalous = pd.Series(pd.NA, index=readings.index, dtype="boolean")
-    anomalous[above] = True
-    anomalous[below & ~above] = False
+    anomalous = screen(
+        readings["value_ppm"].astype(float),
+        fence,
+        censored=readings["censored"].astype(bool),
+        limits=pd.to_numeric(readings["detection_limit_ppm"], errors="coerce"),
+        over_range=readings["over_limit"].astype(bool) if "over_limit" in readings else None,
+    )
     return readings.assign(population=population, fence_ppm=fence, anomalous=anomalous)
 
 

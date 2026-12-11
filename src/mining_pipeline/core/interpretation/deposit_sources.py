@@ -460,15 +460,19 @@ def judged_samples(
 
     ``populations`` holds ``(key, values, fences)``: ``values`` one row per sample and element
     (``sample_id``, ``easting``, ``northing``, ``element``, ``value_ppm``, ``censored``,
-    ``limit_ppm``, ``anomalous``: the run's flag) and ``fences`` the run's ``element``,
-    ``threshold_ppm`` and ``reason``. Returns the results with ``population``, ``fence_ppm``,
-    ``fence_rule``, ``anomalous`` (true above the fence, false at or below it, and missing where
-    the result cannot be judged: no fence, or below a detection limit above the fence) and
+    ``limit_ppm``, ``over_range`` where a result may be over range, ``anomalous``: the run's
+    flag) and ``fences`` the run's ``element``, ``threshold_ppm`` and ``reason``. Returns the
+    results with ``population``, ``fence_ppm``, ``fence_rule``, ``anomalous`` (true above the
+    fence, false at or below it, and missing where the result cannot be judged: no fence, below
+    a detection limit above the fence, or over range at a ceiling not above it;
+    ``geochem.screen``) and
     ``reliability``: the fraction of a laboratory result each counts as, per population and
     element in ``reliability`` (1 where it names none).
     """
 
     import pandas as pd
+
+    from mining_pipeline.core.geochemistry.geochem import screen
 
     frames = []
     for key, values, fences in populations:
@@ -480,14 +484,16 @@ def judged_samples(
             judged = pd.array([pd.NA] * len(group), dtype="boolean")
             if rule == "above_maximum":
                 judged[:] = False
-            elif rule in ("run", "percentile", "run_per_method"):
+            elif rule == "run_per_method":
                 detected = ~censored & np.isfinite(value)
-                if rule == "run_per_method":
-                    judged[detected] = group["anomalous"].astype("boolean").array[detected]
-                else:
-                    judged[detected] = value[detected] > fence
+                judged[detected] = group["anomalous"].astype("boolean").array[detected]
                 below = censored & np.isfinite(limit) & (limit <= fence)
                 judged[below] = False
+            elif rule in ("run", "percentile"):
+                over = group["over_range"].to_numpy(bool) if "over_range" in group else None
+                judged = screen(
+                    value, fence, censored=censored, limits=limit, over_range=over
+                ).array
             frames.append(
                 pd.DataFrame(
                     {

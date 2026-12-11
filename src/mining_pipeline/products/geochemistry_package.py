@@ -99,7 +99,8 @@ class Population:
     """One population as a run wrote it.
 
     ``values`` holds one row per sample and element reported: ``value_ppm`` (empty below
-    detection), ``censored``, ``limit_ppm`` and ``anomalous``, the run's verdict against its
+    detection), ``censored``, ``limit_ppm``, ``over_range`` (the value is then the method's
+    ceiling, below the true one) and ``anomalous``, the run's verdict against its
     fence (``geochem.written_verdicts``: true above it, false not above it, missing where the
     run could not judge the result). ``fences`` gives each element's
     ``threshold_ppm`` (empty where the run drew none) with its ``reason``. ``controls`` holds the
@@ -370,6 +371,7 @@ def read_assay_run(folder: Path) -> list[Population]:
                         ),
                         "censored": censored.astype(bool),
                         "limit_ppm": pd.to_numeric(rows.detection_limit_ppm, errors="coerce"),
+                        "over_range": _flag(rows.over_limit) if "over_limit" in rows else False,
                         "anomalous": written_verdicts(rows.anomalous),
                     }
                 ).reset_index(drop=True),
