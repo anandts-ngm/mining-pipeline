@@ -1,4 +1,4 @@
-"""One verdict against a fence, whoever gives it (``geochem.screen``).
+"""One verdict against a fence, whoever gives it (``verdicts.screen``).
 
 The verdict was written five times, and two of the copies read an over-range result's ceiling as
 its value, so a ceiling at or below the fence said "not above" of a result whose true value may
@@ -41,7 +41,7 @@ def _states(verdicts) -> list[bool | None]:
 
 
 def test_the_rule_itself():
-    from mining_pipeline.core.geochemistry.geochem import screen
+    from mining_pipeline.core.geochemistry.verdicts import screen
 
     table = _table()
     verdict = screen(

@@ -101,7 +101,7 @@ class Population:
     ``values`` holds one row per sample and element reported: ``value_ppm`` (empty below
     detection), ``censored``, ``limit_ppm``, ``over_range`` (the value is then the method's
     ceiling, below the true one) and ``anomalous``, the run's verdict against its
-    fence (``geochem.written_verdicts``: true above it, false not above it, missing where the
+    fence (``verdicts.written_verdicts``: true above it, false not above it, missing where the
     run could not judge the result). ``fences`` gives each element's
     ``threshold_ppm`` (empty where the run drew none) with its ``reason``. ``controls`` holds the
     reference-material and blank results (``kind``, ``code``, ``element``, ``measured_ppm``,
@@ -329,7 +329,7 @@ def _pxrf_records(folder: Path) -> dict[str, dict[str, Any]]:
 def read_assay_run(folder: Path) -> list[Population]:
     """The populations of an ``assays.process`` run's scientific folder."""
 
-    from mining_pipeline.core.geochemistry.geochem import written_verdicts
+    from mining_pipeline.core.geochemistry.verdicts import written_verdicts
 
     folder, run_id = sheet_package.run_folder(folder, "assays.process", "Assay_Summary.json")
     summary = json.loads((folder / "Assay_Summary.json").read_text(encoding="utf-8"))

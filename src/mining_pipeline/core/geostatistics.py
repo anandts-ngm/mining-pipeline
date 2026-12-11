@@ -837,7 +837,7 @@ def censored_indicator(
     values, threshold: float, *, detection_limits=None, censored=None, over_range=None
 ):
     """One where a reading exceeds ``threshold``, zero where it cannot, NaN where unknown, by
-    the one rule every verdict against a fence follows (``geochem.screen``).
+    the one rule every verdict against a fence follows (``verdicts.screen``).
 
     A reading below a detection limit at or under the threshold is known not to exceed it. One
     below a detection limit above the threshold could be on either side, so it stays unknown
@@ -845,7 +845,7 @@ def censored_indicator(
     ceiling) exceeds the threshold where its ceiling does, and is unknown otherwise.
     """
 
-    from mining_pipeline.core.geochemistry.geochem import screen
+    from mining_pipeline.core.geochemistry.verdicts import screen
 
     z = np.asarray(values, dtype=float)
     finite = np.where(np.isfinite(z), z, np.nan)

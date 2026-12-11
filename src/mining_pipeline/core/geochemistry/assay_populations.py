@@ -654,7 +654,7 @@ def _as_fenced(observations: pd.DataFrame) -> pd.DataFrame:
 
 
 def _screen(results: pd.DataFrame, fence) -> pd.Series:
-    from mining_pipeline.core.geochemistry.geochem import screen
+    from mining_pipeline.core.geochemistry.verdicts import screen
 
     return screen(
         results.value_ppm.astype(float),

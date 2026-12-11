@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.geochemistry import geochem, pxrf_accuracy, qc_controls
+from mining_pipeline.core.geochemistry import geochem, pxrf_accuracy, qc_controls, verdicts
 from mining_pipeline.core.geochemistry.elements import ELEMENT_SYMBOLS
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
     CampaignSpec,
@@ -138,7 +138,7 @@ def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
             samples.get(f"{element}_detection_limit_ppm", pd.Series(np.nan, samples.index)),
             errors="coerce",
         )
-        anomalous = geochem.written_verdicts(
+        anomalous = verdicts.written_verdicts(
             samples.get(f"{element}_anomalous", pd.Series(pd.NA, samples.index))
         )
         reported = (value.notna() | censored).to_numpy()
@@ -188,7 +188,7 @@ def screen_samples(
     below_limit_judged: bool = False,
 ):
     """Each element's fence (``rule``) over the population's sample values, and each sample's
-    flag against it (``geochem.screen``). An element in ``held_out`` (element: why) gets no
+    flag against it (``verdicts.screen``). An element in ``held_out`` (element: why) gets no
     fence and that reason, so no sample is anomalous in it.
 
     A sample read without detecting the element is flagged unknown, whatever its limit: the
@@ -227,7 +227,7 @@ def screen_samples(
             fence, reason = geochem.background_fence(
                 detected, detection_limits=limits.dropna().to_numpy(float), rule=rule
             )
-        samples[f"{element}_anomalous"] = geochem.screen(
+        samples[f"{element}_anomalous"] = verdicts.screen(
             values,
             fence,
             censored=below,

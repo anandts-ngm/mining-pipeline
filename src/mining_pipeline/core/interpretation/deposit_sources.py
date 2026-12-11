@@ -468,14 +468,14 @@ def judged_samples(
     results with ``population``, ``fence_ppm``, ``fence_rule``, ``anomalous`` (true above the
     fence, false at or below it, and missing where the result cannot be judged: no fence, below
     a detection limit above the fence, or over range at a ceiling not above it;
-    ``geochem.screen``) and
+    ``verdicts.screen``) and
     ``reliability``: the fraction of a laboratory result each counts as, per population and
     element in ``reliability`` (1 where it names none).
     """
 
     import pandas as pd
 
-    from mining_pipeline.core.geochemistry.geochem import screen
+    from mining_pipeline.core.geochemistry.verdicts import screen
 
     frames = []
     for key, values, fences in populations:

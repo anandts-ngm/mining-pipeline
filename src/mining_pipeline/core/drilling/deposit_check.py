@@ -404,9 +404,9 @@ def fences(readings: pd.DataFrame, unusable: Mapping[str, str]) -> pd.DataFrame:
 def judge_readings(readings: pd.DataFrame, table: pd.DataFrame, population: str) -> pd.DataFrame:
     """Each reading above its element's fence (true), at or below it, or below a detection limit
     at or below it (false), or unknown: no fence, a limit above the fence, or over range at a
-    ceiling not above it (``geochem.screen``, with ``over_limit`` where the readings carry it)."""
+    ceiling not above it (``verdicts.screen``, with ``over_limit`` where the readings carry it)."""
 
-    from mining_pipeline.core.geochemistry.geochem import screen
+    from mining_pipeline.core.geochemistry.verdicts import screen
 
     fence = readings["element"].map(dict(zip(table["element"], table["fence_ppm"], strict=True)))
     fence = pd.to_numeric(fence, errors="coerce")
