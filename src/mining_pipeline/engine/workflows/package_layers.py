@@ -2,7 +2,7 @@
 
 Every package workflow reads them alike, so a package draws the files its run binds. A package
 that draws a run reaches the runs that run read through its record of its inputs
-(``bound_input``).
+(``bound_input``, ``bound_inputs``).
 """
 
 from __future__ import annotations
@@ -13,7 +13,14 @@ from typing import Any, Literal, overload
 
 from mining_pipeline.core.datasets.paths import beside
 
-__all__ = ["background", "bound_input", "package_lineage", "presentation_layers", "source_paths"]
+__all__ = [
+    "background",
+    "bound_input",
+    "bound_inputs",
+    "package_lineage",
+    "presentation_layers",
+    "source_paths",
+]
 
 
 def background(satellite_run: Path | None, *, boundary=None, terrain: Path | None = None):
@@ -127,6 +134,22 @@ def bound_input(folder: Path, key: str, *, optional: bool = False) -> Path | Non
     none. Where that input was a sealed run, its manifest must still be the one the run bound,
     so a rewritten or removed run is never read in its place."""
 
+    found = bound_inputs(folder, key)
+    if not found:
+        if optional:
+            return None
+        raise ValueError(f"{Path(folder)} records no input {key}")
+    if len(found) != 1:
+        raise ValueError(f"{Path(folder)} read {len(found)} folders as its {key}, not one")
+    return found[0]
+
+
+def bound_inputs(folder: Path, key: str) -> list[Path]:
+    """Every folder the run whose scientific folder is ``folder`` read as its input ``key``
+    (one, or a list), as its operation recorded it (``Operation_Spec.json``); none where it read
+    none. Each one that was a sealed run must still have the manifest the run bound, so a
+    rewritten or removed run is never read in its place."""
+
     import json
 
     from mining_pipeline.core.datasets.fingerprints import sha256_file
@@ -137,17 +160,14 @@ def bound_input(folder: Path, key: str, *, optional: bool = False) -> Path | Non
     if not record_path.is_file():
         raise ValueError(f"{folder} holds no record of its inputs (Operation_Spec.json)")
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    path = (record.get("resolved_inputs") or {}).get(key)
-    if not path:
-        if optional:
-            return None
-        raise ValueError(f"{folder} records no input {key}")
-    sealed = (record.get("sealed_run_inputs") or {}).get(key)
-    if isinstance(sealed, dict):
-        manifest = RunLayout(Path(str(sealed["runs_root"])), str(sealed["run_id"])).manifest_path
-        if not manifest.is_file() or sha256_file(manifest) != sealed["manifest_sha256"]:
+    paths = (record.get("resolved_inputs") or {}).get(key) or []
+    sealed = (record.get("sealed_run_inputs") or {}).get(key) or []
+    for item in sealed if isinstance(sealed, list) else [sealed]:
+        if not isinstance(item, dict):
+            continue
+        manifest = RunLayout(Path(str(item["runs_root"])), str(item["run_id"])).manifest_path
+        if not manifest.is_file() or sha256_file(manifest) != item["manifest_sha256"]:
             raise ValueError(
-                f"run {sealed['run_id']}, which {folder} read as its {key}, has changed or gone "
-                "since"
+                f"run {item['run_id']}, which {folder} read as its {key}, has changed or gone since"
             )
-    return Path(str(path))
+    return [Path(str(path)) for path in (paths if isinstance(paths, list) else [paths])]

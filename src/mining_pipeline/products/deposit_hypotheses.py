@@ -61,6 +61,8 @@ __all__ = [
     "HypothesesRun",
     "dimension_table",
     "factor_text",
+    "model_style",
+    "observation_from_row",
     "read_results",
     "write_results",
 ]
@@ -215,8 +217,14 @@ LAYER_FIELDS["body"] = (
 )
 
 
+#: How the evidence tables join an observation's levels, and its sources and readings, in one
+#: cell; :meth:`HypothesesRun.observations` splits them again.
+OR = " or "
+SEPARATOR = "; "
+
+
 def _levels(levels) -> str:
-    return " or ".join(levels) if levels else ""
+    return OR.join(levels) if levels else ""
 
 
 def _leading(compiled, scored) -> str | None:
@@ -232,9 +240,10 @@ def evidence_columns(
     dependency group (``evidence_contract.dependency_group``, under the groups ``dependence``
     the scoring applied, ``CompiledHypotheses.dependence``) and its share of it
     (``group_share``), its support's count, unit, covered share and weight, its reliability and
-    why, its runs, which representation of its readings was scored and which was not
-    (:func:`representation_columns`), and the power its likelihood was raised to (``weight``;
-    empty where it was not scored)."""
+    why, its runs, the readings the models it was read from were fitted to (``readings``, by
+    which the acquisition group knows two kinds of one acquisition), which representation of
+    its readings was scored and which was not (:func:`representation_columns`), and the power
+    its likelihood was raised to (``weight``; empty where it was not scored)."""
 
     from mining_pipeline.core.interpretation.evidence_contract import (
         dependency_group,
@@ -252,7 +261,8 @@ def evidence_columns(
         "support_basis": support.basis if support is not None else None,
         "reliability": item.reliability.value if item.observed else None,
         "reliability_basis": item.reliability.basis if item.observed else None,
-        "source": "; ".join(item.source),
+        "source": SEPARATOR.join(item.source),
+        "readings": SEPARATOR.join(item.readings),
         **representation_columns(item),
         "weight": contribution.get("weight") if contribution else None,
     }
@@ -414,7 +424,10 @@ def _features(compiled, results, kind: str, epsg: int):
     )
 
 
-def _style(keys: Sequence[str], labels: Mapping[str, str], barren: str) -> str:
+def model_style(keys: Sequence[str], labels: Mapping[str, str], barren: str) -> str:
+    """The QGIS style of a layer of targets by the model its run ranks first (``top_model``),
+    each model in its colour (``color_ramps.deposit_colour``), barren ground in grey."""
+
     from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
 
     categories = []
@@ -686,22 +699,51 @@ class HypothesesRun:
 
         return pd.read_csv(self.folder / FOLDER / "tables" / "evidence_observed.csv")
 
-    def observations(self, area: str) -> dict[str, Any]:
-        """What the run observed at the area ``area``, as it scored it: each kind of evidence's
-        ``evidence_contract.Observation`` (its levels, or none with why), as the facts record them,
-        so the area can be scored again by ``evidence_contract.score`` under other numbers."""
+    def observations(self, target: str, kind: str = "area") -> dict[str, Any]:
+        """What the run observed at ``target`` (of ``kind``, ``area`` or ``body``), as it scored
+        it: each kind of evidence's ``evidence_contract.Observation`` (its levels, or none with
+        why), so the target can be scored again by ``evidence_contract.score`` under other
+        numbers. An area's are read as the facts record them; a body's from its rows of
+        ``tables/evidence_observed.csv`` (:func:`observation_from_row`), the facts recording
+        none.
+
+        A run whose tables do not record the readings each observation was read from (one
+        written before 11 December 2026) is refused for a body where its scoring applied the
+        acquisition group, since its electrical group cannot then be told again."""
 
         from mining_pipeline.core.interpretation.evidence_contract import (
+            ACQUISITION,
             Observation,
         )
 
-        found = [item for item in self.facts.get("areas", []) if item.get("name") == area]
-        if len(found) != 1 or "observations" not in found[0]:
-            raise ValueError(f"{self.run_id} records no observations of the area {area}")
-        return {
-            str(name): Observation.from_record(item)
-            for name, item in found[0]["observations"].items()
-        }
+        if kind == "area":
+            found = [item for item in self.facts.get("areas", []) if item.get("name") == target]
+            if len(found) != 1 or "observations" not in found[0]:
+                raise ValueError(f"{self.run_id} records no observations of the area {target}")
+            return {
+                str(name): Observation.from_record(item)
+                for name, item in found[0]["observations"].items()
+            }
+        table = self.evidence()
+        rows = table[(table["target"] == target) & (table["kind"] == kind)]
+        if rows.empty:
+            raise ValueError(f"{self.run_id} records no observations of the {kind} {target}")
+        if "readings" not in table and ACQUISITION in self.scored_as_dependence():
+            raise ValueError(
+                f"{self.run_id} applied the acquisition group but its evidence table does not "
+                f"record the readings each observation of {target} was read from"
+            )
+        return {str(row["evidence"]): observation_from_row(row) for row in rows.to_dict("records")}
+
+    def scored_as_dependence(self) -> frozenset[str]:
+        """The dependency groups beyond the method of record the run's specification applied
+        (its facts' ``evidence_settings``, ``evidence_contract.dependence``); none for a run
+        recorded before the settings were."""
+
+        from mining_pipeline.core.interpretation.evidence_contract import dependence
+
+        settings = (self.facts.get("inputs") or {}).get("evidence_settings") or {}
+        return dependence(settings)
 
     def barren_rows(self, compiled):
         """``compiled`` with barren ground scoring the map kinds as this run scored them: by the
@@ -725,10 +767,7 @@ class HypothesesRun:
 
         from dataclasses import replace
 
-        from mining_pipeline.core.interpretation.evidence_contract import dependence
-
-        settings = (self.facts.get("inputs") or {}).get("evidence_settings") or {}
-        return replace(self.barren_rows(compiled), dependence=dependence(settings))
+        return replace(self.barren_rows(compiled), dependence=self.scored_as_dependence())
 
     def check_licence(self, compiled) -> None:
         """Refuse a run that ranked other models or priors than the licence file ``compiled``
@@ -746,6 +785,59 @@ class HypothesesRun:
                 f"{compiled.paths.get('licence')}: read the run with the licence file it was "
                 "scored with"
             )
+
+
+def observation_from_row(row: Mapping[str, Any]):
+    """The ``evidence_contract.Observation`` a row of ``tables/evidence_observed.csv`` records
+    (:func:`evidence_columns`), with everything the scorer reads: its levels, the levels it was
+    drawn as, its support, reliability, sources and readings. Which representation of its
+    readings was scored is a record only, flattened in the table, and is not read back."""
+
+    from mining_pipeline.core.interpretation.evidence_contract import Observation
+
+    def text(name: str) -> str | None:
+        value = row.get(name)
+        if value is None or (isinstance(value, float) and math.isnan(value)) or value == "":
+            return None
+        return str(value)
+
+    def number(name: str) -> float | None:
+        value = row.get(name)
+        return None if value is None or pd.isna(value) else float(value)
+
+    def parts(name: str, separator: str) -> list[str] | None:
+        value = text(name)
+        return None if value is None else value.split(separator)
+
+    weight = number("support_weight")
+    support = (
+        None
+        if weight is None
+        else {
+            "count": number("support_count"),
+            "unit": text("support_unit") or "",
+            "covered_share": number("covered_share"),
+            "weight": weight,
+            "basis": text("support_basis") or "",
+        }
+    )
+    observed = text("status") != "not observed"
+    reliability = (
+        {"value": number("reliability"), "basis": text("reliability_basis") or ""}
+        if observed
+        else None
+    )
+    return Observation.from_record(
+        {
+            "levels": parts("levels", OR) if observed else None,
+            "drawn_as": parts("drawn_as", OR),
+            "reason": text("reason") or "",
+            "support": support,
+            "source": parts("source", SEPARATOR) or [],
+            "reliability": reliability,
+            "readings": parts("readings", SEPARATOR) or [],
+        }
+    )
 
 
 def read_results(folder: Path) -> HypothesesRun:
@@ -999,7 +1091,7 @@ def write_results(
     if levels is not None:
         tables["geochemistry_levels"] = levels
     labels = {key: model.hypotheses[key]["label"] for key in model.keys}
-    style = _style(list(model.keys), labels, compiled.barren)
+    style = model_style(list(model.keys), labels, compiled.barren)
     cells = _body_cells(results)
     frames = {kind: _features(compiled, results, kind, epsg) for kind in ("area", "body")}
     dimensions = dimension_table(frames["body"], cells, barren=compiled.barren, labels=labels)

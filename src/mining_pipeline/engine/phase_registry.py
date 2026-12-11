@@ -62,6 +62,7 @@ OPERATION_IDS: tuple[str, ...] = (
     "interpretation.mineral-systems",
     "interpretation.mineral-systems-package",
     "interpretation.deposit-hypotheses",
+    "interpretation.hypothesis-evidence",
     "interpretation.deposit-maps",
     "interpretation.deposit-value",
     "interpretation.area-ranking",

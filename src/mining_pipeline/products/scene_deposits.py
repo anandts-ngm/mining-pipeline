@@ -49,7 +49,11 @@ __all__ = [
     "evidence_band",
     "hole_crossings",
     "model_colour",
+    "node_id",
+    "painted_models",
     "ranked_bodies",
+    "same_ground",
+    "scored_bodies",
 ]
 
 #: How the layer tree and a body's details head the bodies of a deposit-hypotheses run.
@@ -193,10 +197,12 @@ def model_colour(model: str) -> str:
     return color_ramps.deposit_colour(model)
 
 
-def _painted(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]]):
-    """The ``wanted`` models (run id, model key) of the view's runs, painted as the body
-    inventory paints them for the deposit hypotheses, and each run whose models could not be
-    read, with why. Each base body is the one the deposit hypotheses scored; its variants (the
+def painted_models(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]]):
+    """The ``wanted`` models (run id, model key) of ``magnetics_runs`` and ``ip_volume_runs``
+    (each a run id and its scientific folder), painted as the body inventory paints them for the
+    deposit hypotheses, and each run whose models could not be read, with why. The 3-D view and
+    the deposit-hypothesis evidence packages (``products.hypothesis_evidence``) find a deposit-hypotheses run's
+    bodies in them. Each base body is the one the deposit hypotheses scored; its variants (the
     inventory's cutoffs, other depth of investigation and ensemble members) say how its depths
     and volume move and how certain it is (``body_characteristics.of_inventory_body``)."""
 
@@ -220,7 +226,53 @@ def _painted(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]]):
     return painted, unread
 
 
-def _same_ground(body, row) -> bool:
+def scored_bodies(frame, magnetics_runs, ip_volume_runs):
+    """Each body of a deposit-hypotheses run's body layer ``frame`` found in the model of
+    ``magnetics_runs`` or ``ip_volume_runs`` (each a run id and its scientific folder) the run
+    drew it from, painted again (:func:`painted_models`): by target, the key of its painted
+    model (run id, model key) and its inventory body. Also the bodies not found, by target with
+    why (:data:`NOT_HELD`, :data:`NOT_READ` or :data:`MOVED`, a body the model now draws over
+    other ground than the run scored, :func:`same_ground`), the painted models by key, and the
+    runs whose models could not be read, with why."""
+
+    held = [run_id for run_id, _ in (*magnetics_runs, *ip_volume_runs)]
+    sources: dict[str, tuple[str, str, str]] = {}
+    for row in frame.itertuples():
+        target = str(row.target)
+        run_id = next((item for item in held if target.startswith(f"{item} ")), None)
+        if run_id is not None:
+            sources[target] = (run_id, str(row.model), target.removeprefix(f"{run_id} "))
+    painted, unread = painted_models(
+        magnetics_runs, ip_volume_runs, {source[:2] for source in sources.values()}
+    )
+    found: dict[str, tuple[tuple[str, str], Any]] = {}
+    missing: dict[str, str] = {}
+    for row in frame.itertuples():
+        target = str(row.target)
+        source = sources.get(target)
+        if source is None or source[:2] not in painted:
+            missing[target] = NOT_HELD if source is None else NOT_READ
+            continue
+        body = next(
+            (item for item in painted[source[:2]].result.bodies if item.body_id == source[2]),
+            None,
+        )
+        if body is None or not same_ground(body, row):
+            missing[target] = MOVED
+            continue
+        found[target] = (source[:2], body)
+    return found, missing, painted, unread
+
+
+def node_id(run_id: str, target: str) -> str:
+    """The stable reference of a deposit-hypothesis body of the run ``run_id``: its node in the
+    3-D view, and the name its evidence package (``products.hypothesis_evidence``) is indexed
+    by, so either can find the other."""
+
+    return f"deposit:{run_id}:{target}"
+
+
+def same_ground(body, row) -> bool:
     """Whether an inventory body has the footprint and depths the run recorded for it."""
 
     from mining_pipeline.core.interpretation.deposit_sources import body_target
@@ -314,7 +366,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
     # follows the model as a shell's does.
     surface = cell_surface(mask, (*lattice.field(), 1.0))
     return {
-        "node_id": f"deposit:{hypotheses.run_id}:{target}",
+        "node_id": node_id(hypotheses.run_id, target),
         "stem": safe_name(target, "body"),
         "label": lattice.body_id,
         "quantity": DEPOSIT_QUANTITY,
@@ -379,16 +431,7 @@ def deposit_bodies(
     barren = str(hypotheses.facts["licence"]["barren"])
     frame = hypotheses.bodies
     ranks = ranked_bodies(frame)
-    held = [run_id for run_id, _ in (*magnetics_runs, *ip_volume_runs)]
-    sources: dict[str, tuple[str, str, str]] = {}
-    for row in frame.itertuples():
-        target = str(row.target)
-        run_id = next((item for item in held if target.startswith(f"{item} ")), None)
-        if run_id is not None:
-            sources[target] = (run_id, str(row.model), target.removeprefix(f"{run_id} "))
-    painted, unread = _painted(
-        magnetics_runs, ip_volume_runs, {source[:2] for source in sources.values()}
-    )
+    found, missing, painted, unread = scored_bodies(frame, magnetics_runs, ip_volume_runs)
     lattices = {
         key: {item.body_id: item for item in inventory_bodies(model)}
         for key, model in painted.items()
@@ -403,14 +446,13 @@ def deposit_bodies(
     not_drawn: dict[str, str] = {}
     for row in frame.itertuples():
         target = str(row.target)
-        source = sources.get(target)
-        if source is None or source[:2] not in painted:
-            not_drawn[target] = NOT_HELD if source is None else NOT_READ
+        if target in missing:
+            not_drawn[target] = missing[target]
             continue
-        model = painted[source[:2]]
-        body = next((item for item in model.result.bodies if item.body_id == source[2]), None)
-        lattice = lattices[source[:2]].get(source[2])
-        if body is None or lattice is None or not _same_ground(body, row):
+        key, body = found[target]
+        model = painted[key]
+        lattice = lattices[key].get(body.body_id)
+        if lattice is None:
             not_drawn[target] = MOVED
             continue
         ranking = hypotheses.ranking(target, "body", barren)
@@ -420,7 +462,7 @@ def deposit_bodies(
         record = _record(hypotheses, row, lattice, body, ranks[target], ranking, areas)
         if cells is not None:
             cells.append((record["deposit"]["characteristics"], body.points))
-        inversions[record["node_id"]] = _inversion(source[0], model.model.scope)
+        inversions[record["node_id"]] = _inversion(key[0], model.model.scope)
         if "scope_area" not in record and inversions[record["node_id"]] in heads:
             record["scope_area"] = heads[inversions[record["node_id"]]]
         records.append(record)

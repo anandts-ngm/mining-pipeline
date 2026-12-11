@@ -289,8 +289,10 @@ def of_inventory_body(body, judged: str | None) -> dict[str, Any]:
     judged by (``inside_doi_share``, by ``doi_basis``) and inside each other one it records,
     the spread of its plane over the variants with one (``plane_spread_deg``: P50 and P90), each
     depth-of-investigation variant's and each cutoff's that tests something (one coinciding with
-    the body's level draws it again) depths and volume where the inventory drew variants, its ensemble members (how many there are and draw it, and the median share of its
-    cells they keep) and whether it is separable at its level (``target_geometry``'s threshold
+    the body's level draws it again) depths and volume, the share of the body's cells it keeps
+    and its intersection over their union (``jaccard``, ``body_stability``), where the inventory
+    drew variants, its ensemble members (how many there are and draw it, and the median share of
+    its cells they keep) and whether it is separable at its level (``target_geometry``'s threshold
     extent)."""
 
     attitude = body.attitude or {}
@@ -309,6 +311,7 @@ def of_inventory_body(body, judged: str | None) -> dict[str, Any]:
             "level": _significant(float(item["level"])),
             "present": bool(item.get("present")),
             "kept_share": _rounded(item.get("base_cells_kept_share"), 3),
+            "jaccard": _rounded(item.get("jaccard"), 3),
             **{
                 shown: _rounded(item.get(name))
                 for shown, name in VARIANT_FIELDS

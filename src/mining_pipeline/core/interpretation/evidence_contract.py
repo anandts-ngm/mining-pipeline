@@ -33,6 +33,7 @@ __all__ = [
     "DECLARED",
     "DEPENDENCE_SETTINGS",
     "ELECTRICAL",
+    "FAMILIES",
     "MORPHOLOGY",
     "MORPHOLOGY_KINDS",
     "NOT_OBSERVED_STATUS",
@@ -46,9 +47,11 @@ __all__ = [
     "bayes_factors",
     "dependence",
     "dependency_group",
+    "family_of",
     "group_shares",
     "score",
     "weights",
+    "without",
 ]
 
 
@@ -252,6 +255,48 @@ def dependence(settings: Mapping[str, Any]) -> frozenset[str]:
     for a run recorded before the settings were."""
 
     return frozenset(group for group, key in DEPENDENCE_SETTINGS.items() if settings.get(key))
+
+
+#: The families of evidence, each the kinds read from one sort of record (a member of a kind,
+#: ``geochemistry:<model>``, by its kind): a body's geometry, measured on its cells; the magnetic
+#: models; the IP; the joint models' resistivity; the soils; the rock chips (laboratory and pXRF
+#: channel samples among them, read as rock-chip populations); the geological maps, whose host
+#: rock and intrusion proximity are read from the same polygons; and the satellite systems. A
+#: sensitivity leaves a family out whole (:func:`without`).
+FAMILIES: dict[str, tuple[str, ...]] = {
+    "geometry": MORPHOLOGY_KINDS,
+    "magnetics": ("magnetic",),
+    "ip": ("ip",),
+    "resistivity": ("resistivity",),
+    "soils": ("geochemistry",),
+    "rock chips": ("rock_geochemistry",),
+    "geology": ("host_rock", "intrusion_proximity"),
+    "remote sensing": ("mineral_system",),
+}
+
+
+def family_of(name: str) -> str:
+    """The family (:data:`FAMILIES`) of the observation ``name``; a kind no family holds is a
+    family of its own."""
+
+    kind = name.split(":", 1)[0]
+    return next((family for family, kinds in FAMILIES.items() if kind in kinds), kind)
+
+
+def without(
+    observations: Mapping[str, Observation], families: Collection[str]
+) -> dict[str, Observation]:
+    """``observations`` with every observation of the ``families`` left out, as a target that
+    never showed them. Scored again (:func:`score`), every dependency group and its shares are
+    taken over what is left: the IP left out, a target's resistivity is no longer in the
+    electrical group and weighs its whole share, so the score is not the full score less the
+    family's contribution. A family no observation and no :data:`FAMILIES` entry names is refused
+    rather than leaving everything in."""
+
+    unknown = set(families) - set(FAMILIES) - {family_of(name) for name in observations}
+    if unknown:
+        raise ValueError(f"no family of evidence is called {sorted(unknown)}")
+    return {name: item for name, item in observations.items() if family_of(name) not in families}
 
 
 def dependency_group(
