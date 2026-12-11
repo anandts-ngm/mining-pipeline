@@ -703,6 +703,60 @@ def test_recording_refuses_a_deliverable_whose_folder_is_missing(licence):
     assert not (licence.specs / "logs" / "t-next-20261120.deliverables.before.json").exists()
 
 
+def test_recording_leaves_only_a_failed_step_the_owner_names_and_nothing_it_feeds(licence):
+    """A step the owner chose to leave out of a round (a ranking across licences, say) keeps
+    its earlier run; the others are recorded. A sealed step, a step the chain lacks, or a failed
+    step a recorded one reads is refused."""
+
+    run_under(
+        licence.monkeypatch,
+        licence.config,
+        licence.work / "roots" / "external",
+        licence.literal,
+        "ext-r2",
+    )
+    graph = licence.graph()
+    graph_path = licence.work / "config" / "pipelines" / "test_licence.json"
+    graph_path.parent.mkdir(parents=True)
+    write_graph(graph_path, graph)
+    deliverables = _deliverables(licence, graph, [])
+    plan = licence.plan([str(licence.external_root / "ext-r2")], graph=graph)
+    write_update(plan)
+    chain = load_chain(plan.chain_path)
+    run_chain(chain, launcher=InProcess(licence.monkeypatch))
+    sealed = chain.state_path.read_text(encoding="utf-8")
+
+    def state(**states: str) -> None:
+        document = json.loads(sealed)
+        for name, value in states.items():
+            document["steps"][name]["state"] = value
+        chain.state_path.write_text(json.dumps(document), encoding="utf-8")
+
+    state(view="failed")
+    before = deliverables.read_bytes()
+    with pytest.raises(ValueError, match="has not sealed every step"):
+        record_update(plan.record_path, graph_path, deliverables)
+    with pytest.raises(ValueError, match="no step nowhere to leave"):
+        record_update(plan.record_path, graph_path, deliverables, left=["nowhere"])
+    with pytest.raises(ValueError, match="package sealed its run"):
+        record_update(plan.record_path, graph_path, deliverables, left=["view", "package"])
+    state(package="failed")
+    with pytest.raises(ValueError, match="view needs package"):
+        record_update(plan.record_path, graph_path, deliverables, left=["package"])
+    assert deliverables.read_bytes() == before
+
+    state(view="failed")
+    report = record_update(plan.record_path, graph_path, deliverables, left=["view"])
+
+    assert report["left"] == ["view"]
+    assert "view" not in report["runs"]
+    entries = json.loads(deliverables.read_text(encoding="utf-8"))["deliverables"]
+    assert entries[0]["run_id"] == f"t-view-{TAG}-r1"
+    advanced = load_graph(graph_path)
+    assert advanced.step("view").run == graph.step("view").run
+    assert advanced.step("package").run.run_id == "t-package-next-20261120-r1"
+
+
 def test_a_rebind_kept_from_an_earlier_update_supersedes_nothing_this_one_records(licence):
     """A step's rebind onto a step this update does not rerun, kept in the graph by the earlier
     update that made that step's run, was recorded then: this update supersedes only the runs of

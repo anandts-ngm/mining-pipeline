@@ -11,6 +11,7 @@ by their own commands, which the report names.
 from __future__ import annotations
 
 import shutil
+from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -41,9 +42,18 @@ def _object(path: Path, label: str) -> dict[str, Any]:
     return cast(dict[str, Any], document)
 
 
-def _new_runs(chain: Chain) -> dict[str, RunFolder]:
-    """Each step's run, once every step of the chain has a sealed one."""
+def _new_runs(chain: Chain, left: Sequence[str] = ()) -> dict[str, RunFolder]:
+    """Each step's run, once every step of the chain has a sealed one.
 
+    A step named in ``left`` is one the owner chose to keep at its earlier run (for example a
+    ranking across licences left out of this round): it may have failed or not run, and is not
+    recorded. No recorded step may need it, since that step's run would then rest on a run the
+    record does not hold."""
+
+    names = {step.name for step in chain.steps}
+    unknown = sorted(set(left) - names)
+    if unknown:
+        raise ValueError(f"chain {chain.name} has no step {', '.join(unknown)} to leave")
     state = _object(chain.state_path, "chain state") if chain.state_path.is_file() else {}
     steps = state.get("steps") or {}
     runs: dict[str, RunFolder] = {}
@@ -52,9 +62,21 @@ def _new_runs(chain: Chain) -> dict[str, RunFolder]:
         record = steps.get(step.name) if isinstance(steps, dict) else None
         data = cast(dict[str, Any], record) if isinstance(record, dict) else {}
         run_id, root = data.get("run_id"), data.get("runs_root")
+        sealed = (
+            data.get("state") == "succeeded"
+            and bool(run_id)
+            and bool(root)
+            and run_succeeded(Path(str(root)), str(run_id))
+        )
+        if step.name in left:
+            if sealed:
+                raise ValueError(
+                    f"step {step.name} sealed its run {run_id}, so it is recorded, not left"
+                )
+            continue
         if data.get("state") != "succeeded" or not run_id or not root:
             unsealed.append(f"{step.name} is {data.get('state', 'not run')}")
-        elif not run_succeeded(Path(root), run_id):
+        elif not sealed:
             unsealed.append(f"{step.name}'s run {run_id} is not sealed")
         else:
             runs[step.name] = RunFolder(Path(root), run_id)
@@ -63,6 +85,15 @@ def _new_runs(chain: Chain) -> dict[str, RunFolder]:
             f"chain {chain.name} has not sealed every step, so nothing is recorded: "
             + "; ".join(unsealed)
         )
+    needing = [
+        f"{step.name} needs {name}"
+        for step in chain.steps
+        if step.name in runs
+        for name in step.prerequisites()
+        if name in left
+    ]
+    if needing:
+        raise ValueError(f"a step left out is read by a recorded one: {'; '.join(needing)}")
     return runs
 
 
@@ -114,17 +145,22 @@ def repoint(entries: list[dict[str, Any]], replacement: dict[str, RunFolder]) ->
     return {"entries": kept, "repointed": moved, "merged": merged}
 
 
-def record_update(record_path: Path, graph_path: Path, deliverables: Path) -> dict[str, Any]:
-    """Point ``deliverables`` and the graph at the runs of the update ``record_path`` names."""
+def record_update(
+    record_path: Path, graph_path: Path, deliverables: Path, left: Sequence[str] = ()
+) -> dict[str, Any]:
+    """Point ``deliverables`` and the graph at the runs of the update ``record_path`` names; the
+    steps in ``left`` stay at their earlier runs (:func:`_new_runs`)."""
 
     record = _object(record_path, "update record")
     if record.get("format") != UPDATE_FORMAT:
         raise ValueError(f"{record_path} is no update record of format {UPDATE_FORMAT}")
     chain = load_chain(Path(record["chain"]))
-    runs = _new_runs(chain)
+    runs = _new_runs(chain, left)
     replacement: dict[str, RunFolder] = {}
     for item in record.get("replaced", []):
         by = item["by"]
+        if "step" in by and by["step"] in left:
+            continue
         if "step" in by:
             if by["step"] not in runs:
                 raise ValueError(f"{record_path} names step {by['step']}, which {chain.name} lacks")
@@ -160,6 +196,7 @@ def record_update(record_path: Path, graph_path: Path, deliverables: Path) -> di
         "repointed": result["repointed"],
         "merged": result["merged"],
         "runs": {name: run.path.as_posix() for name, run in runs.items()},
+        "left": sorted(left),
         "next": next_steps(graph, chain, runs),
     }
 

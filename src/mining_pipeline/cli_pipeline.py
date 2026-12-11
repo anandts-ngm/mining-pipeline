@@ -104,7 +104,11 @@ def update(
         "run> for a run made from another invocation that replaces the earlier run's series.",
     ),
     reuse: list[str] | None = typer.Option(
-        None, "--reuse", help="A step to keep at its sealed run though a change reaches it."
+        None,
+        "--reuse",
+        help="A step to keep at its sealed run though a change reaches it; with "
+        "--record-deliverables, a step of the chain that failed or did not run, left at its "
+        "earlier run.",
     ),
     commit: str = typer.Option(
         "HEAD", "--commit", help="The commit the chain freezes and runs; HEAD by default."
@@ -151,7 +155,7 @@ def update(
             if changed or run:
                 raise ValueError("record the deliverables alone, once the chain has run")
             target = deliverables or Path("config/deliverables") / f"{graph.licence}.json"
-            _echo(record_update(update_record_path(written), path, target))
+            _echo(record_update(update_record_path(written), path, target, left=reuse or ()))
             return
         frozen = None if unfrozen else resolve_commit(graph.repository, commit)
         plan = plan_update(
