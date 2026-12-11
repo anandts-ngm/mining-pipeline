@@ -63,13 +63,10 @@ def test_dependency_scan_parses_each_source_once(tmp_path: Path, monkeypatch) ->
     from mining_pipeline.core.datasets import code_identity
 
     root = _write_package(tmp_path)
-    (root / "__init__.py").write_text(
-        "_LAZY_EXPORTS = {'render': 'example_pkg.rendering', 'annotate': 'example_pkg.rendering'}\n"
-    )
-    (root / "rendering.py").write_text("def render(): return 1\nannotate = render\n")
+    (root / "rendering.py").write_text("from example_pkg import shared\nvalue = 1\n")
     (root / "runner.py").write_text(
-        "from example_pkg import shared, render, annotate\n"
-        "import example_pkg as pkg\npkg.render()\npkg.annotate()\n"
+        "from example_pkg import shared, rendering\n"
+        "import example_pkg.rendering as drawn\nfrom . import rendering as again\n"
     )
     parsed: Counter[Path] = Counter()
     original_parse = code_identity.ast.parse
@@ -110,18 +107,12 @@ def test_dependency_records_preserve_original_bytes_and_encoding(tmp_path: Path)
     ]
 
 
-@pytest.mark.parametrize("kind", ["import", "lazy-export"])
-def test_dependency_scan_reloads_changed_source_without_stat_changes(tmp_path: Path, kind) -> None:
+def test_dependency_scan_reloads_changed_source_without_stat_changes(tmp_path: Path) -> None:
     root = _write_package(tmp_path)
     (root / "first.py").write_text("value = 1\n")
     (root / "other.py").write_text("value = 2\n")
-    if kind == "import":
-        source = root / "runner.py"
-        source.write_text("import example_pkg.first\n")
-    else:
-        source = root / "__init__.py"
-        source.write_text("_LAZY_EXPORTS = {'render': 'example_pkg.first'}\n")
-        (root / "runner.py").write_text("from example_pkg import render\n")
+    source = root / "runner.py"
+    source.write_text("import example_pkg.first\n")
     seeds = ("example_pkg.runner",)
     before = scoped_code_digest(seeds, package_name="example_pkg", package_root=root)
     before_modules = {
@@ -149,22 +140,11 @@ def test_dependency_scan_reloads_changed_source_without_stat_changes(tmp_path: P
     assert before != after
 
 
-@pytest.mark.parametrize(
-    ("content", "error", "message"),
-    [
-        ("def invalid(\n", CodeIdentityError, "cannot parse Python provenance source"),
-        ("_LAZY_EXPORTS = {'render': 1}\n", CodeIdentityError, "invalid lazy export map"),
-    ],
-)
-def test_dependency_scan_preserves_parse_and_export_errors(tmp_path: Path, content, error, message):
+def test_dependency_scan_preserves_parse_errors(tmp_path: Path):
     root = _write_package(tmp_path)
-    if message.startswith("cannot parse"):
-        (root / "runner.py").write_text(content)
-    else:
-        (root / "__init__.py").write_text(content)
-        (root / "runner.py").write_text("from example_pkg import render\n")
+    (root / "runner.py").write_text("def invalid(\n")
 
-    with pytest.raises(error, match=message):
+    with pytest.raises(CodeIdentityError, match="cannot parse Python provenance source"):
         static_dependency_records(
             ("example_pkg.runner",), package_name="example_pkg", package_root=root
         )
@@ -440,39 +420,3 @@ def test_body_products_keep_electrical_station_qualification_dependencies():
 
     assert "mining_pipeline.core.ip.model_support" in modules
     assert "mining_pipeline.core.ip.survey" in modules
-
-
-def test_named_lazy_export_is_included_only_when_imported(tmp_path):
-    root = tmp_path / "example_pkg"
-    root.mkdir()
-    (root / "__init__.py").write_text("_LAZY_EXPORTS = {'render': 'example_pkg.rendering'}\n")
-    (root / "rendering.py").write_text("def render(): return 1\n")
-    (root / "numeric.py").write_text("value = 1\n")
-    (root / "client.py").write_text("from example_pkg import render\n")
-    numerical = {
-        r.module
-        for r in static_dependency_records(
-            ("example_pkg.numeric",), package_name="example_pkg", package_root=root
-        )
-    }
-    client = {
-        r.module
-        for r in static_dependency_records(
-            ("example_pkg.client",), package_name="example_pkg", package_root=root
-        )
-    }
-    assert "example_pkg.rendering" not in numerical
-    assert "example_pkg.rendering" in client
-
-    for statement in (
-        "import example_pkg; example_pkg.render()",
-        "import example_pkg as pkg; pkg.render()",
-    ):
-        (root / "client.py").write_text(statement)
-        client = {
-            r.module
-            for r in static_dependency_records(
-                ("example_pkg.client",), package_name="example_pkg", package_root=root
-            )
-        }
-        assert "example_pkg.rendering" in client

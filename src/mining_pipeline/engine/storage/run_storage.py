@@ -119,9 +119,10 @@ def validate_v3_phase_outcome_record(value: Mapping[str, object]) -> None:
 
 
 def generate_run_id(*, now: datetime | None = None, entropy: str | None = None) -> str:
-    """Return a UUIDv7 run identity without requiring Python 3.14.
+    """Return a UUIDv7 run identity.
 
-    The UUID carries a 48-bit Unix-millisecond timestamp and 74 random bits. This preserves time
+    It is built here rather than by ``uuid.uuid7``, which takes no arguments, so that a caller
+    can fix its time (``now``) and its random bits (``entropy``). The UUID carries a 48-bit Unix-millisecond timestamp and 74 random bits. This preserves time
     sorting and same-second uniqueness while keeping Windows execution paths materially shorter.
     """
 

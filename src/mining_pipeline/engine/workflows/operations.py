@@ -48,10 +48,6 @@ def _resolved_inputs(inputs, parent):
     return {key: resolve(value) for key, value in inputs.items()}
 
 
-_UNSUPPORTED = JSON_UNSUPPORTED
-_facts = json_facts
-
-
 def _bounded(value):
     if isinstance(value, Mapping):
         return {key: _bounded(item) for key, item in value.items()}
@@ -70,7 +66,7 @@ def _artifact_facts(path, output):
     if path.suffix == ".csv":
         from pandas import read_csv
 
-        data = _facts(read_csv(path))
+        data = json_facts(read_csv(path))
     else:
         data = _bounded(load_json(path))
     return {
@@ -84,11 +80,11 @@ def _result_facts(operation: ScientificOperation, result, output):
     artifacts = [output / name for name in operation.result_artifacts if (output / name).is_file()]
     return (
         {
-            "summary": _facts(result),
+            "summary": json_facts(result),
             "qualified_artifacts": [_artifact_facts(path, output) for path in artifacts],
         }
         if artifacts
-        else _facts(result)
+        else json_facts(result)
     )
 
 
@@ -269,7 +265,6 @@ class OperationPhase:
         # modules is the operation's code.
         self.code_modules = ("mining_pipeline.engine.workflows.operations", operation.module)
         self._completed = False
-        self._output_count = 0
         self._written: tuple[Path, ...] = ()
         self._cloned: dict[Path, tuple[int, int]] = {}
         self._result_facts: object = None
@@ -403,7 +398,7 @@ class OperationPhase:
         result = self.operation.run(self, ctx, output)
         outputs = sorted(path for path in output.rglob("*") if path.is_file())
         self._written = tuple(path for path in outputs if not self._unchanged_copy(path))
-        self._completed, self._output_count = True, len(self._written)
+        self._completed = True
         invocation_copy = output / "Operation_Invocation.json"
         atomic_bytes(invocation_copy, self.spec_path.read_bytes())
         outputs.append(invocation_copy)
@@ -446,7 +441,7 @@ class OperationPhase:
             "sealed_run_inputs": self.sealed_run_inputs,
             "result": _result_facts(self.operation, result, output),
         }
-        if facts["result"] is _UNSUPPORTED:
+        if facts["result"] is JSON_UNSUPPORTED:
             facts["result"] = {"output_count": len(self._written)}
         self._result_facts = facts["result"]
         path = output / "Operation_Facts.json"
