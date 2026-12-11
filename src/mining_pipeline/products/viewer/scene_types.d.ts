@@ -50,6 +50,30 @@ type SceneMeshRecord = {
 
 type SceneGeologySurface = SceneMeshRecord & {name: string; colour: Colour; visible_default?: boolean};
 
+/** A picture laid on the ground (licence_scene.ground_picture): the satellite natural colour, a
+    picture of the ground, not data (``role`` ``optical_context``), over its ``extent`` on the
+    terrain, its PNG north row first, written into the page or in a file beside it. A view
+    written before 9 December 2026 held other ground images too, which a page of today does not
+    read. */
+type SceneSurface = EvidenceRecord & {
+    name: string;
+    /** ``ground``: laid on the terrain. */
+    category?: string;
+    extent: Extent;
+    image: string | SceneAssetReference;
+    /** Its pixels across and up, and the ground cell each stands for in metres. */
+    pixels?: [number, number];
+    cell_m?: [number, number];
+    /** ``picture``: magnified linearly between its pixels (image_kinds.ImageKind). */
+    image_kind?: string;
+    /** The run it is of, the scene chosen and why, and the attribution its data licence asks. */
+    run_id?: string;
+    selection?: {scene?: string; file?: string; acquired?: string | null; basis?: string; usable_share?: Record<string, number>};
+    attribution?: string;
+    legend?: {note?: string};
+    visible_default?: boolean;
+};
+
 type SceneBodyPart = {
     part: number;
     closed?: boolean;
@@ -798,6 +822,8 @@ type SceneDocument = {
     blocks?: SceneBlock[];
     geology?: SceneGeologySurface[];
     textured?: SceneTextured[];
+    /** The picture laid on the ground, at most one (SceneSurface). */
+    surfaces?: SceneSurface[];
     overlays?: SceneOverlay[];
     boundary?: number[][][];
     drillholes?: SceneDrillhole[];

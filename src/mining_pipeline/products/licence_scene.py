@@ -1,7 +1,8 @@
 """The sealed runs of a licence in one offline 3-D view, coloured as the 2-D packages colour them.
 
 The view computes nothing. Its ground is the packages' terrain raster drawn as grey shaded
-relief, with no image laid on it. The magnetic and IP shells are drawn as their models' own cells
+relief, with the satellite natural colour laid on it where a satellite run is given
+(:func:`ground_picture`), a picture of the ground the page lights by the relief. The magnetic and IP shells are drawn as their models' own cells
 at the levels their runs wrote. A 2.5-D IP section hangs below its line as its model's own cells:
 chargeability and resistivity, each cell a flat block of its value's colour, the cells beyond the
 run's depth of investigation faint and the boundary of those inside it a black line stepping with
@@ -41,11 +42,13 @@ __all__ = [
     "AREA_OUTLINE_COLOUR",
     "AREA_OUTLINE_STYLE",
     "GROUND_OPACITY_OVER_SOLIDS",
+    "GROUND_PICTURE_SIDE",
     "MODEL_CHECK_TABLE",
     "LICENCE_WIDE_GROUND",
     "area_overlay",
     "assemblage_channels",
     "geochemistry_layers",
+    "ground_picture",
     "layer_area",
     "licence_wide",
     "licence_wide_ground",
@@ -574,6 +577,62 @@ GROUND_OPACITY_OVER_SOLIDS = 0.3
 #: green (``map_sheets.AREA_COLOUR``).
 AREA_OUTLINE_COLOUR = "#000000"
 AREA_OUTLINE_STYLE = "dashed"
+#: The most pixels the satellite picture laid on the ground holds along a side: 2,048, the least
+#: texture size WebGL 2 lets a device take (the least MAX_TEXTURE_SIZE of OpenGL ES 3.0), so every
+#: device that draws the view draws the picture; 20.5 km of Sentinel-2's 10 m cells, more than
+#: most views span. A longer view's picture is drawn on blocks of cells (``Background.picture``).
+GROUND_PICTURE_SIDE = 2048
+#: The legend line of the ground picture, which the page writes beside its name.
+GROUND_PICTURE_NOTE = (
+    "Sentinel-2 L2A surface reflectance, bands B4, B3 and B2, each shown from 0 to {maximum:g} "
+    "with one sRGB gamma, so the colours stay natural. A picture of the ground, not data."
+)
+
+
+def ground_picture(run: Path, epsg: int, extent, *, within, shown: bool) -> dict | None:
+    """The Sentinel-2 natural colour of the ``remote-sensing.process`` run ``run`` (its
+    scientific folder) as the picture the view lays on its terrain: the scene clearest of cloud
+    and shadow over ``within`` (the licence), the one the packages' backgrounds draw
+    (``satellite_background.read_background``), over the view's ``extent`` (west, south, east,
+    north) on the scene's own cells, neither faded nor shaded (``Background.picture``); shown when
+    the page opens where ``shown``. ``None`` where the run holds no Sentinel-2 natural colour or
+    its scene holds no value over the extent, and the ground is then the grey relief alone.
+
+    It is a picture, not data (``ImageKind.PICTURE``, ``role`` ``optical_context``): the page
+    draws it bilinearly and lights it by the relief, and nothing the view quotes is read from
+    it."""
+
+    from mining_pipeline.products.image_kinds import ImageKind
+    from mining_pipeline.products.satellite_background import (
+        NATURAL_COLOUR_MAXIMUM,
+        read_background,
+    )
+
+    background = read_background(Path(run), within=within)
+    if background is None:
+        return None
+    west, south, east, north = (float(value) for value in extent)
+    drawn = background.picture((west, east, south, north), epsg, most_side=GROUND_PICTURE_SIDE)
+    if drawn is None:
+        return None
+    image, box = drawn
+    height, width = image.shape[:2]
+    scene = background.scene
+    return {
+        "name": f"Sentinel-2 natural colour, {scene.acquired or scene.scene}",
+        "category": "ground",
+        "extent": [float(value) for value in box],
+        "image": png_data_uri(image),
+        "pixels": [int(width), int(height)],
+        "cell_m": [(box[2] - box[0]) / width, (box[3] - box[1]) / height],
+        "image_kind": ImageKind.PICTURE.value,
+        "role": "optical_context",
+        "run_id": background.run_id,
+        "selection": scene.selection(),
+        "attribution": background.attribution,
+        "legend": {"note": GROUND_PICTURE_NOTE.format(maximum=NATURAL_COLOUR_MAXIMUM)},
+        "visible_default": bool(shown),
+    }
 
 
 def _shell_kind(shell: dict) -> tuple[str, str, float | None]:

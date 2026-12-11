@@ -17,13 +17,14 @@
    It draws what the view's drawing standard lets it draw (the owner's decisions of 9 December
    2026): model cells, measurements and mapped or designed vectors as they are, every body on
    its cells' faces (SceneCellBodies); only the terrain (triangles between the DEM's cell
-   heights), the holes' paths and the relief's shading are interpolated, and nothing is smoothed.
-   No image is laid on the ground. It draws with the GLSL the rest of the view holds: every line,
-   a hole's trace and sleeves, the outlines, the boundary, the trenches' lines and rims, the
-   frame and the measured line (SceneLines), a hole's tracks (SceneDrillLogs.GLSL), the sample
-   markers' growth far off and the trenches' cut in the ground (ThreeEngineOptions) and the plain
-   light of markers (SceneShading); its fixed colours are the scene style's
-   (color_ramps.scene_style). Positions are scene-relative and in true metres; one group
+   heights), the holes' paths, the relief's shading and the satellite picture laid on the ground
+   (the owner's decision of 11 December 2026), a picture of the ground and not data, are
+   interpolated, and nothing is smoothed. No other image is laid on the ground. It draws with the
+   GLSL the rest of the view holds: every line, a hole's trace and sleeves, the outlines, the
+   boundary, the trenches' lines and rims, the frame and the measured line (SceneLines), a hole's
+   tracks (SceneDrillLogs.GLSL), the sample markers' growth far off and the trenches' cut in the
+   ground (ThreeEngineOptions) and the plain light of markers (SceneShading); its fixed colours
+   are the scene style's (color_ramps.scene_style). Positions are scene-relative and in true metres; one group
    stretches every height by the vertical exaggeration, so the camera's matrices are those the
    page works out (SceneCamera). The solids are lit in linear light and write sRGB themselves;
    every other shader works in sRGB, as the legends hold their colours, and three.js writes the
@@ -269,16 +270,74 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
         const byteTexture = (image: ByteImage) => { const made = new THREE.DataTexture(image.data, image.width, image.height); made.needsUpdate = true; return made; };
         const noCut = () => byteTexture({width: 1, height: 1, data: new Uint8Array(4)});
         const cut = {cutCells: {value: noCut()}, cutList: {value: noCut()}, cutSegs: {value: noCut()}, cutGrid: {value: [0, 0, 1, 0]}, cutSize: {value: [1, 1, 1, 1]}, cutRows: {value: 1}};
-        // The ground is the grey relief, unlit by anything but the sun, which shades it: no image
-        // is laid on it (the owner's decision of 9 December 2026). Its normal is taken at the
-        // vertical exaggeration (its height's slope stretched by it).
+        // The ground is the grey relief, unlit by anything but the sun, which shades it. Its normal
+        // is taken at the vertical exaggeration (its height's slope stretched by it).
+        //
+        // The one image laid on it is the satellite picture (licence_scene.ground_picture, the
+        // owner's decision of 11 December 2026): the natural colour over its extent (``box``,
+        // west, south, east, north, scene-relative), read north row first as it is stored, the
+        // grey relief beyond it and wherever it holds no value. It is lit by the same sun as the
+        // relief, in linear light over the light flat ground receives, as the packages shade
+        // their satellite backgrounds (satellite_background): flat ground keeps the picture's
+        // colours, a slope turned to the sun brightens and one turned away darkens, so the relief
+        // still reads through it. Its colours are stored times their opacity, so a clear pixel
+        // adds no colour to those filtered with it, and the shader divides the opacity out again.
         const GROUND_VERTEX = "uniform float vexag;varying vec3 wp;varying vec3 gn;void main(){vec4 world=modelMatrix*vec4(position,1.);wp=vec3(world.xy,world.z/vexag);gn=vec3(normal.xy,normal.z/vexag);gl_Position=projectionMatrix*viewMatrix*world;}";
-        const relief = o.relief;
+        const relief = o.relief, flatLight = relief.shadow + (1 - relief.shadow) * Math.max(relief.sun[2], 0);
         const GROUND_FRAGMENT = `${T.glsl}
-uniform vec3 relief;uniform vec3 sun;uniform float alpha;uniform int transparencyPass;uniform vec4 focusCut;varying vec3 wp;varying vec3 gn;
+uniform sampler2D map;uniform int hasMap;uniform vec4 box;uniform vec3 relief;uniform vec3 sun;uniform float alpha;uniform int transparencyPass;uniform vec4 focusCut;varying vec3 wp;varying vec3 gn;
+vec3 linearOf(vec3 c){return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(.04045,c));}
+vec3 srgbOf(vec3 c){return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c));}
 void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy)<focusCut.z)discard;
- vec3 rgb=relief*(${relief.shadow.toFixed(3)}+${(1 - relief.shadow).toFixed(3)}*max(dot(normalize(gn),sun),0.));
+ float light=${relief.shadow.toFixed(3)}+${(1 - relief.shadow).toFixed(3)}*max(dot(normalize(gn),sun),0.);
+ vec3 rgb=relief*light;
+ if(hasMap==1){vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(wp.y-box.y)/(box.w-box.y));
+  if(uv.x>=0.&&uv.x<=1.&&uv.y>=0.&&uv.y<=1.){vec4 c=texture2D(map,uv);
+   if(c.a>0.)rgb=mix(rgb,srgbOf(min(linearOf(min(c.rgb/c.a,1.))*(light/${flatLight.toFixed(4)}),1.)),c.a);}}
  float a=alpha;if(a<=0.)discard;${SEE_OUTPUT}}`;
+        // The picture laid on the ground, if the view has one, read the first time it is shown and
+        // let go while it is hidden or the ground is not drawn (syncGround); meanwhile, or where it
+        // could not be read, the ground is the grey relief. One that could not be read is read
+        // again once it has been hidden and shown. A fill of the mapped geology takes no picture.
+        const PICTURE = (S.surfaces ?? []).find(record => record.category === "ground" && !!record.image) ?? null;
+        let pictureShown = false, pictureFailed = false, pictureLoad: object | null = null;
+        const look = {map: {value: null as InstanceType<typeof THREE.Texture> | null}, hasMap: {value: 0},
+            box: {value: PICTURE ? [PICTURE.extent[0] - O[0], PICTURE.extent[1] - O[1], PICTURE.extent[2] - O[0], PICTURE.extent[3] - O[1]] : [0, 0, 1, 1]}};
+        const noPicture = () => ({map: {value: null}, hasMap: {value: 0}, box: {value: [0, 0, 1, 1]}});
+        const anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+        // Magnified linearly between its pixels, as a picture is (image_kinds.ImageKind.PICTURE),
+        // and far off filtered between mipmap levels, anisotropically when seen at a slant.
+        function pictureTexture(image: HTMLImageElement) {
+            const texture = new THREE.Texture(image);
+            texture.flipY = false; texture.premultiplyAlpha = true;
+            texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearMipmapLinearFilter;
+            texture.generateMipmaps = true; texture.anisotropy = anisotropy;
+            return uploadedOnce(texture, image);
+        }
+        function loadPicture() {
+            if (!PICTURE || look.map.value || pictureLoad || pictureFailed) return;
+            const token = {};
+            pictureLoad = token; loading++;
+            const finish = (image: HTMLImageElement | null) => {
+                loading--;
+                if (pictureLoad === token) {
+                    pictureLoad = null;
+                    if (image) { look.map.value = pictureTexture(image); look.hasMap.value = 1; } else pictureFailed = true;
+                }
+                o.changed();
+            };
+            SceneAssets.load<string>(PICTURE.image).then(uri => {
+                if (pictureLoad !== token) { finish(null); return; }
+                const image = new Image();
+                image.onload = () => finish(image);
+                image.onerror = () => finish(null);
+                image.src = uri;
+            }, () => finish(null));
+        }
+        function releasePicture() {
+            pictureLoad = null;
+            look.map.value?.dispose(); look.map.value = null; look.hasMap.value = 0;
+        }
         // The ground's shape: the page's ground mesh over the terrain (its nodes, normals and the
         // cells the terrain covers); none without terrain.
         function groundShape() {
@@ -297,8 +356,9 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
         // order. The ground is drawn a step behind its own depth so the lines and fills laid on
         // it stay in front; a fill is not.
         function buildGround(shape: Mesh3["geometry"], colour: Colour = o.style.relief, key = "ground", after = 0): Ground {
+            const own = key === "ground" ? look : noPicture();
             const make = (pass: Uniform = {value: 0}) => material(GROUND_VERTEX, GROUND_FRAGMENT,
-                {...cut, relief: {value: colour}, sun: {value: relief.sun}, alpha: {value: 1}, transparencyPass: pass});
+                {...cut, ...own, relief: {value: colour}, sun: {value: relief.sun}, alpha: {value: 1}, transparencyPass: pass});
             // The ground is drawn where nothing is beneath it at the ground opacity, opaque at full
             // opacity; below it, its depth goes first, alone, so that where a ridge hides a valley
             // only the ridge is laid over what lies behind, and it is laid over the lines beneath
@@ -338,6 +398,7 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
         function syncGround(seeing: boolean) {
             if (groundShown && !ground) { const shape = groundShape(); if (shape) ground = buildGround(shape); }
             if (ground) placeGround(ground, groundShown, seeing);
+            if (ground && groundShown && pictureShown) loadPicture(); else releasePicture();
         }
 
         // ------------------------------------------------------------------ shells and bodies
@@ -772,7 +833,6 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // class picture is read by its nearest pixel throughout, so its classes never blend, and
         // a colour strip the sample markers or a trench's zones index, one pixel high, pixel by
         // pixel alone.
-        const anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
         function texturedTexture(record: SceneTextured, image: HTMLImageElement) {
             const texture = new THREE.Texture(image), strip = image.naturalHeight <= 1, classes = !!record.legend?.classes;
             texture.flipY = false; texture.premultiplyAlpha = true;
@@ -1206,6 +1266,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             else if (kind === "overlay") set(overlayShown);
             else if (kind === "boundary") boundaryShown = on;
             else if (key === "ground") groundShown = on;
+            else if (key === "picture") { pictureShown = on; if (!on) pictureFailed = false; }
             else if (kind === "geology") set(geologyShown);
             else if (key === "grid" || key === "floor" || key === "arrows") { if (on) framingShown.add(key); else framingShown.delete(key); }
             else if (key === "blocks") drawAsBlocks(on);
@@ -1214,6 +1275,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             if (!on && kind === "textured" && texturedLayers.get(index) === "error") texturedLayers.delete(index);
         }
         function state(key: string): GeometryState {
+            if (key === "picture") return pictureLoad ? "loading" : pictureFailed ? "error" : look.map.value ? "ready" : "idle";
             const [kind, first] = key.split(":");
             const built = kind === "body" ? bodies.get(+first) : kind === "textured" ? texturedLayers.get(+first) : undefined;
             // A textured layer written into the page and shown waits for the surface decoder

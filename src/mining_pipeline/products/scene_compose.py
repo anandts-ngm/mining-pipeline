@@ -56,6 +56,7 @@ def write_scene_html(
     ground: dict | None = None,
     models: Sequence[dict] = (),
     collar_rules: Sequence[dict] = (),
+    surfaces: Sequence[dict] = (),
 ) -> Path:
     """An offline WebGL view: bodies drawn from their model cells at true coordinates under the
     terrain, drawn as grey shaded relief.
@@ -74,7 +75,9 @@ def write_scene_html(
     of the 3-D models the shells are drawn from (``scene_model_cells.model_cells``), which the
     page draws its sections and volumes from. ``collar_rules`` are what each drill programme
     drawn asks of a collar and a hole (``scene_sites.collar_rules``), which the page's hole
-    sketch reads a sketched hole by.
+    sketch reads a sketched hole by. ``surfaces`` are the pictures laid on the ground, at most
+    the satellite natural colour (``licence_scene.ground_picture``), which the page lights by
+    the relief.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import (
@@ -170,6 +173,9 @@ def write_scene_html(
         "faint": {"beyond_doi": BEYOND_DOI_OPACITY, "ensemble": ENSEMBLE_OPACITY},
         "absent_shells": [dict(item) for item in absent_shells],
         "boundary": boundary_lines,
+        # The picture laid on the ground, at most one: a picture of the ground, not data, which
+        # the page draws on the terrain over its own extent (``licence_scene.ground_picture``).
+        **({"surfaces": [dict(surface) for surface in surfaces]} if surfaces else {}),
         "overlays": list(overlays),
         # Historical holes: collar, toe and caption, drawn as vertical lines with a
         # detail text carrying depth, register facts and the position basis.

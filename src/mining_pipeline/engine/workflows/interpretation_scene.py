@@ -71,6 +71,9 @@ class SceneSpec(BaseModel):
 
     ``terrain`` is the elevation raster the packages draw their hillshade from: the view's
     ground, drawn as grey shaded relief, and the height every section and sample hangs from.
+    ``satellite_image_shown`` is whether the satellite natural colour laid on the ground, where
+    the view is given a satellite run, is shown when the page opens
+    (``licence_scene.ground_picture``).
     ``boundary`` is the licence and ``areas`` the named outlines. ``geology`` are the geological
     maps the view draws as Lithology, ``geology_layers`` the mapped alteration, mineralisation and
     structure sources it draws beside the geology package's structures, and
@@ -118,6 +121,7 @@ class SceneSpec(BaseModel):
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
     trench_logs: tuple[TrenchLogSource, ...] = ()
     trench_dimensions: TrenchDimensions = TrenchDimensions()
+    satellite_image_shown: bool = True
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -150,6 +154,7 @@ def execute(
     historical_spec: Path | None = None,
     trenches: Path | None = None,
     trench_tables: Sequence[Path] = (),
+    satellite_run: Path | None = None,
     drill_runs: Sequence[Path] = (),
     hole_value_runs: Sequence[Path] = (),
     deposit_hypotheses_run: Path | None = None,
@@ -178,9 +183,13 @@ def execute(
     (``products.scene_deposits``). ``geology_run`` is the licence's sealed ``geology.package``
     run, whose mapped structures, attitudes, lineament draft, fault crossings and bends the view's
     Geology group draws beside the specification's maps and layers
-    (``products.scene_geology``). The view lays no image on its ground (the owner's decision of
-    9 December 2026): the satellite, mineral-system, zonation and deposit maps, the magnetic and
-    IP grids and their outlines stay in their packages and QGIS projects. ``run_id`` is the
+    (``products.scene_geology``). ``satellite_run``, a ``remote-sensing.process`` run, lays its
+    Sentinel-2 natural colour on the ground as a picture, shown when the page opens unless
+    ``satellite_image_shown`` is off (``licence_scene.ground_picture``, the owner's decision of
+    11 December 2026); without one, or where it holds no natural colour, the ground is the grey
+    relief alone. The view lays no other image on its ground (the owner's decisions of 9 December
+    2026): the run's other layers, the mineral-system, zonation and deposit maps, the magnetic
+    and IP grids and their outlines stay in their packages and QGIS projects. ``run_id`` is the
     view's own run, which the page names; a view drawn outside a run names its output folder.
     """
 
@@ -212,6 +221,17 @@ def execute(
     # the raster between them: a node reading the cell it falls in would step at every cell edge.
     ground_mesh = SceneRasterTerrain(terrain_path, epsg=spec.epsg, fallback=np.nan, bilinear=True)
     boundary, areas, extent = _outlines(spec, base)
+    picture = (
+        licence_scene.ground_picture(
+            Path(satellite_run),
+            spec.epsg,
+            extent,
+            within=boundary,
+            shown=spec.satellite_image_shown,
+        )
+        if satellite_run is not None
+        else None
+    )
 
     models = _models(
         magnetics_runs, ip_volume_runs, output, terrain, spec, areas, deposit_hypotheses_run
@@ -274,6 +294,7 @@ def execute(
         ),
         register=register["register"] if register and register["origin"] else None,
         collars_only=bool(collars_only),
+        picture=picture,
     )
     notes += _not_drawn_notes(register)
     notes += _proposal_notes(proposed, proposals, planned["runs"]) + models["notes"]
@@ -301,6 +322,7 @@ def execute(
         "method": "licence",
         "scene_notes": notes,
         "textured": textured,
+        "surfaces": [picture] if picture is not None else [],
         "geology": modelled_faults(drill_runs),
         "title": title,
         "focus_areas": focus_areas,
@@ -367,6 +389,7 @@ def execute(
             "assays": _run_id(assay_run) if assay_run is not None else None,
             "pxrf": _run_id(pxrf_run) if pxrf_run is not None else None,
             "model_check": _run_id(model_check_run) if model_check_run is not None else None,
+            "satellite": _run_id(satellite_run) if satellite_run is not None else None,
             "drill": [item["run"] for item in proposals],
             "hole_value": [_run_id(run) for run in hole_value_runs],
         },
@@ -376,6 +399,7 @@ def execute(
         **past["facts"],
         "deposit_crossings": crossings,
         "geology": geology_facts,
+        "satellite_image": _picture_facts(picture),
         **models["facts"],
         "historical": _historical_facts(drill_specs, history, past["records"], trenches),
         "layers": {
@@ -387,6 +411,7 @@ def execute(
                 record["group"].startswith("Surface samples") for record in textured
             ),
             "overlays": list(dict.fromkeys(overlay["name"] for overlay in overlays)),
+            "ground_image": picture["name"] if picture is not None else None,
             "holes": holes,
             "log_channels": channels,
             "pxrf_tracks": pxrf,
@@ -540,22 +565,38 @@ def _notes(
     historical: bool,
     register: str | None = None,
     collars_only: bool = False,
+    picture: dict | None = None,
 ) -> list[str]:
-    """The notes the page shows behind About, for what the view draws."""
+    """The notes the page shows behind About, for what the view draws; ``picture`` is the
+    satellite picture laid on the ground (``licence_scene.ground_picture``), if any."""
 
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.scene_compose import BEYOND_DOI_OPACITY
 
     notes = [
-        f"Ground: {terrain.name}, the raster the 2-D packages draw on, drawn as grey relief "
-        "shaded by its slopes, with no image laid on it (the owner's decision of 9 December "
-        "2026). The view draws model cells, measurements and mapped or designed vectors as they "
-        "are; only the terrain (flat triangles between the heights of its grid), the surfaces of "
-        "the shells and bodies (straight between their model's cell centres), the hole paths "
-        "(minimum-curvature desurvey) and the relief shading are interpolated, and nothing is "
-        "smoothed. The satellite, mineral-system, zonation and deposit maps and the magnetic and "
-        "IP grids, interpolated surfaces, and their outlines stay in their packages and QGIS "
-        "projects.",
+        (
+            f"Ground: {terrain.name}, the raster the 2-D packages draw on, drawn as grey relief "
+            "shaded by its slopes, with the satellite image laid on it (the owner's decision of "
+            "11 December 2026). The view draws model cells, measurements and mapped or designed "
+            "vectors as they are; only the terrain (flat triangles between the heights of its "
+            "grid), the surfaces of the shells and bodies (straight between their model's cell "
+            "centres), the hole paths (minimum-curvature desurvey), the relief shading and the "
+            "satellite image, a picture, are interpolated, and nothing is smoothed. The satellite "
+            "run's other layers, the mineral-system, zonation and deposit maps and the magnetic "
+            "and IP grids, interpolated surfaces, and their outlines stay in their packages and "
+            "QGIS projects."
+            if picture is not None
+            else f"Ground: {terrain.name}, the raster the 2-D packages draw on, drawn as grey "
+            "relief shaded by its slopes, with no image laid on it (the owner's decision of 9 "
+            "December 2026). The view draws model cells, measurements and mapped or designed "
+            "vectors as they are; only the terrain (flat triangles between the heights of its "
+            "grid), the surfaces of the shells and bodies (straight between their model's cell "
+            "centres), the hole paths (minimum-curvature desurvey) and the relief shading are "
+            "interpolated, and nothing is smoothed. The satellite, mineral-system, zonation and "
+            "deposit maps and the magnetic and IP grids, interpolated surfaces, and their "
+            "outlines stay in their packages and QGIS projects."
+        ),
+        *_picture_notes(picture),
         "Shells and bodies: every magnetic and IP shell, at every level its run drew, and every "
         "certain core, widest extent, coincidence volume and deposit-hypothesis body is drawn as "
         "the surface where its model's values as inverted cross its level, the values taken to "
@@ -626,6 +667,49 @@ def _notes(
             "with nothing drawn below the ground."
         )
     return notes
+
+
+def _picture_notes(picture: dict | None) -> list[str]:
+    """The notes behind About on the satellite picture laid on the ground: what it is and where
+    it comes from, and the attribution its data licence asks for; none without one. How the page
+    draws it is the page's own note."""
+
+    from mining_pipeline.products.satellite_background import NATURAL_COLOUR_MAXIMUM
+
+    if picture is None:
+        return []
+    selection = picture["selection"]
+    return [
+        f"Satellite image: the Sentinel-2 natural colour of "
+        f"{selection['acquired'] or selection['scene']}, scene {selection['scene']} of run "
+        f"{picture['run_id']}, the run's scene whose ground is clearest over the licence, which "
+        "the packages draw beneath their maps too: surface reflectance in bands B4, B3 and B2, "
+        f"each shown from 0 to {NATURAL_COLOUR_MAXIMUM:g} with one sRGB gamma, so the colours "
+        f"stay natural, on cells of {picture['cell_m'][0]:g} m. It is a picture of the ground, "
+        "not data: nothing the view quotes is read from it. Satellite image (Sentinel-2 natural "
+        "colour), under Ground, shows and hides it.",
+        f"{picture['attribution']}.",
+    ]
+
+
+def _picture_facts(picture: dict | None) -> dict[str, Any] | None:
+    """What the view records of the satellite picture laid on its ground: its name, run, scene
+    and why that scene, where it lies, its pixels and cell, whether it opens shown and its
+    attribution; ``None`` where none is laid."""
+
+    if picture is None:
+        return None
+    return {
+        "name": picture["name"],
+        "run_id": picture["run_id"],
+        **picture["selection"],
+        "extent": picture["extent"],
+        "pixels": picture["pixels"],
+        "cell_m": picture["cell_m"],
+        "image_kind": picture["image_kind"],
+        "shown_at_opening": picture["visible_default"],
+        "attribution": picture["attribution"],
+    }
 
 
 def _magnetics(

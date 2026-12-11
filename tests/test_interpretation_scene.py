@@ -144,6 +144,190 @@ def test_the_view_draws_the_package_terrain_and_samples_and_opens(tmp_path):
     }
 
 
+#: The satellite picture's scene covers 400 m square from (WEST + 300, SOUTH + 800), its first
+#: four columns of 10 m cells holding no value: a point on its picture, one on its clear
+#: columns and one on the ground beyond it, each inside the licence and 100 m from its edges.
+PICTURE_WEST, PICTURE_NORTH = WEST + 300.0, SOUTH + 800.0
+ON_PICTURE, ON_CLEAR, BEYOND_PICTURE = (
+    (WEST + 500.0, SOUTH + 600.0),
+    (WEST + 320.0, SOUTH + 600.0),
+    (WEST + 800.0, SOUTH + 600.0),
+)
+
+PICTURE_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={};
+ try {
+  const context=canvas.getContext('webgl2');
+  const settle=async()=>{for(let k=0;k<200;k++){draw();if(three.pending()===0&&three.state('picture')!=='loading')break;await new Promise(r=>setTimeout(r,25));}};
+  await settle();
+  const tick=document.getElementById('sat'),legend=()=>document.getElementById('legend-layers')?.textContent??'';
+  result.tick=tick?tick.checked:null;result.group=document.querySelector('#layers-ground>summary .title')?.textContent??null;
+  result.state=three.state('picture');result.legend=legend().includes('Satellite image (Sentinel-2 natural colour)');
+  // Looking straight down with the ground opaque, the colour drawn at a point of the ground.
+  const pixel=(e,n)=>{const z=terrainZ(e,n);camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],12);draw();
+   const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
+   const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
+  showGround=showFloor=false;camera.orient(0,0);
+  result.on=pixel(__ON__);result.clear=pixel(__CLEAR__);result.beyond=pixel(__BEYOND__);
+  // Its tick switched off: the picture is let go and the ground is the grey relief.
+  if(tick){tick.click();await settle();}
+  result.hiddenState=three.state('picture');result.hidden=pixel(__ON__);result.hiddenLegend=legend().includes('Satellite image (Sentinel-2 natural colour)');
+  result.glError=context.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='picture-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},100));
+"""
+
+
+def _picture_checks() -> str:
+    def place(point: tuple[float, float]) -> str:
+        return f"{point[0]:.1f},{point[1]:.1f}"
+
+    return (
+        PICTURE_CHECKS.replace("__ON__", place(ON_PICTURE))
+        .replace("__CLEAR__", place(ON_CLEAR))
+        .replace("__BEYOND__", place(BEYOND_PICTURE))
+    )
+
+
+def _opened_with_picture(tmp_path: Path, facts: dict) -> dict:
+    page = tmp_path / "out" / facts["html"]
+    browser = require_browser("the satellite picture on the view's ground")
+    path = page.with_name("picture.html")
+    result = browser_result(
+        browser,
+        tmp_path,
+        before_first_draw(page.read_text(encoding="utf-8"), _picture_checks()),
+        "picture-result",
+        budget_ms=6000,
+        path=path,
+        url=path.as_uri(),
+    )
+    assert "error" not in result, result
+    assert result["glError"] == 0
+    return result
+
+
+def test_a_satellite_run_lays_its_natural_colour_on_the_ground_shown_at_opening(tmp_path):
+    """Given a satellite run, the view lays the natural colour of its clearest scene on the
+    ground as a picture, not data, on the scene's own cells, and opens with it shown under
+    Ground: the ground is the picture's colour on it, grey beyond it and where it holds no value,
+    and grey everywhere once its tick is off (the owner's decision of 11 December 2026)."""
+
+    import base64
+    import io
+
+    from PIL import Image
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from mining_pipeline.products.satellite_background import natural_rgba
+    from tests.helpers.natural_colour import CLEAR, REFLECTANCE, satellite_run
+
+    satellite = satellite_run(tmp_path / "satellite", west=PICTURE_WEST, north=PICTURE_NORTH)
+    facts = execute(_spec(tmp_path), tmp_path / "out", satellite_run=satellite)
+    payload = read_scene_payload(tmp_path / "out" / facts["html"])
+    (picture,) = payload["surfaces"]
+    assert picture["name"] == "Sentinel-2 natural colour, 2025-10-11"
+    assert picture["category"] == "ground" and picture["image_kind"] == "picture"
+    assert picture["role"] == "optical_context" and picture["visible_default"] is True
+    assert picture["run_id"] == "satellite" and picture["selection"]["scene"] == CLEAR
+    assert "not data" in picture["legend"]["note"]
+    assert picture["attribution"] == "Contains modified Copernicus Sentinel data 2025"
+    # On the scene's own 10 m cells over its whole extent, the natural colour unfaded, clear in
+    # the columns that hold no value.
+    assert picture["extent"] == [
+        PICTURE_WEST,
+        PICTURE_NORTH - 400.0,
+        PICTURE_WEST + 400.0,
+        PICTURE_NORTH,
+    ]
+    assert picture["pixels"] == [40, 40] and picture["cell_m"] == [10.0, 10.0]
+    encoded = picture["image"].split(",", 1)[1]
+    image = np.asarray(Image.open(io.BytesIO(base64.b64decode(encoded))).convert("RGBA"))
+    natural = natural_rgba(np.asarray(REFLECTANCE)[:, None, None])[0, 0]
+    assert (image[:, :4, 3] == 0).all() and (image[:, 4:] == natural).all()
+    # A node of the scene, kind raster, never a body or a measurement.
+    (node,) = [node for node in payload["nodes"] if node["display"]["collection"] == "surfaces"]
+    assert node["kind"] == "raster" and node["role"] == "optical_context"
+    # The facts and the notes say what it is, of which scene and run, and that it is no data.
+    assert facts["runs"]["satellite"] == "satellite"
+    assert facts["layers"]["ground_image"] == picture["name"]
+    record = facts["satellite_image"]
+    assert record["scene"] == CLEAR and record["acquired"] == "2025-10-11"
+    assert record["shown_at_opening"] is True and record["run_id"] == "satellite"
+    notes = payload["scene_notes"]
+    assert (
+        notes[0].startswith("Ground: dem.tif") and "with the satellite image laid on it" in notes[0]
+    )
+    assert notes[1].startswith(
+        f"Satellite image: the Sentinel-2 natural colour of 2025-10-11, scene {CLEAR} of run satellite"
+    )
+    assert "not data" in notes[1] and notes[2] == "Contains modified Copernicus Sentinel data 2025."
+    result = _opened_with_picture(tmp_path, facts)
+    assert result["tick"] is True and result["group"] == "Ground" and result["legend"] is True
+    assert result["state"] == "ready"
+    # On the picture the ground takes its colour, lit by the gentle slope within a few levels;
+    # where it holds no value and beyond it the ground is the grey relief, as it is everywhere
+    # once the picture is hidden.
+    assert result["on"] == pytest.approx(natural[:3].tolist(), abs=6)
+    assert result["clear"] == pytest.approx(result["hidden"], abs=3)
+    assert result["beyond"] == pytest.approx(result["hidden"], abs=3)
+    assert max(result["hidden"]) - min(result["hidden"]) < 25
+    assert (
+        abs(result["on"][0] - result["hidden"][0]) + abs(result["on"][2] - result["hidden"][2]) > 30
+    )
+    assert result["hiddenState"] == "idle" and result["hiddenLegend"] is False
+
+
+def test_the_view_opens_on_grey_relief_where_its_satellite_image_is_set_off(tmp_path):
+    """``satellite_image_shown`` off: the picture is laid on the ground, one tick away, and the
+    page opens on the grey relief."""
+
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from tests.helpers.natural_colour import satellite_run
+
+    spec = _spec(tmp_path)
+    declared = json.loads(spec.read_text(encoding="utf-8"))
+    declared["satellite_image_shown"] = False
+    declared["standard_exceptions"]["satellite_image_shown"] = "a licence that opens on relief"
+    spec.write_text(json.dumps(declared), encoding="utf-8")
+    satellite = satellite_run(tmp_path / "satellite", west=PICTURE_WEST, north=PICTURE_NORTH)
+    facts = execute(spec, tmp_path / "out", satellite_run=satellite)
+    assert facts["satellite_image"]["shown_at_opening"] is False
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+
+    (picture,) = read_scene_payload(tmp_path / "out" / facts["html"])["surfaces"]
+    assert picture["visible_default"] is False
+    result = _opened_with_picture(tmp_path, facts)
+    assert result["tick"] is False and result["state"] == "idle" and result["legend"] is False
+    assert result["on"] == pytest.approx(result["beyond"], abs=3)
+
+
+def test_a_satellite_run_without_natural_colour_over_the_view_leaves_the_ground_grey(tmp_path):
+    """A satellite run with no Sentinel-2 natural colour, or whose scene does not reach the view,
+    lays nothing on the ground: the view is drawn as without one, and says so."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from tests.helpers.natural_colour import satellite_run
+
+    emit = tmp_path / "emit"
+    emit.mkdir()
+    (emit / "Satellite_Layer_Styles.json").write_text('{"layers": []}', encoding="utf-8")
+    away = satellite_run(tmp_path / "away", west=WEST + 50_000.0, north=SOUTH + 50_000.0)
+    spec = _spec(tmp_path)
+    for index, run in enumerate((emit, away)):
+        facts = execute(spec, tmp_path / f"out-{index}", satellite_run=run)
+        payload = read_scene_payload(tmp_path / f"out-{index}" / facts["html"])
+        assert "surfaces" not in payload
+        assert facts["satellite_image"] is None and facts["layers"]["ground_image"] is None
+        assert facts["runs"]["satellite"] == run.name
+        assert "with no image laid on it" in payload["scene_notes"][0]
+        assert not any(note.startswith("Satellite image") for note in payload["scene_notes"])
+
+
 def _stepped_line():
     """A 2.5-D line's model of 10 m cells, ten along and ten deep from its ground at 1000 m, each
     cell's chargeability its number (1 + column + 10 x row) and its resistivity ten times that;

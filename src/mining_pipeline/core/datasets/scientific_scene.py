@@ -463,6 +463,7 @@ class ScientificScene:
                 )
         identifiers = [node["id"] for node in nodes]
         for collection, kind in (
+            ("surfaces", "raster"),
             ("overlays", "vector"),
             ("drillholes", "drill"),
         ):

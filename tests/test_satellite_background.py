@@ -142,6 +142,43 @@ def test_the_background_keeps_half_its_saturation_and_is_shaded_by_the_relief(tm
     assert background.image((WEST + 1000, WEST + 1400, NORTH, NORTH + 400), EPSG) is None
 
 
+def test_the_view_s_picture_keeps_the_natural_colour_on_the_scene_s_cells(tmp_path):
+    """The 3-D view's picture is the natural colour neither faded nor shaded, on the scene's own
+    cells; a larger frame than its side allows is drawn on whole blocks of cells, each the mean
+    of their reflectance and clear where any holds no value."""
+
+    background = _background(tmp_path)
+    drawn = background.picture(FRAME, EPSG, most_side=2048)
+    assert drawn is not None
+    image, extent = drawn
+    # The scene's 40 by 40 cells of 10 m over the frame, north row first.
+    assert image.shape == (40, 40, 4) and image.dtype == np.uint8
+    assert extent == (WEST, NORTH - 400.0, WEST + 400.0, NORTH)
+    natural = satellite_background.natural_rgba(np.asarray(REFLECTANCE)[:, None, None])[0, 0]
+    assert (image[:, :4, 3] == 0).all() and (image[:, 4:] == natural).all()
+    # The sheets' natural colour is the same encoding: 0 to 0.3 reflectance with one sRGB gamma.
+    assert natural[:3].tolist() == [
+        round(255 * value) for value in satellite_background.srgb(np.asarray(REFLECTANCE) / 0.3)
+    ]
+    # At most 12 pixels a side: blocks of 4 by 4 cells, ten of them across, the frame's whole
+    # blocks only; the block over the first four columns, which hold no value, is clear.
+    blocked, box = background.picture(FRAME, EPSG, most_side=12) or (None, None)
+    assert blocked is not None and blocked.shape == (10, 10, 4)
+    assert box == (WEST, NORTH - 400.0, WEST + 400.0, NORTH)
+    assert (blocked[:, 0, 3] == 0).all() and (blocked[:, 1:] == natural).all()
+    # Blocks of 3 leave the last cell at the east and south edges out.
+    thirds, box = background.picture(FRAME, EPSG, most_side=14) or (None, None)
+    assert thirds is not None and thirds.shape == (13, 13, 4)
+    assert box == (WEST, NORTH - 390.0, WEST + 390.0, NORTH)
+    # A block mixing cells with and without a value is clear, so no colour is made up.
+    assert (thirds[:, 1, 3] == 0).all() and (thirds[:, 2:] == natural).all()
+    # Nothing is drawn of a frame the scene does not reach.
+    assert (
+        background.picture((WEST + 1000, WEST + 1400, NORTH, NORTH + 400), EPSG, most_side=64)
+        is None
+    )
+
+
 def test_qgis_resamples_the_background_and_the_hillshade_as_pictures_and_data_by_cell(tmp_path):
     """The natural colour and the hillshade beneath a project's layers are pictures, resampled
     bilinearly; a grey data layer keeps its cells."""
@@ -315,6 +352,7 @@ def test_the_licence_project_draws_one_background_over_its_hillshade(tmp_path):
         "drilling.package",
         "drilling.trench-package",
         "interpretation.licence-project",
+        "interpretation.scene",
     ],
 )
 def test_each_map_drawing_package_binds_the_satellite_run_it_names(operation):

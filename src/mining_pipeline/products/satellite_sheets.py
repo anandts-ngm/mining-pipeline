@@ -33,7 +33,7 @@ from mining_pipeline.products import (
     sheet_tables,
 )
 from mining_pipeline.products.mineral_systems import class_rgba
-from mining_pipeline.products.satellite_background import NATURAL_COLOUR_MAXIMUM, srgb_image
+from mining_pipeline.products.satellite_background import NATURAL_COLOUR_MAXIMUM, natural_rgba
 from mining_pipeline.products.satellite_readings import (
     measure,
     reading,
@@ -51,7 +51,6 @@ __all__ = [
     "by_completeness",
     "composite_limits",
     "drawn",
-    "natural_rgba",
     "plan",
     "prepare",
     "provider_classes",
@@ -677,14 +676,6 @@ def _page(d: Drawing, page: Page, *, ground, frame=None) -> sheet_package.MapPag
 def _image(axes, rgba: np.ndarray, extent: Sequence[float], *, alpha: float = 1.0) -> None:
     west, south, east, north = extent
     map_sheets.draw_cells(axes, rgba, (west, east, south, north), zorder=1, alpha=alpha)
-
-
-def natural_rgba(values: np.ndarray) -> np.ndarray:
-    """Three bands of Sentinel-2 surface reflectance as the natural colour the sheets draw: 0 to
-    ``NATURAL_COLOUR_MAXIMUM`` with one sRGB gamma, clear where a band holds no value."""
-
-    linear = np.clip(np.nan_to_num(values / NATURAL_COLOUR_MAXIMUM), 0.0, 1.0)
-    return srgb_image(linear, np.isfinite(values).all(axis=0))
 
 
 def composite_limits(d: Drawing, product: Product) -> list[tuple[float, float]]:

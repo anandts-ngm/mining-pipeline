@@ -266,6 +266,12 @@ def test_the_decisions_stand_in_the_standard():
     assert [level.model_dump() for level in default] == shells
     basis = operations["interpretation.scene"]["basis"]["magnetic_shells"]
     assert "lets show all 3d bodies by default" in basis and "27 November 2026" in basis
+    # The owner's decision of 11 December 2026: the satellite image opens shown on the ground,
+    # and the view's own default is the standard's.
+    assert operations["interpretation.scene"]["specification"]["satellite_image_shown"] is True
+    assert SceneSpec.model_fields["satellite_image_shown"].default is True
+    basis = operations["interpretation.scene"]["basis"]["satellite_image_shown"]
+    assert "11 December 2026" in basis and "not data" in basis
 
 
 def test_the_inversions_a_drill_calculation_reads_carry_their_posterior_and_it_reads_it():

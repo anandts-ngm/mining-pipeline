@@ -32,7 +32,7 @@ from mining_pipeline.products import (
     qgis_project,
     sheet_package,
 )
-from mining_pipeline.products.satellite_background import NATURAL_COLOUR_MAXIMUM
+from mining_pipeline.products.satellite_background import NATURAL_COLOUR_MAXIMUM, natural_rgba
 from mining_pipeline.products.satellite_sheets import (
     MASK_CLASSES,
     MASK_PRODUCTS,
@@ -42,7 +42,6 @@ from mining_pipeline.products.satellite_sheets import (
     Page,
     composite_limits,
     drawn,
-    natural_rgba,
     prepare,
     provider_classes,
     scene_label,

@@ -40,7 +40,7 @@ ELEMENTS = [
 KEPT = [
     "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
     "NM", "DB", "EX", "SA", "BF",
-    "Esc", "Home", "End", "Enter", "PNG", "dpi", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "inferno",
+    "Esc", "Home", "End", "Enter", "PNG", "dpi", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "Copernicus", "inferno",
     "Blueprint", "Palantir", "Technologies", "Apache", "Mineral", "Resource", "JORC", "X", "Y", "Z",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
     "YlOrRd", "lapaz",
@@ -218,7 +218,8 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     magnetic and a chargeable body coincide, IP sections and lines, samples,
     historical holes with their logs, proposed holes classed and unclassed (a deposit-body hole
     among them), trenches, a geological
-    map, sub-areas, and the bodies of the deposit hypotheses - shows no
+    map, sub-areas, the bodies of the deposit hypotheses and the satellite picture on the
+    ground - shows no
     English but its data names, in its tree, legends, labels, details, notes, tools, status bar
     and snapshot; the licence's names reach every heading, list and title they appear in."""
 
@@ -227,6 +228,7 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from tests.helpers import deposit_runs
     from tests.helpers.coincidence import joint_ip_run, magnetic_run
+    from tests.helpers.natural_colour import satellite_run
     from tests.helpers.proposed import (
         drill_run,
         empty_drill_run,
@@ -329,9 +331,11 @@ def test_the_view_in_mongolian_leaves_only_data_names_in_english(tmp_path):
         ],
         database_run=database,
         deposit_hypotheses_run=hypotheses,
+        satellite_run=satellite_run(tmp_path / "s2-run", west=E0 - 200.0, north=N0 + 500.0),
         collar_only=True,
     )
     assert facts["layers"]["historical_collars_without_depth"] == 1
+    assert facts["satellite_image"]["shown_at_opening"] is True
     assert facts["layers"]["pxrf_tracks"]["offered"] == ["Cu"]
     assert facts["layers"]["coincidence_volumes"] == 1 and facts["layers"]["certainty_shells"]
     # Every deposit body opens shown; the checks switch every layer on before reading the page.

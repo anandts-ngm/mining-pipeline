@@ -16,10 +16,11 @@ the page's resolution; the 3-D view draws no surface (the owner's decisions of 9
 nearest cell, the values every number is quoted from.
 
 A picture is context the data are read against, never read itself: the terrain's hillshade and
-the satellite natural colour beneath the maps. Drawn cell for cell its pixels show as blocks
-that are not in the ground, so it is resampled bilinearly in every step (the owner's exception
-of 18 November 2026): moved between coordinate systems, sampled to shade another image, drawn on
-a sheet and in QGIS. Nothing a product quotes is read from a picture.
+the satellite natural colour beneath the maps and on the 3-D view's ground (the owner's decision
+of 11 December 2026). Drawn cell for cell its pixels show as blocks that are not in the ground,
+so it is resampled bilinearly in every step (the owner's exception of 18 November 2026): moved
+between coordinate systems, sampled to shade another image, drawn on a sheet and in QGIS and
+magnified in the 3-D view. Nothing a product quotes is read from a picture.
 """
 
 from __future__ import annotations

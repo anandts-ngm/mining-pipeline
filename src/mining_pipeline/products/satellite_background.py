@@ -1,19 +1,23 @@
 """A satellite natural-colour image as the faded background of a package's maps and QGIS project,
-so the ground beneath the data can be recognised.
+so the ground beneath the data can be recognised, and as the picture the 3-D view lays on its
+terrain.
 
-A package draws a background only from a sealed ``remote-sensing.process`` run it names
+A package or a view draws the image only from a sealed ``remote-sensing.process`` run it names
 (``satellite_run``); one that names none draws as before. The image is the run's Sentinel-2 L2A
 natural colour of the scene clearest over the licence (:func:`natural_colour_scene`): bands B4,
-B3 and B2 from 0 to ``NATURAL_COLOUR_MAXIMUM`` reflectance with one sRGB gamma, multiplied by
-the terrain's relief shading. It is then kept subordinate to the data: its saturation is cut to ``BACKGROUND_SATURATION`` and it is drawn at
-``BACKGROUND_OPACITY``. It is a picture, not data (``image_kinds.ImageKind.PICTURE``): moved
-between coordinate systems, shaded and drawn bilinearly on the sheets and in QGIS. Nothing here
-computes a scientific quantity.
+B3 and B2 from 0 to ``NATURAL_COLOUR_MAXIMUM`` reflectance with one sRGB gamma
+(:func:`natural_rgba`). A package's background is multiplied by the terrain's relief shading and
+kept subordinate to the data: its saturation is cut to ``BACKGROUND_SATURATION`` and it is drawn
+at ``BACKGROUND_OPACITY``. The 3-D view's picture keeps the natural colour whole
+(:meth:`Background.picture`), and the page lights it by the relief it is laid on. It is a picture,
+not data (``image_kinds.ImageKind.PICTURE``): moved between coordinate systems, shaded and drawn
+bilinearly on the sheets, in QGIS and in the view. Nothing here computes a scientific quantity.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +37,7 @@ __all__ = [
     "Background",
     "NaturalColourScene",
     "natural_colour_scene",
+    "natural_rgba",
     "read_background",
     "scene_date",
     "srgb_image",
@@ -201,6 +206,25 @@ def srgb_image(linear: np.ndarray, valid: np.ndarray) -> np.ndarray:
     return image
 
 
+def _natural_linear(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Three bands of Sentinel-2 surface reflectance (north row first) as linear display values,
+    0 at no reflectance and 1 at ``NATURAL_COLOUR_MAXIMUM`` or above, the same for every band, and
+    where every band holds a value."""
+
+    return (
+        np.clip(np.nan_to_num(values / NATURAL_COLOUR_MAXIMUM), 0.0, 1.0),
+        np.isfinite(values).all(axis=0),
+    )
+
+
+def natural_rgba(values: np.ndarray) -> np.ndarray:
+    """Three bands of Sentinel-2 surface reflectance as the natural colour the satellite sheets
+    and the 3-D view draw: 0 to ``NATURAL_COLOUR_MAXIMUM`` with one sRGB gamma, an 8-bit RGBA
+    image clear where a band holds no value."""
+
+    return srgb_image(*_natural_linear(values))
+
+
 def _shading(light: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     """What an image of ``shape`` is multiplied by to shade it by the terrain: ``light`` (a
     hillshade, 0 to 1, sun 315/45, ``map_sheets.hillshade``) over the light flat ground receives,
@@ -224,10 +248,9 @@ def _faded(values: np.ndarray, shading: np.ndarray | None) -> np.ndarray | None:
     by ``shading`` where given, as the faded RGBA background (0 to 1), clear where a band holds
     no value; ``None`` where none holds one."""
 
-    valid = np.isfinite(values).all(axis=0)
+    linear, valid = _natural_linear(values)
     if not valid.any():
         return None
-    linear = np.clip(np.nan_to_num(values / NATURAL_COLOUR_MAXIMUM), 0.0, 1.0)
     if shading is not None:
         linear = np.clip(linear * shading, 0.0, 1.0)
     encoded = srgb(linear)
@@ -314,6 +337,42 @@ class Background:
         )
         shading = None if light is None else _shading(light, values.shape[1:])
         return _faded(values, shading)
+
+    def picture(
+        self, frame, epsg: int, *, most_side: int
+    ) -> tuple[np.ndarray, tuple[float, float, float, float]] | None:
+        """The natural colour over ``frame`` (west, east, south, north) in ``epsg``, neither faded
+        nor shaded (:func:`natural_rgba`), on the scene's own cells (moved bilinearly from
+        another CRS), with its extent (west, south, east, north); ``None`` where the scene holds
+        no value in the frame. The 3-D view lays it on its terrain, whose page lights it by the
+        relief.
+
+        Where the cells over the frame number more than ``most_side`` along a side, square
+        blocks of them are drawn as one pixel each, the mean of the block's reflectance, clear
+        where any of its cells holds no value; the cells left over at the east and south edges
+        are left out. A mean is how a picture is made smaller without its finer detail aliasing
+        into patterns the ground does not hold."""
+
+        read = map_sheets.raster_window(
+            self.scene.path, [1, 2, 3], frame, epsg, kind=ImageKind.PICTURE
+        )
+        if read is None:
+            return None
+        values, (west, east, south, north) = read
+        rows, columns = values.shape[1:]
+        block = math.ceil(max(rows, columns) / most_side)
+        if block > 1:
+            cell_x, cell_y = (east - west) / columns, (north - south) / rows
+            rows, columns = rows // block, columns // block
+            values = (
+                values[:, : rows * block, : columns * block]
+                .reshape(3, rows, block, columns, block)
+                .mean(axis=(2, 4))
+            )
+            east, south = west + columns * block * cell_x, north - rows * block * cell_y
+        if not np.isfinite(values).all(axis=0).any():
+            return None
+        return natural_rgba(values), (west, south, east, north)
 
     def ground(
         self, frame, epsg: int, relief: map_sheets.Relief | None = None

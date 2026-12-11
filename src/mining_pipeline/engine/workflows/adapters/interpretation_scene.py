@@ -35,6 +35,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         historical_spec=operation.path("historical_spec", optional=True),
         trenches=operation.path("trenches", optional=True),
         trench_tables=operation.paths("trench_tables"),
+        satellite_run=operation.path("satellite_run", optional=True),
         drill_runs=operation.paths("drill_runs"),
         hole_value_runs=operation.paths("hole_value_runs"),
         deposit_hypotheses_run=operation.path("deposit_hypotheses_run", optional=True),
@@ -107,6 +108,7 @@ OPERATION = ScientificOperation(
         "historical_spec",
         "trenches",
         "trench_tables",
+        "satellite_run",
         "drill_runs",
         "hole_value_runs",
         "deposit_hypotheses_run",
@@ -120,6 +122,7 @@ OPERATION = ScientificOperation(
         "assay_run",
         "pxrf_run",
         "model_check_run",
+        "satellite_run",
         "drill_runs",
         "hole_value_runs",
         "deposit_hypotheses_run",
@@ -146,6 +149,7 @@ OPERATION = ScientificOperation(
             "translations",
             "trench_logs",
             "trench_dimensions",
+            "satellite_image_shown",
         }
     ),  # fmt: skip
     native_sources=_sources,
