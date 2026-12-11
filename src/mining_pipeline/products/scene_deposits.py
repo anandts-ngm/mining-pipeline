@@ -21,6 +21,7 @@ interpolated surfaces, which stay in their package and its QGIS project.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -200,9 +201,11 @@ def model_colour(model: str) -> str:
 def painted_models(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]]):
     """The ``wanted`` models (run id, model key) of ``magnetics_runs`` and ``ip_volume_runs``
     (each a run id and its scientific folder), painted as the body inventory paints them for the
-    deposit hypotheses, and each run whose models could not be read, with why. The 3-D view and
-    the deposit-hypothesis evidence packages (``products.hypothesis_evidence``) find a deposit-hypotheses run's
-    bodies in them. Each base body is the one the deposit hypotheses scored; its variants (the
+    deposit hypotheses, and each run whose model files could not be read, with why; any other
+    error fails the caller, since it is a defect or a model the code no longer reads, not a
+    missing file. The 3-D view and the deposit-hypothesis evidence packages
+    (``products.hypothesis_evidence``) find a deposit-hypotheses run's bodies in them. Each base
+    body is the one the deposit hypotheses scored; its variants (the
     inventory's cutoffs, other depth of investigation and ensemble members) say how its depths
     and volume move and how certain it is (``body_characteristics.of_inventory_body``)."""
 
@@ -221,7 +224,7 @@ def painted_models(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]])
                         painted[run_id, model.key] = PaintedModel(
                             f"{run_id}: {model.key}", model, inventory.volume_inventory(model)
                         )
-            except (OSError, ValueError, KeyError) as error:
+            except (OSError, json.JSONDecodeError) as error:
                 unread[run_id] = str(error)
     return painted, unread
 

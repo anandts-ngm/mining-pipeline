@@ -223,6 +223,27 @@ def test_an_ip3d_body_says_whether_it_rests_on_a_measured_line(agreeing, line_y,
         assert "regularisation" in note
 
 
+def test_the_body_pages_note_a_campaign_whose_files_cannot_be_read_and_fail_on_any_other_error(
+    tmp_path,
+):
+    """A campaign whose model record is missing gets a note in place of its body pages; one the
+    code cannot read for any other reason (here a record without the mesh every model records)
+    fails the report, since it is a defect or a model the code no longer reads."""
+
+    from mining_pipeline.products import inversion_figures
+
+    scope = tmp_path / "inversion" / "block_B01"
+    scope.mkdir(parents=True)
+    pages, notes = inversion_figures.body_dimension_pages(tmp_path, "Test", "Campaign", 1)
+    assert pages == []
+    assert len(notes) == 1 and notes[0].startswith("Body dimension figures were not drawn: ")
+    assert "block_B01_Inversion_Metadata_v01.json" in notes[0]
+
+    (scope / "block_B01_Inversion_Metadata_v01.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(KeyError, match="mesh"):
+        inversion_figures.body_dimension_pages(tmp_path, "Test", "Campaign", 1)
+
+
 def _volume_scope(scope, name: str, quantity: str, metadata: dict, *, hot_value: float):
     import pyvista as pv
 

@@ -10,6 +10,7 @@ a different feature of a body and both come from the same observations.
 
 from __future__ import annotations
 
+import json
 import math
 import textwrap
 from collections.abc import Sequence
@@ -215,8 +216,9 @@ def body_dimension_pages(
 
     The bodies are the ones `interpret_campaign` contours (same masks, levels and
     qualifications as their rows), so a figure and a row can never describe different cell
-    sets. Returns ``(pages, notes)``; a campaign whose models cannot be contoured gets a note
-    instead of a failed report.
+    sets. Returns ``(pages, notes)``; a campaign whose model files cannot be read gets a note
+    instead of a failed report, and any other error fails the report, since it is a defect or a
+    model the code no longer reads, not a missing file.
     """
 
     from mining_pipeline.core.interpretation import target_table
@@ -227,7 +229,7 @@ def body_dimension_pages(
         return [], []
     try:
         interpreted = target_table.interpret_campaign(output_dir, data_prefix=prefix)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, json.JSONDecodeError) as exc:
         return [], [f"Body dimension figures were not drawn: {exc}"]
     cells = interpreted.body_cells()
     rows = sorted(

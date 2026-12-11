@@ -268,6 +268,35 @@ def test_a_body_the_view_cannot_find_as_the_run_scored_it_is_not_drawn_and_said_
     )
 
 
+@pytest.mark.parametrize("defect", [KeyError("depth_below_surface_m"), ValueError("mesh")])
+def test_a_run_whose_model_files_cannot_be_read_is_recorded_and_any_other_error_fails(
+    tmp_path, monkeypatch, defect
+):
+    """A view's run whose model record is missing or not JSON is recorded as unread, with why,
+    and its bodies are not drawn; any other error reading its models is a defect or a model the
+    code no longer reads, and fails the view rather than becoming a note."""
+
+    from mining_pipeline.products import scene_characteristics, scene_deposits
+
+    run = tmp_path / "ip"
+    wanted = {("ip", "IP3D")}
+    painted, unread = scene_deposits._painted([], [("ip", run)], wanted)
+    assert painted == {} and "IP_3D_Inversion_Metadata_v01.json" in unread["ip"]
+
+    record = run / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json"
+    record.parent.mkdir(parents=True)
+    record.write_text("{", encoding="utf-8")
+    painted, unread = scene_deposits._painted([], [("ip", run)], wanted)
+    assert painted == {} and set(unread) == {"ip"}
+
+    def broken(kind, folder):
+        raise defect
+
+    monkeypatch.setattr(scene_characteristics, "run_models", broken)
+    with pytest.raises(type(defect)):
+        scene_deposits._painted([], [("ip", run)], wanted)
+
+
 def test_bodies_are_ranked_in_their_areas_and_banded_by_their_evidence():
     """Bodies are ranked within the area the run assigned them to, the bodies of no area among
     themselves, by their leading deposit model's Bayes factor against barren ground, equal
