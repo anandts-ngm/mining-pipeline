@@ -157,7 +157,6 @@ def normalize_drilling(
         family="drilling_register",
         reader=read,
         validator=_validate,
-        code_paths=[Path(__file__), Path(register_readers.__file__)],
         parameters={"register_columns": columns} if columns else None,
         cache_root=cache_root,
     )

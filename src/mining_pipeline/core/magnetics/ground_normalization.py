@@ -47,7 +47,6 @@ def _validate(data: NormalizedData) -> None:
 
 
 def normalize_ground(source: Path, *, cache_root: Path | None = None) -> NormalizedData:
-    from . import base_readers as corrections
     from . import ground_readers as ground
 
     def read():
@@ -75,7 +74,6 @@ def normalize_ground(source: Path, *, cache_root: Path | None = None) -> Normali
         family="ground_magnetic_observations",
         reader=read,
         validator=_validate,
-        code_paths=[Path(__file__), Path(ground.__file__), Path(corrections.__file__)],
         cache_root=cache_root,
     )
 
@@ -141,7 +139,6 @@ def normalize_base(
         family="base_magnetic_observations",
         reader=read,
         validator=validate,
-        code_paths=[Path(__file__), Path(corrections.__file__)],
         parameters=None if source.is_dir() else base_date_parameters(source, record_date),
         cache_root=cache_root,
     )

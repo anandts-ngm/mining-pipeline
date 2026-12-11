@@ -46,8 +46,12 @@ _DISTRIBUTIONS = (
 )
 
 
-def execution_environment() -> dict[str, str]:
-    """Return stable software identities without paths, host names, users, or credentials."""
+def execution_environment(extra_distributions: tuple[str, ...] = ()) -> dict[str, str]:
+    """Return stable software identities without paths, host names, users, or credentials.
+
+    ``extra_distributions`` names further installed distributions one computation depends on
+    beyond those every run records.
+    """
 
     values = {
         "architecture": platform.machine() or "unknown",
@@ -60,7 +64,7 @@ def execution_environment() -> dict[str, str]:
         "python_implementation": sys.implementation.name,
         "python_version": platform.python_version(),
     }
-    for distribution in _DISTRIBUTIONS:
+    for distribution in (*_DISTRIBUTIONS, *extra_distributions):
         values[f"package:{distribution}"] = _distribution_version(distribution)
     return dict(sorted(values.items()))
 
@@ -72,11 +76,16 @@ def _distribution_version(distribution: str) -> str:
         return "not-installed"
 
 
-def computation_identity(seed_modules: tuple[str, ...]) -> dict:
+def computation_identity(
+    seed_modules: tuple[str, ...], *, extra_distributions: tuple[str, ...] = ()
+) -> dict:
     """Bind numerical reuse to the transitive source and installed numerical libraries."""
     from mining_pipeline.core.datasets.code_identity import scoped_code_digest
 
-    return {"code_sha256": scoped_code_digest(seed_modules), "environment": execution_environment()}
+    return {
+        "code_sha256": scoped_code_digest(seed_modules),
+        "environment": execution_environment(extra_distributions),
+    }
 
 
 def _module_attribute(module_name: str, attribute: str) -> str:

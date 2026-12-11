@@ -11,6 +11,7 @@ from shapely.geometry import box
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.magnetics import acquisition, qaqc
 from mining_pipeline.core.magnetics.contracts import CampaignInputs, CampaignSettings, ExportSet
+from tests.helpers.code_edits import add_comment
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
@@ -256,18 +257,21 @@ def test_reexports_keep_distinct_instruments_and_changed_quality(tmp_path):
     assert result.sources[1].observations.source_record.tolist() == [":0", ":1"]
 
 
-def test_cache_identity_survives_relocation_and_reader_changes_invalidate(tmp_path):
+def test_cache_identity_survives_relocation_and_reader_changes_invalidate(tmp_path, monkeypatch):
     from mining_pipeline.core.magnetics.normalization import normalize_source
 
     source = tmp_path / "one.csv"
     survey().to_csv(source, index=False)
-    first = normalize_source(source, cache_root=tmp_path / "cache", identity={"reader": 1})
+    first = normalize_source(source, cache_root=tmp_path / "cache")
     copy = tmp_path / "renamed.csv"
     copy.write_bytes(source.read_bytes())
-    relocated = normalize_source(copy, cache_root=tmp_path / "cache", identity={"reader": 1})
+    relocated = normalize_source(copy, cache_root=tmp_path / "cache")
     assert relocated.source == copy and relocated.cache_reused
     assert relocated.metadata["source_id"] == first.metadata["source_id"]
-    changed = normalize_source(copy, cache_root=tmp_path / "cache", identity={"reader": 2})
+    # The survey's columns are recognised by a module the normalizer reaches only through its
+    # imports, which no list of reader files named.
+    add_comment(monkeypatch, "core/magnetics/field_columns.py")
+    changed = normalize_source(copy, cache_root=tmp_path / "cache")
     assert not changed.cache_reused
     assert changed.artifact is not None and first.artifact is not None
     assert changed.artifact.parent != first.artifact.parent

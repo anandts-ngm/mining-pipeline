@@ -15,7 +15,7 @@ import pandas as pd
 import rasterio
 from pyproj import CRS
 
-from mining_pipeline.core.datasets import normalized_data, scientific_contract
+from mining_pipeline.core.datasets import normalized_data
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.run_artifacts import require_regular_file_under
 from mining_pipeline.core.datasets.scientific_contract import (
@@ -30,7 +30,6 @@ from mining_pipeline.core.datasets.scientific_contract import (
     canonical_parameters,
     contract_from_normalized,
 )
-from mining_pipeline.core.remote_sensing import aster_products, gpu, spectral_contract
 from mining_pipeline.core.remote_sensing.aster_bands import (
     ESUN,
     WAVELENGTH_RANGES_UM,
@@ -104,14 +103,6 @@ def canonical_sources(hdf, output, products, scene):
         family="aster_scene_sources",
         reader=lambda: ({"source_bands": source_records}, parameters),
         validator=validate,
-        code_paths=[
-            Path(__file__),
-            Path(scientific_contract.__file__),
-            Path(aster_products.__file__),
-            Path(gpu.__file__),
-            Path(spectral_contract.__file__),
-            Path(__file__).parents[1] / "spatial" / "raster_writers.py",
-        ],
         parameters=parameters,
         cache_root=output / "canonical",
     )

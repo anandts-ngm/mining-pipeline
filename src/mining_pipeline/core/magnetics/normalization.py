@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -103,23 +102,6 @@ class NormalizedSurvey:
         }
         atomic_bytes(path, (json.dumps(document, indent=2, allow_nan=False) + "\n").encode())
         return path
-
-
-def reader_identity():
-    from mining_pipeline.core.magnetics import processing as magnetic_processing
-    from mining_pipeline.core.spatial import vector_io
-
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "code": {
-            Path(m.__file__).name: sha256_file(Path(m.__file__))
-            for m in (acquisition, points, magnetic_processing, vector_io)
-        },
-        "normalization": sha256_file(Path(__file__)),
-        "software": {
-            n: version(n) for n in ("pandas", "numpy", "pyarrow", "pyogrio", "pyproj", "geopandas")
-        },
-    }
 
 
 def _components(path):
@@ -350,7 +332,6 @@ def normalize_source(
     *,
     export: ExportSet | None = None,
     cache_root: Path | None = None,
-    identity: dict | None = None,
 ) -> NormalizedSource:
     source = Path(source)
     components = _components(source)
@@ -414,8 +395,7 @@ def normalize_source(
         family="magnetic_observations",
         reader=read,
         validator=validate,
-        code_paths=[Path(__file__)],
-        parameters=dict(dependency, reader=identity if identity is not None else reader_identity()),
+        parameters=dependency,
         cache_root=cache_root,
     )
     if _components(source) != components:
@@ -579,12 +559,10 @@ def normalize_campaign(
         *(p for p in inputs.survey if p not in exported),
         *inputs.point_survey,
     ]
-    identity = reader_identity() if cache_root is not None else None
     sources, records = [], []
     reference = pd.DataFrame()
     normalized_inputs = [
-        normalize_source(path, export=exported.get(path), cache_root=cache_root, identity=identity)
-        for path in paths
+        normalize_source(path, export=exported.get(path), cache_root=cache_root) for path in paths
     ]
     # Preserve native precedence when the supplied files are portable normalized copies.
     normalized_inputs.sort(key=lambda source: source.metadata["source_format"] != ".magdata")

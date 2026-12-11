@@ -366,6 +366,22 @@ def contract_from_normalized(
             raise ValueError("original record locator fields are absent from the payload")
 
     dependency = published.manifest["dependency"]
+    if "environment" in dependency:
+        reader = dependency["reader"]
+        reader_code = (
+            HashedAsset(
+                name=f"import closure of {', '.join(reader['modules'])}",
+                sha256=reader["code_sha256"],
+            ),
+        )
+        software = dependency["environment"]
+    else:
+        # A dataset normalized before its reader was keyed by its import closure named each
+        # reader file it hashed, and the versions of the libraries it listed.
+        reader_code = tuple(
+            HashedAsset(name=name, sha256=digest) for name, digest in dependency["reader"].items()
+        )
+        software = dependency["versions"]
     provenance = ScientificProvenance(
         source_id=dependency["source_id"],
         source_components=tuple(
@@ -376,12 +392,9 @@ def contract_from_normalized(
             HashedAsset(name=name, sha256=item["sha256"], path=item["file"])
             for name, item in published.manifest["tables"].items()
         ),
-        reader_code=tuple(
-            HashedAsset(name=name, sha256=digest) for name, digest in dependency["reader"].items()
-        ),
+        reader_code=reader_code,
         software=tuple(
-            SoftwareVersion(name=name, version=value)
-            for name, value in dependency["versions"].items()
+            SoftwareVersion(name=name, version=value) for name, value in software.items()
         ),
         parameters_json=canonical_parameters(dependency["parameters"]),
         normalization_dependency_sha256=sha256_value(dependency),

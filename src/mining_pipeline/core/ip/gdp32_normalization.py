@@ -115,8 +115,6 @@ def normalize_gdp32(
 ) -> NormalizedData:
     """One dump's readings, with Mx in mV/V under ``chargeability`` and rho recomputed."""
 
-    from mining_pipeline.core.datasets import scientific_contract
-
     from . import geometry, zonge_gdp32
 
     source = Path(source)
@@ -160,12 +158,6 @@ def normalize_gdp32(
         family=FAMILY,
         reader=read,
         validator=_validate,
-        code_paths=[
-            Path(__file__),
-            Path(zonge_gdp32.__file__),
-            Path(geometry.__file__),
-            Path(scientific_contract.__file__),
-        ],
         parameters={"chargeability": declared},
         cache_root=cache_root,
     )

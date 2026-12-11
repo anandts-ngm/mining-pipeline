@@ -3,7 +3,6 @@
 import hashlib
 import json
 import shutil
-from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -42,7 +41,6 @@ def portable_data(tmp_path):
         validator=lambda data: require_columns(
             data.tables["records"], {"id", "value", "source_record", "source_sheet"}, "records"
         ),
-        code_paths=[Path(__file__)],
         parameters={"sample_id": "id"},
         cache_root=tmp_path / "cache",
     )

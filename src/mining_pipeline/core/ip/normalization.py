@@ -124,8 +124,6 @@ def _valid(frame):
 
 
 def normalize_ip(source: Path, *, cache_root: Path | None = None) -> NormalizedData:
-    from mining_pipeline.core.datasets import scientific_contract
-
     from . import iris_binary as readers
 
     source = Path(source)
@@ -156,7 +154,6 @@ def normalize_ip(source: Path, *, cache_root: Path | None = None) -> NormalizedD
         family="ip_observations",
         reader=read,
         validator=_validate,
-        code_paths=[Path(__file__), Path(readers.__file__), Path(scientific_contract.__file__)],
         cache_root=cache_root,
     )
 

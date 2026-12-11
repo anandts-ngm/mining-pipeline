@@ -387,8 +387,6 @@ def _validate(data: NormalizedData) -> None:
 def normalize_recording(path: Path, *, cache_root: Path | None = None) -> NormalizedData:
     """Normalize one non-empty mDOS recording into the canonical gamma spectrometry tables."""
 
-    from mining_pipeline.core.datasets import scientific_contract
-
     source = Path(path)
 
     def read():
@@ -448,11 +446,6 @@ def normalize_recording(path: Path, *, cache_root: Path | None = None) -> Normal
         family=FAMILY,
         reader=read,
         validator=_validate,
-        code_paths=[
-            Path(__file__),
-            Path(medusa_readers.__file__),
-            Path(scientific_contract.__file__),
-        ],
         cache_root=cache_root,
     )
 

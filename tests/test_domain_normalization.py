@@ -9,9 +9,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mining_pipeline.core.datasets.normalized_data import load_dataset
+from mining_pipeline.core.datasets import normalized_data
+from mining_pipeline.core.datasets.code_identity import (
+    scoped_code_digest,
+    static_dependency_records,
+)
+from mining_pipeline.core.datasets.environment_identity import execution_environment
+from mining_pipeline.core.datasets.normalized_data import load_dataset, reader_modules
 from mining_pipeline.core.ip.normalization import normalize_ip
 from mining_pipeline.core.ip.readers import read_elrec_bin
+from tests.helpers.code_edits import add_comment
 
 
 def _receiver(path, *, current=3000.0):
@@ -305,17 +312,54 @@ def test_identical_headerless_base_bytes_on_different_days_are_distinct_acquisit
     assert combined.mag_nt.tolist() == [58000.125, 58000.25] * 2
 
 
-def test_reader_code_change_invalidates_dataset(tmp_path, monkeypatch):
-    from mining_pipeline.core.datasets import normalized_data
-
+@pytest.mark.parametrize(
+    ("edited", "reused"),
+    [
+        # The binary reader the normalizer imports inside its function.
+        ("core/ip/iris_binary.py", False),
+        # A module the normalizer reaches only through its imports' imports.
+        ("core/datasets/paths.py", False),
+        # The normalized-data mechanism itself.
+        ("core/datasets/normalized_data.py", False),
+        # Code the reader never imports.
+        ("products/color_ramps.py", True),
+        ("core/magnetics/field_columns.py", True),
+    ],
+)
+def test_a_dataset_is_reused_until_code_its_reader_imports_changes(
+    tmp_path, monkeypatch, edited, reused
+):
+    module = "mining_pipeline." + edited.removesuffix(".py").replace("/", ".")
+    closure = {
+        record.module
+        for record in static_dependency_records(
+            reader_modules(normalize_ip, normalized_data.normalize)
+        )
+    }
+    assert (module in closure) is not reused
     source = tmp_path / "receiver.bin"
     _receiver(source)
     first = normalize_ip(source, cache_root=tmp_path / "cache")
-    original = normalized_data.sha256_file
-    monkeypatch.setattr(
-        normalized_data,
-        "sha256_file",
-        lambda path: "f" * 64 if path.suffix == ".py" else original(path),
-    )
+
+    add_comment(monkeypatch, edited)
     second = normalize_ip(source, cache_root=tmp_path / "cache")
-    assert first.directory != second.directory and not second.cache_reused
+
+    assert second.cache_reused is reused
+    assert (second.directory == first.directory) is reused
+    assert second.frame("readings").equals(first.frame("readings"))
+
+
+def test_a_dataset_is_keyed_by_the_spreadsheet_engines_and_the_environment(tmp_path):
+    source = tmp_path / "receiver.bin"
+    _receiver(source)
+
+    dependency = normalize_ip(source, cache_root=tmp_path / "cache").manifest["dependency"]
+
+    assert dependency["environment"] == execution_environment(("odfpy", "openpyxl", "xlrd"))
+    assert dependency["reader"]["modules"] == [
+        "mining_pipeline.core.datasets.normalized_data",
+        "mining_pipeline.core.ip.normalization",
+    ]
+    assert dependency["reader"]["code_sha256"] == scoped_code_digest(
+        tuple(dependency["reader"]["modules"])
+    )

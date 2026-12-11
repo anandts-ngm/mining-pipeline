@@ -240,7 +240,6 @@ def test_legacy_portable_v1_has_truthful_ordinal_only_source_locator(tmp_path):
         family="ip_observations",
         reader=legacy_reader,
         validator=_validate,
-        code_paths=[],
         cache_root=tmp_path / "old",
     )
     portable = tmp_path / "portable"
@@ -262,19 +261,53 @@ def test_contract_binds_payload_method_and_software_and_is_portable(tmp_path):
     contract = ip_scientific_contract(data)
     assert contract_from_normalized(data, ip_scientific_declaration(data)) == contract
     assert contract.provenance.payloads[0].sha256 == data.manifest["tables"]["readings"]["sha256"]
-    assert {asset.name for asset in contract.provenance.reader_code} >= {
-        "iris_binary.py",
-        "normalization.py",
-    }
+    reader = data.manifest["dependency"]["reader"]
+    assert [(asset.name, asset.sha256) for asset in contract.provenance.reader_code] == [
+        (
+            "import closure of mining_pipeline.core.datasets.normalized_data, "
+            "mining_pipeline.core.ip.normalization",
+            reader["code_sha256"],
+        )
+    ]
     assert {version.name for version in contract.provenance.software} >= {
-        "numpy",
-        "pandas",
-        "pyarrow",
+        "package:numpy",
+        "package:openpyxl",
+        "package:pandas",
+        "package:pyarrow",
+        "python_version",
     }
     portable = tmp_path / "portable"
     shutil.copytree(data.directory, portable)
     source.unlink()
     assert ip_scientific_contract(normalize_ip(portable)).fingerprint() == contract.fingerprint()
+
+
+def test_a_dataset_keyed_by_its_reader_files_still_yields_its_contract(tmp_path, monkeypatch):
+    # Datasets published before readers were keyed by their import closure named each reader
+    # file and library version; sealed runs hold such datasets and are verified from them.
+    from mining_pipeline.core.datasets import normalized_data
+
+    monkeypatch.setattr(
+        normalized_data,
+        "reader_identity",
+        lambda modules: {
+            "reader": {"iris_binary.py": "a" * 64, "normalization.py": "b" * 64},
+            "versions": {"pandas": "2.3.3", "numpy": "2.3.5"},
+        },
+    )
+    source = tmp_path / "receiver.bin"
+    _receiver(source)
+
+    contract = ip_scientific_contract(normalize_ip(source, cache_root=tmp_path / "cache"))
+
+    assert [(asset.name, asset.sha256) for asset in contract.provenance.reader_code] == [
+        ("iris_binary.py", "a" * 64),
+        ("normalization.py", "b" * 64),
+    ]
+    assert [(item.name, item.version) for item in contract.provenance.software] == [
+        ("numpy", "2.3.5"),
+        ("pandas", "2.3.3"),
+    ]
 
 
 def test_mutable_caller_frame_cannot_redeclare_published_receiver_q_units(tmp_path):

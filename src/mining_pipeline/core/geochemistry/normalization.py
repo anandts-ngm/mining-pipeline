@@ -293,12 +293,6 @@ def normalize_pxrf(
         family="geochemistry_pxrf",
         reader=read,
         validator=_validate_pxrf,
-        code_paths=[
-            Path(__file__),
-            Path(pxrf.__file__),
-            Path(bruker_workbook.__file__),
-            Path(__file__).parents[1] / "datasets" / "fields.py",
-        ],
         parameters=(
             {
                 key: value
@@ -358,6 +352,5 @@ def normalize_assays(source: Path, *, cache_root: Path | None = None) -> Normali
         family="geochemistry_laboratory",
         reader=read,
         validator=_validate_assays,
-        code_paths=[Path(__file__), Path(assay_lab.__file__)],
         cache_root=cache_root,
     )

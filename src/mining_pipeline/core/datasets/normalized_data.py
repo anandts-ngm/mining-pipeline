@@ -7,30 +7,33 @@ changed source bytes, reader code, units or coordinate declarations.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from importlib.metadata import version
+from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from mining_pipeline.core.datasets import atomic, files
+from mining_pipeline.core.datasets import files
 from mining_pipeline.core.datasets.atomic import atomic_bytes as _atomic_bytes
+from mining_pipeline.core.datasets.code_identity import CODE_IDENTITY_ALGORITHM
+from mining_pipeline.core.datasets.environment_identity import computation_identity
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
-
-if TYPE_CHECKING:
-    pass
 
 _KEY = b"mining_pipeline.normalized_data"
 _VERSION = 1
 _RESERVED = {"_source_id", "_source_record"}
+_PACKAGE = "mining_pipeline"
+#: The spreadsheet engines pandas reads workbooks through. The execution environment every run
+#: records leaves them out, and a workbook's normalized tables depend on them.
+_READER_DISTRIBUTIONS = ("odfpy", "openpyxl", "xlrd")
 
 
 @dataclass
@@ -68,6 +71,42 @@ def require_columns(frame: pd.DataFrame, columns: set[str], table: str) -> None:
     missing = columns - set(frame.columns)
     if missing:
         raise ValueError(f"{table}: missing normalized columns {sorted(missing)}")
+
+
+def reader_modules(*functions: Callable) -> tuple[str, ...]:
+    """The package modules that define ``functions``, with this one: the entry modules whose
+    import closure is the code a dataset is normalized by."""
+
+    modules = {__name__}
+    for function in functions:
+        module = getattr(function, "__module__", None) or ""
+        if module == _PACKAGE or module.startswith(f"{_PACKAGE}."):
+            modules.add(module)
+    return tuple(sorted(modules))
+
+
+def reader_identity(modules: tuple[str, ...]) -> dict:
+    """The code and software a dataset is normalized by: the import closure of ``modules``
+    (``code_identity``) and the execution environment with the spreadsheet engines."""
+
+    return copy.deepcopy(_reader_identity(tuple(sorted(set(modules)))))
+
+
+@cache
+def _reader_identity(modules: tuple[str, ...]) -> dict:
+    # Scanning a reader's import closure takes up to two seconds, and a campaign normalizes
+    # hundreds of files, so a process scans each closure once. That describes the code it runs:
+    # a process runs the modules it imported, whatever is written over them later, and a run
+    # records its own code identity once, as it starts.
+    identity = computation_identity(modules, extra_distributions=_READER_DISTRIBUTIONS)
+    return {
+        "reader": {
+            "modules": list(modules),
+            "code_identity_algorithm": CODE_IDENTITY_ALGORITHM,
+            "code_sha256": identity["code_sha256"],
+        },
+        "environment": identity["environment"],
+    }
 
 
 def _json(value: object) -> bytes:
@@ -114,11 +153,18 @@ def normalize(
     family: str,
     reader: Callable[[], tuple[dict[str, pd.DataFrame], dict]],
     validator: Callable[[NormalizedData], None],
-    code_paths: list[Path],
     parameters: Mapping | None = None,
     cache_root: Path | None = None,
     allow_empty: bool = False,
 ) -> NormalizedData:
+    """The tables ``reader`` returns for ``source``, published once as a portable dataset.
+
+    A published dataset is reused only while everything its tables depend on is unchanged: the
+    source's bytes, ``parameters``, and the code and software that read it, which are the
+    import closure of the modules defining ``reader`` and ``validator`` and of this one
+    (``reader_modules``) and the execution environment (``reader_identity``).
+    """
+
     source = Path(source)
 
     def validate(data: NormalizedData) -> None:
@@ -151,24 +197,7 @@ def normalize(
         "source_suffix": source.suffix.casefold(),
         "parameters": dict(parameters or {}),
         "allow_empty": allow_empty,
-        "reader": {
-            path.name: sha256_file(path)
-            for path in [Path(__file__), Path(atomic.__file__), Path(files.__file__), *code_paths]
-        },
-        "versions": {
-            name: version(name)
-            for name in (
-                "pandas",
-                "numpy",
-                "pyarrow",
-                "openpyxl",
-                "xlrd",
-                "pyproj",
-                "pyogrio",
-                "geopandas",
-                "shapely",
-            )
-        },
+        **reader_identity(reader_modules(reader, validator)),
     }
     folder = (cache_root or cache_directory()) / family / sha256_value(dependency)
     try:
