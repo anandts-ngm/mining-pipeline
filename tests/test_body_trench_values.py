@@ -16,7 +16,7 @@ from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.drilling.body_trenches import BODY_GROUND_FIELDS, BODY_TRENCH_FIELDS
 from mining_pipeline.core.drilling.trench_design import GROUND_COLUMNS, TRENCH_COLUMNS
 from mining_pipeline.engine.workflows.hole_value_trenches import TRENCH_CLASSES
-from tests.test_hole_value import _inputs, _no_hole, _with_body_hole
+from tests.test_hole_value import _inputs, _no_hole, _with_bodies_run, _with_body_hole
 
 
 def _with_body_trench(drill: Path, *, cost: float | None = None, body: str = "open body",
@@ -84,6 +84,7 @@ def _with_body_trench(drill: Path, *, cost: float | None = None, body: str = "op
         "body_hole_status": "too shallow for a hole",
     }
     pd.DataFrame([ground]).to_csv(designs / "Trench_Grounds.csv", index=False)
+    _with_bodies_run(drill)
 
 
 def _valued(tmp_path, *, cost=None, hole=True, no_hole=False):

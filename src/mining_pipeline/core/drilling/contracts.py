@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, cast
 
 from mining_pipeline.core.drilling.information import LoggingChannel, logging_channel
 
@@ -44,6 +46,19 @@ class Rig:
             and 0 < length <= self.limit(core_size)
             and self.minimum_inclination_deg <= inclination <= self.maximum_inclination_deg
         )
+
+
+def read_rigs(path: Path) -> tuple[list[Rig], dict[str, Any]]:
+    """The rigs a company's equipment file lists, each read as :class:`Rig`, and the file as
+    read. A file that lists no rigs is refused."""
+
+    from mining_pipeline.strict_json import load_json
+
+    loaded = load_json(Path(path))
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("rigs"), list):
+        raise ValueError(f"{path} is not a rig file: it lists no rigs")
+    document = cast(dict[str, Any], loaded)
+    return [Rig(**item) for item in document["rigs"]], document
 
 
 def _standard_search(key: str) -> float:

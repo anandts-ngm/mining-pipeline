@@ -8,12 +8,12 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.drilling import historical_check
+from mining_pipeline.core.drilling.database_run import read_run
 from mining_pipeline.core.drilling.hole_evidence import (
     class_rules,
     database_evidence,
     joined_evidence,
 )
-from mining_pipeline.products.drill_database_package import read_run
 from tests.helpers.database_holes import (
     HISTORICAL_ANALYSES,
     REFERENCE,

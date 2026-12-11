@@ -26,7 +26,6 @@ was done.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1029,7 +1028,7 @@ def design_programme(
     """
 
     from mining_pipeline.core.drilling.collar_sites import licence_area
-    from mining_pipeline.core.drilling.contracts import Rig, TrajectorySearch
+    from mining_pipeline.core.drilling.contracts import TrajectorySearch, read_rigs
     from mining_pipeline.core.drilling.hole_tiers import TARGET
     from mining_pipeline.core.drilling.information import logging_channel, reading_note
     from mining_pipeline.core.drilling.measured_plane import specified_plane
@@ -1056,8 +1055,7 @@ def design_programme(
         mineralised = holdout["mineralised"].to_numpy(bool)
     channel, reading = logging_channel(search, fraction, mineralised)
     ctx.notes.append(reading_note(reading))
-    equipment = json.loads(ctx.path(ctx.spec["equipment"]).read_text(encoding="utf-8"))
-    rigs = [Rig(**item) for item in equipment["rigs"]]
+    rigs, _ = read_rigs(ctx.path(ctx.spec["equipment"]))
     boundary = licence_area(ctx.spec, ctx.path).intersection(ctx.extent)
     sites = declared_sites(ctx)
     planned_holes = [

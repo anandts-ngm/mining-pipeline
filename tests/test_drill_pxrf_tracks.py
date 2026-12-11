@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core import methodology
+from mining_pipeline.core.drilling.database_run import SUMMARY, read_run
 from mining_pipeline.core.methodology import MethodologyError, load_element_scales
 from mining_pipeline.products import color_ramps, drill_pxrf_tracks
 from mining_pipeline.products.drill_style import drillhole_style
@@ -186,7 +187,7 @@ def database_run(
         _composite("DH2", "Fe", 10, SCALE, 400_000.0),
         _composite("DH1", "Mo", 0, SCALE, 5.0),
     ]
-    pd.DataFrame(rows).to_csv(csv / drill_pxrf_tracks.COMPOSITES, index=False)
+    pd.DataFrame(rows).to_csv(csv / "pXRF_Composites.csv", index=False)
     relation = [
         {"instrument": "Bruker", "element": "Cu", "hole_id": None, "factor": 3.3, "log_sd": 0.2,
          "converted": False, "reason": "the holes' own factors differ"},
@@ -199,12 +200,15 @@ def database_run(
         {"instrument": "Bruker", "element": "Zn", "hole_id": "DH1", "factor": 1.07, "log_sd": 0.1,
          "converted": True, "reason": None},
     ]  # fmt: skip
-    pd.DataFrame(relation).to_csv(csv / drill_pxrf_tracks.RELATION, index=False)
-    (folder / drill_pxrf_tracks.SUMMARY).write_text(
+    pd.DataFrame(relation).to_csv(csv / "pXRF_Instrument_Relation.csv", index=False)
+    (folder / SUMMARY).write_text(
         json.dumps({"core_pxrf": {"reference": REFERENCE}}), encoding="utf-8"
     )
     collars = holes or {"DH1": (685_000.0, 5_452_000.0), "DH2": (685_100.0, 5_452_000.0)}
     lengths = {"DH1": 12.0, "DH2": 9.0}
+    pd.DataFrame(
+        {"hole_id": list(collars), "length_m": [lengths[hole] for hole in collars]}
+    ).to_csv(csv / "Collars.csv", index=False)
     specification = {
         "version": 1,
         "coordinate_mode": "projected",
@@ -246,7 +250,7 @@ def database_run(
 
 
 def _tracks(tmp_path, offered=("Cu", "Zn", "Fe")):
-    run = database_run(tmp_path / "database")
+    run = read_run(database_run(tmp_path / "database"))
     return drill_pxrf_tracks.database_tracks(
         run, list(offered), load_element_scales(), {"DH1": 12.0, "DH2": 9.0}
     )

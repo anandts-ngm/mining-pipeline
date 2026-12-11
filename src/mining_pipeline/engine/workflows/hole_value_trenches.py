@@ -40,7 +40,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-__all__ = ["TRENCH_CLASSES", "TRENCH_CLASS_RULES", "body_trenches", "value_body_trenches"]
+__all__ = [
+    "TRENCH_CLASSES",
+    "TRENCH_CLASS_RULES",
+    "bodies_run",
+    "body_trenches",
+    "value_body_trenches",
+]
 
 #: The classes a deposit-body trench falls in.
 TRENCH_CLASSES = ("exploration trench", "not worth digging", "not costed", "continuity trench")
@@ -166,13 +172,30 @@ def trench_class(value: float, cost: float, *, further: bool = False) -> str:
     return TRENCH_CLASSES[0] if value > cost else TRENCH_CLASSES[1]
 
 
+def bodies_run(drill: Path, drill_id: str) -> str | None:
+    """The deposit-hypotheses run whose bodies the drill calculation in ``drill`` drilled and
+    trenched (``hole_tiers.deposit_bodies.hypotheses_run`` of its ``Designs_Summary.json``, from
+    its deposit-type link or ``designs.tiers.deposit_bodies``), None where it read none.
+
+    A calculation's designs stage always writes the summary, so a folder without one is refused
+    rather than passed unchecked.
+    """
+
+    path = Path(drill) / "06_designs" / "Designs_Summary.json"
+    if not path.is_file():
+        raise ValueError(
+            f"{drill_id} holds no 06_designs/Designs_Summary.json: it is not a finished drill "
+            "calculation, so the deposit-hypotheses run its bodies came from cannot be checked"
+        )
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    return ((summary.get("hole_tiers") or {}).get("deposit_bodies") or {}).get("hypotheses_run")
+
+
 def _check_run(drill: Path, drill_id: str, run_id: str) -> None:
     """Refuse a deposit-hypotheses run other than the one the drill calculation's bodies were
     read from: its trenches were aimed by that run's ranking of them."""
 
-    path = Path(drill) / "06_designs" / "Designs_Summary.json"
-    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    read = ((summary.get("hole_tiers") or {}).get("deposit_bodies") or {}).get("hypotheses_run")
+    read = bodies_run(drill, drill_id)
     if read and read != run_id:
         raise ValueError(
             f"{drill_id} trenched the bodies of {read}, not {run_id}: value its deposit-body "

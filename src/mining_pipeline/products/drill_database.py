@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import optional_finite
+from mining_pipeline.core.drilling.database_run import SUMMARY as DATABASE_SUMMARY
 from mining_pipeline.strict_json import finite_or_none, write_json
 
 __all__ = [
@@ -36,7 +37,6 @@ __all__ = [
     "write_database",
 ]
 
-DATABASE_SUMMARY = "Drillhole_Database.json"
 LOG_SPECIFICATION = "Drill_Log_Specification.json"
 GEOPACKAGE = "{prefix}_Drillhole_Database.gpkg"
 #: What a database hole's details say of its path, which no downhole survey gives

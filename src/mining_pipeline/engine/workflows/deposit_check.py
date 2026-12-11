@@ -136,6 +136,7 @@ def execute(
     outputs into ``output``."""
 
     from mining_pipeline.core.drilling import deposit_check as check
+    from mining_pipeline.core.drilling.database_run import read_run
     from mining_pipeline.core.drilling.historical_check import (
         CAMPAIGN,
         judged_assays,
@@ -146,7 +147,6 @@ def execute(
     from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products import deposit_check as product
     from mining_pipeline.products.deposit_hypotheses import read_results
-    from mining_pipeline.products.drill_database_package import read_run
     from mining_pipeline.strict_json import load_json
 
     spec_path = Path(spec_path).resolve()

@@ -10,12 +10,11 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pandas as pd
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.drilling.contracts import Rig
 from mining_pipeline.core.drilling.rig_time import Measured, RigTimeSpec
 
@@ -115,23 +114,21 @@ def rig_time(spec: RigTimeSpec, base: Path, database_run: Path, drill: Path) -> 
     company's rigs from its equipment file and the drill calculation's core size. A rig the
     specification names that the equipment file does not hold is refused."""
 
+    from mining_pipeline.core.drilling.contracts import read_rigs
+    from mining_pipeline.core.drilling.database_run import read_run
     from mining_pipeline.core.drilling.rig_time import measure
-    from mining_pipeline.strict_json import load_json
 
-    folder, run_id = run_folder(Path(database_run), "drilling.database", "Drillhole_Database.json")
-    table = folder / "csv" / "Shift_Reports.csv"
-    if not table.is_file():
+    database = read_run(Path(database_run))
+    run_id = database.run_id
+    if not (database.folder / "csv" / "Shift_Reports.csv").is_file():
         raise ValueError(f"{run_id} records no shift reports (csv/Shift_Reports.csv)")
-    collars = pd.read_csv(folder / "csv" / "Collars.csv", dtype={"hole_id": str})
+    collars = database.csv("Collars", dtype={"hole_id": str})
     lengths = dict(
         zip(collars["hole_id"], pd.to_numeric(collars["length_m"], errors="coerce"), strict=True)
     )
     equipment = beside(spec.equipment, base)
-    loaded = load_json(equipment)
-    if not isinstance(loaded, dict) or not isinstance(loaded.get("rigs"), list):
-        raise ValueError(f"{equipment} is not a rig file: it lists no rigs")
-    document = cast(dict[str, Any], loaded)
-    rigs = tuple(Rig(**item) for item in document["rigs"])
+    listed, document = read_rigs(equipment)
+    rigs = tuple(listed)
     unknown = sorted(set(spec.rigs) - {rig.name for rig in rigs})
     if unknown:
         raise ValueError(f"rig_time names the rigs {unknown}, which {equipment.name} does not hold")
@@ -146,5 +143,5 @@ def rig_time(spec: RigTimeSpec, base: Path, database_run: Path, drill: Path) -> 
         },
         rigs=rigs,
         core_size=str(core_size) if core_size else None,
-        measured=measure(pd.read_csv(table, low_memory=False), spec, lengths),
+        measured=measure(database.csv("Shift_Reports", low_memory=False), spec, lengths),
     )

@@ -593,8 +593,8 @@ def _database_holes(declared: DatabaseHoles, folder: Path, *, rules):
     """The holes of the drillhole database run in ``folder``, their core pXRF on the declared
     reference scale and only their checked logs classed, and what was read."""
 
+    from mining_pipeline.core.drilling.database_run import read_run
     from mining_pipeline.core.drilling.hole_evidence import database_evidence
-    from mining_pipeline.products.drill_database_package import read_run
 
     database = read_run(Path(folder))
     if database.reference != declared.reference:

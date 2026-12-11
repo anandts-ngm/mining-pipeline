@@ -92,11 +92,11 @@ def _deposit_models(check_folder: Path, database_run: Path):
     database run, a hypotheses run other than the one the check names, and a licence file that
     no longer holds the check's catalogue version and priors."""
 
+    from mining_pipeline.core.drilling.database_run import read_run
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.engine.workflows.deposit_check import reference_readings
     from mining_pipeline.engine.workflows.package_layers import bound_input
     from mining_pipeline.products import deposit_check, deposit_hypotheses
-    from mining_pipeline.products.drill_database_package import read_run
     from mining_pipeline.products.drill_model_agreement import read_deposit_models
 
     check = deposit_check.read_results(check_folder)

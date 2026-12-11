@@ -1138,27 +1138,24 @@ def _log_specification(
 
     from shapely.geometry import Point
 
+    from mining_pipeline.core.drilling.database_run import read_run
     from mining_pipeline.core.methodology import load_element_scales
     from mining_pipeline.engine.workflows.drill_logs import LogSpecification
     from mining_pipeline.products import drill_pxrf_tracks, licence_scene
+    from mining_pipeline.products.drill_database import LOG_SPECIFICATION as DATABASE_LOGS
 
     specification: dict[str, Any] = {"version": 1, "epsg": epsg, "holes": [], "logs": []}
     added: dict[str, list[dict]] = {}
     pxrf: dict[str, Any] = {"offered": [], "not_offered": {}, "tracks": 0, "intervals": {}}
-    if database_run is not None:
-        specification = json.loads(
-            (database_run / "Drill_Log_Specification.json").read_text(encoding="utf-8")
-        )
-        summary_path = database_run / "Drillhole_Database.json"
-        summary = (
-            json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
-        )
+    database = None if database_run is None else read_run(database_run)
+    if database is not None:
+        specification = json.loads((database.folder / DATABASE_LOGS).read_text(encoding="utf-8"))
         labels = {
             str(rule.get("name")): str(rule.get("label") or rule.get("name"))
-            for rule in (summary.get("log_features") or {}).get("assemblages") or []
+            for rule in (database.summary.get("log_features") or {}).get("assemblages") or []
         }
         added = licence_scene.assemblage_channels(
-            licence_scene.read_table(database_run / "csv" / "Log_Assemblages.csv"), labels
+            database.csv("Log_Assemblages", dtype={"hole_id": str}), labels
         )
     if model_check_run is not None:
         checks = licence_scene.model_check_channels(
@@ -1172,11 +1169,11 @@ def _log_specification(
             item[key] = [
                 channel for channel in item.get(key, []) if not _core_pxrf_channel(channel["key"])
             ]
-    if database_run is not None:
+    if database is not None:
         scales = load_element_scales()
         offered, not_offered = drill_pxrf_tracks.offered_elements(elements, scales)
         lengths = {str(hole["id"]): float(hole["depth_m"]) for hole in specification["holes"]}
-        tracks = drill_pxrf_tracks.database_tracks(database_run, offered, scales, lengths)
+        tracks = drill_pxrf_tracks.database_tracks(database, offered, scales, lengths)
         drawn = {track["element"] for items in tracks.values() for track in items}
         for element in offered:
             if element not in drawn:
@@ -1186,7 +1183,7 @@ def _log_specification(
             logs.setdefault(hole, {"hole_id": hole, "channels": []})["element_tracks"] = items
         if offered:
             specification["element_scales"] = drill_pxrf_tracks.scale_record(
-                scales, offered, not_offered, drill_pxrf_tracks.database_reference(database_run)
+                scales, offered, not_offered, database.reference
             )
         statuses = [
             interval["status"]

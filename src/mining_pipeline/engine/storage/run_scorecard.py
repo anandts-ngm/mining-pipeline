@@ -238,7 +238,7 @@ def _lineage(folder: Path) -> tuple[dict[str, list[tuple[str, str]]], list[str]]
 def _database(folder: Path) -> tuple[SealedRun, pd.DataFrame]:
     """The drilling database run a maps or check run read, sealed, and its collars."""
 
-    from mining_pipeline.products.drill_database_package import read_run
+    from mining_pipeline.core.drilling.database_run import read_run
 
     entry = dict(_inputs(_facts(folder))).get("database_run")
     if entry is None:

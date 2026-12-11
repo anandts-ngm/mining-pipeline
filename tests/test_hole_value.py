@@ -1537,6 +1537,17 @@ def _with_body_hole(drill: Path, body: str = "open body") -> None:
     pd.concat([programme, pd.DataFrame([hole])], ignore_index=True).to_csv(
         designs / "Drill_Programme.csv", index=False
     )
+    _with_bodies_run(drill)
+
+
+def _with_bodies_run(drill: Path) -> None:
+    """``drill``'s ``Designs_Summary.json`` naming the deposit-hypotheses run its deposit-body
+    tier read, as a finished calculation records it."""
+
+    path = drill / "06_designs" / "Designs_Summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    summary["hole_tiers"] = {"deposit_bodies": {"hypotheses_run": "hypotheses"}}
+    path.write_text(json.dumps(summary), encoding="utf-8")
 
 
 def test_a_deposit_body_hole_is_valued_by_the_body_it_is_aimed_at(tmp_path):

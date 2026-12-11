@@ -12,22 +12,18 @@ run's own.
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 from mining_pipeline.core.drilling import core_pxrf
+from mining_pipeline.core.drilling.database_run import DatabaseRun
 from mining_pipeline.core.drilling.drillholes import whole_share
 from mining_pipeline.core.methodology import ElementScale, ElementScaleContract
 from mining_pipeline.products import color_ramps
 
-COMPOSITES = "pXRF_Composites.csv"
-RELATION = "pXRF_Instrument_Relation.csv"
-SUMMARY = "Drillhole_Database.json"
 #: The most element tracks the page draws beside a hole at once.
 MAXIMUM_TRACKS = 4
 #: The element the page opens on where the view offers it.
@@ -88,20 +84,6 @@ def scale_record(
     }
 
 
-def database_reference(database_run: Path) -> str | None:
-    """The instrument whose scale the run's reference series is on, as its summary records it."""
-
-    path = database_run / SUMMARY
-    if not path.is_file():
-        return None
-    summary = json.loads(path.read_text(encoding="utf-8"))
-    return (summary.get("core_pxrf") or {}).get("reference")
-
-
-def _table(path: Path) -> pd.DataFrame:
-    return pd.read_csv(path) if path.is_file() else pd.DataFrame()
-
-
 def _number(value) -> float | None:
     number = float(value) if value is not None else math.nan
     return number if math.isfinite(number) else None
@@ -151,7 +133,7 @@ def _reasons(relation: pd.DataFrame) -> dict[tuple[str, str, str], str]:
 
 
 def database_tracks(
-    database_run: Path,
+    database: DatabaseRun,
     offered: Sequence[str],
     scales: ElementScaleContract,
     lengths: Mapping[str, float],
@@ -162,20 +144,20 @@ def database_tracks(
     hole's length, as the database's own log channels end it.
     """
 
-    composites = _table(database_run / "csv" / COMPOSITES)
+    composites = database.table("pXRF_Composites")
     if composites.empty or not offered:
         return {}
-    reference = database_reference(database_run)
+    reference = database.reference
     series_names = set(composites.series.astype(str))
     if reference is None:
         # Every hole was read by one instrument: its own series is the scale.
         if len(series_names) != 1:
             raise ValueError(
-                f"{database_run.name}: core pXRF of several instruments names no reference scale"
+                f"{database.folder.name}: core pXRF of several instruments names no reference scale"
             )
         reference = next(iter(series_names))
     scale_series = f"{reference} scale" if f"{reference} scale" in series_names else reference
-    relation = _table(database_run / "csv" / RELATION)
+    relation = database.table("pXRF_Instrument_Relation")
     conversions = core_pxrf.accepted_conversions(relation) if not relation.empty else {}
     reasons = _reasons(relation)
     order = {element: index for index, element in enumerate(offered)}

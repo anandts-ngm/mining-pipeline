@@ -67,7 +67,7 @@ def _rigs(folder: Path, spec: dict[str, Any], core_size: str) -> tuple[list[dict
     the run read them."""
 
     from mining_pipeline.core.datasets.run_specification import run_file
-    from mining_pipeline.core.drilling.contracts import Rig
+    from mining_pipeline.core.drilling.contracts import read_rigs
 
     if not spec.get("equipment"):
         return None, "the run names no equipment file"
@@ -76,7 +76,7 @@ def _rigs(folder: Path, spec: dict[str, Any], core_size: str) -> tuple[list[dict
     except ValueError:
         # The refusal names the run's paths, which a published page does not carry.
         return None, f"{Path(spec['equipment']).name} on this machine is not the file the run read"
-    rigs = [Rig(**item) for item in json.loads(path.read_text(encoding="utf-8"))["rigs"]]
+    rigs, _ = read_rigs(path)
     return [
         {
             "name": rig.name,

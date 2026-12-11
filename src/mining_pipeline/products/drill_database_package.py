@@ -31,8 +31,8 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
-from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.datasets.values import finite_float, natural_key
+from mining_pipeline.core.drilling.database_run import DatabaseRun, read_run
 from mining_pipeline.products import (
     color_ramps,
     drill_database_layers,
@@ -59,38 +59,18 @@ from mining_pipeline.products.drill_database_layers import (
 
 __all__ = [
     "FOLDER",
-    "AreaOutline",
-    "DatabaseRun",
     "PackageSpec",
     "level_colours",
     "lithology_column",
     "lithology_names",
     "plan_extent",
-    "read_run",
     "write_package",
 ]
 
 FOLDER = "package"
-TABLES = (
-    "Collars",
-    "Geology_Intervals",
-    "Log_Features",
-    "Log_Structures",
-    "Log_Assemblages",
-    "Geotechnical_Intervals",
-    "Sampling_Intervals",
-    "pXRF_Composites",
-    "pXRF_Instrument_Relation",
-    "pXRF_Rock_Classes",
-    "pXRF_Rock_Class_Test",
-    "pXRF_Rock_Class_Untrained_Codes",
-)
 #: Rock classes are drawn in strong colours and logged lithologies in tab20's light ones, so a
 #: class read from chemistry never takes the colour of a logged rock beside it.
 CLASS_COLOURS = ("#525252", "#e31a1c", "#1f78b4", "#33a02c", "#6a3d9a", "#ff7f00")
-
-
-AreaOutline = sheet_package.AreaOutline
 
 
 class PackageSpec(sheet_package.PresentationSpec):
@@ -101,106 +81,6 @@ class PackageSpec(sheet_package.PresentationSpec):
     ``plan_margin_m`` is the ground drawn around the holes. ``archive_root`` and ``provenance``
     say where the Sources sheets and list take each file's archive path and Drive origin from.
     """
-
-
-@dataclass(frozen=True)
-class DatabaseRun:
-    """The summary and tables of one ``drilling.database`` run's scientific folder."""
-
-    folder: Path
-    run_id: str
-    summary: dict[str, Any]
-    tables: dict[str, pd.DataFrame]
-
-    def table(self, name: str) -> pd.DataFrame:
-        return self.tables.get(name, pd.DataFrame())
-
-    @property
-    def reference(self) -> str | None:
-        return (self.summary.get("core_pxrf") or {}).get("reference")
-
-    def reference_composites(self) -> pd.DataFrame:
-        """The run's core pXRF composites on its reference scale: the series it names
-        ``<reference> scale``, which holds the reference instrument's own readings and those of
-        the other instruments converted to it. Every composite where the run has no reference
-        scale."""
-
-        composites = self.table("pXRF_Composites")
-        if not len(composites) or self.reference is None:
-            return composites
-        return composites[composites["series"].astype(str) == f"{self.reference} scale"]
-
-    @property
-    def holes(self) -> list[dict[str, Any]]:
-        return list(self.summary.get("holes") or [])
-
-    @property
-    def rock_classes(self) -> dict[str, Any] | None:
-        return self.summary.get("rock_classes")
-
-    def reference_series(self, columns: Sequence[str] | None = None) -> pd.DataFrame | None:
-        """The run's core pXRF readings on its reference scale (:data:`REFERENCE_SERIES`), each
-        hole id read as text and ``censored`` and ``converted`` as flags; ``columns`` (with
-        ``scale``) where only those are wanted. ``None`` where the run holds no reference scale.
-        """
-
-        path = self.folder / REFERENCE_SERIES
-        if self.reference is None or not path.is_file():
-            return None
-        wanted = None if columns is None else list(dict.fromkeys([*columns, "scale"]))
-        frame = pd.read_csv(path, usecols=wanted, low_memory=False)
-        frame = frame[frame["scale"].astype(str) == self.reference]
-        flags = {
-            name: frame[name].astype(str).str.lower().isin(("true", "1"))
-            for name in ("censored", "converted")
-            if name in frame
-        }
-        return frame.assign(hole_id=frame["hole_id"].astype(str), **flags).reset_index(drop=True)
-
-    def native_spec(self) -> dict[str, Any]:
-        """The native specification the run was made with, as the run keeps it."""
-
-        from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC
-
-        path = self.folder / NATIVE_SPEC
-        if not path.is_file():
-            raise ValueError(f"{self.folder} keeps no {NATIVE_SPEC} to read its settings from")
-        return json.loads(path.read_text(encoding="utf-8"))
-
-    def reading_spacing(self) -> dict[str, float]:
-        """Each hole's widest declared core pXRF reading spacing, by which the run gave every
-        point reading the core it stands for."""
-
-        return {
-            str(hole["hole_id"]): float(hole["pxrf_maximum_spacing_m"])
-            for hole in self.native_spec().get("holes") or []
-            if hole.get("core_pxrf")
-        }
-
-
-#: The table of a run's core pXRF readings on its reference instrument's scale.
-REFERENCE_SERIES = "csv/pXRF_Reference_Scale.csv"
-
-
-def read_run(folder: Path) -> DatabaseRun:
-    """The run in ``folder``: its ``Drillhole_Database.json`` and the tables under ``csv``.
-
-    An ``Operation_Facts.json`` beside them must name ``drilling.database``.
-    """
-
-    folder, run_id = run_folder(folder, "drilling.database", "Drillhole_Database.json")
-    summary = folder / "Drillhole_Database.json"
-    tables = {}
-    for name in TABLES:
-        path = folder / "csv" / f"{name}.csv"
-        if path.is_file():
-            try:
-                tables[name] = pd.read_csv(path, low_memory=False)
-            except pd.errors.EmptyDataError:
-                tables[name] = pd.DataFrame()
-    if tables.get("Collars", pd.DataFrame()).empty:
-        raise ValueError(f"{folder} holds no collars")
-    return DatabaseRun(folder, run_id, json.loads(summary.read_text(encoding="utf-8")), tables)
 
 
 @dataclass

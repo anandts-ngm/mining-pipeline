@@ -100,9 +100,9 @@ def _drilling(database_run: Path | None, validation: ValidationChoice | None, de
 
     import pandas as pd
 
+    from mining_pipeline.core.drilling.database_run import read_run
     from mining_pipeline.core.drilling.hole_evidence import database_evidence
     from mining_pipeline.core.interpretation import deposit_map_validation as check
-    from mining_pipeline.products.drill_database_package import read_run
 
     if database_run is None or validation is None:
         why = (

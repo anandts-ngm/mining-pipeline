@@ -64,7 +64,7 @@ from mining_pipeline.core.drilling.body_holes import BODY_FLAG
 from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, flagged
 from mining_pipeline.core.drilling.rig_time import RigTimeSpec
 from mining_pipeline.engine.workflows.hole_value_rig_time import rig_time
-from mining_pipeline.engine.workflows.hole_value_trenches import value_body_trenches
+from mining_pipeline.engine.workflows.hole_value_trenches import bodies_run, value_body_trenches
 
 __all__ = ["HoleValueSpec", "candidates", "execute", "source_paths"]
 
@@ -780,9 +780,7 @@ def _check_body_run(drill: Path, drill_id: str, found: pd.DataFrame, run_id: str
 
     if not found["tested_body"].notna().any():
         return
-    path = Path(drill) / DESIGNS / "Designs_Summary.json"
-    summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    drilled = ((summary.get("hole_tiers") or {}).get("deposit_bodies") or {}).get("hypotheses_run")
+    drilled = bodies_run(drill, drill_id)
     if drilled and drilled != run_id:
         raise ValueError(
             f"{drill_id} drilled its deposit-body holes through the bodies of {drilled}, not "

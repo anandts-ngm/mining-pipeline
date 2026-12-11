@@ -608,10 +608,11 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
 def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_records(
     field_files, monkeypatch
 ):
+    from mining_pipeline.core.drilling.database_run import read_run
     from mining_pipeline.core.terrain import terrain_sampling
     from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.workflows import drill_database, drill_database_package
-    from mining_pipeline.products.drill_database_package import PackageSpec, read_run
+    from mining_pipeline.products.drill_database_package import PackageSpec
 
     root, _ = field_files
     monkeypatch.setattr(
@@ -1079,7 +1080,7 @@ def test_a_lithology_is_named_whole_inside_its_interval_or_left_to_the_key():
 
 
 def test_the_reference_composites_hold_the_converted_readings_beside_the_reference_instruments():
-    from mining_pipeline.products.drill_database_package import DatabaseRun
+    from mining_pipeline.core.drilling.database_run import DatabaseRun
 
     composites = pd.DataFrame(
         {
