@@ -294,10 +294,10 @@ def region_geometry(
     if drawn is not None and normal is not None:
         # How far the drawn planes lie from the declared one.
         angles = np.degrees(np.arccos(np.clip(np.abs(drawn @ normal), 0.0, 1.0)))
-        spread = _weighted_quantiles(angles, model.weights, (0.5, 0.9))
+        spread = weighted_quantiles(angles, model.weights, (0.5, 0.9))
     elif normal is not None and planar.any():
         angles = np.degrees(np.arccos(np.clip(np.abs(normals[planar] @ normal), 0.0, 1.0)))
-        spread = _weighted_quantiles(angles, model.weights[planar], (0.5, 0.9))
+        spread = weighted_quantiles(angles, model.weights[planar], (0.5, 0.9))
     return RegionGeometry(
         region_id=region_id,
         shape=shape,
@@ -360,8 +360,8 @@ def _crossing(geometry: RegionGeometry | None, normals, vector, metres, weights)
     else:
         factors = np.where(np.isfinite(own), own, region_factor)
     angles = np.degrees(np.arcsin(np.clip(factors, 0.0, 1.0)))
-    angle_q = _weighted_quantiles(angles, weights, (0.1, 0.9))
-    thickness_q = _weighted_quantiles(metres * factors, weights, (0.1, 0.5, 0.9))
+    angle_q = weighted_quantiles(angles, weights, (0.1, 0.9))
+    thickness_q = weighted_quantiles(metres * factors, weights, (0.1, 0.5, 0.9))
     return {
         "target_shape": geometry.shape,
         "crossing_angle_deg": math.degrees(math.asin(min(1.0, region_factor))),
@@ -443,7 +443,7 @@ def admit_regions(
     return searched, pd.DataFrame(rows, columns=columns)
 
 
-def _dilate(mask: np.ndarray, cells: int) -> np.ndarray:
+def dilate(mask: np.ndarray, cells: int) -> np.ndarray:
     from scipy import ndimage
 
     if cells <= 0:
@@ -466,7 +466,7 @@ def scoring_mask(model, cells, eligible, search) -> np.ndarray:
 
     mask = np.zeros(model.grid.count, dtype=bool)
     mask[cells] = True
-    grown = _dilate(mask.reshape(model.grid.shape), search.region_dilation_cells).ravel()
+    grown = dilate(mask.reshape(model.grid.shape), search.region_dilation_cells).ravel()
     return grown & np.asarray(eligible, dtype=bool)
 
 
@@ -590,7 +590,7 @@ def _by_type(name: str, model, hit) -> dict[str, str]:
     return {name: json.dumps({key: round(value, 6) for key, value in shares.items()})}
 
 
-def _weighted_quantiles(values, weights, quantiles):
+def weighted_quantiles(values, weights, quantiles):
     values = np.asarray(values, dtype=float)
     finite = np.isfinite(values)
     if not finite.any():
@@ -663,9 +663,9 @@ def evaluate_path(
     )
     uncommitted = model.plausibility_mean[safe] - model.belief_mean[safe]
     unknown_fraction = float(np.mean(np.where(inside, uncommitted > 0.8, True)))
-    p10, p50, p90 = _weighted_quantiles(metres, w, (0.1, 0.5, 0.9))
-    entry_q = _weighted_quantiles(entry, w, (0.1, 0.5, 0.9))
-    exit_q = _weighted_quantiles(exit_, w, (0.1, 0.5, 0.9))
+    p10, p50, p90 = weighted_quantiles(metres, w, (0.1, 0.5, 0.9))
+    entry_q = weighted_quantiles(entry, w, (0.1, 0.5, 0.9))
+    exit_q = weighted_quantiles(exit_, w, (0.1, 0.5, 0.9))
     on_target = hits.any(axis=0)
     support = {}
     for name in model.source_target_mean:
@@ -1310,7 +1310,7 @@ def deviation_intervals(model, row, region, search, *, rng):
         ("exit_m", exit_),
     ):
         for q, value in zip(
-            (10, 50, 90), _weighted_quantiles(values, w, (0.1, 0.5, 0.9)), strict=True
+            (10, 50, 90), weighted_quantiles(values, w, (0.1, 0.5, 0.9)), strict=True
         ):
             out[f"deviated_{name}_p{q}"] = value
     lateral = np.linalg.norm(paths[:, -1, :2] - paths[:, -1, :2].mean(axis=0), axis=1)

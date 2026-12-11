@@ -106,3 +106,39 @@ def test_the_interval_probability_is_read_one_way():
 
     assert interval_probability({}) == INTERVAL_PROBABILITY == 0.5
     assert interval_probability({"interval_probability": 0.8}) == 0.8
+
+
+def test_a_design_row_samples_as_the_collar_record_of_the_same_hole():
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.crossings import design_collars, hole_samples
+
+    rows = pd.DataFrame(
+        {
+            "design_id": ["D1", "D2"],
+            "easting": [1000.0, 1200.0],
+            "northing": [5000.0, 5100.0],
+            "rl_m": [1500.0, 1480.0],
+            "azimuth_deg": [240.0, 90.0],
+            "dip_deg": [-60.0, -90.0],
+            "planned_depth_m": [101.0, 40.0],
+        }
+    )
+    record = pd.DataFrame(
+        {
+            "hole_id": ["D1", "D2"],
+            "easting": [1000.0, 1200.0],
+            "northing": [5000.0, 5100.0],
+            "elevation_m": [1500.0, 1480.0],
+            "azimuth_deg": [240.0, 90.0],
+            "dip_deg": [60.0, 90.0],
+            "length_m": [101.0, 40.0],
+        }
+    )
+    samples = hole_samples(design_collars(rows), 2.0)
+    pd.testing.assert_frame_equal(samples, hole_samples(record, 2.0))
+    assert samples.groupby("hole_id")["to_m"].max().to_dict() == {"D1": 101.0, "D2": 40.0}
+    assert (samples["elevation_m"] < samples["hole_id"].map({"D1": 1500.0, "D2": 1480.0})).all()
+
+    shorter = design_collars(rows, lengths=[10.0, 4.0])
+    assert shorter["length_m"].tolist() == [10.0, 4.0]

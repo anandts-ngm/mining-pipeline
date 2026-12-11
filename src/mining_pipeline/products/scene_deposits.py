@@ -29,7 +29,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M
+from mining_pipeline.core.drilling.crossings import TRACE_STEP_M
 from mining_pipeline.core.interpretation.deposit_bands import (
     EVIDENCE_BANDS,
     evidence_band,
@@ -509,7 +509,7 @@ def hole_crossings(holes: Sequence[dict], run: Path, records: Sequence[dict]) ->
     deposit model), its colour and node, and how it was read.
 
     The stretches are found as ``drilling.deposit-check`` finds them
-    (``deposit_check.body_crossings`` against the run's body cells, or the prism of a body that
+    (``crossings.body_crossings`` against the run's body cells, or the prism of a body that
     records none), on samples every ``TRACE_STEP_M`` down the path the page draws the hole on
     (``drill_style.drillhole_path``: its surveys where it has them), so the view colours the
     stretches the check reads. A hole the page draws no path for (a collar-only hole) crosses
@@ -550,14 +550,14 @@ def hole_crossings(holes: Sequence[dict], run: Path, records: Sequence[dict]) ->
 
 
 def _crossings(samples: pd.DataFrame, collars: dict, run: Path, drawn: dict) -> dict[str, list]:
-    """The stretches of ``samples`` (down each line, ``deposit_check.body_crossings``'s
+    """The stretches of ``samples`` (down each line, ``crossings.body_crossings``'s
     columns) inside the bodies ``drawn`` (by target) of the deposit-hypotheses run ``run``, by
     line id, each with its body, colour and node as the page draws it, in order along the
     line."""
 
     from matplotlib.colors import to_hex
 
-    from mining_pipeline.core.drilling.deposit_check import body_crossings
+    from mining_pipeline.core.drilling.crossings import body_crossings
     from mining_pipeline.products.deposit_hypotheses import read_results
 
     hypotheses = read_results(Path(run))

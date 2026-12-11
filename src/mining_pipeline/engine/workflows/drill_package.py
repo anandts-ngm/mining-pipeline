@@ -182,15 +182,15 @@ def _crossings(scene, run) -> dict[str, list[dict[str, Any]]]:
     """Every body of the deposit-hypotheses run ``run`` that each drawn design's planned path
     crosses, by design id, in order down the hole: the stretches the drill calculation finds for
     a deposit-body hole's other bodies and ``drilling.deposit-check`` and the 3-D view find for
-    every hole, by the same samples every ``deposit_check.TRACE_STEP_M`` down the straight
+    every hole, by the same samples every ``crossings.TRACE_STEP_M`` down the straight
     planned path from the drawn collar and the same reading of each body's own cells
-    (``body_holes.path_crossings``, ``deposit_check.body_crossings``), so a hole's page names
+    (``body_holes.path_crossings``, ``crossings.body_crossings``), so a hole's page names
     every body the view shows it passing through."""
 
     import pandas as pd
 
     from mining_pipeline.core.drilling.body_holes import path_crossings
-    from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M
+    from mining_pipeline.core.drilling.crossings import TRACE_STEP_M
     from mining_pipeline.engine.workflows.drill_body_holes import every_body
 
     designs = {str(d["design_id"]): d for d in scene.designs}

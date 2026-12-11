@@ -744,7 +744,7 @@ def tested_targets(
     """The targets each hole tests, as ``(kind, name)``: the area holding the middle of its
     predicted target interval, and every body that interval passes through, read as
     ``drilling.deposit-check`` reads a drilled hole against bodies
-    (``deposit_check.body_crossings``): through the body's own ``cells`` (the deposit-hypotheses
+    (``crossings.body_crossings``): through the body's own ``cells`` (the deposit-hypotheses
     run's body cells), and only for a body that records none through the prism of its plan
     footprint between its top and base below the collar. Returns the targets and the stretches
     of each interval inside a body, with how each was read.
@@ -757,12 +757,13 @@ def tested_targets(
     import pandas as pd
     import shapely
 
-    from mining_pipeline.core.drilling.deposit_check import (
+    from mining_pipeline.core.drilling.crossings import (
         CROSSING_COLUMNS,
         bodies_crossed,
         body_crossings,
+        design_collars,
+        hole_samples,
     )
-    from mining_pipeline.core.drilling.model_check import hole_samples
     from mining_pipeline.core.drilling.trajectories import trace_points
 
     found: dict[str, list[tuple[str, str]]] = {str(hole): [] for hole in holes["hole_id"]}
@@ -771,17 +772,7 @@ def tested_targets(
     known = np.isfinite(entry) & np.isfinite(exit_) & (exit_ > entry)
     if not known.any():
         return found, pd.DataFrame(columns=list(CROSSING_COLUMNS))
-    collars = pd.DataFrame(
-        {
-            "hole_id": holes["hole_id"].astype(str).to_numpy()[known],
-            "easting": holes["easting"].to_numpy(float)[known],
-            "northing": holes["northing"].to_numpy(float)[known],
-            "elevation_m": holes["rl_m"].to_numpy(float)[known],
-            "azimuth_deg": holes["azimuth_deg"].to_numpy(float)[known],
-            "dip_deg": np.abs(holes["dip_deg"].to_numpy(float)[known]),
-            "length_m": exit_[known],
-        }
-    )
+    collars = design_collars(holes[known], ids="hole_id", lengths=exit_[known])
     ids = [str(hole) for hole in collars["hole_id"]]
     start = dict(zip(ids, entry[known], strict=True))
     middles = (entry[known] + exit_[known]) / 2.0

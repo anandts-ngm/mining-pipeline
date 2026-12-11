@@ -56,6 +56,8 @@ __all__ = [
     "VOLUME_METADATA",
     "VOLUME_MODEL",
     "VOLUME_TRACE_COLUMNS",
+    "beside_trace",
+    "chargeability_traces",
     "ip_volume_members",
     "volume_model_files",
     "volume_model_patterns",
@@ -162,7 +164,7 @@ def volume_model_files(path) -> list[Path]:
     return [folder / VOLUME_METADATA, data[0]]
 
 
-def _chargeability_traces(readings: pd.DataFrame) -> dict[str, np.ndarray]:
+def chargeability_traces(readings: pd.DataFrame) -> dict[str, np.ndarray]:
     """Each line's grounded electrodes of the readings the chargeability fit used, as (east,
     north) in chainage order. A line inverted for resistivity only used none and has none."""
 
@@ -183,7 +185,7 @@ def _chargeability_traces(readings: pd.DataFrame) -> dict[str, np.ndarray]:
     return traces
 
 
-def _beside_trace(points: np.ndarray, trace: np.ndarray, reach: float) -> np.ndarray:
+def beside_trace(points: np.ndarray, trace: np.ndarray, reach: float) -> np.ndarray:
     """Each point's horizontal distance from a line's electrodes where it lies within ``reach``
     of them and between the perpendiculars to the line at its first and last electrode, as a
     section cell lies between them along its line; infinite elsewhere."""
@@ -199,7 +201,7 @@ def _beside_trace(points: np.ndarray, trace: np.ndarray, reach: float) -> np.nda
 
 
 def _nearest_trace(points: np.ndarray, traces: dict[str, np.ndarray], reach: float) -> np.ndarray:
-    return np.min([_beside_trace(points, trace, reach) for trace in traces.values()], axis=0)
+    return np.min([beside_trace(points, trace, reach) for trace in traces.values()], axis=0)
 
 
 def _ranks_within_fits(values, supported, volumes, fits) -> np.ndarray:
@@ -288,7 +290,7 @@ def _read_volume(
     # so a model without one is read as its base model, one member, as a magnetic block
     # without an ensemble is (``None`` stands for it).
     members: list[dict[str, Any] | None] = list(accepted) or [None]
-    traces = _chargeability_traces(pd.read_parquet(data_path, columns=list(VOLUME_TRACE_COLUMNS)))
+    traces = chargeability_traces(pd.read_parquet(data_path, columns=list(VOLUME_TRACE_COLUMNS)))
     if not traces:
         raise ValueError(f"IP joint model {volume_id}: no line of it has a fitted chargeability")
     mesh = pv.read(path)

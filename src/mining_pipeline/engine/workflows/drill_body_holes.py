@@ -153,12 +153,12 @@ def _target_area(target: dict[str, Any], hypotheses) -> tuple[str | None, str | 
     """The area whose bodies the tier reads, and the one body it reads alone where the target
     is a body that lies in no area."""
 
-    from mining_pipeline.core.interpretation.deposit_bands import _area
+    from mining_pipeline.core.interpretation.deposit_bands import area_name
 
     if target["kind"] == "area":
         return str(target["name"]), None
     rows = hypotheses.bodies[hypotheses.bodies["target"].astype(str) == target["name"]]
-    area = _area(rows["area"].iloc[0]) if len(rows) else None
+    area = area_name(rows["area"].iloc[0]) if len(rows) else None
     return area, (str(target["name"]) if area is None else None)
 
 
@@ -171,7 +171,7 @@ def linked_bodies(hypotheses, area: str | None, only: str | None = None) -> list
 
     from mining_pipeline.core.drilling.body_holes import DepositBody
     from mining_pipeline.core.interpretation.deposit_bands import (
-        _area,
+        area_name,
         evidence_band,
         ranked_bodies,
     )
@@ -188,7 +188,7 @@ def linked_bodies(hypotheses, area: str | None, only: str | None = None) -> list
     found = []
     for row in frame.itertuples():
         target = str(row.target)
-        if (only is not None and target != only) or (only is None and _area(row.area) != area):
+        if (only is not None and target != only) or (only is None and area_name(row.area) != area):
             continue
         ranking = hypotheses.ranking(target, "body", barren)
         leading = ranking["leading"] or {}
@@ -199,7 +199,7 @@ def linked_bodies(hypotheses, area: str | None, only: str | None = None) -> list
             DepositBody(
                 target=target,
                 body=target.rpartition(" ")[2],
-                area=_area(row.area),
+                area=area_name(row.area),
                 rank=int(ranks[target]["rank"]),
                 ranked=int(ranks[target]["ranked"]),
                 model=leading.get("model"),
@@ -224,9 +224,11 @@ def every_body(hypotheses) -> list:
     """Every body of the run, in any area, for the bodies a hole crosses beside the one it
     tests, which the drill package reads every drawn hole against too."""
 
-    from mining_pipeline.core.interpretation.deposit_bands import _area
+    from mining_pipeline.core.interpretation.deposit_bands import area_name
 
-    areas = {_area(value) for value in hypotheses.bodies["area"]} if len(hypotheses.bodies) else ()
+    areas = (
+        {area_name(value) for value in hypotheses.bodies["area"]} if len(hypotheses.bodies) else ()
+    )
     return [body for area in areas for body in linked_bodies(hypotheses, area)]
 
 
@@ -491,7 +493,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
 
 
 def _trace_step() -> float:
-    from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M
+    from mining_pipeline.core.drilling.crossings import TRACE_STEP_M
 
     return float(TRACE_STEP_M)
 

@@ -24,7 +24,7 @@ evidence and flagged so (:data:`BARREN_FIRST_HOLE`; the owner's decision of 8 De
   screened on how far they run through those cells.
 - Of the feasible designs, those that run at least the minimum target metres through the body's
   own cells, read as ``drilling.deposit-check`` and the 3-D view read a hole against a body
-  (``deposit_check.body_crossings``), are ranked by those metres, then by how near they pass the
+  (``crossings.body_crossings``), are ranked by those metres, then by how near they pass the
   body's centre, then by the shorter hole, and the first is proposed (:func:`rank_body_designs`).
 
 A body a hole aims at and that gets no hole is recorded with why: tested by another hole, outside the
@@ -78,9 +78,9 @@ __all__ = [
     "body_flag",
     "body_metres",
     "brightest_first",
-    "evidence_words",
     "crossing_frames",
     "deviated_crossing",
+    "evidence_words",
     "ground_cells",
     "path_crossings",
     "rank_body_designs",
@@ -305,7 +305,7 @@ class DepositBody:
     def record(self) -> dict[str, Any]:
         """The body's columns of ``Deposit_Body_Holes.csv``."""
 
-        from mining_pipeline.core.drilling.deposit_check import READ_BY_CELLS, READ_BY_PRISM
+        from mining_pipeline.core.drilling.crossings import READ_BY_CELLS, READ_BY_PRISM
 
         return dict.fromkeys(BODY_COLUMNS) | {
             "target": self.target,
@@ -375,7 +375,7 @@ def brightest_first(bodies: Sequence[DepositBody]) -> list[DepositBody]:
 
 
 def crossing_frames(bodies: Sequence[DepositBody]) -> tuple[pd.DataFrame, pd.DataFrame | None]:
-    """``bodies`` as ``deposit_check.body_crossings`` reads them: their footprints and depths,
+    """``bodies`` as ``crossings.body_crossings`` reads them: their footprints and depths,
     and their own cells where any records some."""
 
     frame = pd.DataFrame(
@@ -401,19 +401,9 @@ def _samples(rows: pd.DataFrame, step_m: float) -> tuple[pd.DataFrame, dict[str,
     collar ``easting``, ``northing``, ``rl_m``, ``azimuth_deg``, ``dip_deg`` negative down,
     ``planned_depth_m``), keyed by design, and each design's collar elevation."""
 
-    from mining_pipeline.core.drilling.model_check import hole_samples
+    from mining_pipeline.core.drilling.crossings import design_collars, hole_samples
 
-    collars = pd.DataFrame(
-        {
-            "hole_id": rows["design_id"].astype(str).to_numpy(),
-            "easting": rows["easting"].to_numpy(float),
-            "northing": rows["northing"].to_numpy(float),
-            "elevation_m": rows["rl_m"].to_numpy(float),
-            "azimuth_deg": rows["azimuth_deg"].to_numpy(float),
-            "dip_deg": np.abs(rows["dip_deg"].to_numpy(float)),
-            "length_m": rows["planned_depth_m"].to_numpy(float),
-        }
-    )
+    collars = design_collars(rows)
     ground = dict(zip(collars["hole_id"], collars["elevation_m"], strict=True))
     return hole_samples(collars, step_m), ground
 
@@ -422,9 +412,9 @@ def path_crossings(
     rows: pd.DataFrame, bodies: Sequence[DepositBody], step_m: float
 ) -> pd.DataFrame:
     """Every stretch of each design's planned path (``rows``) inside one of ``bodies``, keyed by
-    ``design_id`` in ``hole_id`` (``deposit_check.CROSSING_COLUMNS``)."""
+    ``design_id`` in ``hole_id`` (``crossings.CROSSING_COLUMNS``)."""
 
-    from mining_pipeline.core.drilling.deposit_check import CROSSING_COLUMNS, body_crossings
+    from mining_pipeline.core.drilling.crossings import CROSSING_COLUMNS, body_crossings
 
     if not len(rows) or not len(bodies):
         return pd.DataFrame(columns=list(CROSSING_COLUMNS))
@@ -440,7 +430,7 @@ def body_metres(rows: pd.DataFrame, body: DepositBody, step_m: float) -> pd.Data
     (``body_core_distance_m``: in plan alone for a body read as a prism), sampled every
     ``step_m``."""
 
-    from mining_pipeline.core.drilling.deposit_check import body_crossings
+    from mining_pipeline.core.drilling.crossings import body_crossings
 
     samples, ground = _samples(rows, step_m)
     frame, cells = crossing_frames([body])
@@ -514,7 +504,7 @@ def ground_cells(
 
     from shapely import contains_xy
 
-    from mining_pipeline.core.drilling.deposit_check import in_cells
+    from mining_pipeline.core.drilling.crossings import in_cells
 
     centres = model.centres()
     if body.has_cells:
@@ -562,7 +552,7 @@ def deviated_crossing(row: dict, body: DepositBody, search, *, rng, minimum_m: f
     run through ``body``'s own cells: the share running at least ``minimum_m``
     (``body_crossing_share``) and the 10th, 50th and 90th percentiles of the metres."""
 
-    from mining_pipeline.core.drilling.deposit_check import body_crossings
+    from mining_pipeline.core.drilling.crossings import body_crossings
     from mining_pipeline.core.drilling.planning import deviated_paths
 
     depths, paths = deviated_paths(row, search, rng=rng)

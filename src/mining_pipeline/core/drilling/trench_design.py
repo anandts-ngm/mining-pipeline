@@ -62,7 +62,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, UNREACHABLE, flagged
-from mining_pipeline.core.drilling.planning import _weighted_quantiles, collar_slopes
+from mining_pipeline.core.drilling.planning import collar_slopes, weighted_quantiles
 from mining_pipeline.core.drilling.trench_grounds import (
     DEPOSIT_BODY_GROUND,
     GROUND_KINDS,
@@ -566,7 +566,7 @@ class _Scorer:
             for name, mask in self.member.items()
         }
         by_region = {name: value for name, value in by_region.items() if value > 0}
-        q10, q50, q90 = _weighted_quantiles(metres, weights, (0.1, 0.5, 0.9))
+        q10, q50, q90 = weighted_quantiles(metres, weights, (0.1, 0.5, 0.9))
         expected = float(weights @ metres)
         sampled = np.flatnonzero(dug | np.isin(np.arange(count), pits))
         lo, hi = int(sampled[0]), int(sampled[-1])

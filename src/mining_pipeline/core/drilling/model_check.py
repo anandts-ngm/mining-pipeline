@@ -58,7 +58,6 @@ from mining_pipeline.core.drilling.package_models import (
     runs_of,
     sample_cells,
 )
-from mining_pipeline.core.drilling.trajectories import trace_points
 from mining_pipeline.core.drilling.validation import grouped_auc_interval
 from mining_pipeline.core.sensitivity_doi import ELECTRICAL_DOI_THRESHOLD, MAGNETIC_DOI_THRESHOLD
 
@@ -71,13 +70,12 @@ __all__ = [
     "CheckSettings",
     "Comparison",
     "ModelSeries",
+    "check_holes",
     "collars_on_terrain",
     "ensemble_agreement",
-    "check_holes",
-    "hole_samples",
-    "magnetic_series",
     "ip_line_series",
     "ip_volume_series",
+    "magnetic_series",
     "read_ip_sections",
 ]
 
@@ -218,36 +216,6 @@ def collars_on_terrain(collars: pd.DataFrame, terrain) -> pd.DataFrame:
         elevation_sd_m=known,
         off_terrain=np.abs(difference) > np.nan_to_num(known, nan=0.0),
     )
-
-
-def hole_samples(collars: pd.DataFrame, step_m: float) -> pd.DataFrame:
-    """The centre of every ``step_m`` of each hole's straight trace from its collar's
-    ``elevation_m``, with the span it stands for, hole after hole and down each hole."""
-
-    frames = []
-    columns = ("easting", "northing", "elevation_m", "azimuth_deg", "dip_deg", "length_m")
-    values = collars[list(columns)].to_numpy(float)
-    for hole, (e, n, z, azimuth, dip, length) in zip(
-        collars.hole_id.astype(str), values, strict=True
-    ):
-        tops = np.arange(0.0, length, step_m)
-        bottoms = np.minimum(tops + step_m, length)
-        depths = (tops + bottoms) / 2
-        xyz = trace_points((e, n, z), azimuth, dip, depths)
-        frames.append(
-            pd.DataFrame(
-                {
-                    "hole_id": hole,
-                    "from_m": tops,
-                    "to_m": bottoms,
-                    "depth_m": depths,
-                    "easting": xyz[:, 0],
-                    "northing": xyz[:, 1],
-                    "elevation_m": xyz[:, 2],
-                }
-            )
-        )
-    return pd.concat(frames, ignore_index=True)
 
 
 def magnetic_series(
@@ -549,7 +517,7 @@ def _cell_units(samples: pd.DataFrame, one: ModelSeries, state: np.ndarray) -> p
     observation. A cell is a run of a hole's consecutive samples that one model part gives one
     value; two neighbouring cells holding exactly the same value merge, which loses nothing,
     since they would tie. ``samples`` run hole after hole and down each hole
-    (:func:`hole_samples`).
+    (``crossings.hole_samples``).
     """
 
     hole = samples.hole_id.astype(str).to_numpy()
@@ -656,7 +624,7 @@ def check_holes(
     against cells of its own model, and the AUC within each hole, which asks whether the model
     finds the logged depths of a hole rather than which holes are logged, each with its
     interval over resampled holes; :func:`_skill`), ``intersections`` and ``logged_zones``.
-    ``samples`` are :func:`hole_samples`' and keep its order."""
+    ``samples`` are ``crossings.hole_samples``' and keep its order."""
 
     long, rows, crossings, zones, pooled = [], [], [], [], []
     for one in series:

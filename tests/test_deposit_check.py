@@ -516,7 +516,7 @@ def _l_cells():
 
 
 def _traces(holes: dict[str, tuple[float, float, float, float]]) -> pd.DataFrame:
-    from mining_pipeline.core.drilling.model_check import hole_samples
+    from mining_pipeline.core.drilling.crossings import hole_samples
 
     collars = pd.DataFrame(
         [
@@ -535,7 +535,7 @@ def test_a_hole_crosses_a_body_only_through_its_own_cells():
 
     import geopandas as gpd
 
-    from mining_pipeline.core.drilling.deposit_check import bodies_crossed, body_crossings
+    from mining_pipeline.core.drilling.crossings import bodies_crossed, body_crossings
 
     bodies = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"target": ["L body"], "depth_from_m": [20.0], "depth_to_m": [120.0]},

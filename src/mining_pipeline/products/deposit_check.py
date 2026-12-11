@@ -469,7 +469,7 @@ def write_check(
 
     ``references`` is ``deposit_check.reference_check``'s table over the holes in the order
     ``order_basis`` states. With a deposit-hypotheses run, ``crossings`` is every stretch of a
-    hole inside one of its bodies (``deposit_check.body_crossings``), tabled as
+    hole inside one of its bodies (``crossings.body_crossings``), tabled as
     ``body_crossings``, and ``crossing`` how the bodies were read, in the facts. With historical
     holes, ``historical`` is their record (``HistoricalRead.record``), in the facts, and their
     table (``HistoricalRead.holes``), tabled as ``historical_holes``; every hole carries its

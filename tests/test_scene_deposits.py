@@ -740,8 +740,7 @@ def test_a_hole_through_a_body_is_drawn_in_its_colour_where_the_check_finds_it(t
     records none."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
-    from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M, body_crossings
-    from mining_pipeline.core.drilling.model_check import hole_samples
+    from mining_pipeline.core.drilling.crossings import TRACE_STEP_M, body_crossings, hole_samples
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.deposit_hypotheses import read_results
     from mining_pipeline.products.scene_deposits import CROSSING_NOTE

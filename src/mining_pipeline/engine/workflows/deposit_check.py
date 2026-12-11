@@ -7,7 +7,7 @@ The workflow only orchestrates. The licence's hypotheses are compiled from the c
 database run it is given, so a new run with new holes is checked without a change here. With a
 finished ``interpretation.deposit-hypotheses`` run it also checks each hole against the area
 holding its collar and every body its trace crosses, through the body's own cells where the run
-wrote them and through the prism around a body that records none (``deposit_check.body_crossings``,
+wrote them and through the prism around a body that records none (``crossings.body_crossings``,
 the stretches in ``tables/body_crossings.csv``); without one, against the licence's priors.
 Every model is also set against a uniform reference and the null (the other holes' level
 histograms) over the holes in the order they were finished (``deposit_check.reference_check``).
@@ -29,7 +29,8 @@ import pandas as pd
 from pydantic import Field
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.drilling.deposit_check import TRACE_STEP_M, CheckSettings
+from mining_pipeline.core.drilling.crossings import TRACE_STEP_M
+from mining_pipeline.core.drilling.deposit_check import CheckSettings
 from mining_pipeline.core.drilling.historical_check import HistoricalHoles
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
@@ -84,13 +85,12 @@ def _predictions(
     collars: pd.DataFrame, run, epsg: int
 ) -> tuple[dict[str, list[tuple[str, str, Any]]], pd.DataFrame]:
     """Each hole's area and the bodies its trace crosses, and every stretch of a hole inside a
-    body with how it was read (``deposit_check.body_crossings``): through the body's own cells
+    body with how it was read (``crossings.body_crossings``): through the body's own cells
     where the run wrote them, else through the prism around it."""
 
     import shapely
 
-    from mining_pipeline.core.drilling.deposit_check import bodies_crossed, body_crossings
-    from mining_pipeline.core.drilling.model_check import hole_samples
+    from mining_pipeline.core.drilling.crossings import bodies_crossed, body_crossings, hole_samples
 
     for name, layer in (("areas", run.areas), ("bodies", run.bodies)):
         if len(layer) and layer.crs is not None and layer.crs.to_epsg() != epsg:
@@ -118,7 +118,7 @@ def _crossing_record(run, crossings: pd.DataFrame) -> dict[str, Any]:
     """How the run's bodies were read against the holes: the stretches crossed through cells and
     through prisms, and the bodies that record no cells, read as prisms."""
 
-    from mining_pipeline.core.drilling.deposit_check import crossing_counts
+    from mining_pipeline.core.drilling.crossings import crossing_counts
 
     return {
         "basis": "a hole crosses a body where its straight trace passes through the body's own "

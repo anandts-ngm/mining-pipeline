@@ -826,10 +826,10 @@ def _with_body_holes(holes: pd.DataFrame, target_rows: pd.DataFrame, valued) -> 
 
 def _body_reading(hypotheses, crossings: pd.DataFrame) -> dict[str, Any]:
     """How the deposit-hypotheses run's bodies were read against the candidates' predicted
-    intervals (``deposit_check.body_crossings``): the stretches crossed through cells and through
+    intervals (``crossings.body_crossings``): the stretches crossed through cells and through
     prisms, the bodies read as prisms, and a statement of it for the method."""
 
-    from mining_pipeline.core.drilling.deposit_check import crossing_counts
+    from mining_pipeline.core.drilling.crossings import crossing_counts
 
     counts = crossing_counts(hypotheses.bodies, hypotheses.body_cells, crossings)
     if not len(hypotheses.bodies):

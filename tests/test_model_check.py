@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mining_pipeline.core.drilling.crossings import hole_samples
 from mining_pipeline.core.drilling.model_check import (
     MINIMUM_HOLES_WITH_BOTH,
     CheckSettings,
@@ -14,7 +15,6 @@ from mining_pipeline.core.drilling.model_check import (
     check_holes,
     collars_on_terrain,
     ensemble_agreement,
-    hole_samples,
     ip_line_series,
     ip_volume_series,
     magnetic_series,

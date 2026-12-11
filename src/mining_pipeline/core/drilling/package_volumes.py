@@ -65,7 +65,7 @@ def read_joint_model(path: Path, inputs: list) -> JointModel:
 
     from mining_pipeline.core.interpretation.ip_volume_members import (
         VOLUME_TRACE_COLUMNS,
-        _chargeability_traces,
+        chargeability_traces,
         volume_model_files,
     )
     from mining_pipeline.core.ip.contracts import IP3D_SCOPE
@@ -77,7 +77,7 @@ def read_joint_model(path: Path, inputs: list) -> JointModel:
         raise ValueError(f"{path} is not a joint 3-D model in a run's inversion/IP_3D")
     volumes = read_volumes(path.parents[2])
     metadata, data = volume_model_files(path)
-    traces = _chargeability_traces(pd.read_parquet(data, columns=list(VOLUME_TRACE_COLUMNS)))
+    traces = chargeability_traces(pd.read_parquet(data, columns=list(VOLUME_TRACE_COLUMNS)))
     mesh = json.loads(metadata.read_text(encoding="utf-8")).get("mesh", {})
     model = JointModel(
         path, volumes[0].run_id, volumes, traces, core_cell_m=float(mesh.get("core_cell_m") or 0.0)
@@ -108,7 +108,7 @@ def _beside(
     and its distance across from that line's electrodes, by :func:`joint_columns`' rule, with
     every such candidate, used or not."""
 
-    from mining_pipeline.core.interpretation.ip_volume_members import _beside_trace
+    from mining_pipeline.core.interpretation.ip_volume_members import beside_trace
 
     points = np.c_[np.atleast_1d(np.asarray(e, float)), np.atleast_1d(np.asarray(n, float))]
     nearest = np.full(len(points), np.inf)
@@ -119,7 +119,7 @@ def _beside(
             volume = model.fit_of(line_id)
             if volume is None:
                 continue
-            across = _beside_trace(points, trace, lateral_m)
+            across = beside_trace(points, trace, lateral_m)
             better = across < nearest
             nearest[better], owner[better] = across[better], len(candidates)
             candidates.append((k, line_id, volume))

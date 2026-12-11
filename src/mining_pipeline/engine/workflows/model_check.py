@@ -57,6 +57,7 @@ def execute(
 
     from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.core.drilling import model_check
+    from mining_pipeline.core.drilling.crossings import hole_samples
     from mining_pipeline.core.drilling.database_run import read_run
     from mining_pipeline.core.interpretation.geophysical_members import ip_evidence
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
@@ -79,7 +80,7 @@ def execute(
     database = read_run(Path(database_run))
     collars = model_check.collars_on_terrain(database.table("Collars"), ground)
     off_terrain = [str(hole) for hole in collars.hole_id[collars.off_terrain]]
-    samples = model_check.hole_samples(collars, spec.step_m)
+    samples = hole_samples(collars, spec.step_m)
     points = samples[["easting", "northing", "elevation_m"]].to_numpy(float)
     wanted = {comparison.quantity for comparison in spec.comparisons}
     series: list[model_check.ModelSeries] = []

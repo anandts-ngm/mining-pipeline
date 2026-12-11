@@ -495,7 +495,7 @@ def exploration_grounds(
     region as ``planning.search_region`` takes one (``EX01``, ..., with its cells, its
     aim-weighted ``centroid`` and ``aim`` the values its designs are screened and ranked on)."""
 
-    from mining_pipeline.core.drilling.planning import _dilate
+    from mining_pipeline.core.drilling.planning import dilate
     from mining_pipeline.core.interpretation.volume_stack import target_components
 
     shape = model.grid.shape
@@ -567,7 +567,7 @@ def exploration_grounds(
         )
         taken = np.zeros(model.grid.count, bool)
         taken[cells] = True
-        free &= ~_dilate(taken.reshape(shape), int(dilation)).ravel()
+        free &= ~dilate(taken.reshape(shape), int(dilation)).ravel()
     return grounds, rows, record
 
 

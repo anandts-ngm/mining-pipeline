@@ -22,6 +22,7 @@ __all__ = [
     "GLOWING_BANDS",
     "TIE",
     "WEAK_BAND",
+    "area_name",
     "evidence_band",
     "factor_text",
     "glow_band",
@@ -46,7 +47,9 @@ WEAK_BAND = "weak"
 TIE = 1e-9
 
 
-def _area(value) -> str | None:
+def area_name(value) -> str | None:
+    """A body's recorded area, None where the run recorded none (blank or not a number)."""
+
     if value is None or (isinstance(value, float) and math.isnan(value)) or str(value) == "":
         return None
     return str(value)
@@ -103,7 +106,7 @@ def ranked_bodies(bodies) -> dict[str, dict[str, Any]]:
     groups: dict[str | None, list[tuple[str, float]]] = {}
     for row in bodies.itertuples():
         factor = optional_finite(getattr(row, "leading_bayes_factor", None))
-        groups.setdefault(_area(row.area), []).append(
+        groups.setdefault(area_name(row.area), []).append(
             (str(row.target), -math.inf if factor is None else factor)
         )
     ranked = {}
