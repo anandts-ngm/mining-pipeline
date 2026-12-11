@@ -350,6 +350,11 @@ def test_a_graduated_style_for_intervals_draws_lines_of_the_same_classes():
     assert 'type="line"' in lines and 'type="marker"' not in lines
     edges = re.compile(r'lower="([^"]+)"[^>]*upper="([^"]+)"')
     assert edges.findall(lines) == edges.findall(points)
+    # The labels carry as many decimals as the scale's top needs, unless the caller says.
+    assert 'label="0 - 1"' in points
+    stated = package_outputs.scale_qml("Cu_ppm", scale, values, label_precision=1)
+    assert 'label="0.5 - 1.2"' in stated
+    assert edges.findall(stated) == edges.findall(points)
 
 
 def test_a_project_lists_rasters_in_their_groups_in_the_order_given(tmp_path):

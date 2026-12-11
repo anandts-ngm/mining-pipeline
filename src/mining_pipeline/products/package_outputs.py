@@ -171,6 +171,7 @@ def scale_qml(
     *,
     size_mm: float = 1.6,
     geometry: str = "point",
+    label_precision: int | None = None,
 ) -> str:
     """A graduated style colouring ``column`` exactly as ``scale`` colours it on a sheet.
 
@@ -178,7 +179,8 @@ def scale_qml(
     scale) and each takes the colour the sheet gives its midpoint, so a sample is the same colour
     in QGIS as on paper. The first and last classes reach the data's own extremes, so no value
     is left without a colour. ``geometry`` is ``"point"`` (markers ``size_mm`` across) or
-    ``"line"`` (lines ``size_mm`` wide, for intervals along a hole, say).
+    ``"line"`` (lines ``size_mm`` wide, for intervals along a hole, say). The class labels carry
+    ``label_precision`` decimals, or by default as many as the scale's top needs.
     """
 
     from mining_pipeline.products.qgis_project import graduated_qml, line_symbol, point_symbol
@@ -201,10 +203,11 @@ def scale_qml(
     colours = color_ramps.colourize(middles, scale)
     symbol = point_symbol if geometry == "point" else line_symbol
     symbols = [symbol(f"{int(r)},{int(g)},{int(b)},255", size_mm) for r, g, b, _ in colours]
-    precision = 0 if high >= 100 else 2 if high >= 1 else 4
+    if label_precision is None:
+        label_precision = 0 if high >= 100 else 2 if high >= 1 else 4
     return graduated_qml(
         column, [float(edge) for edge in edges], symbols,
-        geometry_type=0 if geometry == "point" else 1, label_precision=precision,
+        geometry_type=0 if geometry == "point" else 1, label_precision=label_precision,
     )  # fmt: skip
 
 

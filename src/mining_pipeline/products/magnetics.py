@@ -19,6 +19,7 @@ from mining_pipeline.products import (
     color_ramps,
     magnetic_grids,
     magnetic_maps,
+    package_outputs,
     qgis_project,
     workbooks,
 )
@@ -1057,41 +1058,6 @@ _STRIP_QUANTITIES = (
 )
 
 
-def _scaled_line_qml(field: str, values, quantity: str, unit: str, decimals: int) -> str:
-    """A graduated line renderer on the shared scheme's scale for ``quantity``.
-
-    Classes span the scale's display limits evenly in its normalization (logarithmic for
-    resistivity and the conductivity-scaled quantities), and the outer classes reach the data's
-    extremes so a value beyond the stretch saturates rather than vanishing.
-    """
-
-    scale = color_ramps.resolve_scale(color_ramps.quantity_style(quantity, unit=unit), values)
-    if scale.normalization == "log":
-        edges = np.geomspace(scale.minimum, scale.maximum, 15)
-        midpoints = np.sqrt(edges[:-1] * edges[1:])
-    else:
-        edges = np.linspace(scale.minimum, scale.maximum, 15)
-        midpoints = (edges[:-1] + edges[1:]) / 2.0
-    finite = np.asarray(values, dtype=float)
-    finite = finite[np.isfinite(finite)]
-    if scale.normalization == "log":
-        finite = finite[finite > 0]
-    if finite.size:
-        edges[0] = min(edges[0], float(finite.min()))
-        edges[-1] = max(edges[-1], float(finite.max()))
-    symbols = []
-    for position in np.ma.getdata(color_ramps.normalize(midpoints, scale)):
-        red, green, blue = color_ramps.sample(scale.palette, float(position))
-        symbols.append(
-            qgis_project.line_symbol(
-                f"{round(red * 255)},{round(green * 255)},{round(blue * 255)},255", 1.4
-            )
-        )
-    return qgis_project.graduated_qml(
-        field, edges.tolist(), symbols, geometry_type=1, label_precision=decimals
-    )
-
-
 def _ip_class_qml() -> str:
     from mining_pipeline.core.ip.section_products import CLASS_FIELD, IP_CLASSES
 
@@ -1129,15 +1095,16 @@ def _ip_strip_style(package: Path, layer_name: str, *, shown_depth_m: float = 10
         'mS/m, MF [% round("metal_factor", 1) %], class [% "ip_class" %], IP DOI '
         '[% round("doi_index", 2) %]'
     )
-    ramps = [
-        (
-            label,
-            unit,
-            _scaled_line_qml(field, frame[field].to_numpy(float), quantity, unit, decimals),
+    ramps = []
+    for field, quantity, unit, label, decimals in _STRIP_QUANTITIES:
+        if field not in frame:
+            continue
+        values = frame[field].to_numpy(float)
+        scale = color_ramps.resolve_scale(color_ramps.quantity_style(quantity, unit=unit), values)
+        style = package_outputs.scale_qml(
+            field, scale, values, size_mm=1.4, geometry="line", label_precision=decimals
         )
-        for field, quantity, unit, label, decimals in _STRIP_QUANTITIES
-        if field in frame
-    ]
+        ramps.append((label, unit, style))
 
     def style(entry, _produced):
         entries = []

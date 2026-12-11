@@ -411,6 +411,8 @@ def test_sheets_and_project_layers_read_the_inversion(inverted):
     assert 'value="chargeable_conductive"' in class_style and "189,59,89" in class_style
     resistivity_style = strips[2].renderer_qml
     assert resistivity_style is not None and "graduatedSymbol" in resistivity_style
+    # A strip's ramp is the graduated style every package draws, coloured as its sheet is.
+    assert resistivity_style.count("<range ") == 12 and 'type="line"' in resistivity_style
     from mining_pipeline.products import qgis_project
 
     project = qgis_project.write_layered_qgz(
