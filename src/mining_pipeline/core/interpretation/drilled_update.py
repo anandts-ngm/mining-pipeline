@@ -46,6 +46,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from mining_pipeline.core.interpretation import evidence_contract
+from mining_pipeline.core.interpretation.deposit_hypotheses import relative_weights
 from mining_pipeline.core.interpretation.deposit_models import CompiledHypotheses
 from mining_pipeline.core.interpretation.evidence_contract import (
     Observation,
@@ -286,24 +287,18 @@ def updated(
         key: (math.log(weight) if weight > 0 else -math.inf) + holes[key]
         for key, weight in weights.items()
     }
-    finite = [value for value in score.values() if math.isfinite(value)]
-    if not finite:
-        raise ValueError("the drilled holes rule out every model the area's weights hold")
-    peak = max(finite)
-    raw = {
-        key: math.exp(value - peak) if math.isfinite(value) else 0.0 for key, value in score.items()
-    }
-    total = math.fsum(raw.values())
-    after = {key: value / total for key, value in raw.items()}
+    after = relative_weights(
+        score, "the drilled holes rule out every model the area's weights hold", math.fsum
+    )
+    moved = evidence_contract.bayes_factors(holes, barren)
     found = {}
     for key, factor in factors.items():
-        difference = holes[key] - holes[barren]
         if key == barren:
             found[key] = 1.0
-        elif math.isnan(factor) or math.isnan(difference):
+        elif math.isnan(factor) or math.isnan(moved[key]):
             found[key] = math.nan
         else:
-            found[key] = factor * (math.exp(difference) if difference < 700.0 else math.inf)
+            found[key] = factor * moved[key]
     return after, found
 
 

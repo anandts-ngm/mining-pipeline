@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -44,6 +44,7 @@ __all__ = [
     "marginal_row",
     "observation_likelihood",
     "posterior",
+    "relative_weights",
     "shape_level",
 ]
 
@@ -209,6 +210,31 @@ def _require_cuts(cuts: Mapping[str, Mapping[str, float]]) -> None:
             raise ValueError(f"evidence {name} declares no cut {', '.join(missing)}")
 
 
+def relative_weights(
+    log_score: Mapping[str, float],
+    ruled_out: str,
+    total: Callable[[Iterable[float]], float] = sum,
+) -> dict[str, float]:
+    """Each model's share of the whole from its log score: its exponential over the total of
+    all of them, each taken from the greatest finite score so that none overflows. A score that
+    is not finite weighs nought; where none is finite, ``ValueError(ruled_out)``.
+
+    ``total`` adds the exponentials up. Each caller keeps the summation it has always used
+    (``sum`` here, ``math.fsum`` for the drilled update), since the two can differ in the last
+    bit and the weights a run recorded must not move."""
+
+    finite = [value for value in log_score.values() if math.isfinite(value)]
+    if not finite:
+        raise ValueError(ruled_out)
+    peak = max(finite)
+    weights = {
+        key: math.exp(value - peak) if math.isfinite(value) else 0.0
+        for key, value in log_score.items()
+    }
+    whole = total(weights.values())
+    return {key: weight / whole for key, weight in weights.items()}
+
+
 def posterior(
     model: HypothesisModel,
     observations: Mapping[str, Any],
@@ -294,16 +320,9 @@ def posterior(
             "observed": ["anomalous" if anomalous else "below fence"],
             **_relative(likelihood),
         }
-    finite = [value for value in log_score.values() if math.isfinite(value)]
-    if not finite:
-        raise ValueError("every hypothesis is ruled out by the declared likelihoods")
-    peak = max(finite)
-    weights = {
-        key: math.exp(value - peak) if math.isfinite(value) else 0.0
-        for key, value in log_score.items()
-    }
-    total = sum(weights.values())
-    probabilities = {key: weight / total for key, weight in weights.items()}
+    probabilities = relative_weights(
+        log_score, "every hypothesis is ruled out by the declared likelihoods"
+    )
     ranked = sorted(probabilities, key=probabilities.__getitem__, reverse=True)
     return {
         "probabilities": probabilities,
