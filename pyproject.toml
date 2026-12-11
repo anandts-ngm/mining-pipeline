@@ -28,7 +28,6 @@ dependencies = [
     "pypdf>=6.21.4,<7",
     "matplotlib>=3.8,<4",
     "Pillow>=13,<14",
-    "reportlab>=4.2,<6",
     "numpy>=1.26",
     "scipy>=1.11",
     "contourpy>=1.2,<2",
@@ -106,6 +105,8 @@ dev = [
     "scikit-image>=0.22",
     # Renders generated PDFs to check what they show.
     "pypdfium2>=4.30,<6",
+    # Writes the PDF the installed-wheel smoke test reads back (tests/test_wheel_prompts.py).
+    "reportlab>=4.2,<6",
     # Keep CLI, CI, and editor diagnostics deterministic.
     "ruff==0.15.22",
     # ty is pre-1.0 and fast-moving; pin it exactly so a routine ty release cannot
