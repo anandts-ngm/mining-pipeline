@@ -1,5 +1,7 @@
 """Scoring rules that judge predictions made before the observations were seen."""
 
+from typing import Any
+
 import numpy as np
 
 
@@ -99,6 +101,200 @@ def roc_auc(scores, labels) -> float | None:
     return float((greater + 0.5 * ties) / (len(positives) * len(negatives)))
 
 
+def _levels(scores, labels, cost=None):
+    """The distinct scores from the highest down, each with its count, its positives and the
+    summed cost of its negatives and of its positives. Units of one score are tied: no ranking
+    puts one before another, so the rank measures below take every order of them as equally
+    likely and give the expected value."""
+
+    s = np.asarray(scores, dtype=float)
+    y = np.asarray(labels, dtype=bool)
+    c = np.ones(len(s)) if cost is None else np.asarray(cost, dtype=float)
+    if not (len(s) == len(y) == len(c)) or np.isnan(s).any():
+        raise ValueError("one finite or infinite score, label and cost per unit is required")
+    found = []
+    for value in np.unique(s)[::-1]:
+        tied = s == value
+        found.append(
+            (
+                int(tied.sum()),
+                int((tied & y).sum()),
+                float(c[tied & ~y].sum()),
+                float(c[tied & y].sum()),
+            )
+        )
+    return found
+
+
+def average_precision(scores, labels) -> float | None:
+    """The area under the precision-recall curve as average precision: the precision at each
+    distinct score, from the highest down, weighted by the share of the positives it adds (tied
+    units enter together). ``None`` without a positive; without a negative it is one."""
+
+    levels = _levels(scores, labels)
+    positives = sum(level[1] for level in levels)
+    if not positives:
+        return None
+    taken = found = 0
+    area = 0.0
+    for count, hits, _, _ in levels:
+        taken += count
+        found += hits
+        area += hits / positives * found / taken
+    return float(area)
+
+
+def _top(scores, labels, k: int, cost=None) -> tuple[float, float] | None:
+    """The expected positives and the expected cost among the ``k`` highest-scored units, ties
+    at the cut shared in proportion; ``None`` where there are fewer than ``k`` units."""
+
+    levels = _levels(scores, labels, cost)
+    if k < 1 or k > sum(level[0] for level in levels):
+        return None
+    room, hits, spent = float(k), 0.0, 0.0
+    for count, positives, negative_cost, positive_cost in levels:
+        share = min(1.0, room / count)
+        hits += share * positives
+        spent += share * (negative_cost + positive_cost)
+        room -= share * count
+        if room <= 0:
+            break
+    return hits, spent
+
+
+def precision_at(scores, labels, k: int) -> float | None:
+    """The share of positives among the ``k`` highest-scored units (the hit rate of a programme
+    of ``k``); ``None`` where there are fewer than ``k`` units."""
+
+    found = _top(scores, labels, k)
+    return None if found is None else found[0] / k
+
+
+def lift_at(scores, labels, k: int) -> float | None:
+    """:func:`precision_at` over the share of positives among all the units: one for a ranking
+    no better than chance. ``None`` without a positive."""
+
+    y = np.asarray(labels, dtype=bool)
+    precision = precision_at(scores, labels, k)
+    if precision is None or not y.any():
+        return None
+    return precision / float(y.mean())
+
+
+def cost_per_success_at(scores, labels, cost, k: int) -> float | None:
+    """The expected cost of the ``k`` highest-scored units (metres drilled, or money) over the
+    expected positives among them: the cost of a success in a programme of ``k``. ``None``
+    where there are fewer than ``k`` units or the programme is expected to find none."""
+
+    found = _top(scores, labels, k, cost)
+    if found is None or found[0] <= 0:
+        return None
+    return found[1] / found[0]
+
+
+def to_first_success(scores, labels, cost=None) -> float | None:
+    """The expected cost of drilling the units from the highest score down until the first
+    positive, that positive's own cost included; with no ``cost`` each unit costs one, which is
+    the rank of the first success. Within the first tied level holding p positives, each of its
+    negatives comes before every positive with chance 1/(p + 1), and the first positive is any
+    of its positives alike. ``None`` without a positive."""
+
+    before = 0.0
+    for _, positives, negative_cost, positive_cost in _levels(scores, labels, cost):
+        if positives:
+            return before + negative_cost / (positives + 1) + positive_cost / positives
+        before += negative_cost
+    return None
+
+
+def precision_recall_f1(predicted, labels) -> dict:
+    """Precision, recall and F1 of a yes-or-no prediction; each ``None`` where undefined (no
+    unit predicted, no positive, or both zero)."""
+
+    p = np.asarray(predicted, dtype=bool)
+    y = np.asarray(labels, dtype=bool)
+    if p.shape != y.shape:
+        raise ValueError("one prediction per label is required")
+    hits = int((p & y).sum())
+    precision = hits / int(p.sum()) if p.any() else None
+    recall = hits / int(y.sum()) if y.any() else None
+    f1 = (
+        2 * precision * recall / (precision + recall)
+        if precision is not None and recall is not None and precision + recall > 0
+        else None
+    )
+    return {"precision": precision, "recall": recall, "f1": f1}
+
+
+def top_k_accuracy(probabilities, observed, k: int) -> float:
+    """The share of units whose observed class is among the ``k`` classes given the highest
+    probability; a class tied at the cut counts by its chance of being kept."""
+
+    p = np.asarray(probabilities, dtype=float)
+    y = np.asarray(observed, dtype=int)
+    if p.ndim != 2 or len(p) != len(y) or not len(y):
+        raise ValueError("one probability row per observation is required")
+    own = p[np.arange(len(y)), y][:, None]
+    above = (p > own).sum(axis=1)
+    tied = (p == own).sum(axis=1)
+    return float(np.mean(np.clip((k - above) / tied, 0.0, 1.0)))
+
+
+def confusion_matrix(predicted, observed, classes) -> np.ndarray:
+    """Counts of each observed class (rows) against each predicted class (columns), in the order
+    of ``classes``; a unit of a class not listed is refused."""
+
+    order = {name: k for k, name in enumerate(classes)}
+    found = np.zeros((len(order), len(order)), dtype=int)
+    for guess, truth in zip(predicted, observed, strict=True):
+        if guess not in order or truth not in order:
+            raise ValueError(f"{guess!r} or {truth!r} is not one of the classes")
+        found[order[truth], order[guess]] += 1
+    return found
+
+
+def macro_f1(predicted, observed, classes) -> float | None:
+    """The mean over the classes either side names of each class's F1, so a rare class weighs
+    as much as a common one; a class predicted or observed with no unit right scores zero."""
+
+    matrix = confusion_matrix(predicted, observed, classes)
+    scores = []
+    for k in range(len(matrix)):
+        hits, guessed, held = matrix[k, k], matrix[:, k].sum(), matrix[k, :].sum()
+        if not guessed and not held:
+            continue
+        scores.append(2 * hits / (guessed + held))
+    return float(np.mean(scores)) if scores else None
+
+
+def calibration_table(probabilities, outcomes, bins: int) -> list[dict]:
+    """Stated probabilities of an event against how often it happened, in ``bins`` equal bins
+    of probability from 0 to 1 (a probability of one falls in the last): each bin's units, its
+    mean stated probability and the share in which the event happened. Empty bins are left
+    out."""
+
+    p = np.asarray(probabilities, dtype=float)
+    o = np.asarray(outcomes, dtype=bool)
+    if p.shape != o.shape or ((p < 0) | (p > 1)).any():
+        raise ValueError("one probability between 0 and 1 per outcome is required")
+    edges = np.linspace(0.0, 1.0, int(bins) + 1)
+    index = np.minimum(np.searchsorted(edges, p, side="right") - 1, int(bins) - 1)
+    found = []
+    for k in range(int(bins)):
+        member = index == k
+        if member.any():
+            found.append(
+                {
+                    "from": float(edges[k]),
+                    "to": float(edges[k + 1]),
+                    "units": int(member.sum()),
+                    "stated": float(p[member].mean()),
+                    "happened": float(o[member].mean()),
+                }
+            )
+    return found
+
+
 def within_group_auc(scores, labels, groups) -> tuple[float | None, int]:
     """AUC over positive-negative pairs from the same group only, and how many groups had both."""
 
@@ -165,6 +361,90 @@ def grouped_auc_interval(
     }
 
 
+def _tail(confidence: float) -> float:
+    return (1.0 - confidence) / 2.0 * 100.0
+
+
+def _resampled(statistic, groups, draws: int, seed: int) -> tuple[Any, list[float], int]:
+    """``statistic`` over every row, its values over ``draws`` resamples of whole groups (those
+    where it is defined), and the number of groups."""
+
+    names, index = np.unique(np.asarray(groups), return_inverse=True)
+    members = [np.flatnonzero(index == k) for k in range(len(names))]
+    value = statistic(np.arange(len(index)))
+    rng = np.random.default_rng(seed)
+    kept = []
+    for _ in range(int(draws) if len(names) else 0):
+        drawn = rng.integers(0, len(names), len(names))
+        found = statistic(np.concatenate([members[k] for k in drawn]))
+        if found is not None:
+            kept.append(found)
+    return value, kept, len(names)
+
+
+def _percentiles(values: list[float], confidence: float) -> list[float] | None:
+    tail = _tail(confidence)
+    if not values:
+        return None
+    return [float(np.percentile(values, tail)), float(np.percentile(values, 100.0 - tail))]
+
+
+def cluster_bootstrap(
+    statistic, groups, *, draws: int = 2000, seed: int = 0, confidence: float = 0.95
+) -> dict:
+    """``statistic`` over every row, with an interval from resampling whole ``groups``.
+
+    ``statistic(rows)`` takes an array of row indices and returns a number, or ``None`` where it
+    is undefined on those rows (a class missing). Rows of one group are correlated (one hole's
+    intervals, one place's holes), so each draw takes as many groups as there are, with
+    replacement, and every row of each; a group drawn twice counts twice. A draw where the
+    statistic is undefined is left out and counted (``resamples`` is the number kept), so an
+    interval resting on few draws shows itself. ``interval`` is ``None`` where none is kept.
+    """
+
+    value, kept, count = _resampled(statistic, groups, draws, seed)
+    return {
+        "value": value,
+        "interval": _percentiles(kept, confidence),
+        "groups": count,
+        "resamples": len(kept),
+        "confidence": confidence,
+        "bootstrap_draws": int(draws),
+        "bootstrap_seed": int(seed),
+    }
+
+
+def paired_cluster_bootstrap(
+    first, second, groups, *, draws: int = 2000, seed: int = 0, confidence: float = 0.95
+) -> dict:
+    """How much ``second`` exceeds ``first`` on the same rows, with an interval from resampling
+    whole ``groups`` together for both (:func:`cluster_bootstrap`).
+
+    Both statistics see the same draws, so the interval on the difference reflects which groups
+    happened to be drilled, not independent noise in each. A draw where either is undefined is
+    left out. ``share_of_draws_with_gain`` is the share of kept draws where ``second`` is larger.
+    """
+
+    def difference(rows):
+        a, b = first(rows), second(rows)
+        return None if a is None or b is None else b - a
+
+    every = np.arange(len(np.asarray(groups)))
+    value, kept, count = _resampled(difference, groups, draws, seed)
+    return {
+        "first": first(every),
+        "second": second(every),
+        "difference": value,
+        "interval": _percentiles(kept, confidence),
+        "share_of_draws_with_gain": float(np.mean(np.asarray(kept) > 0)) if kept else None,
+        "groups": count,
+        "resamples": len(kept),
+        "confidence": confidence,
+        "bootstrap_draws": int(draws),
+        "bootstrap_seed": int(seed),
+    }
+
+
 def holdout_metrics(
     scores, labels, groups, *, draws: int = 2000, seed: int = 0, confidence: float = 0.9
 ) -> dict:
@@ -174,8 +454,8 @@ def holdout_metrics(
     ranking whole holes as well as intervals within them. The within-hole AUC compares only
     intervals of the same hole: whether the evidence finds the mineralised part of a hole it
     was not shown. Intervals of one hole are correlated, so the interval is a bootstrap over
-    holes, not over intervals; it conditions on the saved predictions and does not capture
-    the variability of refitting.
+    holes, not over intervals (:func:`cluster_bootstrap`); it conditions on the saved
+    predictions and does not capture the variability of refitting.
     """
 
     s = np.asarray(scores, dtype=float)
@@ -184,29 +464,17 @@ def holdout_metrics(
     keep = np.isfinite(s)
     s, y, g = s[keep], y[keep], g[keep]
     within, counted = within_group_auc(s, y, g)
-    holes = np.unique(g)
-    rng = np.random.default_rng(seed)
-    resampled = []
-    index = {hole: np.flatnonzero(g == hole) for hole in holes}
-    for _ in range(int(draws)):
-        rows = np.concatenate([index[hole] for hole in rng.choice(holes, len(holes))])
-        value = roc_auc(s[rows], y[rows])
-        if value is not None:
-            resampled.append(value)
-    tail = (1.0 - confidence) / 2.0 * 100.0
+    pooled = cluster_bootstrap(
+        lambda rows: roc_auc(s[rows], y[rows]), g, draws=draws, seed=seed, confidence=confidence
+    )
     return {
         "intervals": int(len(s)),
         "mineralised": int(y.sum()),
-        "holes": int(len(holes)),
-        "roc_auc_pooled": roc_auc(s, y),
+        "holes": pooled["groups"],
+        "roc_auc_pooled": pooled["value"],
         "roc_auc_within_hole": within,
         "holes_with_both_classes": counted,
-        "roc_auc_pooled_interval": [
-            float(np.percentile(resampled, tail)),
-            float(np.percentile(resampled, 100.0 - tail)),
-        ]
-        if resampled
-        else None,
+        "roc_auc_pooled_interval": pooled["interval"],
         "confidence": confidence,
         "bootstrap_draws": int(draws),
         "bootstrap_seed": int(seed),
@@ -226,8 +494,8 @@ def paired_holdout_comparison(
     """How much ``candidate`` scores lift the pooled AUC over ``baseline`` on the same intervals.
 
     Both score arrays must refer to the same held-out intervals in the same order. Holes are
-    resampled together for both, so the interval on the gain reflects which holes happened to
-    be drilled, not independent noise in each run.
+    resampled together for both (:func:`paired_cluster_bootstrap`), so the interval on the gain
+    reflects which holes happened to be drilled, not independent noise in each run.
     """
 
     a = np.asarray(baseline, dtype=float)
@@ -238,28 +506,20 @@ def paired_holdout_comparison(
         raise ValueError("both runs must score the same held-out intervals")
     keep = np.isfinite(a) & np.isfinite(b)
     a, b, y, g = a[keep], b[keep], y[keep], g[keep]
-    holes = np.unique(g)
-    index = {hole: np.flatnonzero(g == hole) for hole in holes}
-    rng = np.random.default_rng(seed)
-    gains = []
-    for _ in range(int(draws)):
-        rows = np.concatenate([index[hole] for hole in rng.choice(holes, len(holes))])
-        first, second = roc_auc(a[rows], y[rows]), roc_auc(b[rows], y[rows])
-        if first is not None and second is not None:
-            gains.append(second - first)
-    base, cand = roc_auc(a, y), roc_auc(b, y)
-    tail = (1.0 - confidence) / 2.0 * 100.0
+    paired = paired_cluster_bootstrap(
+        lambda rows: roc_auc(a[rows], y[rows]),
+        lambda rows: roc_auc(b[rows], y[rows]),
+        g,
+        draws=draws,
+        seed=seed,
+        confidence=confidence,
+    )
     return {
-        "roc_auc_baseline": base,
-        "roc_auc_candidate": cand,
-        "gain": None if base is None or cand is None else cand - base,
-        "gain_interval": [
-            float(np.percentile(gains, tail)),
-            float(np.percentile(gains, 100.0 - tail)),
-        ]
-        if gains
-        else None,
-        "share_of_draws_with_gain": float(np.mean(np.asarray(gains) > 0)) if gains else None,
+        "roc_auc_baseline": paired["first"],
+        "roc_auc_candidate": paired["second"],
+        "gain": paired["difference"],
+        "gain_interval": paired["interval"],
+        "share_of_draws_with_gain": paired["share_of_draws_with_gain"],
         "confidence": confidence,
         "bootstrap_draws": int(draws),
         "bootstrap_seed": int(seed),

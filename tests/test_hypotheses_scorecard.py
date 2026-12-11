@@ -1,0 +1,277 @@
+import json
+from datetime import UTC, datetime
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mining_pipeline.core.datasets.value_comparison import Tolerance
+from mining_pipeline.core.drilling import validation
+from mining_pipeline.core.interpretation import hypotheses_scorecard as card
+
+
+@pytest.fixture(scope="module")
+def settings():
+    found, _ = card.load_settings()
+    # Fewer draws keep the tests quick; the rules under test do not depend on the count.
+    return found.model_copy(update={"bootstrap": {"draws": 300, "seed": 0}})
+
+
+def metric(settings, name):
+    return next(item for item in settings.metrics() if item.name == name)
+
+
+def said(reason: str | None) -> str:
+    assert reason is not None
+    return reason
+
+
+def places(scores, labels, *, holes=None, abstained=None):
+    n = len(scores)
+    return pd.DataFrame(
+        {
+            "unit": [f"P{k}" for k in range(n)],
+            "group": [f"P{k}" for k in range(n)],
+            "holes": holes or [f"H{k}" for k in range(n)],
+            "role": "development",
+            "label": labels,
+            "score": np.asarray(scores, dtype=float),
+            "abstained": abstained if abstained is not None else [False] * n,
+            "retrospective": True,
+        }
+    )
+
+
+# ---- the shared metrics -----------------------------------------------------------------------
+def test_tied_units_are_taken_in_every_order_alike():
+    scores = [3.0, 2.0, 2.0, 2.0, 1.0]
+    labels = [False, True, False, False, True]
+    # Two of the three tied units fill the top three: two thirds of a positive expected.
+    assert validation.precision_at(scores, labels, 3) == pytest.approx((0 + 2 / 3) / 3)
+    assert validation.lift_at(scores, labels, 3) == pytest.approx((2 / 9) / (2 / 5))
+    # The first unit is a miss; among the tied three one positive comes first on average after
+    # two negatives each before it with chance 1/2: rank 1 + 2/2 + 1.
+    assert validation.to_first_success(scores, labels) == pytest.approx(3.0)
+    metres = [100.0, 50.0, 200.0, 300.0, 10.0]
+    assert validation.to_first_success(scores, labels, metres) == pytest.approx(
+        100 + (200 + 300) / 2 + 50
+    )
+    assert validation.cost_per_success_at(scores, labels, metres, 1) is None
+    assert validation.precision_at(scores, labels, 6) is None
+
+
+def test_average_precision_has_known_answers():
+    assert validation.average_precision([3, 2, 1], [True, False, True]) == pytest.approx(
+        0.5 * 1.0 + 0.5 * (2 / 3)
+    )
+    assert validation.average_precision([1, 1], [True, False]) == pytest.approx(0.5)
+    assert validation.average_precision([1, 2], [False, False]) is None
+
+
+def test_classification_metrics_have_known_answers():
+    p = np.array([[0.6, 0.3, 0.1], [0.2, 0.5, 0.3], [0.4, 0.4, 0.2]])
+    observed = np.array([0, 2, 1])
+    # The third row ties classes 0 and 1 for first: kept at top-1 half the time.
+    assert validation.top_k_accuracy(p, observed, 1) == pytest.approx((1 + 0 + 0.5) / 3)
+    assert validation.top_k_accuracy(p, observed, 2) == pytest.approx((1 + 1 + 1) / 3)
+    matrix = validation.confusion_matrix(["a", "b", "b"], ["a", "a", "b"], ["a", "b"])
+    assert matrix.tolist() == [[1, 1], [0, 1]]
+    assert validation.macro_f1(["a", "b", "b"], ["a", "a", "b"], ["a", "b"]) == pytest.approx(
+        np.mean([2 / 3, 2 / 3])
+    )
+    found = validation.precision_recall_f1([True, True, False], [True, False, True])
+    assert found == {"precision": 0.5, "recall": 0.5, "f1": 0.5}
+    table = validation.calibration_table([0.1, 0.15, 0.9, 1.0], [False, True, True, True], 2)
+    assert [row["units"] for row in table] == [2, 2]
+    assert table[0]["happened"] == pytest.approx(0.5)
+
+
+def test_a_cluster_bootstrap_keeps_each_group_whole():
+    groups = np.array(["A", "A", "B", "C", "C", "C"])
+    seen = []
+
+    def statistic(rows):
+        drawn = groups[rows]
+        for name, size in (("A", 2), ("C", 3)):
+            assert (drawn == name).sum() % size == 0
+        seen.append(len(rows))
+        return float(len(rows))
+
+    found = validation.cluster_bootstrap(statistic, groups, draws=50, seed=1)
+    assert found["groups"] == 3 and found["resamples"] == 50 and found["value"] == 6.0
+
+
+# ---- the scorecard's rules --------------------------------------------------------------------
+def test_holes_of_one_place_count_once(settings):
+    units = places([3, 2, 1, -1, -2, -3, 0.5, -0.5], [True] * 3 + [False] * 3 + [True, False])
+    # A second hole drilled into the first place adds a row to its group, not a place.
+    twin = units.iloc[[0]].assign(unit="P0b", holes="H0b")
+    both = pd.concat([units, twin], ignore_index=True)
+    found = card.measure(metric(settings, "roc_auc"), both, settings)
+    assert found["places"] == 8 and found["holes"] == 9 and found["units"] == 9
+
+
+def test_intervals_widen_with_fewer_places(settings):
+    rng = np.random.default_rng(4)
+    labels = np.tile([True, False], 20)
+    scores = labels * 1.0 + rng.normal(size=40)
+    many = card.measure(metric(settings, "roc_auc"), places(scores, labels), settings)
+    few = card.measure(metric(settings, "roc_auc"), places(scores[:8], labels[:8]), settings)
+    assert few["interval"][1] - few["interval"][0] > many["interval"][1] - many["interval"][0]
+    assert many["interval_reliable"] and not few["interval_reliable"]
+
+
+def test_too_few_places_of_an_outcome_are_not_measured(settings):
+    found = card.measure(metric(settings, "roc_auc"), places([1, 2, 3, 4], [1, 0, 0, 0]), settings)
+    assert found["value"] is None and "at least 3 of each" in found["reason"]
+
+
+def test_the_population_stays_fixed_when_a_hard_place_is_dropped(settings):
+    labels = [True, True, True, True, False, False, False, False]
+    base = places([2.0, 1.5, 1.2, -3.0, -1.0, -1.2, -1.5, -2.0], labels)
+    # The candidate no longer predicts the hard place P3 (a positive scored lowest): its fallback
+    # of a Bayes factor of one would lift the AUC to 1, but the place stays in the population and
+    # the abstention is counted against it.
+    dropped = base.copy()
+    dropped.loc[3, ["score", "abstained"]] = [0.0, True]
+    found = card.compare(metric(settings, "roc_auc"), base, dropped, settings, Tolerance())
+    assert found["candidate"]["units"] == len(base) and found["candidate"]["abstentions"] == 1
+    assert found["candidate"]["value"] == pytest.approx(1.0)
+    assert found["abstentions_counted_wrong"] == 1
+    assert found["difference"] == pytest.approx(0.0)
+    assert found["verdict"] != "better"
+
+
+def test_a_candidate_within_the_tolerance_is_unchanged_and_other_labels_are_refused(settings):
+    labels = [True, True, True, False, False, False]
+    base = places([3, 2, 1, -1, -2, -3], labels)
+    same = base.assign(score=base["score"] * (1 + 1e-12))
+    found = card.compare(metric(settings, "roc_auc"), base, same, settings, Tolerance())
+    assert found["verdict"] == "unchanged"
+    relabelled = base.assign(label=[True, True, False, False, False, True])
+    found = card.compare(metric(settings, "roc_auc"), base, relabelled, settings, Tolerance())
+    assert found["verdict"] == "refused" and "labels of 2 units differ" in found["reason"]
+
+
+def test_a_clearly_better_ranking_is_better(settings):
+    labels = np.tile([True, False], 12)
+    base = places(np.where(labels, -1.0, 1.0) + np.arange(24) * 0.01, labels)
+    better = base.assign(score=np.where(labels, 1.0, -1.0) + np.arange(24) * 0.01)
+    found = card.compare(metric(settings, "roc_auc"), base, better, settings, Tolerance())
+    assert found["verdict"] == "better" and found["difference"] == pytest.approx(1.0)
+    found = card.compare(metric(settings, "roc_auc"), better, base, settings, Tolerance())
+    assert found["verdict"] == "worse"
+
+
+def test_metrics_are_refused_on_labels_or_predictions_not_of_their_kind(settings):
+    def reason(name, label, prediction, **kwargs):
+        return card.refusal(metric(settings, name), label, prediction, **kwargs)
+
+    # A Bayes factor and a relative weight rank; neither is a probability of an outcome.
+    assert "probability" in reason("log_loss", "logged_level", "log10_bayes_factor")
+    assert "probability" in reason("brier_top_level", "logged_level", "relative_weight")
+    assert reason("log_loss", "logged_level", "level_probability") is None
+    # The catalogue's reading of a hole is not a deposit-type label.
+    assert "independently" in reason("top_1_accuracy", "catalogue_reading", "relative_weight")
+    assert "deposit-type label" in reason("macro_f1", "core_pxrf_cut", "relative_weight")
+    assert reason("top_1_accuracy", "independent_type", "relative_weight") is None
+    assert "probability" in reason("multiclass_log_loss", "independent_type", "relative_weight")
+    # No decision threshold is declared, and a colour limit is not one.
+    assert "decision threshold" in reason("precision", "core_pxrf_cut", "log10_bayes_factor")
+    assert reason("pr_auc", "core_pxrf_cut", "log10_bayes_factor") is None
+    assert "metres" in reason("metres_to_first_success", "core_pxrf_cut", "log10_bayes_factor")
+    assert (
+        reason("metres_to_first_success", "core_pxrf_cut", "log10_bayes_factor", has_cost=True)
+        is None
+    )
+
+
+def test_what_no_series_can_feed_is_named(settings):
+    series = [
+        card.Series("deposit maps", "m", "core_pxrf_cut", "log10_bayes_factor", places([1], [1]))
+    ]
+    missing = {item["metric"]: item for item in card.unmeasurable(settings.metrics(), series)}
+    assert {"top_1_accuracy", "brier", "interval_iou", "precision"} <= set(missing)
+    assert "roc_auc" not in missing
+
+
+def test_a_prediction_after_the_hole_was_started_is_refused():
+    started = datetime(2026, 10, 1, tzinfo=UTC)
+    assert "postdates its label" in said(
+        card.prospective_refusal(datetime(2026, 12, 6, tzinfo=UTC), started)
+    )
+    assert card.prospective_refusal(datetime(2026, 9, 1, tzinfo=UTC), started) is None
+    assert "no recorded start" in said(
+        card.prospective_refusal(datetime(2026, 9, 1, tzinfo=UTC), None)
+    )
+
+
+def test_a_prediction_that_read_its_labels_is_refused():
+    lineage = {
+        "maps-1": [("database_run", "db-1"), ("pxrf_runs", "pxrf-1")],
+        "pxrf-1": [],
+        "hyp-1": [("zonation_run", "zon-1")],
+        "zon-1": [("database_run", "db-1")],
+    }
+    # The maps read the database only to test themselves.
+    assert card.label_source_refusal(lineage, "maps-1", "db-1", ("database_run",)) is None
+    assert "maps-1 <- db-1" in said(card.label_source_refusal(lineage, "maps-1", "db-1"))
+    # A run read through another run is not exempt.
+    found = said(card.label_source_refusal(lineage, "hyp-1", "db-1", ("database_run",)))
+    assert "hyp-1 <- zon-1 <- db-1" in found
+
+
+def test_independent_places_are_read_once_by_a_frozen_method():
+    assert "no method was frozen" in said(card.independent_refusal(None, "m1", []))
+    assert "not the one frozen" in said(card.independent_refusal("m0", "m1", []))
+    assert card.independent_refusal("m1", "m1", [card.Look("2026-12-11", "m1")]) is None
+    found = said(card.independent_refusal("m1", "m1", [card.Look("2026-12-11", "m0")]))
+    assert "development data" in found
+
+
+def test_a_frozen_benchmark_refuses_tampering_and_other_settings(tmp_path):
+    from mining_pipeline.core.datasets.fingerprints import sha256_json
+    from mining_pipeline.engine.storage import run_scorecard
+
+    _, digest = card.load_settings()
+    content = {"schema": run_scorecard.FROZEN_SCHEMA, "settings": {"sha256": digest}}
+    path = tmp_path / "frozen.json"
+    path.write_text(json.dumps({"content": content, "content_sha256": sha256_json(content)}))
+    assert run_scorecard.read_frozen(path) == content
+    path.write_text(
+        json.dumps({"content": {**content, "x": 1}, "content_sha256": sha256_json(content)})
+    )
+    with pytest.raises(ValueError, match="changed after it was frozen"):
+        run_scorecard.read_frozen(path)
+    other = {**content, "settings": {"sha256": "0" * 64}}
+    path.write_text(json.dumps({"content": other, "content_sha256": sha256_json(other)}))
+    with pytest.raises(ValueError, match="other scorecard settings"):
+        run_scorecard.read_frozen(path)
+
+
+def test_a_check_unit_the_candidate_lacks_falls_back_and_a_renumbered_body_does_not():
+    from mining_pipeline.engine.storage.run_scorecard import _fixed
+
+    def units(rows):
+        return pd.DataFrame(
+            [
+                {"unit": unit, "group": unit.split(" · ")[0], "holes": unit.split(" · ")[0],
+                 "role": "development", "observed": "inside", "label_source": "recent",
+                 "p_observed": p, "p_mode": p, "mode_observed": 1.0, "abstained": False,
+                 "retrospective": True}
+                for unit, p in rows
+            ]
+        )  # fmt: skip
+
+    base = card.Series("deposit check", "logged levels · body", "logged_level",
+                       "level_probability", units([("H1 · ip · B-01", 0.6), ("H2 · ip · B-02", 0.7)]))  # fmt: skip
+    candidate = [
+        card.Series("deposit check", "logged levels · body", "logged_level", "level_probability",
+                    units([("H1 · ip · B-09", 0.5)])),
+        card.Series("deposit check", "logged levels · area", "logged_level", "level_probability",
+                    units([("H2 · ip · Zuun", 0.3)])),
+    ]  # fmt: skip
+    fixed = _fixed(base, candidate)
+    assert fixed["unit"].tolist() == base.units["unit"].tolist()
+    assert fixed["abstained"].tolist() == [False, True]
+    assert fixed["p_observed"].tolist() == [0.5, 0.3]

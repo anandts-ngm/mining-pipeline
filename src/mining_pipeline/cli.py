@@ -311,7 +311,8 @@ def chain_status_command(chain: Path = _CHAIN) -> None:
 
 runs_app = typer.Typer(
     no_args_is_help=True,
-    help="Find the runs under work roots, their locks, and prune them; compare two runs.",
+    help="Find the runs under work roots, their locks, and prune them; compare two runs; score "
+    "deposit-hypotheses runs against a frozen benchmark.",
 )
 app.add_typer(runs_app, name="runs")
 _ROOTS = typer.Argument(
@@ -466,6 +467,67 @@ def runs_compare(
     _echo(run_comparison.report_facts(comparison, written))
     if comparison.status:
         raise typer.Exit(comparison.status)
+
+
+@runs_app.command("freeze-benchmark")
+def runs_freeze_benchmark(
+    declaration: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="A licence's benchmark declaration."
+    ),
+    output: Path = typer.Argument(..., dir_okay=False, help="The frozen benchmark, a new file."),
+) -> None:
+    """Freeze a deposit-hypotheses benchmark from its declared baseline runs: the fixed drilled
+    population, each unit's label and its source, the places, the baseline's predictions and
+    identities, and the digest of the scorecard's settings."""
+
+    from mining_pipeline.engine.storage import run_scorecard
+
+    try:
+        frozen = run_scorecard.freeze(declaration, output)
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    content = frozen["content"]
+    _echo(
+        {
+            "frozen": str(output),
+            "content_sha256": frozen["content_sha256"],
+            "baseline": {name: item["run_id"] for name, item in content["baseline"].items()},
+            "series": len(content["series"]),
+            "lineage_warnings": content["lineage_warnings"],
+        }
+    )
+
+
+@runs_app.command("scorecard")
+def runs_scorecard(
+    benchmark: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, help="A frozen benchmark (runs freeze-benchmark)."
+    ),
+    output: Path = typer.Argument(..., file_okay=False, help="A new or empty folder."),
+    maps: Path | None = typer.Option(None, "--maps", help="The candidate deposit-maps run."),
+    hypotheses: Path | None = typer.Option(
+        None, "--hypotheses", help="The candidate deposit-hypotheses run."
+    ),
+    check: Path | None = typer.Option(
+        None, "--check", help="The candidate deposit check made on it."
+    ),
+) -> None:
+    """Score candidate runs against a frozen benchmark and write scorecard.csv, .json and .md.
+    Exit status 0: no prediction, label or leading model changed beyond the tolerance (R2); 1:
+    something changed, and the scorecard says whether it is better, worse or not measurably
+    different; 2: no scorecard (a run unreadable or of another kind, the benchmark changed or
+    frozen under other settings, the output folder in use)."""
+
+    from mining_pipeline.engine.storage import run_scorecard
+
+    try:
+        result = run_scorecard.score(benchmark, maps=maps, hypotheses=hypotheses, check=check)
+        written = run_scorecard.write_scorecard(result, output)
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    _echo({"written": [str(path) for path in written], **result["regression"]})
+    if result["regression"]["changed"]:
+        raise typer.Exit(1)
 
 
 site_app = typer.Typer(
