@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from mining_pipeline.core.magnetics.decision_acceptance import (
     checked_acceptance,
+    checked_flown_decision_use,
     checked_measured_heading_compensation,
     checked_provisional_decision_use,
 )
@@ -67,6 +68,7 @@ NOT_PER_KIND = frozenset(
         "base_record_dates_basis",
         "delivered_table_columns",
         "provisional_decision_use",
+        "flown_decision_use",
         "sensor_qaqc_validated",
         "sensor_qaqc_acceptance",
         "vertical_reference_validated",
@@ -132,11 +134,19 @@ class CampaignSettings:
     #: are recognised by their common names. ``magnetics.process`` fills it from the area
     #: config's ``magnetic_survey``. Held as sorted (role, names) pairs.
     delivered_table_columns: Any = ()
-    #: The licence owner's acceptance of the licence's provisional campaigns for decision use,
-    #: ``{"accepted_on": YYYY-MM-DD, "basis": text}`` (``decision_acceptance``), or ``None``.
-    #: ``magnetics.process`` fills it from the area config's ``magnetic_survey``; every inversion
-    #: record carries it beside ``campaign_status``. It changes no status and no computation.
+    #: The licence owner's acceptance of the licence's provisional walking surveys for decision
+    #: use, ``{"accepted_on": YYYY-MM-DD, "basis": text}`` (``decision_acceptance``), or ``None``.
+    #: ``magnetics.process`` fills it from the area config's ``magnetic_survey``; the record of
+    #: every walked block carries it beside ``campaign_status``. It changes no status and no
+    #: computation.
     provisional_decision_use: dict[str, str] | None = None
+    #: The licence owner's acceptance of the licence's flown survey for decision use while it
+    #: fails the production checks it names, ``{"accepted_on": YYYY-MM-DD, "accepts": [check
+    #: names], "basis": text}`` (``decision_acceptance.checked_flown_decision_use``), or ``None``.
+    #: ``magnetics.process`` fills it from the area config's ``magnetic_survey``; the record of
+    #: every flown block carries it beside ``campaign_status`` and ``production_correction_checks``.
+    #: It changes no status and no computation.
+    flown_decision_use: dict[str, Any] | None = None
     #: Whether the licence's base station stood at one place for the whole survey
     #: (``magnetic_survey.base_station``). A fixed station's records are all measured against one
     #: datum, ``base_station_datum_nt`` or, unset, the median of the records' own medians, so a
@@ -421,6 +431,7 @@ class CampaignSettings:
             dates = checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
             columns = checked_table_columns(self.delivered_table_columns)
             acceptance = checked_provisional_decision_use(self.provisional_decision_use)
+            flown_acceptance = checked_flown_decision_use(self.flown_decision_use)
             declared = {
                 name: checked_acceptance(getattr(self, name), name)
                 for name in (
@@ -435,6 +446,7 @@ class CampaignSettings:
         object.__setattr__(self, "base_record_dates", dates)
         object.__setattr__(self, "delivered_table_columns", columns)
         object.__setattr__(self, "provisional_decision_use", acceptance)
+        object.__setattr__(self, "flown_decision_use", flown_acceptance)
         for name, value in declared.items():
             object.__setattr__(self, name, value)
         object.__setattr__(self, "measured_heading_compensation", heading)

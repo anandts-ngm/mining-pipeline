@@ -7,7 +7,10 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from mining_pipeline.core.magnetics.decision_acceptance import accepted_provisional_use
+from mining_pipeline.core.magnetics.decision_acceptance import (
+    FLOWN_ACCEPTABLE_CHECKS,
+    accepted_provisional_use,
+)
 from mining_pipeline.core.model_support import (
     DECISION_ELIGIBLE,
     DIAGNOSTIC_ONLY,
@@ -235,9 +238,11 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
     failure.
 
     A ``PROVISIONAL_NON_SCORING`` or ``DATA_GAP`` source campaign keeps its models from
-    decisions, except a provisional campaign its licence accepted for decision use
-    (``provisional_decision_use`` in the record, see ``decision_acceptance``). Such a model is
-    judged on its fit and DOI like any other, and its decision basis quotes the acceptance.
+    decisions, except a provisional campaign its licence accepted for decision use: a walked
+    block's by ``provisional_decision_use`` in its record, a flown block's by
+    ``flown_decision_use`` where that names every production check the campaign failed (see
+    ``decision_acceptance``). Such a model is judged on its fit and DOI like any other, and its
+    decision basis quotes the acceptance and the failing checks it covers.
     """
 
     label = _MODEL_LABEL[kind]
@@ -285,12 +290,23 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
             if campaign_status is None
             else ""
         )
-        + (
-            f" The source campaign is {campaign_status} and was accepted for decision use on "
-            f"{acceptance['accepted_on']}. {acceptance['basis']}"
-            if acceptance is not None
-            else ""
-        ),
+        + ("" if acceptance is None else _accepted_sentence(campaign_status, acceptance)),
+    )
+
+
+def _accepted_sentence(campaign_status, acceptance: Mapping) -> str:
+    """What a model's decision basis says of the acceptance that lets it support decisions."""
+
+    accepted = [FLOWN_ACCEPTABLE_CHECKS[check] for check in acceptance.get("accepted_checks", ())]
+    without = (
+        ""
+        if not accepted
+        else " without "
+        + (accepted[0] if len(accepted) == 1 else f"{', '.join(accepted[:-1])} or {accepted[-1]}")
+    )
+    return (
+        f" The source campaign is {campaign_status} and was accepted for decision use on "
+        f"{acceptance['accepted_on']}{without}. {acceptance['basis']}"
     )
 
 

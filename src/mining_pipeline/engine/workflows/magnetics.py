@@ -38,6 +38,7 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
     ProcessingState,
 )
+from mining_pipeline.core.magnetics.decision_acceptance import production_checks
 from mining_pipeline.engine.workflows import magnetic_context, magnetic_inversions
 from mining_pipeline.products import magnetic_grids, magnetic_maps
 from mining_pipeline.products import magnetics as products
@@ -295,7 +296,6 @@ class _Flights(NamedTuple):
     ties: Any
     crossovers: Any
     dem_path: Any
-    production_geometry_valid: Any
 
 
 def _qualified_flights(
@@ -399,7 +399,7 @@ def _qualified_flights(
             + ", ".join(re_exports)
             + ". They add no observations."
         )
-    production_geometry_valid = flown_checks.line_geometry(state, lines, settings, dem_path)
+    flown_checks.line_geometry(state, lines, settings, dem_path)
     state.advance(CampaignStage.GEOMETRY_VALID)
     flown_checks.sensor_noise(state, lines, settings)
     state.advance(CampaignStage.QA_VALID)
@@ -415,7 +415,6 @@ def _qualified_flights(
         ties=ties,
         crossovers=crossovers,
         dem_path=dem_path,
-        production_geometry_valid=production_geometry_valid,
     )
 
 
@@ -465,7 +464,6 @@ def _airborne_survey(
     ties = flights.ties
     crossovers = flights.crossovers
     dem_path = flights.dem_path
-    production_geometry_valid = flights.production_geometry_valid
     if inputs.navigation:
         navigation_applied = bool(state.metrics["navigation_sensor_position_applied"])
         state.checks["precision_sensor_navigation_applied"] = navigation_applied
@@ -538,7 +536,7 @@ def _airborne_survey(
     state.metrics["measurement_uncertainty_recorded_observations"] = int(
         np.isfinite(corrections.recorded_measurement_uncertainty(observations)).sum()
     )
-    terrain_samples_complete, terrain_complete = flown_checks.vertical_reference(
+    terrain_samples_complete, _terrain_complete = flown_checks.vertical_reference(
         state, observations, dem_path, settings
     )
 
@@ -586,14 +584,8 @@ def _airborne_survey(
     )
     if heading_check is not None:
         heading_check.record_levelling(state.metrics, coverage)
-    production = (
-        production_geometry_valid
-        and bool(state.checks["sensor_qaqc_valid"])
-        and compensated
-        and base_complete
-        and bool(state.checks["tie_line_leveling_passed"])
-        and terrain_complete
-    )
+    passed = production_checks(state.checks)
+    production = passed is not None and all(passed.values())
     if production:
         state.status = CampaignStatus.PRODUCTION
     state.advance(CampaignStage.INTERPRETATION_READY)

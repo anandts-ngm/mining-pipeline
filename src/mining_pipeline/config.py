@@ -341,6 +341,30 @@ class ProvisionalDecisionUse(BaseModel):
         return checked_provisional_decision_use(value)
 
 
+class FlownDecisionUse(BaseModel):
+    """The owner's acceptance of a licence's flown survey for decision use while it fails the
+    production checks named in ``accepts`` (a drone survey flown without a base station, say).
+
+    ``accepted_on`` (``YYYY-MM-DD``), ``accepts`` and ``basis`` are required; ``accepts`` names
+    one or more of ``base_diurnal_coverage_complete``, ``platform_compensation`` and
+    ``terrain_clearance_resolved``. ``core.magnetics.decision_acceptance`` holds the rules, which
+    the campaign settings and the inversion records apply too, so the declared values are the
+    ones it returns.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    accepted_on: str
+    accepts: list[str]
+    basis: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _checked(cls, value):
+        from mining_pipeline.core.magnetics.decision_acceptance import checked_flown_decision_use
+
+        return checked_flown_decision_use(value)
+
+
 class Acceptance(BaseModel):
     """The owner's dated declaration behind one of a flown campaign's production checks.
 
@@ -427,6 +451,13 @@ class MagneticSurveyConfig(BaseModel):
     those models are then judged on their fit and depth of investigation alone. A flown block's
     record never carries it.
 
+    ``flown_decision_use`` is the owner's acceptance of the licence's flown survey for decision
+    use while its campaign is provisional for the failing production checks it names
+    (``FlownDecisionUse``). The campaign keeps its status; the records of its flown blocks carry
+    the acceptance beside every production check's result, and a model is judged on its fit and
+    depth of investigation alone only where every check that failed is one it names. A walked
+    block's record never carries it.
+
     ``base_station`` says whether the base magnetometer stood at one place for the whole survey
     (``BaseStation``), which decides the datum the diurnal correction measures each base record
     against.
@@ -457,6 +488,7 @@ class MagneticSurveyConfig(BaseModel):
     base_record_dates_basis: str = ""
     delivered_table_columns: dict[str, str | list[str]] = Field(default_factory=dict)
     provisional_decision_use: ProvisionalDecisionUse | None = None
+    flown_decision_use: FlownDecisionUse | None = None
     sensor_qaqc_acceptance: Acceptance | None = None
     vertical_reference_acceptance: Acceptance | None = None
     short_line_acceptance: Acceptance | None = None
@@ -515,9 +547,9 @@ class MagneticSurveyConfig(BaseModel):
             settings["base_record_dates_basis"] = self.base_record_dates_basis
         if self.delivered_table_columns:
             settings["delivered_table_columns"] = dict(self.delivered_table_columns)
-        if self.provisional_decision_use is not None:
-            settings["provisional_decision_use"] = self.provisional_decision_use.model_dump()
         for name in (
+            "provisional_decision_use",
+            "flown_decision_use",
             "sensor_qaqc_acceptance",
             "vertical_reference_acceptance",
             "short_line_acceptance",

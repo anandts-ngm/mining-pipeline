@@ -10,6 +10,7 @@ import numpy as np
 
 from mining_pipeline.core.body_model_support import body_model_support
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.decision_acceptance import CAMPAIGN_RECORD_KEYS
 from mining_pipeline.core.magnetics.model_quality import magnetic_doi_basis
 from mining_pipeline.core.magnetics.numerical_inversion import _full_model, _terrain_values
 from mining_pipeline.core.output_profile import OutputProfile
@@ -108,12 +109,12 @@ def _write_qgis_products(
     try:
         from mining_pipeline.core.magnetics import bodies
 
-        # The campaign's state and its licence's acceptance are read from the campaign as it is
+        # The campaign's state and its licence's acceptances are read from the campaign as it is
         # now, never from what was recorded with the numerical model.
         recorded = {
             key: value
             for key, value in (model_metadata or {}).items()
-            if key not in ("campaign_status", "provisional_decision_use")
+            if key not in CAMPAIGN_RECORD_KEYS
         }
         qualification_metadata = {**recorded, **context}
         widths = mesh.h_gridded[active]

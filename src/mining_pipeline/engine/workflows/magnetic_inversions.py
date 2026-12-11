@@ -107,9 +107,14 @@ def invert_campaign(
             ground_coverage=None if walked is None else walked.coverage,
             context={
                 "campaign_status": state.status.value,
+                # Every production check (``decision_acceptance.PRODUCTION_CHECKS``), so the
+                # record says which failed and an acceptance of the flown survey can be read
+                # against them.
                 "production_correction_checks": {
                     key: state.checks.get(key, False)
                     for key in (
+                        "geometry_valid",
+                        "sensor_qaqc_valid",
                         "vendor_platform_compensation",
                         # A measured correction is recorded beside the vendor's, never as it.
                         *(

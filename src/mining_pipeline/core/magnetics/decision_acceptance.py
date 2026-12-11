@@ -14,6 +14,14 @@ that lines shorter than the production rule are accepted, and a heading correcti
 from the survey's own readings (``checked_measured_heading_compensation``). A declaration says
 what was established and on what evidence; the checks still apply it to the run's own readings.
 
+An owner may also accept a licence's flown survey for decision use while it fails some of its
+production checks (``checked_flown_decision_use``), naming each failing check accepted, such as
+a drone survey flown without a base station. The campaign keeps its status; the acceptance is
+recorded beside it in the record of each flown block only, with the result of every production
+check (``production_checks``), and it covers a model only where every check that failed is one
+it names. Levelling by tie lines is never accepted: without a base record it is what removes the
+diurnal drift.
+
 The area configuration (``magnetic_survey``), the campaign settings and the model support all
 check these here; the module imports nothing from the project so the configuration can use it
 without depending on the magnetic campaign.
@@ -22,7 +30,7 @@ without depending on the magnetic campaign.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 from numbers import Real
 
@@ -30,6 +38,51 @@ from numbers import Real
 #: need, which no acceptance can supply.
 ACCEPTED_CAMPAIGN_STATUS = "PROVISIONAL_NON_SCORING"
 _FIELDS = ("accepted_on", "basis")
+#: A flown campaign's production checks: it is ``PRODUCTION`` only when every one passes. Each is
+#: a key of the campaign's checks and of its inversion records' ``production_correction_checks``,
+#: except ``platform_compensation``, which passes where the vendor's compensation was applied
+#: (``vendor_platform_compensation``) or the licence's measured heading correction passed its
+#: check (``measured_heading_compensation``).
+PRODUCTION_CHECKS = (
+    "geometry_valid",
+    "sensor_qaqc_valid",
+    "platform_compensation",
+    "base_diurnal_coverage_complete",
+    "tie_line_leveling_passed",
+    "terrain_clearance_resolved",
+)
+#: The failing production checks a flown survey may be accepted for decision use without, each
+#: in the plain words a model's decision basis quotes.
+FLOWN_ACCEPTABLE_CHECKS = {
+    "base_diurnal_coverage_complete": "base-station coverage of every reading",
+    "platform_compensation": "platform compensation",
+    "terrain_clearance_resolved": "a validated terrain clearance",
+}
+#: The production checks no acceptance of a flown survey covers, and why.
+_FLOWN_REFUSED_CHECKS = {
+    "tie_line_leveling_passed": (
+        "without a base record, levelling by tie lines is what removes the diurnal drift, so a "
+        "failed levelling is never accepted"
+    ),
+    "geometry_valid": (
+        "lines shorter than the production rule are accepted by its own declaration, "
+        "short_line_acceptance"
+    ),
+    "sensor_qaqc_valid": (
+        "a validated sensor QA/QC is declared by its own declaration, sensor_qaqc_acceptance, "
+        "and readings noisier than the limit are not accepted"
+    ),
+}
+_FLOWN_FIELDS = ("accepted_on", "accepts", "basis")
+#: The keys of an inversion record that state its campaign and the licence's acceptances of it.
+#: A run reads them from the campaign as it now is, never from a record made with an earlier
+#: numerical model.
+CAMPAIGN_RECORD_KEYS = (
+    "campaign_status",
+    "production_correction_checks",
+    "provisional_decision_use",
+    "flown_decision_use",
+)
 #: The fields of a measured heading compensation: those it must state, then those it may.
 _HEADING_REQUIRED = (
     "accepted_on",
@@ -98,6 +151,73 @@ def checked_provisional_decision_use(value: object) -> dict[str, str] | None:
     return checked_acceptance(value, "provisional_decision_use")
 
 
+def checked_flown_decision_use(value: object) -> dict[str, object] | None:
+    """The acceptance of a licence's flown survey for decision use while it fails the production
+    checks named in ``accepts``, as ``{"accepted_on": YYYY-MM-DD, "accepts": [check names],
+    "basis": text}`` with the checks in ``PRODUCTION_CHECKS`` order; ``None`` where none is
+    declared.
+
+    ValueError for one without a real day or a stated basis, with other fields, or whose
+    ``accepts`` is empty, repeats a check or names one outside ``FLOWN_ACCEPTABLE_CHECKS``: the
+    levelling never, and the geometry and sensor QA/QC only through their own declarations.
+    """
+
+    name = "flown_decision_use"
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{name} must be an object with accepted_on, accepts and basis")
+    unknown = sorted(str(key) for key in value if key not in _FLOWN_FIELDS)
+    if unknown:
+        raise ValueError(f"{name} has unknown fields: {', '.join(unknown)}")
+    accepts = value.get("accepts")
+    if (
+        isinstance(accepts, str | bytes)
+        or not isinstance(accepts, Sequence)
+        or not accepts
+        or not all(isinstance(check, str) for check in accepts)
+    ):
+        raise ValueError(
+            f"{name} needs accepts as a list of the failing production checks it accepts "
+            f"({', '.join(FLOWN_ACCEPTABLE_CHECKS)}), not {accepts!r}"
+        )
+    checks = [str(check) for check in accepts]
+    repeated = sorted({check for check in checks if checks.count(check) > 1})
+    if repeated:
+        raise ValueError(f"{name} accepts {', '.join(repeated)} more than once")
+    for check in checks:
+        if check in _FLOWN_REFUSED_CHECKS:
+            raise ValueError(f"{name} cannot accept {check}: {_FLOWN_REFUSED_CHECKS[check]}")
+        if check not in FLOWN_ACCEPTABLE_CHECKS:
+            raise ValueError(
+                f"{name} accepts an unknown check {check!r}; it may accept "
+                f"{', '.join(FLOWN_ACCEPTABLE_CHECKS)}"
+            )
+    return {
+        "accepted_on": _iso_day(value.get("accepted_on"), "accepted_on", name),
+        "accepts": [check for check in PRODUCTION_CHECKS if check in checks],
+        "basis": _text(value.get("basis"), "the basis of the acceptance", name),
+    }
+
+
+def production_checks(checks: object) -> dict[str, bool] | None:
+    """Whether each of ``PRODUCTION_CHECKS`` passed, read from a campaign's checks or a record's
+    ``production_correction_checks``; ``None`` where any is missing, as in a record made before
+    the geometry and sensor QA/QC checks were recorded with the others (11 December 2026)."""
+
+    if not isinstance(checks, Mapping):
+        return None
+    results = {str(key): result for key, result in checks.items()}
+    recorded = [check for check in PRODUCTION_CHECKS if check != "platform_compensation"]
+    if any(key not in results for key in (*recorded, "vendor_platform_compensation")):
+        return None
+    passed = {check: bool(results[check]) for check in recorded}
+    passed["platform_compensation"] = bool(results["vendor_platform_compensation"]) or bool(
+        results.get("measured_heading_compensation", False)
+    )
+    return {check: passed[check] for check in PRODUCTION_CHECKS}
+
+
 def checked_measured_heading_compensation(value: object) -> dict[str, object] | None:
     """A heading correction measured from a survey's own readings, ``None`` where none is
     declared; ValueError for one that leaves out what it rests on.
@@ -154,8 +274,10 @@ def checked_measured_heading_compensation(value: object) -> dict[str, object] | 
     return declaration
 
 
-def accepted_provisional_use(metadata: Mapping) -> dict[str, str] | None:
-    """The acceptance an inversion record's campaign is covered by, or ``None``.
+def accepted_provisional_use(metadata: Mapping) -> Mapping[str, object] | None:
+    """The acceptance an inversion record's campaign is covered by, or ``None``: the walking
+    surveys' (``provisional_decision_use``), else the flown survey's (:func:`accepted_flown_use`),
+    the latter with ``accepted_checks``, the failing checks it covers.
 
     Only a ``PROVISIONAL_NON_SCORING`` campaign is covered, and only by a complete acceptance:
     a record whose acceptance lost its day or basis is read as having none.
@@ -164,6 +286,31 @@ def accepted_provisional_use(metadata: Mapping) -> dict[str, str] | None:
     if metadata.get("campaign_status") != ACCEPTED_CAMPAIGN_STATUS:
         return None
     try:
-        return checked_provisional_decision_use(metadata.get("provisional_decision_use"))
+        walking = checked_provisional_decision_use(metadata.get("provisional_decision_use"))
+    except ValueError:
+        walking = None
+    return walking if walking is not None else accepted_flown_use(metadata)
+
+
+def accepted_flown_use(metadata: Mapping) -> dict[str, object] | None:
+    """The acceptance of a flown survey that covers an inversion record's campaign, with
+    ``accepted_checks``, the failing production checks it covers; ``None`` unless the campaign
+    is ``PROVISIONAL_NON_SCORING``, the record holds every production check, at least one
+    failed and the acceptance names each that failed. It may name a check that passed; one that
+    leaves out a failing check covers nothing.
+    """
+
+    if metadata.get("campaign_status") != ACCEPTED_CAMPAIGN_STATUS:
+        return None
+    try:
+        acceptance = checked_flown_decision_use(metadata.get("flown_decision_use"))
     except ValueError:
         return None
+    passed = production_checks(metadata.get("production_correction_checks"))
+    if acceptance is None or passed is None:
+        return None
+    failing = [check for check, result in passed.items() if not result]
+    accepts = acceptance["accepts"]
+    if not failing or not isinstance(accepts, list) or not set(failing) <= set(accepts):
+        return None
+    return {**acceptance, "accepted_checks": failing}

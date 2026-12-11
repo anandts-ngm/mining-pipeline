@@ -1,13 +1,14 @@
 """A flown campaign's production checks of its lines, sensor, heading and vertical reference.
 
 A flown campaign reaches production only when its line geometry, its sensor QA/QC, its heading
-compensation, its base coverage, its tie-line levelling and its vertical reference all pass. The
-base and the levelling are checked where they are applied (``corrections``, ``levelling``); the
-other four are checked here, on the run's own lines and readings and with what the licence
-declares (``decision_acceptance``): that lines shorter than the production rule are accepted,
-that the sensor QA/QC and the vertical reference were validated, and a heading correction
-measured from the survey's own readings (``heading_compensation``). Each check records its result,
-its metrics and any qualification on the campaign's ``ProcessingState``.
+compensation, its base coverage, its tie-line levelling and its vertical reference all pass
+(``decision_acceptance.PRODUCTION_CHECKS``). The base and the levelling are checked where they
+are applied (``corrections``, ``levelling``); the other four are checked here, on the run's own
+lines and readings and with what the licence declares (``decision_acceptance``): that lines
+shorter than the production rule are accepted, that the sensor QA/QC and the vertical reference
+were validated, and a heading correction measured from the survey's own readings
+(``heading_compensation``). Each check records its result, its metrics and any qualification on
+the campaign's ``ProcessingState``.
 """
 
 from __future__ import annotations

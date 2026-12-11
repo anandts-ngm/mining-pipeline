@@ -205,11 +205,13 @@ def _invert_scope(
 
     name, frame, depth, settings = scope.name, scope.frame, scope.depth, scope.settings
     scope_dir.mkdir(parents=True, exist_ok=True)
+    # Each acceptance covers one kind of survey, so only that kind's records carry it beside the
+    # campaign's status: the walking surveys' a walked block's, the flown survey's a flown
+    # block's. A block of the other kind in the same campaign is judged without it.
     if scope.walked and settings.provisional_decision_use is not None:
-        # The licence accepts its walking surveys, so only a walked block's record carries the
-        # acceptance beside the campaign's status; a flown block of the same campaign is judged
-        # on the campaign's status alone.
         context = {**context, "provisional_decision_use": dict(settings.provisional_decision_use)}
+    elif not scope.walked and settings.flown_decision_use is not None:
+        context = {**context, "flown_decision_use": dict(settings.flown_decision_use)}
     prepared = _prepare(
         frame, settings, level=scope.level, position=_position_error(frame, settings)
     )

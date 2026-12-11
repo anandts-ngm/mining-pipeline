@@ -290,6 +290,11 @@ def test_invalid_inversion_controls_do_not_start_processing(
 
 
 ACCEPTANCE = {"accepted_on": "2026-11-05", "basis": "Owner decision: walking surveys only."}
+FLOWN_ACCEPTANCE = {
+    "accepted_on": "2026-12-11",
+    "accepts": ["base_diurnal_coverage_complete", "platform_compensation"],
+    "basis": "Owner decision: a drone survey is accepted without a base station.",
+}
 
 
 def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_campaign(
@@ -304,6 +309,7 @@ def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_c
         "base_record_dates_basis": "the walking records of that day name the 24th",
         "delivered_table_columns": {"corrected": ["TMI_diurnal_coreected", "TMI_dc"]},
         "provisional_decision_use": ACCEPTANCE,
+        "flown_decision_use": FLOWN_ACCEPTANCE,
     }
     config.write_text(json.dumps(document), encoding="utf8")
     area = config.with_name("buduunkhad-north.json")
@@ -331,6 +337,11 @@ def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_c
     assert settings.base_record_dates_basis == "the walking records of that day name the 24th"
     assert settings.delivered_table_columns == (("corrected", ("TMI_diurnal_coreected", "TMI_dc")),)
     assert settings.provisional_decision_use == ACCEPTANCE
+    # Held with its checks in production-check order, as its checker returns them.
+    assert settings.flown_decision_use == {
+        **FLOWN_ACCEPTANCE,
+        "accepts": ["platform_compensation", "base_diurnal_coverage_complete"],
+    }
 
     monkeypatch.setattr(magnetics, "process_campaign", lambda **kw: pytest.fail("refuse first"))
     for index, (key, value) in enumerate(
@@ -338,6 +349,7 @@ def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_c
             ("base_record_dates", {"base_0824.txt": "2025-08-23"}),
             ("delivered_table_columns", {"raw": "TMI_raw"}),
             ("provisional_decision_use", ACCEPTANCE),
+            ("flown_decision_use", FLOWN_ACCEPTANCE),
         )
     ):
         restated = _run(
@@ -385,6 +397,30 @@ def test_an_acceptance_of_provisional_campaigns_needs_its_day_and_basis(
     config, _output = configured_commands
     document = json.loads(config.read_text(encoding="utf8"))
     document["magnetic_survey"] = {"provisional_decision_use": acceptance}
+    config.write_text(json.dumps(document), encoding="utf8")
+    with pytest.raises(ValidationError, match=reason):
+        load_config(config)
+
+
+@pytest.mark.parametrize(
+    "accepts,reason",
+    [
+        (["tie_line_leveling_passed"], "cannot accept tie_line_leveling_passed"),
+        (["geometry_valid"], "short_line_acceptance"),
+        (["sensor_qaqc_valid"], "sensor_qaqc_acceptance"),
+        (["platform_compensation", "heading"], "unknown check 'heading'"),
+        ([], "needs accepts as a list"),
+    ],
+    ids=["levelling", "geometry", "sensor", "unknown", "empty"],
+)
+def test_an_acceptance_of_a_flown_survey_names_only_checks_it_may_accept(
+    configured_commands, accepts, reason
+):
+    from pydantic import ValidationError
+
+    config, _output = configured_commands
+    document = json.loads(config.read_text(encoding="utf8"))
+    document["magnetic_survey"] = {"flown_decision_use": {**FLOWN_ACCEPTANCE, "accepts": accepts}}
     config.write_text(json.dumps(document), encoding="utf8")
     with pytest.raises(ValidationError, match=reason):
         load_config(config)
