@@ -95,10 +95,9 @@ def test_native_body_manifest_gis_and_shared_scene_preserve_geometry_metric_base
     payload = json.loads(html[html.index(">", start) + 1 : html.index("</script>", start)])
     for body in payload["bodies"]:
         assert body["scientific_metadata"]["centroid_basis"] == "surface_vertex_mean"
-        assert all(part["centroid_basis"] == "surface_vertex_mean" for part in body["parts"])
-        assert all(
-            part["orientation_basis"] == "horizontal_surface_vertex_pca" for part in body["parts"]
-        )
+        # The view gives a shell only sizes counted on its cells, so the run's surface parts,
+        # measured on the shell, stay in the run's records and are not carried into the scene.
+        assert "parts" not in body
     assert all(
         node["scientific_metadata"]["centroid_basis"] == "surface_vertex_mean"
         for node in payload["nodes"]
