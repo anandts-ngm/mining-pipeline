@@ -17,18 +17,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.geology import geology_maps
-from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 from mining_pipeline.core.processing_standard import read_specification
-from mining_pipeline.engine.workflows.deposit_hypotheses import (
-    EvidenceSettings,
-    MagneticChoice,
-    PopulationChoice,
-)
-from mining_pipeline.products import sheet_package
+from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSpec
 
 __all__ = ["OPERATION_ID", "DepositMapsSpec", "execute", "source_paths"]
 
@@ -73,39 +66,17 @@ class ValidationChoice(_Block):
     basis: str = Field(min_length=1)
 
 
-class DepositMapsSpec(EvidenceSettings):
-    """The native specification: the licence's hypotheses, its boundary (``boundary``, and
-    ``boundary_layer`` naming its polygon layer where the file holds several; the file's first
-    layer, reprojected to ``epsg``, where omitted), the detail areas (whose own maps give the host rock of
-    the cells inside them, and which the sheets outline), the maps and the table classing their
-    units, the magnetic models and the surface populations read, the grid and window, the
-    drilled cuts the maps are tested against, the terrain whose hillshade lies under the sheets,
-    and ``archive_root`` and ``provenance`` for the Sources. The evidence is read under the same
-    settings as the deposit hypotheses (``deposit_hypotheses.EvidenceSettings``)."""
+class DepositMapsSpec(EvidenceSpec):
+    """The native specification: what the deposit hypotheses read (:class:`EvidenceSpec`, read
+    under the same settings), with the licence boundary the maps cover, the grid and window,
+    the drilled cuts the maps are tested against, and the terrain whose hillshade lies under the
+    sheets. The detail areas' own maps give the host rock of the cells inside them, and the
+    sheets outline them."""
 
-    project: str = Field(min_length=1)
-    epsg: int
-    hypotheses: str = Field(min_length=1)
     boundary: str = Field(min_length=1)
-    boundary_layer: str | None = None
-    detail_areas: tuple[sheet_package.AreaOutline, ...] = ()
-    geology: tuple[geology_maps.GeologyMap, ...] = ()
-    rock_units: RockUnits | None = None
-    magnetics: MagneticChoice | None = None
-    geochemistry: PopulationChoice | None = None
     grid: GridChoice
     validation: ValidationChoice | None = None
     terrain: str | None = None
-    archive_root: str | None = None
-    provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
-    standard_exceptions: dict[str, str] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _maps_are_classed(self):
-        if self.geology and self.rock_units is None:
-            raise ValueError("declared geological maps need the rock_units table to class them")
-        geology_maps.check_areas(self.geology, [area.name for area in self.detail_areas])
-        return self
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
@@ -204,22 +175,9 @@ def execute(
     """Map every deposit model of the licence over its grid, test the maps on the drilled
     holes, and write the outputs."""
 
-    from shapely import force_2d
-
-    from mining_pipeline.core.interpretation import deposit_evidence as evidence
     from mining_pipeline.core.interpretation import deposit_map_validation as check
     from mining_pipeline.core.interpretation import deposit_maps as maps
-    from mining_pipeline.core.interpretation.deposit_models import load_licence
-    from mining_pipeline.core.interpretation.deposit_sources import rock_units, system_rasters
-    from mining_pipeline.core.interpretation.evidence_inputs import EvidenceInputs
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
-    from mining_pipeline.engine.workflows.deposit_hypotheses import (
-        licence_boundary,
-        missing_reasons,
-        read_ip,
-        read_magnetics,
-        read_samples,
-    )
+    from mining_pipeline.engine.workflows.deposit_hypotheses import assemble_evidence
     from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products import deposit_maps as product
 
@@ -229,62 +187,25 @@ def execute(
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
     spec = DepositMapsSpec.model_validate(read_specification(spec_path, OPERATION_ID))
-    compiled = load_licence(beside(spec.hypotheses, base))
-    notes: list[str] = []
-    boundary, boundary_record = licence_boundary(
-        beside(spec.boundary, base), spec.boundary_layer, spec.epsg
+    found = assemble_evidence(
+        spec,
+        base,
+        assay_runs=assay_runs,
+        pxrf_runs=pxrf_runs,
+        mineral_systems_run=mineral_systems_run,
+        magnetic_runs=magnetic_runs,
+        ip_volume_runs=ip_volume_runs,
+        ip_runs=ip_runs,
     )
-    areas = [
-        (
-            item.name,
-            force_2d(
-                read_layer_in(
-                    beside(item.path, base), item.layer, spec.epsg, feature=item.feature
-                ).geometry.union_all()
-            ),
-        )
-        for item in spec.detail_areas
-    ]
-    tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
-    magnetic, _bodies, magnetic_facts = read_magnetics(magnetic_runs, tags, notes, settings=spec)
-    ip, resistivity, _ip_bodies, ip_facts = read_ip(
-        ip_volume_runs, ip_runs, spec.epsg, notes, settings=spec
-    )
-    surface = read_samples(
-        assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
-    )
-    samples, rocks = surface.soils, surface.rocks
+    compiled, areas, boundary, notes = found.compiled, found.areas, found.boundary, found.notes
+    # A map reads the soils and rock chips only in the elements of some model's suite.
     suites = {element for elements in compiled.suites.values() for element in elements}
+    samples, rocks = found.inputs.samples, found.inputs.rocks
     if samples is not None:
         samples = samples[samples["element"].isin(suites)].reset_index(drop=True)
     if rocks is not None:
         rocks = rocks[rocks["element"].isin(suites)].reset_index(drop=True)
-    systems = (
-        system_rasters(Path(mineral_systems_run), spec.epsg, list(compiled.systems))
-        if mineral_systems_run is not None
-        else {}
-    )
-    layers = geology_maps.read_maps(spec.geology, base, spec.epsg)
-    geology = (
-        rock_units([(item.title, item.area, item.units) for item in layers], spec.rock_units)
-        if layers and spec.rock_units is not None
-        else None
-    )
-    compiled = replace(compiled, dependence=spec.dependence())
-    if geology is not None:
-        compiled = evidence.barren_from_map(compiled, geology, within=boundary)
-    inputs = EvidenceInputs(
-        magnetic=magnetic,
-        ip=ip,
-        resistivity=resistivity,
-        samples=samples,
-        rocks=rocks,
-        systems=systems,
-        geology=geology,
-        unjudged=surface.unjudged,
-        missing=missing_reasons(magnetic_runs, ip_volume_runs, ip_runs),
-        rule=spec.reading_rule(),
-    )
+    inputs = replace(found.inputs, samples=samples, rocks=rocks)
     grid = maps.MapGrid.over(boundary, spec.grid.cell_m, spec.epsg)
     minimum = compiled.cut("geochemistry", "minimum_samples")
     reach = {
@@ -352,7 +273,7 @@ def execute(
         compiled=compiled,
         grid=grid,
         scores=scores,
-        levels=surface.levels,
+        levels=found.surface.levels,
         boundary=boundary,
         areas=areas,
         terrain=beside(spec.terrain, base) if spec.terrain else None,
@@ -361,15 +282,15 @@ def execute(
         provenance=package_lineage(spec, base, runs, own),
         record={
             "specification": str(spec_path),
-            "magnetic_models": magnetic_facts,
-            "ip_models": ip_facts,
+            "magnetic_models": found.magnetic_facts,
+            "ip_models": found.ip_facts,
             "evidence_settings": spec.evidence_settings(),
-            "populations": surface.populations,
+            "populations": found.surface.populations,
             "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
             "database_run": database_id,
             "drilling": drilling,
-            "geology": [item.title for item in layers],
-            "boundary": boundary_record,
+            "geology": [item.title for item in found.layers],
+            "boundary": found.boundary_record,
             "surface_reach": [item.record() for item in reach.values()],
             "notes": notes,
         },

@@ -36,9 +36,12 @@ from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products import sheet_package
 
 __all__ = [
+    "AssembledEvidence",
     "DepositHypothesesSpec",
     "EvidenceSettings",
+    "EvidenceSpec",
     "SurfaceSamples",
+    "assemble_evidence",
     "execute",
     "missing_reasons",
     "read_ip",
@@ -141,22 +144,23 @@ class EvidenceSettings(BaseModel):
         return {name: getattr(self, name) for name in EvidenceSettings.model_fields}
 
 
-class DepositHypothesesSpec(EvidenceSettings):
-    """The native specification: the licence's hypotheses, its detail areas, its maps and the
-    table classing their units, and which magnetic models and surface populations are read.
-    ``boundary`` (and ``boundary_layer``, as the deposit maps read it) is the licence outline
-    over which barren ground's map rows are taken (``deposit_evidence.barren_from_map``); where
-    it is omitted they are taken over all the ground the maps draw. ``archive_root`` and
-    ``provenance`` say where the files behind the outputs lie, as for a package
-    (``sheet_package.PresentationSpec``). The settings of :class:`EvidenceSettings` say how the
-    evidence is read."""
+class EvidenceSpec(EvidenceSettings):
+    """What the deposit hypotheses and the deposit maps both read, which each specification
+    holds alike, so that a cell of a map is scored on the evidence an area or a body is
+    (:func:`assemble_evidence`): the licence's hypotheses, its boundary (``boundary``, and
+    ``boundary_layer`` naming its polygon layer where the file holds several; the file's first
+    layer, reprojected to ``epsg``, where omitted), the detail areas, the maps and the table
+    classing their units, which magnetic models and surface populations are read, and
+    ``archive_root`` and ``provenance``, which say where the files behind the outputs lie, as
+    for a package (``sheet_package.PresentationSpec``). The settings of
+    :class:`EvidenceSettings` say how the evidence is read."""
 
     project: str = Field(min_length=1)
     epsg: int
     hypotheses: str = Field(min_length=1)
     boundary: str | None = None
     boundary_layer: str | None = None
-    detail_areas: tuple[sheet_package.AreaOutline, ...] = Field(min_length=1)
+    detail_areas: tuple[sheet_package.AreaOutline, ...] = ()
     geology: tuple[geology_maps.GeologyMap, ...] = ()
     rock_units: RockUnits | None = None
     magnetics: MagneticChoice | None = None
@@ -172,6 +176,15 @@ class DepositHypothesesSpec(EvidenceSettings):
             raise ValueError("declared geological maps need the rock_units table to class them")
         geology_maps.check_areas(self.geology, [area.name for area in self.detail_areas])
         return self
+
+
+class DepositHypothesesSpec(EvidenceSpec):
+    """The native specification: what :class:`EvidenceSpec` reads, with at least one detail
+    area. ``boundary`` is the licence outline over which barren ground's map rows are taken
+    (``deposit_evidence.barren_from_map``); where it is omitted they are taken over all the
+    ground the maps draw."""
+
+    detail_areas: tuple[sheet_package.AreaOutline, ...] = Field(min_length=1)
 
 
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
@@ -590,15 +603,32 @@ def licence_boundary(path: Path, layer: str | None, epsg: int):
     return shape, {"path": str(path), "layer": read, "layer_crs": source, "epsg": epsg}
 
 
-def _area_of(footprint, areas: Sequence[tuple[str, Any]]) -> str | None:
-    shared = [(footprint.intersection(geometry).area, name) for name, geometry in areas]
-    best = max(shared, default=(0.0, None))
-    return best[1] if best[0] > 0 else None
+@dataclass(frozen=True)
+class AssembledEvidence:
+    """The evidence a specification and its runs give (:func:`assemble_evidence`): the licence's
+    hypotheses compiled under its settings, with barren ground's map rows where its maps are
+    classed; the inputs the evidence is read from; the detail areas in plan; the licence
+    boundary and what was read of it (``None`` where the specification names none); the base
+    bodies of the magnetic models, then of the joint IP fits, each as its model's label, its
+    run's id and the body; a record of each model read or withheld; the surface samples; the
+    maps read; and the notes the readers left."""
+
+    compiled: Any
+    inputs: EvidenceInputs
+    areas: list[tuple[str, Any]]
+    boundary: Any
+    boundary_record: dict[str, Any] | None
+    bodies: list[tuple[str, str, Any]]
+    magnetic_facts: Any
+    ip_facts: Any
+    surface: SurfaceSamples
+    layers: tuple[geology_maps.MapUnits, ...]
+    notes: list[str]
 
 
-def execute(
-    spec_path: Path,
-    output: Path,
+def assemble_evidence(
+    spec: EvidenceSpec,
+    base: Path,
     *,
     assay_runs: Sequence[Path] = (),
     pxrf_runs: Sequence[Path] = (),
@@ -606,34 +636,26 @@ def execute(
     magnetic_runs: Sequence[Path] = (),
     ip_volume_runs: Sequence[Path] = (),
     ip_runs: Sequence[Path] = (),
-) -> dict[str, Any]:
-    """Score every detail area and every 3-D body the runs hold and write the outputs."""
+) -> AssembledEvidence:
+    """Read the evidence a specification names (its files relative to ``base``) from its runs,
+    once for the deposit hypotheses and the deposit maps alike: the boundary, the detail areas,
+    the magnetic and IP models, the surface samples, the mineral-systems rasters and the classed
+    maps, and the hypotheses compiled under the specification's settings."""
 
     from shapely import force_2d
 
     from mining_pipeline.core.interpretation import deposit_evidence as evidence
-    from mining_pipeline.core.interpretation import evidence_contract
     from mining_pipeline.core.interpretation.deposit_models import load_licence
-    from mining_pipeline.core.interpretation.deposit_sources import (
-        body_target,
-        rock_units,
-        system_rasters,
-    )
+    from mining_pipeline.core.interpretation.deposit_sources import rock_units, system_rasters
     from mining_pipeline.core.spatial.vector_io import read_layer_in
-    from mining_pipeline.engine.workflows.package_layers import package_lineage
-    from mining_pipeline.products import deposit_hypotheses as product
 
-    if not any(
-        (assay_runs, pxrf_runs, mineral_systems_run, magnetic_runs, ip_volume_runs, ip_runs)
-    ):
-        raise ValueError("interpretation.deposit-hypotheses needs at least one finished run")
-    spec_path = Path(spec_path).resolve()
-    base = spec_path.parent
-    spec = DepositHypothesesSpec.model_validate(
-        read_specification(spec_path, "interpretation.deposit-hypotheses")
-    )
     compiled = load_licence(beside(spec.hypotheses, base))
     notes: list[str] = []
+    boundary = boundary_record = None
+    if spec.boundary is not None:
+        boundary, boundary_record = licence_boundary(
+            beside(spec.boundary, base), spec.boundary_layer, spec.epsg
+        )
     # Outlines drawn in Google Earth carry heights; the evidence is measured in plan.
     areas = [
         (
@@ -667,11 +689,6 @@ def execute(
         if layers and spec.rock_units is not None
         else None
     )
-    boundary = boundary_record = None
-    if spec.boundary is not None:
-        boundary, boundary_record = licence_boundary(
-            beside(spec.boundary, base), spec.boundary_layer, spec.epsg
-        )
     compiled = replace(compiled, dependence=spec.dependence())
     if geology is not None:
         compiled = evidence.barren_from_map(compiled, geology, within=boundary)
@@ -687,11 +704,71 @@ def execute(
         missing=missing_reasons(magnetic_runs, ip_volume_runs, ip_runs),
         rule=spec.reading_rule(),
     )
+    return AssembledEvidence(
+        compiled=compiled,
+        inputs=inputs,
+        areas=areas,
+        boundary=boundary,
+        boundary_record=boundary_record,
+        bodies=[*magnetic_bodies, *ip_bodies],
+        magnetic_facts=magnetic_facts,
+        ip_facts=ip_facts,
+        surface=surface,
+        layers=layers,
+        notes=notes,
+    )
+
+
+def _area_of(footprint, areas: Sequence[tuple[str, Any]]) -> str | None:
+    shared = [(footprint.intersection(geometry).area, name) for name, geometry in areas]
+    best = max(shared, default=(0.0, None))
+    return best[1] if best[0] > 0 else None
+
+
+def execute(
+    spec_path: Path,
+    output: Path,
+    *,
+    assay_runs: Sequence[Path] = (),
+    pxrf_runs: Sequence[Path] = (),
+    mineral_systems_run: Path | None = None,
+    magnetic_runs: Sequence[Path] = (),
+    ip_volume_runs: Sequence[Path] = (),
+    ip_runs: Sequence[Path] = (),
+) -> dict[str, Any]:
+    """Score every detail area and every 3-D body the runs hold and write the outputs."""
+
+    from mining_pipeline.core.interpretation import deposit_evidence as evidence
+    from mining_pipeline.core.interpretation import evidence_contract
+    from mining_pipeline.core.interpretation.deposit_sources import body_target
+    from mining_pipeline.engine.workflows.package_layers import package_lineage
+    from mining_pipeline.products import deposit_hypotheses as product
+
+    if not any(
+        (assay_runs, pxrf_runs, mineral_systems_run, magnetic_runs, ip_volume_runs, ip_runs)
+    ):
+        raise ValueError("interpretation.deposit-hypotheses needs at least one finished run")
+    spec_path = Path(spec_path).resolve()
+    base = spec_path.parent
+    spec = DepositHypothesesSpec.model_validate(
+        read_specification(spec_path, "interpretation.deposit-hypotheses")
+    )
+    found = assemble_evidence(
+        spec,
+        base,
+        assay_runs=assay_runs,
+        pxrf_runs=pxrf_runs,
+        mineral_systems_run=mineral_systems_run,
+        magnetic_runs=magnetic_runs,
+        ip_volume_runs=ip_volume_runs,
+        ip_runs=ip_runs,
+    )
+    compiled, inputs, areas, notes = found.compiled, found.inputs, found.areas, found.notes
     targets = [
         Target(f"area:{name}", AREA, name, name, geometry, 0.0, math.inf)
         for name, geometry in areas
     ]
-    for label, run_id, body in (*magnetic_bodies, *ip_bodies):
+    for label, run_id, body in found.bodies:
         target = body_target(body, f"body:{label}/{body.body_id}", None)
         targets.append(
             replace(
@@ -723,16 +800,16 @@ def execute(
         compiled=compiled,
         results=results,
         provenance=package_lineage(spec, base, runs, own),
-        levels=surface.levels,
+        levels=found.surface.levels,
         record={
             "specification": str(spec_path),
-            "magnetic_models": magnetic_facts,
-            "ip_models": ip_facts,
+            "magnetic_models": found.magnetic_facts,
+            "ip_models": found.ip_facts,
             "evidence_settings": spec.evidence_settings(),
-            "populations": surface.populations,
+            "populations": found.surface.populations,
             "mineral_systems_run": str(mineral_systems_run) if mineral_systems_run else None,
-            "geology": [item.title for item in layers],
-            "boundary": boundary_record,
+            "geology": [item.title for item in found.layers],
+            "boundary": found.boundary_record,
             "rock_units": spec.rock_units.model_dump() if spec.rock_units else None,
             "magnetics": spec.magnetics.model_dump() if spec.magnetics else None,
             "geochemistry": spec.geochemistry.model_dump() if spec.geochemistry else None,

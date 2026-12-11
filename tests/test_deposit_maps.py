@@ -9,6 +9,7 @@ import itertools
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import geopandas as gpd
 import numpy as np
@@ -150,6 +151,73 @@ def test_a_cell_is_scored_as_the_area_ranking_scores_its_window(tmp_path):
     factors = evidence_contract.score(compiled, cells[index])["bayes_factors"]
     for row, model in enumerate(scores.models):
         assert 10 ** values.against_barren[row, index] == pytest.approx(factors[model])
+
+
+def test_the_maps_and_the_hypotheses_read_the_same_evidence_from_one_specification(
+    tmp_path, monkeypatch
+):
+    """A cell of a map is scored on the evidence an area or a body is: from the evidence part of
+    one specification and the same runs, the deposit hypotheses and the deposit maps compile the
+    same hypotheses and read the same inputs, the maps reading the soils and rock chips only in
+    the elements of some model's suite."""
+
+    import copy
+    import pickle
+    from dataclasses import fields
+
+    from mining_pipeline.core.interpretation import deposit_evidence
+    from mining_pipeline.engine.workflows import deposit_hypotheses, deposit_maps
+
+    runs = _runs(tmp_path)
+    arguments: dict[str, Any] = {
+        key: Path(value) if isinstance(value, str) else [Path(item) for item in value]
+        for key, value in runs.items()
+    }
+    maps_spec = _map_specification(tmp_path)
+    native = json.loads(maps_spec.read_text(encoding="utf-8"))
+    shared = set(deposit_hypotheses.EvidenceSpec.model_fields)
+    assert set(native) - shared == {"grid"}
+    hypotheses_spec = tmp_path / "deposit_hypotheses.json"
+    hypotheses_spec.write_text(
+        json.dumps(
+            {
+                **{key: value for key, value in native.items() if key in shared},
+                "standard_exceptions": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    read: dict[str, tuple] = {}
+    assemble, evaluate = deposit_evidence.assemble, maps.evaluate
+
+    def hypotheses_read(target, inputs, compiled):
+        read.setdefault("hypotheses", (copy.deepcopy(inputs), compiled))
+        return assemble(target, inputs, compiled)
+
+    def maps_read(grid, inputs, compiled, **settings):
+        read["maps"] = (copy.deepcopy(inputs), compiled)
+        return evaluate(grid, inputs, compiled, **settings)
+
+    monkeypatch.setattr(deposit_evidence, "assemble", hypotheses_read)
+    deposit_hypotheses.execute(hypotheses_spec, tmp_path / "hypotheses", **arguments)
+    # The maps read each window through the same assemble, so it is watched no longer.
+    monkeypatch.setattr(deposit_evidence, "assemble", assemble)
+    monkeypatch.setattr(maps, "evaluate", maps_read)
+    deposit_maps.execute(maps_spec, tmp_path / "maps", **arguments)
+
+    (by_area, compiled), (by_cell, compiled_too) = read["hypotheses"], read["maps"]
+    assert pickle.dumps(compiled) == pickle.dumps(compiled_too)
+    suites = {element for elements in compiled.suites.values() for element in elements}
+    assert by_area.magnetic and by_area.ip and by_area.samples is not None
+    for item in fields(by_area):
+        if item.name == "cache":
+            continue
+        expected = getattr(by_area, item.name)
+        if item.name in ("samples", "rocks") and expected is not None:
+            expected = expected[expected["element"].isin(suites)].reset_index(drop=True)
+            pd.testing.assert_frame_equal(getattr(by_cell, item.name), expected, check_exact=True)
+        else:
+            assert pickle.dumps(getattr(by_cell, item.name)) == pickle.dumps(expected), item.name
 
 
 def test_the_bayes_factor_against_the_others_weighs_the_other_models_by_their_priors():
