@@ -196,7 +196,7 @@ def read_constraint_features(path: Path, *, epsg: int):
 
     frames = []
     for layer in vector_io.layer_names(path):
-        frame = gpd.read_file(path, layer=layer)
+        frame = vector_io.read_layer_as_written(path, layer)
         if not hasattr(frame, "geometry") or frame.empty:
             continue
         value = _column(frame.columns, "susceptibility")

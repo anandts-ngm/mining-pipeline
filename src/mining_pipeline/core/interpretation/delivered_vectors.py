@@ -184,13 +184,11 @@ def sanitize_layer_name(source_layer: str, source_stem: str) -> str:
 def read_delivered_layers(path: Path, *, epsg: int) -> list[DeliveredLayer]:
     """Every geometry layer of a GeoPackage in the target CRS; tables and empty layers skipped."""
 
-    import geopandas as gpd
-
     path = Path(path)
     layers: list[DeliveredLayer] = []
     used: set[str] = set()
     for source_layer in vector_io.layer_names(path):
-        frame = gpd.read_file(path, layer=source_layer)
+        frame = vector_io.read_layer_as_written(path, source_layer)
         if not hasattr(frame, "geometry") or frame.empty or frame.geometry.isna().all():
             continue
         types = set(frame.geom_type.dropna())

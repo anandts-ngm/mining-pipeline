@@ -770,9 +770,8 @@ def _map_positions(
     """Each historical hole's position on the declared maps (``map_positions``), and the depth a
     map records for it where it records a positive one."""
 
-    import geopandas as gpd
-
     from mining_pipeline.core.drilling.register_readers import hole_number
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
 
     prefix = historical["hole_prefix"]
     map_positions: dict[str, tuple[float, float]] = {}
@@ -781,7 +780,7 @@ def _map_positions(
         frame = (
             pd.read_csv(resolve(source["path"]))
             if str(source["path"]).casefold().endswith(".csv")
-            else gpd.read_file(resolve(source["path"]), layer=source.get("layer")).to_crs(epsg)
+            else read_layer_in(resolve(source["path"]), source.get("layer"), epsg)
         )
         for row in frame.to_dict("records"):
             number = hole_number(row.get(source["id_column"]))
@@ -869,10 +868,9 @@ def read_hole_evidence(
     scatter. The summary's ``historical_placement`` says which, for the holes inside ``bounds``.
     """
 
-    import geopandas as gpd
-
     from mining_pipeline.core.drilling.normalization import read_register
     from mining_pipeline.core.drilling.register_readers import sample_depth
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
 
     if spec is None:
         notes.append(NO_DRILLING)
@@ -886,7 +884,7 @@ def read_hole_evidence(
 
     field_positions, placed_by, source_records = _field_fixes(
         collar_sources(historical),
-        read=lambda source: gpd.read_file(resolve(source.path), layer=source.layer).to_crs(epsg),
+        read=lambda source: read_layer_in(resolve(source.path), source.layer, epsg),
         prefix=prefix,
         map_positions=map_positions,
     )

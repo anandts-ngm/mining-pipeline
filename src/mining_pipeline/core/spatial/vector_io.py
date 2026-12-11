@@ -9,8 +9,10 @@ lazy and local to the vector code paths.
 from __future__ import annotations
 
 import re
+import shutil
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -53,15 +55,84 @@ class VectorLayerInfo:
         return self.geometry_type.split(" ")[0]
 
 
-def layer_names(path: Path | str) -> list[str]:
-    """Names of the layers in a vector dataset, in the order GDAL reports them."""
+#: The files SQLite keeps beside a database whose latest writes are not all in its main file:
+#: the write-ahead log, its shared-memory index and the rollback journal.
+SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+
+
+def sqlite_sidecars(path: Path | str) -> tuple[Path, ...]:
+    """The SQLite files (:data:`SQLITE_SIDECARS`) lying beside the database ``path``."""
+
+    path = Path(path)
+    beside = (path.with_name(path.name + suffix) for suffix in SQLITE_SIDECARS)
+    return tuple(sidecar for sidecar in beside if sidecar.is_file())
+
+
+def copy_geopackage(path: Path | str, folder: Path | str) -> Path:
+    """A copy of the GeoPackage ``path`` in ``folder``, under its own name, with each SQLite file
+    beside it (:func:`sqlite_sidecars`). Opened, the copy holds what the latest commit wrote, and
+    ``path``'s own folder is left as it was."""
+
+    path, folder = Path(path), Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    copy = folder / path.name
+    shutil.copy2(path, copy)
+    for sidecar in sqlite_sidecars(path):
+        shutil.copy2(sidecar, folder / sidecar.name)
+    return copy
+
+
+@contextmanager
+def readable(path: Path | str) -> Iterator[tuple[Path, dict[str, str]]]:
+    """Where ``path`` is opened to read what it holds without changing it, and the open options
+    to open it with.
+
+    A GeoPackage is an SQLite database, and opening one in place can change it. A database in
+    write-ahead-log mode keeps its latest commits in its ``-wal`` file until a checkpoint copies
+    them into the main file, as QField leaves the returns it syncs. Closing such a file, GDAL
+    checkpoints the log into the main file and deletes the log and its ``-shm`` index, even
+    when it opened the file with ``IMMUTABLE=YES``, which moreover reads the main file without
+    the log's commits (GDAL 3.12; ``tests/test_vector_io_archive.py``). So a GeoPackage with an
+    SQLite file beside it is copied with them into a scratch folder, deleted on leaving, and the
+    copy is opened as SQLite opens a database, applying the log to the copy. A GeoPackage with
+    none holds all it has in its main file and is opened immutable: SQLite then takes no lock and
+    writes no file beside it. Any other file is opened where it is.
+    """
+
+    path = Path(path)
+    if path.suffix.casefold() != ".gpkg":
+        yield path, {}
+    elif not sqlite_sidecars(path):
+        yield path, {"IMMUTABLE": "YES"}
+    else:
+        with TemporaryDirectory(prefix="geopackage_") as scratch:
+            yield copy_geopackage(path, scratch), {}
+
+
+def layers(path: Path | str) -> list[tuple[str, str | None]]:
+    """Each layer of a vector dataset with its geometry type (``None`` for a table), in the order
+    GDAL reports them.
+
+    The layers are listed through :func:`readable`. GDAL lists layers without open options, so
+    a GeoPackage with no SQLite file beside it is opened as SQLite opens one: a database in
+    write-ahead-log mode then gets a log and an index while it is open, which SQLite deletes
+    again on closing it, so its folder is left as it was."""
+
     import pyogrio
     from pyogrio.errors import DataLayerError, DataSourceError
 
-    try:
-        return [str(name) for name in pyogrio.list_layers(str(path))[:, 0]]
-    except (DataSourceError, DataLayerError) as exc:
-        raise VectorDatasetError(f"cannot list the layers of {path}: {exc}") from exc
+    with readable(path) as (source, _options):
+        try:
+            listed = pyogrio.list_layers(str(source))
+        except (DataSourceError, DataLayerError) as exc:
+            raise VectorDatasetError(f"cannot list the layers of {path}: {exc}") from exc
+    return [(str(name), None if kind is None else str(kind)) for name, kind in listed]
+
+
+def layer_names(path: Path | str) -> list[str]:
+    """Names of the layers in a vector dataset, in the order GDAL reports them (:func:`layers`)."""
+
+    return [name for name, _kind in layers(path)]
 
 
 def layer_named(path: Path | str, name: str) -> str:
@@ -78,16 +149,22 @@ def layer_named(path: Path | str, name: str) -> str:
 def layer_info(
     path: Path | str, layer: str | None = None, *, bounds: bool = False
 ) -> VectorLayerInfo:
-    """Geometry type, CRS, fields and exact feature count of one layer (the first by default)."""
+    """Geometry type, CRS, fields and exact feature count of one layer (the first by default),
+    read through :func:`readable`."""
     import pyogrio
     from pyogrio.errors import DataLayerError, DataSourceError
 
-    try:
-        info = pyogrio.read_info(
-            str(path), layer=layer, force_feature_count=True, force_total_bounds=bounds
-        )
-    except (DataSourceError, DataLayerError) as exc:
-        raise VectorDatasetError(f"cannot read layer {layer!r} of {path}: {exc}") from exc
+    with readable(path) as (source, options):
+        try:
+            info = pyogrio.read_info(
+                str(source),
+                layer=layer,
+                force_feature_count=True,
+                force_total_bounds=bounds,
+                **options,
+            )
+        except (DataSourceError, DataLayerError) as exc:
+            raise VectorDatasetError(f"cannot read layer {layer!r} of {path}: {exc}") from exc
     total = info.get("total_bounds") if bounds else None
     return VectorLayerInfo(
         name=str(info.get("layer_name") or layer or ""),
@@ -99,22 +176,29 @@ def layer_info(
     )
 
 
+def layer_fields(path: Path | str, layer: str | None = None) -> tuple[str, ...]:
+    """The attribute fields of one layer (the first by default), read through :func:`readable`
+    without counting its features."""
+
+    import pyogrio
+    from pyogrio.errors import DataLayerError, DataSourceError
+
+    with readable(path) as (source, options):
+        try:
+            info = pyogrio.read_info(str(source), layer=layer, **options)
+        except (DataSourceError, DataLayerError) as exc:
+            raise VectorDatasetError(f"cannot read layer {layer!r} of {path}: {exc}") from exc
+    return tuple(str(name) for name in info.get("fields", ()))
+
+
 def read_attributes(
     path: Path | str, layer: str | None = None, *, columns: Sequence[str] | None = None
 ):
     """A layer's attribute table as a pandas DataFrame, without reading geometry."""
-    import pyogrio
-    from pyogrio.errors import DataLayerError, DataSourceError
 
-    try:
-        return pyogrio.read_dataframe(
-            str(path),
-            layer=layer,
-            columns=None if columns is None else list(columns),
-            read_geometry=False,
-        )
-    except (DataSourceError, DataLayerError) as exc:
-        raise VectorDatasetError(f"cannot read layer {layer!r} of {path}: {exc}") from exc
+    return read_layer_as_written(
+        path, layer, columns=None if columns is None else list(columns), read_geometry=False
+    )
 
 
 def read_records(
@@ -323,8 +407,6 @@ def read_boundary_with_provenance(path: Path, assume_epsg: int = 4326) -> Bounda
 
 
 def _read_vector(path: Path):
-    import geopandas as gpd
-
     layer: str | None = None
     if path.is_dir() and path.suffix.casefold() == ".gdb":
         layers = tuple(layer_names(path))
@@ -342,7 +424,7 @@ def _read_vector(path: Path):
             )
         layer = candidates[0]
 
-    return gpd.read_file(path, layer=layer, engine="pyogrio"), layer
+    return read_layer_as_written(path, layer), layer
 
 
 def source_epsg(frame) -> int | None:
@@ -371,26 +453,20 @@ def to_target_crs(frame, target_epsg: int, *, source_crs=None):
     return frame if frame.crs == CRS.from_epsg(target_epsg) else frame.to_crs(epsg=target_epsg)
 
 
-def _read_only_options(path: Path | str) -> dict[str, str]:
-    """A GeoPackage opened immutable: SQLite then takes no lock and writes no journal or
-    shared-memory file beside it, so reading an archived file or a sealed run's file leaves its
-    folder as it was."""
-
-    return {"IMMUTABLE": "YES"} if Path(path).suffix.casefold() == ".gpkg" else {}
-
-
-def read_layer_as_written(path: Path | str, layer: str):
-    """One layer as its file holds it, in its own CRS or none: a GeoDataFrame, or a DataFrame
-    for a table without geometry. A GeoPackage is opened immutable, as ``read_layer_in`` opens
-    it."""
+def read_layer_as_written(path: Path | str, layer: str | None = None, **read):
+    """One layer (the first where ``layer`` is None) as its file holds it, in its own CRS or
+    none: a GeoDataFrame, or a DataFrame for a table without geometry. ``read`` passes on what
+    ``pyogrio.read_dataframe`` reads (``columns``, ``read_geometry``, ``fid_as_index``, ...).
+    The file is opened through :func:`readable`, so its folder is left as it was."""
 
     import pyogrio
     from pyogrio.errors import DataLayerError, DataSourceError
 
-    try:
-        return pyogrio.read_dataframe(path, layer=layer, **_read_only_options(path))
-    except (DataSourceError, DataLayerError) as exc:
-        raise VectorDatasetError(f"cannot read layer {layer!r} of {path}: {exc}") from exc
+    with readable(path) as (source, options):
+        try:
+            return pyogrio.read_dataframe(source, layer=layer, **read, **options)
+        except (DataSourceError, DataLayerError) as exc:
+            raise VectorDatasetError(f"cannot read layer {layer!r} of {path}: {exc}") from exc
 
 
 def read_layer_in(
@@ -407,19 +483,13 @@ def read_layer_in(
     counting from 1, where given.
 
     A layer without a declared CRS is refused: stamping the project's on it would draw it, and
-    measure against it, wherever its numbers happen to fall. A GeoPackage is opened immutable
-    (``_read_only_options``).
+    measure against it, wherever its numbers happen to fall. The file is opened through
+    :func:`readable`, so its folder is left as it was.
     """
 
-    import pyogrio
-
     named = layer or "first layer"
-    frame = pyogrio.read_dataframe(
-        path,
-        layer=layer,
-        columns=None if columns is None else list(columns),
-        bbox=bbox,
-        **_read_only_options(path),
+    frame = read_layer_as_written(
+        path, layer, columns=None if columns is None else list(columns), bbox=bbox
     )
     if frame.crs is None:
         raise ValueError(f"{path} ({named}) declares no CRS")
@@ -428,13 +498,6 @@ def read_layer_in(
             raise ValueError(f"{path} ({named}) holds {len(frame)} features, not feature {feature}")
         frame = frame.iloc[[feature - 1]]
     return to_target_crs(frame, epsg)
-
-
-def read_layer(path: Path, layer: str):
-    """Read one layer of a GeoPackage into a GeoDataFrame (used to load Phase 1 AOIs)."""
-    import geopandas as gpd
-
-    return gpd.read_file(Path(path), layer=layer)
 
 
 def write_layer(gdf, path: Path, layer: str, mode: str = "w") -> Path:

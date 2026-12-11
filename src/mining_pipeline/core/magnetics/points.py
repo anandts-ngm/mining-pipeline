@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-import pyogrio
 
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.spatial import vector_io
 
 VECTOR_SUFFIXES = frozenset({".shp", ".gpkg", ".geojson"})
 _ALIASES = {
@@ -69,10 +69,10 @@ for _channel in (
 
 def survey_layers(path):
     result = []
-    for name, geometry in pyogrio.list_layers(path):
+    for name, geometry in vector_io.layers(path):
         if geometry != "Point":
             continue
-        fields = pyogrio.read_info(path, layer=name)["fields"]
+        fields = vector_io.layer_fields(path, name)
         if any(_ALIASES.get(str(f).casefold()) == "Mag" for f in fields):
             result.append(name)
     return result
@@ -83,9 +83,9 @@ def read_points(path):
 
     frames = []
     for layer in survey_layers(path):
-        fields = pyogrio.read_info(path, layer=layer)["fields"]
+        fields = vector_io.layer_fields(path, layer)
         columns = [f for f in fields if str(f).casefold() in _ALIASES]
-        frame = pyogrio.read_dataframe(path, layer=layer, columns=columns, fid_as_index=True)
+        frame = vector_io.read_layer_as_written(path, layer, columns=columns, fid_as_index=True)
         frame["point_record"] = frame.index.astype(str)
         if frame.crs is None:
             raise MagneticCampaignError(f"magnetic points have no CRS: {path}:{layer}")

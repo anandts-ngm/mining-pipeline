@@ -429,10 +429,10 @@ def write_fractionation_screen(
 
     import json
 
-    import geopandas as gpd
     import pandas as pd
 
     from mining_pipeline.core.geochemistry import assay_lab
+    from mining_pipeline.core.spatial.vector_io import read_layer_as_written
 
     harvest = assay_lab.read_certificates_under(lab_root)
     if not harvest.certificates:
@@ -444,7 +444,7 @@ def write_fractionation_screen(
     points = None
     lithology: dict[str, str] = {}
     if samples is not None and Path(samples).is_file():
-        points = gpd.read_file(samples, layer="rockchip_sample_point")
+        points = read_layer_as_written(samples, "rockchip_sample_point")
         points["sample_id"] = points["sample_id"].astype(str).str.strip()
         lithology = dict(
             zip(

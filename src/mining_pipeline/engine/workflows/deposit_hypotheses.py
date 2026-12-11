@@ -572,12 +572,11 @@ def licence_boundary(path: Path, layer: str | None, epsg: int):
     layer where none is named (a GeoPackage may hold the licence in several CRSs beside its
     outline and vertices; any polygon layer of the licence reprojects to the same ground)."""
 
-    import pyogrio
     from shapely import force_2d
 
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
+    from mining_pipeline.core.spatial.vector_io import layer_info, layer_names, read_layer_in
 
-    read = layer or str(pyogrio.list_layers(path)[0][0])
+    read = layer or layer_names(path)[0]
     frame = read_layer_in(path, read, epsg)
     shape = force_2d(frame.geometry.union_all())
     if shape.is_empty or shape.geom_type not in ("Polygon", "MultiPolygon"):
@@ -585,7 +584,7 @@ def licence_boundary(path: Path, layer: str | None, epsg: int):
             f"{path.name} layer {read} holds {shape.geom_type}, not the licence polygon; name its "
             "polygon layer with boundary_layer"
         )
-    source = pyogrio.read_info(path, layer=read).get("crs")
+    source = layer_info(path, read).crs
     return shape, {"path": str(path), "layer": read, "layer_crs": source, "epsg": epsg}
 
 

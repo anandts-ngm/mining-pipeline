@@ -13,7 +13,6 @@ exactly as it places the zones of the historical trenches.
 from __future__ import annotations
 
 import math
-import shutil
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -107,8 +106,8 @@ def read_wall_panels(
 ):
     """Every panel of the given trenches across the QField returns, one record per panel.
 
-    Each GeoPackage is read from a copy with its write-ahead log, because opening the original
-    could checkpoint the log into it and change the source bytes. Copies of one panel in several
+    Each GeoPackage is read from a copy with its SQLite files (``vector_io.copy_geopackage``),
+    because opening the original could checkpoint its log into it and change the source bytes. Copies of one panel in several
     returns are merged by the QField deduplication rules (the most recent edit wins; versions no
     edit time orders are all kept and flagged ``edit_conflict``). Returns the panels and a
     record of what the merge decided.
@@ -117,20 +116,15 @@ def read_wall_panels(
     import geopandas as gpd
 
     from mining_pipeline.core.geology.field_mapping import _deduplicate
-    from mining_pipeline.core.spatial.vector_io import to_target_crs
+    from mining_pipeline.core.spatial.vector_io import copy_geopackage, to_target_crs
 
     wanted = None if trench_ids is None else {str(item) for item in trench_ids}
     frames = []
     with tempfile.TemporaryDirectory(prefix="wall_panels_") as scratch:
         for index, database in enumerate(databases):
             database = Path(database)
-            copy = Path(scratch) / str(index)
-            copy.mkdir()
-            shutil.copyfile(database, copy / database.name)
-            sidecar = database.with_name(database.name + "-wal")
-            if sidecar.is_file():
-                shutil.copyfile(sidecar, copy / sidecar.name)
-            frame = gpd.read_file(copy / database.name, layer=layer)
+            copy = copy_geopackage(database, Path(scratch) / str(index))
+            frame = gpd.read_file(copy, layer=layer)
             if wanted is not None:
                 frame = frame[frame.trench_id.astype(str).isin(wanted)]
             if frame.empty:

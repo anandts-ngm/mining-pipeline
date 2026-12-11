@@ -15,7 +15,6 @@ import hashlib
 import json
 import math
 import re
-import shutil
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -320,22 +319,19 @@ class PackageScene:
         return to_target_crs(frame, self.epsg)
 
     def private_copy(self, path: Path) -> Path:
-        """A copy of a GeoPackage with its -wal and -shm files.
+        """A copy of a GeoPackage with its SQLite files (``vector_io.copy_geopackage``), made
+        once in the build's temporary folder.
 
         Run and input folders are read-only, and opening a GeoPackage in place can create or
-        change its -wal and -shm files, so every GeoPackage is read from a copy in the build's
-        temporary folder.
+        change its -wal and -shm files, so every GeoPackage is read from a copy.
         """
 
+        from mining_pipeline.core.spatial.vector_io import copy_geopackage
+
         path = Path(path)
-        target = self.cache / hashlib.sha1(str(path).encode("utf-8")).hexdigest()[:12] / path.name
-        if not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            for suffix in ("", "-wal", "-shm"):
-                source = Path(str(path) + suffix)
-                if source.is_file():
-                    shutil.copy2(source, Path(str(target) + suffix))
-        return target
+        folder = self.cache / hashlib.sha1(str(path).encode("utf-8")).hexdigest()[:12]
+        target = folder / path.name
+        return target if target.exists() else copy_geopackage(path, folder)
 
 
 # ---- words -------------------------------------------------------------------------------------

@@ -941,11 +941,12 @@ def write_anomaly_csv(output_dir: Path, prefix: str, anomalies) -> Path:
 
 
 def _vector_layers(path: Path):
-    import geopandas as gpd
-
     if path.suffix.casefold() == ".gpkg":
-        return [(layer, gpd.read_file(path, layer=layer)) for layer in vector_io.layer_names(path)]
-    return [("", gpd.read_file(path))]
+        return [
+            (layer, vector_io.read_layer_as_written(path, layer))
+            for layer in vector_io.layer_names(path)
+        ]
+    return [("", vector_io.read_layer_as_written(path))]
 
 
 def _underlay_image(

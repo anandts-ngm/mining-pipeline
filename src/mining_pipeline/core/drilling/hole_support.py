@@ -330,12 +330,13 @@ def _trenches(spec: dict[str, Any], resolve, epsg: int, bounds):
     from shapely.geometry import box
 
     from mining_pipeline.core.drilling.trench_panels import panel_trenches
+    from mining_pipeline.core.spatial.vector_io import read_layer_as_written
 
     structure = spec.get("structure") or {}
     declared = structure.get("trench_centrelines")
     if not declared:
         return None
-    frame = gpd.read_file(resolve(declared["path"]), layer=declared.get("layer"))
+    frame = read_layer_as_written(resolve(declared["path"]), declared.get("layer"))
     if "statuses" in declared:
         frame = frame[frame.status.isin(declared["statuses"])]
     if frame.crs is not None:

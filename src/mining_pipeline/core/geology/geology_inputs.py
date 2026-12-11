@@ -11,7 +11,7 @@ from mining_pipeline.core.geology.field_mapping import (
     _deduplicate,
     _shared_identifiers,
 )
-from mining_pipeline.core.spatial.vector_io import to_target_crs
+from mining_pipeline.core.spatial.vector_io import read_layer_as_written, to_target_crs
 
 
 def read_observations(specs, *, resolve, fingerprint, epsg, aoi):
@@ -23,7 +23,7 @@ def read_observations(specs, *, resolve, fingerprint, epsg, aoi):
             raise ValueError(f"no geological observation databases found: {root}")
         for path in paths:
             fingerprint(path, "field geological observations")
-            frame = _canonicalise(gpd.read_file(path, layer=spec.get("layer")))
+            frame = _canonicalise(read_layer_as_written(path, spec.get("layer")))
             inventory.append({"source": str(path), "records": len(frame)})
             if frame.empty:
                 continue

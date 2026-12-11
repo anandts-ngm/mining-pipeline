@@ -80,10 +80,12 @@ def map_frame(spec, extent, *, epsg: int, resolve, notes: list[str]):
     import shapely
     from shapely.geometry import box
 
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
+
     frames = []
     covered = None
     for number, source in enumerate(map_sources(spec), start=1):
-        frame = gpd.read_file(resolve(source["path"]), layer=source["layer"]).to_crs(int(epsg))
+        frame = read_layer_in(resolve(source["path"]), source["layer"], int(epsg))
         frame = frame[frame.intersects(box(*extent))].copy()
         # The source's whole outline, coded or not and however small its units: a polygon
         # the model leaves out is still ground this map has drawn.

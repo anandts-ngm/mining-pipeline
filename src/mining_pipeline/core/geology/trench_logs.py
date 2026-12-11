@@ -35,7 +35,6 @@ from __future__ import annotations
 import fnmatch
 import math
 import re
-import shutil
 import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -440,15 +439,13 @@ def _read_file(path: Path, scratch: Path, name: str, epsg: int, contract: Layout
 
     import pyogrio
 
+    from mining_pipeline.core.spatial.vector_io import copy_geopackage
+
     # GDAL warns of a GeoPackage written without its application id (a QGIS export); the file
     # reads as one all the same.
     warnings.filterwarnings("ignore", message=".*bad application_id.*", category=RuntimeWarning)
     scratch.mkdir()
-    copy = scratch / path.name
-    shutil.copyfile(path, copy)
-    sidecar = path.with_name(path.name + "-wal")
-    if sidecar.is_file():
-        shutil.copyfile(sidecar, copy.with_name(copy.name + "-wal"))
+    copy = copy_geopackage(path, scratch)
     try:
         with warnings.catch_warnings(record=True) as warned:
             warnings.simplefilter("always")

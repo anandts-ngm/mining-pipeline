@@ -191,10 +191,12 @@ def declared_extent(spec: dict[str, Any], *, resolve: Callable[[Any], Path]):
     import geopandas as gpd
     import shapely
 
+    from mining_pipeline.core.spatial.vector_io import read_layer_in
+
     epsg = int(spec["epsg"])
     declared = spec["grid"]["extent"]
     if not isinstance(declared, dict):
-        return gpd.read_file(resolve(declared)).to_crs(epsg).geometry.union_all(), None, None
+        return read_layer_in(resolve(declared), None, epsg).geometry.union_all(), None, None
     boundary = (
         gpd.read_file(resolve(spec["boundary"])).to_crs(epsg).geometry.union_all()
         if declared.get("clip_to_boundary", True)

@@ -50,8 +50,6 @@ def crush_zones(
     analyses.
     """
 
-    import geopandas as gpd
-
     from mining_pipeline.core.drilling.logged_holes import token_intervals
     from mining_pipeline.core.drilling.trench_panels import panel_trenches
     from mining_pipeline.core.drilling.trench_tables import (
@@ -61,6 +59,7 @@ def crush_zones(
         zone_attitude,
     )
     from mining_pipeline.core.interpretation.target_sources import CrushZone
+    from mining_pipeline.core.spatial.vector_io import read_layer_as_written
 
     excluded = set(exclude_holes)
     observed = set(spec.get("observations", ["holes", "trenches"]))
@@ -133,7 +132,7 @@ def crush_zones(
     if correction is not None:
         logs = rotated_bearings(logs, float(correction))
     lines_spec = spec["trench_centrelines"]
-    lines = gpd.read_file(resolve(lines_spec["path"]), layer=lines_spec["layer"])
+    lines = read_layer_as_written(resolve(lines_spec["path"]), lines_spec["layer"])
     lines = lines[lines.status.isin(lines_spec["statuses"])].set_index("hole_id")
     # Each placed trench: its log, the centre-line its chainage runs along, the line's position
     # uncertainty, how far below ground its zones lie and how it was placed.

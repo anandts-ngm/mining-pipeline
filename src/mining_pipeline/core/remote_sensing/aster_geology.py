@@ -27,7 +27,7 @@ from mining_pipeline.core.lineaments import _drop_small_blobs, _skeleton_polylin
 from mining_pipeline.core.remote_sensing.aster_spectral import resample
 from mining_pipeline.core.remote_sensing.spectral_contract import require_spectral_processing
 from mining_pipeline.core.spatial.raster_writers import write_cog, write_index_raster
-from mining_pipeline.core.spatial.vector_io import to_target_crs
+from mining_pipeline.core.spatial.vector_io import read_layer_as_written, to_target_crs
 
 
 def relative_high(values, percentile):
@@ -402,7 +402,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     for item in spec.get("structures", []):
         path = resolve(item["path"])
         fingerprint(path, "supplied mapped geological traces")
-        frame = to_target_crs(gpd.read_file(path, layer=item.get("layer")), epsg)
+        frame = to_target_crs(read_layer_as_written(path, item.get("layer")), epsg)
         if frame.empty:
             raise ValueError(f"configured geological trace layer is empty: {path}")
         frame = _classified_traces(frame, item, path)
