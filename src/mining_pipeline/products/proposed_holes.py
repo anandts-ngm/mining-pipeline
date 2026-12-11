@@ -106,6 +106,7 @@ def proposed_holes(
 
     from shapely.geometry import Point
 
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.core.drilling.design_records import (
         design_tables,
         drawn_rows,
@@ -116,7 +117,6 @@ def proposed_holes(
     from mining_pipeline.core.drilling.hole_tiers import TARGET, tier_of
     from mining_pipeline.products.hole_value import read_hole_values
     from mining_pipeline.products.licence_scene import layer_area
-    from mining_pipeline.products.sheet_package import run_folder
 
     valued: dict[str, Any] = {}
     for path in hole_value_runs:

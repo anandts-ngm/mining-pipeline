@@ -66,7 +66,7 @@ def _write_terrain(path, elevation=900.0):
 
 
 def _terrain(path):
-    from mining_pipeline.core.magnetics.bodies import terrain_sampler
+    from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
 
     return terrain_sampler(path, epsg=EPSG, fallback_elevation=float("nan"))
 

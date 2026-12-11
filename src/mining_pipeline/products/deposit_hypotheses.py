@@ -42,6 +42,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.interpretation import body_dimensions
 from mining_pipeline.core.interpretation.deposit_bands import (
     GLOWING_BANDS,
@@ -847,7 +848,7 @@ def read_results(folder: Path) -> HypothesesRun:
 
     from mining_pipeline.core.spatial import vector_io
 
-    folder, run_id = sheet_package.run_folder(
+    folder, run_id = run_folder(
         Path(folder), "interpretation.deposit-hypotheses", "Operation_Facts.json"
     )
     package = folder / FOLDER

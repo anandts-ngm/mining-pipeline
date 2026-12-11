@@ -34,6 +34,7 @@ def execute(
     ``satellite_run`` its natural colour as the maps' faded background, and ``levels_run`` (a
     deposit-hypotheses or deposit-maps run) the levels its scoring judged each population at."""
 
+    from mining_pipeline.core.geochemistry.runs import read_assay_run, read_pxrf_run
     from mining_pipeline.engine.workflows.package_layers import (
         background,
         package_lineage,
@@ -42,9 +43,7 @@ def execute(
     )
     from mining_pipeline.products.geochemistry_package import (
         PackageSpec,
-        read_assay_run,
         read_levels,
-        read_pxrf_run,
         write_package,
     )
     from mining_pipeline.products.geochemistry_zonation import read_zonation_run

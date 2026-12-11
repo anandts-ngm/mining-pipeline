@@ -264,3 +264,26 @@ def terrain_cells(path, extent, epsg: int, *, bilinear: bool = False):
             if dataset is not source:
                 dataset.close()
     return np.ma.filled(values.astype(float), np.nan), bounds, cell
+
+
+def terrain_sampler(
+    dem_path: Path | None,
+    *,
+    epsg: int,
+    fallback_elevation: float,
+    vertical_offset_m: float = 0.0,
+):
+    """``terrain_of(eastings, northings)`` from a DEM, falling back to one elevation.
+
+    ``vertical_offset_m`` is the campaign's DEM datum alignment (the inversion builds its mesh
+    against DEM + offset); sampling the DEM without it would put the ground tens of metres off
+    the model's own surface and misreport depth-to-top.
+    """
+
+    if dem_path is not None:
+        return SceneRasterTerrain(
+            dem_path, epsg=epsg, fallback=fallback_elevation, offset=vertical_offset_m
+        )
+    return lambda eastings, northings: np.full(
+        np.broadcast_shapes(np.shape(eastings), np.shape(northings)), float(fallback_elevation)
+    )

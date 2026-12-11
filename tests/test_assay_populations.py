@@ -681,8 +681,8 @@ def _channels(tmp_path: Path, **corrections) -> Path:
 def test_a_trench_s_intervals_are_one_length_weighted_composite_and_its_fence_is_the_units(
     tmp_path,
 ):
+    from mining_pipeline.core.geochemistry.runs import read_assay_run
     from mining_pipeline.engine.workflows.assay_process import execute
-    from mining_pipeline.products.geochemistry_package import read_assay_run
 
     execute(_channels(tmp_path / "lab"), tmp_path / "out")
     out = tmp_path / "out"

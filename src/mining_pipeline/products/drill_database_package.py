@@ -31,6 +31,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.datasets.values import finite_float, natural_key
 from mining_pipeline.products import (
     color_ramps,
@@ -187,9 +188,7 @@ def read_run(folder: Path) -> DatabaseRun:
     An ``Operation_Facts.json`` beside them must name ``drilling.database``.
     """
 
-    folder, run_id = sheet_package.run_folder(
-        folder, "drilling.database", "Drillhole_Database.json"
-    )
+    folder, run_id = run_folder(folder, "drilling.database", "Drillhole_Database.json")
     summary = folder / "Drillhole_Database.json"
     tables = {}
     for name in TABLES:

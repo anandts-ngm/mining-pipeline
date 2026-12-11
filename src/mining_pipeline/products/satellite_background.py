@@ -513,8 +513,8 @@ def read_background(
 
     if run is None:
         return None
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.products.satellite import LAYER_STYLES
-    from mining_pipeline.products.sheet_package import run_folder
 
     folder, run_id = run_folder(Path(run), "remote-sensing.process", LAYER_STYLES)
     scene = natural_colour_scene(folder, within=within)

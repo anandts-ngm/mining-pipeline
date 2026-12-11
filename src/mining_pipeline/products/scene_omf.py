@@ -82,7 +82,7 @@ def write_scene_omf(
 
     ``terrain`` is the height the view hangs sections and stands samples from. ``lines`` are the
     2.5-D IP lines the view hung (``ip.package.PackageLine``), ``populations`` the surface sample
-    populations it drew (``geochemistry_package.Population``) and ``elements`` the elements it
+    populations it drew (``runs.Population``) and ``elements`` the elements it
     drew them for.
     """
 

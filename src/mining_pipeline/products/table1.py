@@ -293,7 +293,7 @@ def geochemistry(
 ) -> list[Row]:
     """The rows of a geochemistry package: what each population's run recorded of its samples,
     controls, duplicates, positions and fences, the pXRF-against-laboratory comparison, and the
-    zonation run where one is drawn. ``populations`` are ``geochemistry_package.Population``,
+    zonation run where one is drawn. ``populations`` are ``runs.Population``,
     ``elements`` the elements mapped and ``stem`` the package's file stem."""
 
     rows = common(epsg, files=files, sources_name=f"{stem}_Sources.csv", geology=geology)

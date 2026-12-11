@@ -136,17 +136,17 @@ class SatelliteRun:
 def read_run(folder: Path) -> SatelliteRun:
     """The ``remote-sensing.process`` run whose scientific folder is ``folder``.
 
-    Refused: a folder that is not such a run (``sheet_package.run_folder``) and a run whose
+    Refused: a folder that is not such a run (``run_folders.run_folder``) and a run whose
     inventory or products no longer match what the run recorded (``processing.load_evidence``).
     """
 
     import rasterio
 
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.core.datasets.scientific_contract import ScientificDatasetContract
     from mining_pipeline.core.remote_sensing import processing
     from mining_pipeline.core.remote_sensing.spectral_contract import read_spectral_processing
     from mining_pipeline.products.satellite import LAYER_STYLES
-    from mining_pipeline.products.sheet_package import run_folder
 
     folder, run_id = run_folder(Path(folder), "remote-sensing.process", processing.MANIFEST)
     records = processing.load_evidence(folder / processing.MANIFEST)

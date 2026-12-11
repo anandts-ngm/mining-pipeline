@@ -59,6 +59,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.drilling.body_holes import BODY_FLAG
 from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, flagged
 from mining_pipeline.core.drilling.rig_time import RigTimeSpec
@@ -638,7 +639,6 @@ def execute(
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.core.processing_standard import read_specification
     from mining_pipeline.products import hole_value as product
-    from mining_pipeline.products import sheet_package
     from mining_pipeline.products.deposit_hypotheses import read_results as read_hypotheses
     from mining_pipeline.products.deposit_value import read_results as read_values
 
@@ -666,7 +666,7 @@ def execute(
         )
     _check_economics(economics, values)
     base_rate = values.base_rate()
-    drill, drill_id = sheet_package.run_folder(
+    drill, drill_id = run_folder(
         Path(drill_run), "drilling.calculate", "Operation_Native_Spec.json"
     )
     epsg = json.loads((drill / "Operation_Native_Spec.json").read_text(encoding="utf-8")).get(

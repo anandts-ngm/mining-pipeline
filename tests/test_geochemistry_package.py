@@ -99,8 +99,8 @@ def _runs(tmp_path):
 
 
 def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
+    from mining_pipeline.core.geochemistry.runs import read_assay_run, read_pxrf_run
     from mining_pipeline.engine.workflows.geochemistry_package import execute
-    from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
 
     spec = _runs(tmp_path)
     # The package's order of elements, not the alphabet's, orders the element panels.
@@ -168,8 +168,9 @@ def test_a_verdict_the_run_could_not_give_stays_unknown_in_the_reader_and_the_sa
     limit above the fence). The package reads and writes the three states as they are: an empty
     verdict read as false would draw an unjudged result as background."""
 
+    from mining_pipeline.core.geochemistry.runs import read_assay_run
     from mining_pipeline.engine.workflows.geochemistry_package import execute
-    from mining_pipeline.products.geochemistry_package import _wide, read_assay_run
+    from mining_pipeline.products.geochemistry_package import _wide
 
     spec = _runs(tmp_path)
     observed = pd.read_csv(
@@ -280,7 +281,7 @@ def _roles(package: Path) -> dict[str, str]:
 
 
 def test_a_run_of_another_operation_is_refused(tmp_path):
-    from mining_pipeline.products.geochemistry_package import read_assay_run
+    from mining_pipeline.core.geochemistry.runs import read_assay_run
 
     (tmp_path / "Operation_Facts.json").write_text(
         json.dumps({"operation": "pxrf.process"}), encoding="utf-8"
@@ -311,7 +312,8 @@ def test_the_operations_take_their_declared_settings_and_runs():
 
 
 def test_only_control_results_a_rule_judged_are_counted():
-    from mining_pipeline.products.geochemistry_package import Population, _controls, _judged
+    from mining_pipeline.core.geochemistry.runs import Population, _controls
+    from mining_pipeline.products.geochemistry_package import _judged
 
     controls = pd.DataFrame(
         {
@@ -354,7 +356,8 @@ def test_each_control_material_is_counted_element_by_element():
     (review of 9 December 2026). The package counts each material's mapped elements apart,
     with a reference material's median bias."""
 
-    from mining_pipeline.products.geochemistry_package import Population, _by_material, _controls
+    from mining_pipeline.core.geochemistry.runs import Population, _controls
+    from mining_pipeline.products.geochemistry_package import _by_material
 
     controls = _controls(
         pd.DataFrame(
@@ -386,12 +389,8 @@ def test_a_pxrf_run_that_judged_its_controls_by_the_old_rules_is_refused(tmp_pat
     certificates' laboratory 2SD windows and its blanks against their certified ceiling alone.
     Such a run's verdicts are not those the package's Methods states, so it is refused."""
 
-    from mining_pipeline.products.geochemistry_package import (
-        STALE_CONTROLS,
-        Population,
-        _stale,
-        write_package,
-    )
+    from mining_pipeline.core.geochemistry.runs import STALE_CONTROLS, Population, _stale
+    from mining_pipeline.products.geochemistry_package import write_package
 
     assert _stale(pd.DataFrame({"criterion": ["within certified 2SD window"]}), pd.DataFrame())
     assert _stale(pd.DataFrame(), pd.DataFrame({"certified_ceiling_ppm": [1.0]}))
@@ -458,7 +457,7 @@ def test_an_element_panel_names_its_fence_or_why_it_has_none():
     "fence -" (documents audit of 5 December 2026): a panel gives the fence, says each method has
     its own, or says briefly why the run screens against none."""
 
-    from mining_pipeline.products.geochemistry_package import Population
+    from mining_pipeline.core.geochemistry.runs import Population
     from mining_pipeline.products.geochemistry_sheets import fence_words
 
     fences = pd.DataFrame(
@@ -544,13 +543,8 @@ def test_each_method_of_an_element_gets_its_own_fence_and_none_crashes_the_run(t
 
 
 def test_the_package_counts_pairs_of_samples_and_only_controls_that_judge():
-    from mining_pipeline.products.geochemistry_package import (
-        Population,
-        _controls,
-        _duplicate_samples,
-        _judged,
-        _pairs,
-    )
+    from mining_pipeline.core.geochemistry.runs import Population, _controls, _pairs
+    from mining_pipeline.products.geochemistry_package import _duplicate_samples, _judged
 
     controls = _controls(
         pd.DataFrame(
@@ -581,7 +575,7 @@ def test_the_package_counts_pairs_of_samples_and_only_controls_that_judge():
 
 
 def test_a_run_folder_outside_the_sealed_layout_is_its_own_id(tmp_path, monkeypatch):
-    from mining_pipeline.products.sheet_package import run_folder
+    from mining_pipeline.core.datasets.run_folders import run_folder
 
     (tmp_path / "run").mkdir()
     (tmp_path / "run" / "Assay_Summary.json").write_text("{}", encoding="utf-8")
@@ -652,13 +646,9 @@ def test_a_pxrf_population_is_compared_with_the_laboratory_of_the_same_samples(t
     from types import SimpleNamespace
 
     from mining_pipeline.core.geochemistry.pxrf_accuracy import judge_population
+    from mining_pipeline.core.geochemistry.runs import Population, read_assay_run
     from mining_pipeline.engine.workflows.assay_process import execute, laboratory_results
-    from mining_pipeline.products.geochemistry_package import (
-        Population,
-        _accuracy_blocks,
-        read_assay_run,
-        write_package,
-    )
+    from mining_pipeline.products.geochemistry_package import _accuracy_blocks, write_package
 
     first = execute(laboratory(tmp_path / "lab"), tmp_path / "assay_run")
     assert first["populations"] == ["soil"]
@@ -780,7 +770,7 @@ def test_the_comparison_runs_onto_further_sheets_keeping_each_pair_together():
 
 
 def test_identifiers_are_read_as_written(tmp_path):
-    from mining_pipeline.products.geochemistry_package import read_pxrf_run
+    from mining_pipeline.core.geochemistry.runs import read_pxrf_run
 
     pd.DataFrame(
         {
@@ -1477,7 +1467,7 @@ def test_the_section_draws_the_holes_in_plan_and_down_the_holes(tmp_path):
 
     run = _with_holes(read_zonation_run(zonation_run(tmp_path)))
     _runs(tmp_path)
-    from mining_pipeline.products.geochemistry_package import read_pxrf_run
+    from mining_pipeline.core.geochemistry.runs import read_pxrf_run
 
     spec = PackageSpec(project="Test", epsg=32649, elements=("Cu",))
     facts = write_package(

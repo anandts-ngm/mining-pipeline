@@ -18,7 +18,6 @@ from mining_pipeline.core.ip.contracts import InversionSettings
 from mining_pipeline.core.magnetics import (
     acquisition,
     anomalies,
-    bodies,
     corrections,
     delivered_diurnal,
     flown_checks,
@@ -39,6 +38,7 @@ from mining_pipeline.core.magnetics.contracts import (
     ProcessingState,
 )
 from mining_pipeline.core.magnetics.decision_acceptance import production_checks
+from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
 from mining_pipeline.engine.workflows import magnetic_context, magnetic_inversions
 from mining_pipeline.products import magnetic_grids, magnetic_maps
 from mining_pipeline.products import magnetics as products
@@ -769,7 +769,7 @@ def _campaign_support(
     a flown survey its Euler depths and the geological model."""
 
     state, dem_path = survey.state, survey.dem_path
-    terrain_of = bodies.terrain_sampler(
+    terrain_of = terrain_sampler(
         dem_path,
         epsg=target_epsg,
         fallback_elevation=survey.fallback_elevation,
@@ -1310,7 +1310,7 @@ def _grid_terrain(dem_path, epsg: int, settings: CampaignSettings):
 
     if dem_path is None or not Path(dem_path).is_file():
         return None
-    return bodies.terrain_sampler(
+    return terrain_sampler(
         Path(dem_path),
         epsg=epsg,
         fallback_elevation=float("nan"),

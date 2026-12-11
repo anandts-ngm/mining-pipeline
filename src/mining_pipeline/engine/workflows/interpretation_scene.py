@@ -20,9 +20,9 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.geology.geology_maps import GeologyMap, check_areas
 from mining_pipeline.core.geology.trench_logs import TrenchLogSource
 from mining_pipeline.core.processing_standard import read_specification
-from mining_pipeline.products.geology_map import GeologyMap, check_areas
 from mining_pipeline.products.scene_geology import (
     GeologyLayerSpec,
     IntrusiveContacts,
@@ -499,8 +499,8 @@ def _sample_layers(
     population's declared elements it holds, hidden when the page opens and placed in the area
     holding all its samples."""
 
+    from mining_pipeline.core.geochemistry.runs import read_assay_run, read_pxrf_run
     from mining_pipeline.products import licence_scene
-    from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
 
     populations = []
     if assay_run is not None:
@@ -1005,8 +1005,8 @@ def modelled_faults(drill_runs) -> list[dict]:
     """The fault surfaces the drill runs' geological models modelled (``geology.faults``), as
     the view's geology surfaces, hidden when it opens; none where no run modelled faults."""
 
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.core.geology.structural_model import fault_surface_records
-    from mining_pipeline.products.sheet_package import run_folder
 
     records = []
     for path in drill_runs:

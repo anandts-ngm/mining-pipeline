@@ -522,13 +522,13 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
     import pyogrio
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
-    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.terrain import terrain_sampling
     from mining_pipeline.engine.workflows import drill_database, drill_logs
 
     root, _ = field_files
     spec = _database_spec(root)
     monkeypatch.setattr(
-        bodies,
+        terrain_sampling,
         "terrain_sampler",
         lambda *_, **__: lambda e, n: np.full(np.shape(e), 880.0),
     )
@@ -608,14 +608,16 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
 def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_records(
     field_files, monkeypatch
 ):
-    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.terrain import terrain_sampling
     from mining_pipeline.engine.phase_registry import operation_spec
     from mining_pipeline.engine.workflows import drill_database, drill_database_package
     from mining_pipeline.products.drill_database_package import PackageSpec, read_run
 
     root, _ = field_files
     monkeypatch.setattr(
-        bodies, "terrain_sampler", lambda *_, **__: lambda e, n: np.full(np.shape(e), 880.0)
+        terrain_sampling,
+        "terrain_sampler",
+        lambda *_, **__: lambda e, n: np.full(np.shape(e), 880.0),
     )
     database = root / "out"
     drill_database.execute(_database_spec(root), database, prefix="T")
@@ -766,12 +768,14 @@ def _assert_standard_outputs(package, database):
 
 
 def test_a_collar_without_z_beyond_the_terrain_names_the_hole(field_files, monkeypatch):
-    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.terrain import terrain_sampling
     from mining_pipeline.engine.workflows import drill_database
 
     root, _ = field_files
     monkeypatch.setattr(
-        bodies, "terrain_sampler", lambda *_, **__: lambda e, n: np.full(np.shape(e), np.nan)
+        terrain_sampling,
+        "terrain_sampler",
+        lambda *_, **__: lambda e, n: np.full(np.shape(e), np.nan),
     )
     with pytest.raises(ValueError, match="H2: the collar sheet gives no Z"):
         drill_database.execute(_database_spec(root), root / "out", prefix="T")

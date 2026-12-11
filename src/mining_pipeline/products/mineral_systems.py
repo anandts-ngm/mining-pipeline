@@ -22,6 +22,7 @@ from typing import Any, cast
 import numpy as np
 from pydantic import BaseModel, ConfigDict
 
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.remote_sensing.mineral_systems import TIE
 from mining_pipeline.products import (
     geology_map,
@@ -106,13 +107,13 @@ def read_run(folder: Path) -> MappingRun:
     """The mapping in ``folder``, the scientific folder of an ``interpretation.mineral-systems``
     run. The area is the one the mapping wrote into its GeoPackage, so the package draws the
     ground the mapping covered. Refused: a folder without the summary and a run of another
-    operation (``sheet_package.run_folder``)."""
+    operation (``run_folders.run_folder``)."""
 
     from mining_pipeline.core.remote_sensing.mineral_systems import SUMMARY_FILE
     from mining_pipeline.core.spatial.vector_io import read_layer_as_written, to_target_crs
     from mining_pipeline.strict_json import load_json
 
-    folder, run_id = sheet_package.run_folder(Path(folder), MAPPING, SUMMARY_FILE)
+    folder, run_id = run_folder(Path(folder), MAPPING, SUMMARY_FILE)
     summary = cast(dict[str, Any], load_json(folder / SUMMARY_FILE, label="mineral systems"))
     if "minimum_native_pixels" not in summary:
         raise ValueError(

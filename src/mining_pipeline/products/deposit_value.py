@@ -45,6 +45,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.economics.information_value import TargetEconomics
 from mining_pipeline.core.economics.mine_economics import BASE_RATES
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
@@ -858,7 +859,7 @@ DECISION_SETTINGS = ("resource_floor", "margin", "exploration_floor", "minimum_v
 def read_results(folder: Path) -> ValueRun:
     """The run in ``folder`` (its scientific folder), read back from its package."""
 
-    folder, run_id = sheet_package.run_folder(
+    folder, run_id = run_folder(
         Path(folder), "interpretation.deposit-value", "Operation_Facts.json"
     )
     package = folder / FOLDER

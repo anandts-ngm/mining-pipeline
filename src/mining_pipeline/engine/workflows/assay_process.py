@@ -111,8 +111,8 @@ def laboratory_results(folder: Path):
     the laboratory reference pXRF populations are judged against
     (``core.geochemistry.pxrf_accuracy.Laboratory``), identifiers read as text."""
 
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.core.geochemistry.pxrf_accuracy import Laboratory
-    from mining_pipeline.products.sheet_package import run_folder
 
     folder, run_id = run_folder(Path(folder), "assays.process", "Assay_Summary.json")
     observations = pd.read_csv(

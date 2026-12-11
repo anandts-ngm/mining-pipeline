@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.run_folders import run_folder
 
 __all__ = ["check_mapping", "execute", "source_paths"]
 
@@ -35,10 +36,9 @@ def check_mapping(satellite_run: Path, mineral_systems_run: Path, library) -> st
 
     from mining_pipeline.core.remote_sensing.mineral_systems import SUMMARY_FILE
     from mining_pipeline.engine.workflows.package_layers import bound_input
-    from mining_pipeline.products import sheet_package
     from mining_pipeline.strict_json import load_json
 
-    folder, run_id = sheet_package.run_folder(Path(mineral_systems_run), MAPPING, SUMMARY_FILE)
+    folder, run_id = run_folder(Path(mineral_systems_run), MAPPING, SUMMARY_FILE)
     read = bound_input(folder, "satellite_run")
 
     def same(path: Path) -> str:

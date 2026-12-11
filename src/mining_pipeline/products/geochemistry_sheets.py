@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float
+from mining_pipeline.core.geochemistry.runs import NO_GATE
 from mining_pipeline.products import (
     color_ramps,
     geology_map,
@@ -27,20 +28,14 @@ from mining_pipeline.products import (
 )
 
 if TYPE_CHECKING:
-    from mining_pipeline.products.geochemistry_package import Population, _Context
+    from mining_pipeline.core.geochemistry.runs import Population
+    from mining_pipeline.products.geochemistry_package import _Context
 
 # ---- what every sheet of the package shares -------------------------------------------------
 #: Characters on a line of a map page's key of populations (the plan's, an element's across
 #: populations): the key stands in the side column, so a population's name is wrapped to stay
 #: clear of the north arrow beside it.
 PLAN_KEY_WIDTH = 34
-
-
-#: Why an element of a pXRF run that records no laboratory gate is held out.
-NO_GATE = (
-    "the run records no laboratory gate (it was made before pXRF elements were judged against "
-    "the laboratory); run pxrf.process again"
-)
 
 
 def reader_name(name: str, method: str, medium: str = "soil") -> str:

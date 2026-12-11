@@ -15,6 +15,7 @@ from mining_pipeline.core.datasets.scientific_scene import (
 )
 from mining_pipeline.core.magnetics import bodies
 from mining_pipeline.core.terrain import scene_grid
+from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
 from mining_pipeline.products import scene_compose
 from mining_pipeline.products.scene_native import NativeScene
 from tests.helpers.rasters import write_raster as _write_test_raster
@@ -370,7 +371,7 @@ def test_registered_terrain_marks_masked_cells_as_display_fallback(tmp_path):
         values=values,
         indexes=1,
     )
-    registered = bodies.terrain_sampler(path, epsg=32646, fallback_elevation=200)
+    registered = terrain_sampler(path, epsg=32646, fallback_elevation=200)
     assert registered(np.array([50, 110]), np.array([50, 50])).tolist() == [200, 200]
     grid = scene_grid.terrain_grid(registered, (0, 0, 100, 100), cells=11)
     assert grid is not None

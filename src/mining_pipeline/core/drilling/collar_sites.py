@@ -506,7 +506,7 @@ def extent_terrain(spec: dict[str, Any], resolve):
     """The extent's terrain of a drilling specification (its ``terrain``), as the drill
     calculation reads it: each point from the raster cell holding it, NaN beyond the raster."""
 
-    from mining_pipeline.core.magnetics.bodies import terrain_sampler
+    from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
 
     return terrain_sampler(
         resolve(spec["terrain"]), epsg=int(spec["epsg"]), fallback_elevation=float("nan")

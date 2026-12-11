@@ -15,6 +15,7 @@ from typing import Any, cast
 import pandas as pd
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.drilling.contracts import Rig
 from mining_pipeline.core.drilling.rig_time import Measured, RigTimeSpec
 
@@ -115,12 +116,9 @@ def rig_time(spec: RigTimeSpec, base: Path, database_run: Path, drill: Path) -> 
     specification names that the equipment file does not hold is refused."""
 
     from mining_pipeline.core.drilling.rig_time import measure
-    from mining_pipeline.products import sheet_package
     from mining_pipeline.strict_json import load_json
 
-    folder, run_id = sheet_package.run_folder(
-        Path(database_run), "drilling.database", "Drillhole_Database.json"
-    )
+    folder, run_id = run_folder(Path(database_run), "drilling.database", "Drillhole_Database.json")
     table = folder / "csv" / "Shift_Reports.csv"
     if not table.is_file():
         raise ValueError(f"{run_id} records no shift reports (csv/Shift_Reports.csv)")

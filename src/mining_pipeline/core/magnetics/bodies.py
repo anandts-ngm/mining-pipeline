@@ -1313,31 +1313,6 @@ def _part_id(record: Mapping[Any, Any]) -> str:
     return f"{scope}-{quantity}-{level}-{int(record['part'])}"
 
 
-def terrain_sampler(
-    dem_path: Path | None,
-    *,
-    epsg: int,
-    fallback_elevation: float,
-    vertical_offset_m: float = 0.0,
-):
-    """``terrain_of(eastings, northings)`` from a DEM, falling back to one elevation.
-
-    ``vertical_offset_m`` is the campaign's DEM datum alignment (the inversion builds its mesh
-    against DEM + offset); sampling the DEM without it would put the ground tens of metres off
-    the model's own surface and misreport depth-to-top.
-    """
-
-    if dem_path is not None:
-        from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
-
-        return SceneRasterTerrain(
-            dem_path, epsg=epsg, fallback=fallback_elevation, offset=vertical_offset_m
-        )
-    return lambda eastings, northings: np.full(
-        np.broadcast_shapes(np.shape(eastings), np.shape(northings)), float(fallback_elevation)
-    )
-
-
 def scope_metadata(scope_dir: Path) -> dict:
     """The inversion metadata written beside a scope's models, or an empty dict."""
 

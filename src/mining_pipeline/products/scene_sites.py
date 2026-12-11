@@ -25,8 +25,8 @@ def collar_rules(drill_runs: Sequence[Path]) -> list[dict]:
     between and the length it drills at that core size. ``rigs`` is None where the equipment
     file is not the one the run read, and ``rigs_note`` says why."""
 
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.core.drilling.contracts import TrajectorySearch
-    from mining_pipeline.products.sheet_package import run_folder
 
     found = []
     for path in drill_runs:
@@ -50,8 +50,8 @@ def rule_paths(drill_run: Path) -> list[Path]:
     """The equipment file the rigs of :func:`collar_rules` are read from, where it is the one
     the run read, which the view's run binds."""
 
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.core.datasets.run_specification import run_file
-    from mining_pipeline.products.sheet_package import run_folder
 
     folder, _ = run_folder(Path(drill_run), "drilling.calculate", "Operation_Native_Spec.json")
     spec = json.loads((folder / "Operation_Native_Spec.json").read_text(encoding="utf-8"))

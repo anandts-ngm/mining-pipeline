@@ -490,14 +490,14 @@ def read_historical(
 
     ``base`` is the folder the check's specification lies in; ``resolve`` turns a path a drill
     specification names into a file; ``terrain(path)`` gives the elevation sampler of a
-    specification's terrain (by default ``bodies.terrain_sampler``).
+    specification's terrain (by default ``terrain_sampling.terrain_sampler``).
     """
 
     from mining_pipeline.core.datasets.paths import beside
     from mining_pipeline.core.drilling.register_readers import hole_number
 
     if terrain is None:
-        from mining_pipeline.core.magnetics.bodies import terrain_sampler
+        from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
 
         def terrain(path: Path):
             return terrain_sampler(path, epsg=epsg, fallback_elevation=float("nan"))

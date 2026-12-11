@@ -311,8 +311,8 @@ def _hole_values(drill_run: Path, value_run: Path | None):
 
     if value_run is None:
         return None
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.products.hole_value import read_hole_values
-    from mining_pipeline.products.sheet_package import run_folder
 
     values = read_hole_values(Path(value_run))
     _folder, drill_id = run_folder(drill_run, "drilling.calculate", "Operation_Native_Spec.json")

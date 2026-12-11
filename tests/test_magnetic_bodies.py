@@ -13,6 +13,7 @@ from affine import Affine
 from mining_pipeline.core.datasets.scene_transport import SceneDocument
 from mining_pipeline.core.magnetics import bodies, isosurfaces
 from mining_pipeline.core.terrain import scene_grid
+from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
 from mining_pipeline.products import qgis_project, scene_compose
 from tests.helpers.browser import require_node, run_node
 from tests.helpers.rasters import write_raster
@@ -76,7 +77,7 @@ def test_terrain_sampler_applies_the_campaign_dem_datum_offset(tmp_path):
         transform=Affine(100.0, 0.0, 683_000.0, 0.0, -100.0, 5_452_400.0),
         nodata=32767,
     )
-    sample = bodies.terrain_sampler(
+    sample = terrain_sampler(
         dem, epsg=EPSG, fallback_elevation=float("nan"), vertical_offset_m=26.0
     )
     values = sample([683_250.0, 683_050.0, 690_000.0], [5_452_150.0, 5_452_350.0, 5_452_150.0])

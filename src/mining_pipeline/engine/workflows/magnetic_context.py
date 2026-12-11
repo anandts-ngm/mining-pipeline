@@ -20,6 +20,7 @@ from mining_pipeline.core.magnetics import anomalies, bodies
 from mining_pipeline.core.magnetics import euler as euler_depths
 from mining_pipeline.core.magnetics import sections as model_sections
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
+from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
 from mining_pipeline.products import magnetic_maps
 
 
@@ -165,7 +166,7 @@ def ip_section_terrain(
     if dem_path is None or not Path(dem_path).is_file():
         return None, "surveyed station elevations along each line; no DEM was supplied"
     offset = float(vertical_offset_m or 0.0)
-    terrain = bodies.terrain_sampler(
+    terrain = terrain_sampler(
         Path(dem_path), epsg=epsg, fallback_elevation=float("nan"), vertical_offset_m=offset
     )
     return terrain, (

@@ -293,11 +293,11 @@ def proposed_trenches(
 
     from shapely.geometry import LineString
 
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.core.drilling.collar_sites import flagged, marked, site_footnote
     from mining_pipeline.core.drilling.design_records import programme_area
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.hole_value import read_hole_values
-    from mining_pipeline.products.sheet_package import run_folder
 
     colour = list(color_ramps.hex_to_rgb(color_ramps.PROPOSED_TRENCH_COLOUR))
     valued = {}

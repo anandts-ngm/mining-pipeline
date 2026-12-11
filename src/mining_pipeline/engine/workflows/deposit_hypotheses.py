@@ -21,6 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.geology import geology_maps
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 from mining_pipeline.core.interpretation.evidence_contract import dependence
 from mining_pipeline.core.interpretation.evidence_inputs import (
@@ -32,7 +33,7 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     Target,
 )
 from mining_pipeline.core.processing_standard import read_specification
-from mining_pipeline.products import geology_map, sheet_package
+from mining_pipeline.products import sheet_package
 
 __all__ = [
     "DepositHypothesesSpec",
@@ -156,7 +157,7 @@ class DepositHypothesesSpec(EvidenceSettings):
     boundary: str | None = None
     boundary_layer: str | None = None
     detail_areas: tuple[sheet_package.AreaOutline, ...] = Field(min_length=1)
-    geology: tuple[geology_map.GeologyMap, ...] = ()
+    geology: tuple[geology_maps.GeologyMap, ...] = ()
     rock_units: RockUnits | None = None
     magnetics: MagneticChoice | None = None
     geochemistry: PopulationChoice | None = None
@@ -169,7 +170,7 @@ class DepositHypothesesSpec(EvidenceSettings):
     def _maps_are_classed(self):
         if self.geology and self.rock_units is None:
             raise ValueError("declared geological maps need the rock_units table to class them")
-        geology_map.check_areas(self.geology, [area.name for area in self.detail_areas])
+        geology_maps.check_areas(self.geology, [area.name for area in self.detail_areas])
         return self
 
 
@@ -473,6 +474,7 @@ def read_samples(
     of the same role reports left out for the laboratory's (``deposit_sources.prefer_laboratory``),
     with what was read of each population and the levels it was judged at."""
 
+    from mining_pipeline.core.geochemistry.runs import read_assay_run, read_pxrf_run
     from mining_pipeline.core.interpretation.deposit_sources import (
         judged_levels,
         judged_rocks,
@@ -480,7 +482,6 @@ def read_samples(
         prefer_laboratory,
         unjudged,
     )
-    from mining_pipeline.products.geochemistry_package import read_assay_run, read_pxrf_run
 
     laboratory = [p for run in assay_runs for p in read_assay_run(Path(run))]
     populations = [*laboratory, *(p for run in pxrf_runs for p in read_pxrf_run(Path(run)))]
@@ -659,7 +660,7 @@ def execute(
         if mineral_systems_run is not None
         else {}
     )
-    layers = geology_map.read_all(spec.geology, base, spec.epsg)
+    layers = geology_maps.read_maps(spec.geology, base, spec.epsg)
     geology = (
         rock_units([(item.title, item.area, item.units) for item in layers], spec.rock_units)
         if layers and spec.rock_units is not None

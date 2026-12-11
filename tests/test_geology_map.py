@@ -400,7 +400,7 @@ def _package(tmp_path: Path, name: str, geology=None) -> Path:
 
 
 def test_a_package_without_a_map_is_unchanged_and_with_one_draws_it(tmp_path):
-    from mining_pipeline.products.geochemistry_package import read_assay_run
+    from mining_pipeline.core.geochemistry.runs import read_assay_run
 
     without = _package(tmp_path, "without")
     empty = _package(tmp_path, "empty", geology=[])

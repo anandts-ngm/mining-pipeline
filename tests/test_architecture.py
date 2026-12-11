@@ -103,6 +103,45 @@ def test_domain_processing_does_not_depend_on_runs_or_rendering():
         assert not forbidden, f"{path}: scientific processing imports delivery: {forbidden}"
 
 
+#: What a scoring or any other operation reads of a finished run, and the module that reads it.
+#: A presentation module once held these readers, so a change to how a package draws could
+#: change what the deposit scoring read, and the drawing code sat in the scoring's code identity.
+RUN_READERS = {
+    "read_assay_run": "mining_pipeline.core.geochemistry.runs",
+    "read_pxrf_run": "mining_pipeline.core.geochemistry.runs",
+    "Population": "mining_pipeline.core.geochemistry.runs",
+    "run_folder": "mining_pipeline.core.datasets.run_folders",
+    "GeologyMap": "mining_pipeline.core.geology.geology_maps",
+    "read_maps": "mining_pipeline.core.geology.geology_maps",
+    "terrain_sampler": "mining_pipeline.core.terrain.terrain_sampling",
+}
+
+
+def test_finished_runs_are_read_through_core_never_through_a_product_module():
+    import importlib
+
+    for name, home in RUN_READERS.items():
+        assert hasattr(importlib.import_module(home), name), f"{home} has no {name}"
+    former = ("mining_pipeline.products", "mining_pipeline.core.magnetics.bodies")
+    for path in sorted(SRC.rglob("*.py")):
+        if path.relative_to(SRC).parts[0] == "products":
+            continue  # a product module may take them through another that draws with them
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            module = (
+                resolve_name("." * node.level + (node.module or ""), _package(path))
+                if node.level
+                else node.module or ""
+            )
+            for alias in node.names:
+                assert alias.name not in RUN_READERS or not module.startswith(former), (
+                    f"{path.relative_to(SRC)} imports {alias.name} from {module}, not "
+                    f"{RUN_READERS[alias.name]}"
+                )
+
+
 #: Modules over the 1,500-line default, pinned near their size when the ratchet landed on
 #: 30 October 2026. They may only shrink: split one, then lower or remove its
 #: entry here.

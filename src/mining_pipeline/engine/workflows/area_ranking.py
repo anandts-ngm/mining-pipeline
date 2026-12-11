@@ -31,6 +31,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
 __all__ = ["AreaRankingSpec", "LicenceAreas", "execute", "read_drill_run", "source_paths"]
@@ -153,9 +154,8 @@ def read_drill_run(folder: Path) -> DrillRun:
 
     from mining_pipeline.core.drilling.no_hole import why_no_hole
     from mining_pipeline.core.drilling.target_test import FALSIFIED
-    from mining_pipeline.products import sheet_package
 
-    folder, run_id = sheet_package.run_folder(Path(folder), "drilling.calculate", DRILL_MARKER)
+    folder, run_id = run_folder(Path(folder), "drilling.calculate", DRILL_MARKER)
     summary = json.loads((folder / "05_targets" / "Target_Summary.json").read_text("utf-8"))
     link = summary.get("deposit_types") or {}
     target = link.get("target") or {}

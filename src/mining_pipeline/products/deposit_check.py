@@ -45,6 +45,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.drilling.deposit_check import REFERENCES
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
@@ -685,9 +686,7 @@ class CheckRun:
 def read_results(folder: Path) -> CheckRun:
     """The run in ``folder`` (its scientific folder), read back from its package."""
 
-    folder, run_id = sheet_package.run_folder(
-        Path(folder), "drilling.deposit-check", "Operation_Facts.json"
-    )
+    folder, run_id = run_folder(Path(folder), "drilling.deposit-check", "Operation_Facts.json")
     package = folder / FOLDER
     facts_files = sorted(package.glob("*_Deposit_Check_Facts.json"))
     if len(facts_files) != 1:

@@ -1821,8 +1821,8 @@ def test_a_section_judges_its_own_cells_by_its_own_threshold(tmp_path):
 
 
 def test_an_assay_runs_soils_give_the_molybdenum_suite_its_strength(tmp_path):
+    from mining_pipeline.core.geochemistry.runs import read_assay_run
     from mining_pipeline.engine.workflows.assay_process import execute
-    from mining_pipeline.products.geochemistry_package import read_assay_run
     from tests.helpers.assays import laboratory
 
     execute(laboratory(tmp_path / "lab"), tmp_path / "assay_run")

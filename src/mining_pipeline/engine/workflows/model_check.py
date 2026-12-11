@@ -55,13 +55,13 @@ def execute(
 
     import pyogrio
 
+    from mining_pipeline.core.datasets.run_folders import run_folder
     from mining_pipeline.core.drilling import model_check
     from mining_pipeline.core.interpretation.geophysical_members import ip_evidence
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows.package_layers import package_lineage, source_paths
     from mining_pipeline.products.drill_database_package import read_run
     from mining_pipeline.products.model_check_sheets import write_package
-    from mining_pipeline.products.sheet_package import run_folder
     from mining_pipeline.strict_json import write_json
 
     spec_path = Path(spec_path).resolve()

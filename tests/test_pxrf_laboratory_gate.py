@@ -272,9 +272,9 @@ def _campaign(tmp_path: Path, *, others=(), instrument=None, **population):
 
 def test_the_campaign_fences_only_the_elements_its_laboratory_supports(tmp_path):
     from mining_pipeline.core.geochemistry.pxrf_campaign import process_campaign
+    from mining_pipeline.core.geochemistry.runs import read_pxrf_run
     from mining_pipeline.engine.workflows.assay_process import laboratory_results
     from mining_pipeline.products import pxrf
-    from mining_pipeline.products.geochemistry_package import read_pxrf_run
 
     spec, assay_run = _campaign(tmp_path, laboratory_populations=("soil_lab",))
     data = process_campaign(spec, laboratory_results(assay_run))

@@ -27,8 +27,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
-
+from mining_pipeline.core.geology.geology_maps import (
+    CLASS,
+    UNIT,
+    GeologyMap,
+    MapOverlay,
+    MapUnits,
+    OverlayLayer,
+    check_areas,
+    read_map,
+    read_maps,
+)
 from mining_pipeline.products import color_ramps
 
 __all__ = [
@@ -60,8 +69,6 @@ GROUP = "Geology"
 #: The QGIS group a package's copy of the maps' faults and veins stands in. The geology package
 #: draws them with their attitudes, so a licence project holding it files the copies as context.
 STRUCTURES_GROUP = "Mapped structures"
-#: The unit column of the layers a package writes.
-UNIT = "unit"
 #: How contacts are drawn over a grid, on the sheets and in the QGIS projects: colour, opacity
 #: and line width in points.
 CONTACT_COLOUR, CONTACT_ALPHA, CONTACT_WIDTH_PT = "#2b2b2b", 0.6, 0.3
@@ -80,50 +87,6 @@ HATCHES = (
 )  # fmt: skip
 #: The colour an overlay is hatched in, on the sheets and in the QGIS project.
 OVERLAY_COLOUR = "#7a1f1f"
-#: The class column of an overlay's layer.
-CLASS = "overlay"
-
-
-class MapOverlay(BaseModel):
-    """The polygons of a map drawn hatched over its units: those whose ``field`` holds one of
-    ``values`` (matched with surrounding spaces ignored), each class described by the source's
-    ``description`` field where one is declared, under the legend heading ``title``."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    title: str = Field(min_length=1)
-    field: str = Field(min_length=1)
-    values: tuple[str, ...] = Field(min_length=1)
-    description: str | None = None
-
-
-class GeologyMap(BaseModel):
-    """One geological map: the polygons of a vector layer, coloured by the unit code ``unit``
-    names. ``description`` names the field in which the source map describes each unit, where
-    it has one; the legends then give each code its description. ``area`` is the area on whose
-    sheets it is drawn, the licence's other sheets when none; ``overlay`` the classes drawn over
-    the units (:class:`MapOverlay`). Layer and field names are matched with surrounding spaces
-    ignored: Nudengiin Khar's Nogoon Tolgoi map ends its names in spaces."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    title: str = Field(min_length=1)
-    path: str = Field(min_length=1)
-    layer: str | None = None
-    unit: str = Field(min_length=1)
-    description: str | None = None
-    area: str | None = None
-    overlay: MapOverlay | None = None
-
-
-@dataclass(frozen=True)
-class OverlayLayer:
-    """A map's overlay as read: its heading, its polygons with their class (:data:`CLASS`) and
-    each class's description where the overlay declares a description field."""
-
-    title: str
-    zones: Any
-    descriptions: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -139,105 +102,6 @@ class GeologyLayer:
     colours: dict[str, str]
     descriptions: dict[str, str] | None = None
     overlay: OverlayLayer | None = None
-
-
-def check_areas(
-    items: Sequence[Any], areas: Sequence[str], *, what: str = "geological map"
-) -> None:
-    """Refuse a map (or another declared layer with a ``title`` and an ``area``, named ``what``)
-    whose ``area`` is not one of ``areas``, the names of the areas the specification declares.
-    An area's map is drawn only on that area's sheets, so a map naming an area that is misspelt,
-    renamed or not declared would be drawn on no sheet at all."""
-
-    names = list(areas)
-    for item in items:
-        if item.area is not None and item.area not in names:
-            raise ValueError(
-                f"the {what} {item.title!r} is declared for the area {item.area!r}, "
-                f"which is not one of the areas the specification declares: {names}"
-            )
-
-
-def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
-    """The map ``item`` declares, from ``path`` (its file, resolved by the caller), in ``epsg``.
-
-    The layer is read by ``vector_io.read_layer_in``, which opens a GeoPackage immutable and
-    refuses a layer without a declared CRS. A named layer or field the file does not hold, and a
-    map without one unit, are refused.
-    """
-
-    from mining_pipeline.core.spatial.vector_io import layer_named, read_layer_in
-
-    layer = None if item.layer is None else layer_named(path, item.layer)
-    frame = read_layer_in(path, layer, epsg)
-
-    def column(name: str):
-        fields = [field for field in frame.columns if str(field).strip() == name.strip()]
-        if len(fields) != 1:
-            raise ValueError(f"{path} ({item.layer or 'first layer'}) has no field {name!r}")
-        return frame[fields[0]].astype("string").str.strip()
-
-    units = column(item.unit)
-    keep = units.notna() & units.ne("") & frame.geometry.notna() & ~frame.geometry.is_empty
-    if not keep.any():
-        raise ValueError(f"{path} ({item.layer or 'first layer'}) holds no polygon with a unit")
-    polygons = (
-        frame.loc[keep, ["geometry"]]
-        .assign(**{UNIT: units[keep].astype(str)})[[UNIT, "geometry"]]
-        .reset_index(drop=True)
-    )
-    descriptions = None
-    if item.description is not None:
-        described = column(item.description)[keep].reset_index(drop=True)
-        descriptions = {
-            unit: words
-            for unit, values in described.groupby(polygons[UNIT])
-            if (words := _description(unit, values))
-        }
-    overlay = None
-    if item.overlay is not None:
-        classes = column(item.overlay.field)
-        chosen = keep & classes.isin([value.strip() for value in item.overlay.values])
-        zones = (
-            frame.loc[chosen, ["geometry"]]
-            .assign(**{CLASS: classes[chosen].astype(str)})[[CLASS, "geometry"]]
-            .reset_index(drop=True)
-        )
-        described = None
-        if item.overlay.description is not None:
-            words = column(item.overlay.description)[chosen].reset_index(drop=True)
-            described = {
-                code: text
-                for code, values in words.groupby(zones[CLASS])
-                if (text := _description(code, values))
-            }
-        overlay = OverlayLayer(item.overlay.title, zones, described)
-    return GeologyLayer(
-        item.title,
-        item.area,
-        polygons,
-        color_ramps.geology_unit_colours(polygons[UNIT]),
-        descriptions,
-        overlay,
-    )
-
-
-def _description(unit: str, values) -> str:
-    """A unit's description from its polygons' ``values``: each distinct wording once, most
-    polygons first, joined by semicolons, and without the unit's own code where a wording
-    begins with it before a dash (Nergui Undur's 1:50,000 map writes 'D₂ — Дунд девоны ...')."""
-
-    counts: dict[str, int] = {}
-    for value in values.dropna():
-        words = " ".join(str(value).split())
-        for dash in ("—", "–", "-", ":"):
-            head, found, rest = words.partition(f" {dash} ")
-            if found and head == unit:
-                words = rest.strip()
-                break
-        if words:
-            counts[words] = counts.get(words, 0) + 1
-    return "; ".join(sorted(counts, key=lambda words: -counts[words]))
 
 
 #: The index of a unit code written after an underscore (``Q_IV``, the Holocene of the
@@ -314,20 +178,37 @@ def legend_label(
     return wrapped.replace(code, label, 1)
 
 
+def colour(read: MapUnits, colours: dict[str, str] | None = None) -> GeologyLayer:
+    """The map ``read`` with each unit's colour: from ``colours`` where given, else the colour
+    standard's geology colours over its own unit codes."""
+
+    own = color_ramps.geology_unit_colours(read.units[UNIT])
+    shared = own if colours is None else colours
+    return GeologyLayer(
+        read.title,
+        read.area,
+        read.units,
+        {unit: shared[unit] for unit in own},
+        read.descriptions,
+        read.overlay,
+    )
+
+
+def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
+    """The map ``item`` declares, from ``path`` (its file, resolved by the caller), in ``epsg``,
+    read by ``geology_maps.read_map`` and coloured by its own unit codes."""
+
+    return colour(read_map(item, path, epsg))
+
+
 def read_all(items: Sequence[GeologyMap], base: Path, epsg: int) -> tuple[GeologyLayer, ...]:
     """Every map ``items`` declare, their paths resolved beside ``base``, coloured together: the
     colours are assigned once over the sorted union of every map's unit codes, so a code two
     maps share takes one colour on both."""
 
-    from dataclasses import replace
-
-    from mining_pipeline.core.datasets.paths import beside
-
-    layers = tuple(read(item, beside(item.path, base), epsg) for item in items)
-    shared = color_ramps.geology_unit_colours(unit for layer in layers for unit in layer.colours)
-    return tuple(
-        replace(layer, colours={unit: shared[unit] for unit in layer.colours}) for layer in layers
-    )
+    maps = read_maps(items, base, epsg)
+    shared = color_ramps.geology_unit_colours(unit for read in maps for unit in read.units[UNIT])
+    return tuple(colour(read, shared) for read in maps)
 
 
 def for_sheet(layers: Sequence[GeologyLayer], area: str | None = None) -> tuple[GeologyLayer, ...]:

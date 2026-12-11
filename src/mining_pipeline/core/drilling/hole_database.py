@@ -262,7 +262,7 @@ def read_database(
 
     plan = DatabaseSpec.model_validate(spec)
     if terrain is None:
-        from mining_pipeline.core.magnetics.bodies import terrain_sampler
+        from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
 
         terrain = terrain_sampler(
             resolve(plan.terrain), epsg=plan.epsg, fallback_elevation=float("nan")

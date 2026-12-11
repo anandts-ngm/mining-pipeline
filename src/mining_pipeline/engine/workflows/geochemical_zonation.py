@@ -918,8 +918,8 @@ def execute(
         hole_traces,
         surface_population,
     )
-    from mining_pipeline.core.magnetics.bodies import terrain_sampler
     from mining_pipeline.core.spatial.vector_io import read_boundary_in
+    from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
     from mining_pipeline.products import geochemical_zonation as products
 
     spec_path, output = Path(spec_path).resolve(), Path(output).resolve()

@@ -39,6 +39,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.drilling.collar_sites import beyond_limits, flagged, marked
 
 __all__ = [
@@ -956,9 +957,7 @@ class HoleValues:
 def read_hole_values(folder: Path) -> HoleValues:
     """The run in ``folder`` (its scientific folder)."""
 
-    from mining_pipeline.products import sheet_package
-
-    folder, run_id = sheet_package.run_folder(Path(folder), "drilling.hole-value", FACTS)
+    folder, run_id = run_folder(Path(folder), "drilling.hole-value", FACTS)
     facts = json.loads((folder / FACTS).read_text(encoding="utf-8"))
     holes = pd.read_csv(folder / HOLES, dtype={"design_id": str, "hole_id": str})
     trenches = (

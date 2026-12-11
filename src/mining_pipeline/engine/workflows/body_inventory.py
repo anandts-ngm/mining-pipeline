@@ -98,7 +98,7 @@ def _composites(spec: dict[str, Any], base: Path, results, reach: float, notes: 
 
     from mining_pipeline.core.drilling.hole_support import read_drill_holes
     from mining_pipeline.core.interpretation.body_geochemistry import composite_points
-    from mining_pipeline.core.magnetics.bodies import terrain_sampler
+    from mining_pipeline.core.terrain.terrain_sampling import terrain_sampler
 
     geochemistry = spec.get("geochemistry")
     points = [body.points for result in results for body in result.bodies]

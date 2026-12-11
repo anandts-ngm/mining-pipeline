@@ -24,6 +24,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.run_folders import run_folder
+from mining_pipeline.core.geochemistry.runs import read_table
 from mining_pipeline.core.geochemistry.zonation import (
     PopulationZonation,
     Quantity,
@@ -99,13 +101,8 @@ class ZonationRun:
         return [p for p in self.populations if p.index.size and np.isfinite(p.index).any()]
 
 
-def _csv(path: Path, ids: Sequence[str] = ("sample_id", "hole_id")) -> pd.DataFrame:
-    if not path.is_file():
-        return pd.DataFrame()
-    try:
-        return pd.read_csv(path, low_memory=False, dtype=dict.fromkeys(ids, str))
-    except pd.errors.EmptyDataError:
-        return pd.DataFrame()
+#: The identifier columns of a zonation run's tables, read as text.
+ZONATION_IDS = ("sample_id", "hole_id")
 
 
 def _layer(path: Path, name: str):
@@ -143,7 +140,7 @@ def read_zonation_run(folder: Path) -> ZonationRun:
     found = sorted(folder.glob("*_Geochemical_Zonation_Summary.json"))
     if len(found) != 1:
         raise ValueError(f"{folder} is not a {OPERATION} run: it holds {len(found)} summaries")
-    folder, run_id = sheet_package.run_folder(folder, OPERATION, found[0].name)
+    folder, run_id = run_folder(folder, OPERATION, found[0].name)
     summary = json.loads(found[0].read_text(encoding="utf-8"))
     if "laboratory_gate" not in summary:
         # A run from before the gate mapped every pXRF element, supported or not, so drawing it
@@ -156,10 +153,10 @@ def read_zonation_run(folder: Path) -> ZonationRun:
     package = folder / f"{stem}.gpkg"
     quantities = [_quantity(record) for record in summary["quantities"]]
     populations = [
-        _population(record, quantities, package, _csv(folder / f"{stem}_Samples_{record['population']}.csv"))
+        _population(record, quantities, package, read_table(folder / f"{stem}_Samples_{record['population']}.csv", ZONATION_IDS))
         for record in summary["surface"]
     ]  # fmt: skip
-    drilled = _csv(folder / f"{stem}_Drill_Intervals.csv")
+    drilled = read_table(folder / f"{stem}_Drill_Intervals.csv", ZONATION_IDS)
     hole_sources = {}
     if len(drilled):
         for source, block in drilled.groupby("source", sort=False):
@@ -175,10 +172,10 @@ def read_zonation_run(folder: Path) -> ZonationRun:
         quantities=quantities,
         populations=populations,
         drilled=drilled,
-        hole_summary=_csv(folder / f"{stem}_Hole_Summary.csv"),
+        hole_summary=read_table(folder / f"{stem}_Hole_Summary.csv", ZONATION_IDS),
         traces=_traces(_layer(package, "drill_holes")),
         trench_lines=_trench_lines(_layer(package, "trench_lines")),
-        affinity=_csv(folder / f"{stem}_Intrusion_Affinity.csv"),
+        affinity=read_table(folder / f"{stem}_Intrusion_Affinity.csv", ZONATION_IDS),
         hole_sources=hole_sources,
     )
 
