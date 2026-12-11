@@ -16,6 +16,7 @@ from mining_pipeline.core.magnetics.contracts import (
     CampaignStage,
     MagneticCampaignError,
 )
+from mining_pipeline.core.magnetics.decision_acceptance import TIE_LINE_NETWORK_CHECK
 
 #: The data gap a run with ``inversion_models_only`` records once its inversions are written.
 MODELS_ONLY_NOTE = (
@@ -107,9 +108,9 @@ def invert_campaign(
             ground_coverage=None if walked is None else walked.coverage,
             context={
                 "campaign_status": state.status.value,
-                # Every production check (``decision_acceptance.PRODUCTION_CHECKS``), so the
-                # record says which failed and an acceptance of the flown survey can be read
-                # against them.
+                # Every production check (``decision_acceptance.PRODUCTION_CHECKS``) and the tie
+                # network's completeness, so the record says which failed and an acceptance of
+                # the flown survey can be read against them.
                 "production_correction_checks": {
                     key: state.checks.get(key, False)
                     for key in (
@@ -124,10 +125,14 @@ def invert_campaign(
                         ),
                         "base_diurnal_coverage_complete",
                         "tie_line_leveling_passed",
+                        TIE_LINE_NETWORK_CHECK,
                         "terrain_clearance_resolved",
                         "vertical_reference_validated",
                     )
                 },
+                # The checks are the campaign's, so the days are those of all its flights,
+                # not only of the readings a scope inverts.
+                "campaign_flight_dates": campaign_flight_dates(observations, survey.ties),
                 "inversion_uncertainty_basis": state.metrics.get(
                     "provisional_inversion_uncertainty_basis", ERROR_MODEL
                 ),
@@ -181,6 +186,29 @@ def run_inversions(*args, **kwargs):
     from mining_pipeline.products.magnetic_inversion import _write_qgis_products
 
     return solve(*args, render_products=_write_qgis_products, **kwargs)
+
+
+def campaign_flight_dates(observations, ties) -> dict[str, str] | None:
+    """The first and last UTC day on which a flown campaign's readings were taken, its
+    production lines' (``timestamp_utc``) and its tie lines' (``start_utc`` to ``end_utc``)
+    alike, as ``{"first": YYYY-MM-DD, "last": YYYY-MM-DD}``; ``None`` where a reading or a tie
+    has no time, so no acceptance of the flown survey can cover it."""
+
+    import pandas as pd
+
+    times = [pd.to_datetime(observations["timestamp_utc"], utc=True, format="mixed")]
+    times.extend(
+        pd.to_datetime(ties[column], utc=True, format="mixed")
+        for column in ("start_utc", "end_utc")
+        if column in ties
+    )
+    stamps = pd.concat(times, ignore_index=True)
+    if stamps.empty or bool(stamps.isna().any()):
+        return None
+    return {
+        "first": stamps.min().strftime("%Y-%m-%d"),
+        "last": stamps.max().strftime("%Y-%m-%d"),
+    }
 
 
 def inversion_execution_allowed(*, terrain_complete: bool, mode: str) -> bool:

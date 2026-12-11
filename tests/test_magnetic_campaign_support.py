@@ -1,6 +1,6 @@
 """A fitted magnetic model cannot override its source campaign's decision exclusion, unless the
-licence accepted its provisional walking surveys, or its flown survey without each production
-check it failed, for decision use."""
+licence accepted its provisional walking surveys, or its flown survey's flights without each
+production check it failed and its incomplete tie-line network, for decision use."""
 
 import json
 import re
@@ -12,6 +12,8 @@ import pytest
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.decision_acceptance import (
+    CAMPAIGN_RECORD_KEYS,
+    PRODUCTION_CHECKS,
     accepted_provisional_use,
     checked_flown_decision_use,
     production_checks,
@@ -33,8 +35,17 @@ FLOWN_ACCEPTANCE = {
         "base_diurnal_coverage_complete",
         "terrain_clearance_resolved",
     ],
+    "flights_from": "2026-12-04",
+    "flights_until": "2026-12-10",
     "basis": FLOWN_BASIS,
 }
+#: The days of every flight of the campaign the records below were made from, within the
+#: acceptance's.
+FLIGHT_DATES = {"first": "2026-12-04", "last": "2026-12-10"}
+#: How a model's decision basis quotes the acceptance, up to the checks it was accepted without.
+ACCEPTED_ON = (
+    "accepted for decision use on 2026-12-11 for its flights of 2026-12-04 to 2026-12-10 (UTC)"
+)
 
 
 def _metadata(campaign_status="PROVISIONAL_NON_SCORING"):
@@ -65,6 +76,7 @@ def _checks(*failing, measured=None):
         "vendor_platform_compensation": True,
         "base_diurnal_coverage_complete": True,
         "tie_line_leveling_passed": True,
+        "tie_line_network_complete": True,
         "terrain_clearance_resolved": True,
         "vertical_reference_validated": True,
     }
@@ -76,13 +88,21 @@ def _checks(*failing, measured=None):
     return checks
 
 
-def _flown(*failing, accepts=None, campaign_status="PROVISIONAL_NON_SCORING", measured=None):
-    """A flown block's record: its campaign failing ``failing``, the licence accepting
-    ``accepts`` (all three acceptable checks unless given)."""
+def _flown(
+    *failing,
+    accepts=None,
+    campaign_status="PROVISIONAL_NON_SCORING",
+    measured=None,
+    flights=FLIGHT_DATES,
+):
+    """A flown block's record: its campaign failing ``failing`` and flown on the days
+    ``flights``, the licence accepting ``accepts`` (the three acceptable production checks
+    unless given)."""
 
     return {
         **_metadata(campaign_status),
         "production_correction_checks": _checks(*failing, measured=measured),
+        "campaign_flight_dates": dict(flights),
         "flown_decision_use": {
             **FLOWN_ACCEPTANCE,
             "accepts": list(FLOWN_ACCEPTANCE["accepts"] if accepts is None else accepts),
@@ -237,6 +257,21 @@ def test_a_flown_acceptance_is_held_with_its_checks_in_production_check_order():
     assert settings.flown_decision_use == FLOWN_ACCEPTANCE
     # The flown blocks are laid out from the campaign's settings and keep the acceptance.
     assert settings.for_kind("airborne").flown_decision_use == FLOWN_ACCEPTANCE
+    # The network is held after the levelling it qualifies, before the terrain clearance.
+    every = [
+        "terrain_clearance_resolved",
+        "tie_line_network_complete",
+        "base_diurnal_coverage_complete",
+        "platform_compensation",
+    ]
+    held = checked_flown_decision_use({**FLOWN_ACCEPTANCE, "accepts": every})
+    assert held is not None
+    assert held["accepts"] == [
+        "platform_compensation",
+        "base_diurnal_coverage_complete",
+        "tie_line_network_complete",
+        "terrain_clearance_resolved",
+    ]
 
 
 _WITHOUT_ACCEPTS = {key: value for key, value in FLOWN_ACCEPTANCE.items() if key != "accepts"}
@@ -277,7 +312,29 @@ _WITHOUT_ACCEPTS = {key: value for key, value in FLOWN_ACCEPTANCE.items() if key
         ({**FLOWN_ACCEPTANCE, "accepted_on": None}, "accepted_on as YYYY-MM-DD"),
         ({**FLOWN_ACCEPTANCE, "basis": "  "}, "needs the basis of the acceptance"),
         ({**FLOWN_ACCEPTANCE, "scope": "drone"}, "unknown fields: scope"),
+        ({**FLOWN_ACCEPTANCE, "flights": ["2026-12-04"]}, "unknown fields: flights"),
         ("accepted", "must be an object"),
+        (
+            {key: value for key, value in FLOWN_ACCEPTANCE.items() if key != "flights_from"},
+            "needs flights_from as YYYY-MM-DD, not None",
+        ),
+        (
+            {key: value for key, value in FLOWN_ACCEPTANCE.items() if key != "flights_until"},
+            "needs flights_until as YYYY-MM-DD, not None",
+        ),
+        (
+            {**FLOWN_ACCEPTANCE, "flights_from": "2026-12-10", "flights_until": "2026-12-09"},
+            "has flights_until 2026-12-09 before flights_from 2026-12-10",
+        ),
+        (
+            {**FLOWN_ACCEPTANCE, "flights_until": "2026-02-30"},
+            "needs flights_until as YYYY-MM-DD, not '2026-02-30'",
+        ),
+        (
+            {**FLOWN_ACCEPTANCE, "flights_from": "4 December 2026"},
+            "needs flights_from as YYYY-MM-DD",
+        ),
+        ({**FLOWN_ACCEPTANCE, "flights_from": 20261204}, "needs flights_from as YYYY-MM-DD"),
     ],
     ids=[
         "levelling",
@@ -294,7 +351,14 @@ _WITHOUT_ACCEPTS = {key: value for key, value in FLOWN_ACCEPTANCE.items() if key
         "no-day",
         "blank-basis",
         "unknown-field",
+        "unknown-field-flights",
         "not-an-object",
+        "no-flights-from",
+        "no-flights-until",
+        "flights-misordered",
+        "flights-until-not-a-day",
+        "flights-from-not-iso",
+        "flights-from-a-number",
     ],
 )
 def test_a_flown_acceptance_names_only_the_failing_checks_it_may_accept(declared, reason):
@@ -343,9 +407,8 @@ def test_a_flown_acceptance_covering_every_failing_check_lets_a_fitted_model_sup
     assert result.doi_state == doi_state
     assert "excludes decision use" not in result.decision_basis
     assert (
-        "The source campaign is PROVISIONAL_NON_SCORING and was accepted for decision use on "
-        "2026-12-11 without platform compensation or base-station coverage of every reading. "
-        + FLOWN_BASIS
+        f"The source campaign is PROVISIONAL_NON_SCORING and was {ACCEPTED_ON} without platform "
+        "compensation or base-station coverage of every reading. " + FLOWN_BASIS
     ) in result.decision_basis
     assert result.decision_basis.endswith(FLOWN_BASIS)
 
@@ -353,7 +416,7 @@ def test_a_flown_acceptance_covering_every_failing_check_lets_a_fitted_model_sup
 def test_the_decision_basis_names_only_the_checks_that_failed():
     one = magnetic_model_support(_flown("base_diurnal_coverage_complete"), "scalar")
     assert one.eligible
-    assert "on 2026-12-11 without base-station coverage of every reading. " in one.decision_basis
+    assert f"{ACCEPTED_ON} without base-station coverage of every reading. " in one.decision_basis
     assert "platform compensation" not in one.decision_basis
     three = magnetic_model_support(
         _flown(
@@ -363,8 +426,8 @@ def test_the_decision_basis_names_only_the_checks_that_failed():
     )
     assert three.eligible
     assert (
-        "without platform compensation, base-station coverage of every reading or a validated "
-        "terrain clearance. "
+        f"{ACCEPTED_ON} without platform compensation, base-station coverage of every reading or "
+        "a validated terrain clearance. "
     ) in three.decision_basis
 
 
@@ -479,6 +542,123 @@ def test_an_accepted_flown_survey_s_models_still_answer_for_their_fit():
     assert "excludes decision use" not in result.decision_basis
 
 
+def test_an_incomplete_tie_network_must_be_named_by_the_acceptance():
+    """The levelling passed, partly accepted, while lines no tie crosses or parts nothing joins
+    left the network incomplete: an acceptance that does not name the network covers nothing,
+    and one that names it says so in the model's decision basis."""
+
+    unnamed = _flown("base_diurnal_coverage_complete", "tie_line_network_complete")
+    assert accepted_provisional_use(unnamed) is None
+    result = magnetic_model_support(unnamed, "scalar")
+    assert not result.eligible
+    assert "source campaign PROVISIONAL_NON_SCORING excludes decision use" in result.decision_basis
+    assert "accepted" not in result.decision_basis
+
+    named = _flown(
+        "base_diurnal_coverage_complete",
+        "tie_line_network_complete",
+        accepts=["base_diurnal_coverage_complete", "tie_line_network_complete"],
+    )
+    accepted = accepted_provisional_use(named)
+    assert accepted is not None
+    assert accepted["accepted_checks"] == [
+        "base_diurnal_coverage_complete",
+        "tie_line_network_complete",
+    ]
+    result = magnetic_model_support(named, "scalar")
+    assert result.eligible
+    assert (
+        f"{ACCEPTED_ON} without base-station coverage of every reading or a complete tie-line "
+        "network. " + FLOWN_BASIS
+    ) in result.decision_basis
+
+
+def test_the_tie_network_is_not_a_production_check():
+    """An incomplete network fails no production check, so it neither changes the campaign's
+    status nor, alone, lets an acceptance cover a provisional campaign whose production checks
+    all passed. Naming a complete network, like naming a passed check, does no harm."""
+
+    assert "tie_line_network_complete" not in PRODUCTION_CHECKS
+    passed = production_checks(_checks("tie_line_network_complete"))
+    assert passed is not None and all(passed.values())
+    alone = _flown("tie_line_network_complete", accepts=["tie_line_network_complete"])
+    assert accepted_provisional_use(alone) is None
+    assert not magnetic_model_support(alone, "scalar").eligible
+    production = _flown("tie_line_network_complete", campaign_status="PRODUCTION")
+    assert (
+        magnetic_model_support(production, "scalar").decision_basis
+        == magnetic_model_support(_metadata("PRODUCTION"), "scalar").decision_basis
+    )
+    complete = _flown(
+        "base_diurnal_coverage_complete",
+        accepts=["base_diurnal_coverage_complete", "tie_line_network_complete"],
+    )
+    accepted = accepted_provisional_use(complete)
+    assert accepted is not None
+    assert accepted["accepted_checks"] == ["base_diurnal_coverage_complete"]
+
+
+def test_a_record_without_the_network_s_completeness_is_never_accepted():
+    """A record made before the network was recorded with the checks says nothing of it, which
+    no acceptance can stand in for, even one that names the network."""
+
+    record = _flown(
+        "base_diurnal_coverage_complete",
+        accepts=["base_diurnal_coverage_complete", "tie_line_network_complete"],
+    )
+    del record["production_correction_checks"]["tie_line_network_complete"]
+    assert accepted_provisional_use(record) is None
+    assert not magnetic_model_support(record, "scalar").eligible
+
+
+@pytest.mark.parametrize(
+    "flights",
+    [
+        None,
+        {},
+        {"first": "2026-12-04"},
+        {"first": "2026-12-04", "last": "2026-12-32"},
+        {"first": "2026-12-10", "last": "2026-12-04"},
+        "2026-12-04/2026-12-10",
+    ],
+    ids=["absent", "empty", "no-last", "not-a-day", "misordered", "not-an-object"],
+)
+def test_a_record_without_the_campaign_s_flight_days_is_never_accepted(flights):
+    record = _flown("base_diurnal_coverage_complete")
+    if flights is None:
+        del record["campaign_flight_dates"]
+    else:
+        record["campaign_flight_dates"] = flights
+    assert accepted_provisional_use(record) is None
+    result = magnetic_model_support(record, "scalar")
+    assert not result.eligible
+    assert "source campaign PROVISIONAL_NON_SCORING excludes decision use" in result.decision_basis
+
+
+@pytest.mark.parametrize(
+    "first,last,covered",
+    [
+        ("2026-12-04", "2026-12-10", True),
+        ("2026-12-04", "2026-12-04", True),
+        ("2026-12-10", "2026-12-10", True),
+        ("2026-12-03", "2026-12-10", False),
+        ("2026-12-04", "2026-12-11", False),
+        ("2026-11-01", "2027-01-01", False),
+        ("2026-12-11", "2026-12-12", False),
+    ],
+    ids=["both-ends", "first-day", "last-day", "day-early", "day-late", "around", "after"],
+)
+def test_an_acceptance_covers_a_campaign_only_if_every_flight_is_within_its_days(
+    first, last, covered
+):
+    """The acceptance covers the flights it was made for: a campaign with a flight a day before
+    or after its days is not covered, and its first and last days are its own."""
+
+    record = _flown("base_diurnal_coverage_complete", flights={"first": first, "last": last})
+    assert (accepted_provisional_use(record) is not None) is covered
+    assert magnetic_model_support(record, "scalar").eligible is covered
+
+
 @pytest.mark.parametrize("campaign_status", ["PROVISIONAL_NON_SCORING", "DATA_GAP"])
 @pytest.mark.parametrize("previous_status", [None, "PRODUCTION"])
 def test_body_rendering_preserves_current_campaign_context(
@@ -516,12 +696,13 @@ def test_body_rendering_takes_the_flown_acceptance_and_checks_from_the_current_c
     current = {
         "campaign_status": "PROVISIONAL_NON_SCORING",
         "production_correction_checks": _checks("base_diurnal_coverage_complete"),
+        "campaign_flight_dates": FLIGHT_DATES,
         "flown_decision_use": base_only,
     }
     declared = _rendered_support(tmp_path, monkeypatch, current, _metadata(None))
     assert all(support.eligible for support in declared.values())
     assert all(
-        "without base-station coverage of every reading. " in support.decision_basis
+        f"{ACCEPTED_ON} without base-station coverage of every reading. " in support.decision_basis
         for support in declared.values()
     )
 
@@ -550,6 +731,15 @@ def test_body_rendering_takes_the_flown_acceptance_and_checks_from_the_current_c
     }
     rendered = _rendered_support(tmp_path, monkeypatch, undeclared, recorded)
     assert all(not support.eligible for support in rendered.values())
+    # Nor do the recorded flight days: the campaign now holds a flight after the acceptance's
+    # days, or its days are not declared.
+    later = {**current, "campaign_flight_dates": {**FLIGHT_DATES, "last": "2026-12-11"}}
+    rendered = _rendered_support(tmp_path, monkeypatch, later, recorded)
+    assert all(not support.eligible for support in rendered.values())
+    undated = {key: value for key, value in current.items() if key != "campaign_flight_dates"}
+    rendered = _rendered_support(tmp_path, monkeypatch, undated, recorded)
+    assert all(not support.eligible for support in rendered.values())
+    assert "campaign_flight_dates" in CAMPAIGN_RECORD_KEYS
 
 
 def _scope_records(tmp_path, monkeypatch, settings, context):
@@ -637,6 +827,7 @@ def test_each_acceptance_is_recorded_only_for_its_own_kind_of_survey(tmp_path, m
     context = {
         "campaign_status": "PROVISIONAL_NON_SCORING",
         "production_correction_checks": _checks("base_diurnal_coverage_complete"),
+        "campaign_flight_dates": FLIGHT_DATES,
     }
     both = CampaignSettings(
         target_epsg=32649, provisional_decision_use=ACCEPTANCE, flown_decision_use=FLOWN_ACCEPTANCE
@@ -703,18 +894,33 @@ def test_the_flown_acceptance_changes_no_input_or_number_of_a_fit(tmp_path, monk
         assert cache.solver_settings(plain.for_kind(kind)) == cache.solver_settings(
             accepted.for_kind(kind)
         )
+    # The base fits' schedule records the peak memory the test process has held so far, which
+    # grows with whatever it ran before; it is how the fits ran, not what they found.
+    before, after = (
+        {
+            scope: {key: value for key, value in record.items() if key != "base_fit_schedule"}
+            for scope, record in records.items()
+        }
+        for records in (before, after)
+    )
     assert after[walked] == before[walked]
     flown = dict(after["regional"])
     assert flown.pop("flown_decision_use") == FLOWN_ACCEPTANCE
     assert flown == before["regional"]
 
 
-def test_a_flown_record_holds_every_production_check_and_the_acceptance_changes_no_reading(
-    tmp_path, monkeypatch
+#: The times of a flown campaign's production-line readings and of its tie lines, all within the
+#: acceptance's days.
+READING_TIMES = ("2026-12-04T03:00:00+00:00", "2026-12-07T05:00:00+00:00", "2026-12-10T09:00:00Z")
+TIES = {"start_utc": ["2026-12-05T02:00:00+00:00"], "end_utc": ["2026-12-05T02:20:00+00:00"]}
+
+
+def _inverted_flown_campaign(
+    tmp_path, monkeypatch, settings, checks, *, times=READING_TIMES, ties=TIES
 ):
-    """The context every scope of a flown campaign is recorded with holds all six production
-    checks; the campaign's status, the readings' uncertainty floor and the context are the same
-    whether or not the licence accepts the flown survey."""
+    """What ``invert_campaign`` hands the inversions of a flown campaign whose checks are
+    ``checks``, whose production lines' readings were taken at ``times`` and whose tie lines
+    are ``ties``: the readings and the context, with the campaign's state after it."""
 
     from mining_pipeline.core.magnetics.contracts import ProcessingState
     from mining_pipeline.engine.workflows import magnetic_inversions
@@ -726,46 +932,66 @@ def test_a_flown_record_holds_every_production_check_and_the_acceptance_changes_
         return (), {}
 
     monkeypatch.setattr(magnetic_inversions, "run_inversions", run)
-    states = []
-    for settings in (
-        CampaignSettings(target_epsg=32649, inversion_mode="scalar"),
-        CampaignSettings(
-            target_epsg=32649, inversion_mode="scalar", flown_decision_use=FLOWN_ACCEPTANCE
+    state = ProcessingState()
+    state.checks.update(checks)
+    state.metrics["lolo_rmse_nt"] = 4.0
+    survey = SimpleNamespace(
+        airborne=True,
+        state=state,
+        ground_campaign=None,
+        terrain_samples_complete=True,
+        production=False,
+        observations=pd.DataFrame(
+            {
+                "line_id": ["L1", "L2", "L3"],
+                "timestamp_utc": list(times),
+                "levelled_nt": [1.0, 2.0, 3.0],
+                "uncertainty_nt": [0.5, 1.0, 6.0],
+            }
         ),
-    ):
-        state = ProcessingState()
-        state.checks.update(_checks("base_diurnal_coverage_complete", "platform_compensation"))
-        state.metrics["lolo_rmse_nt"] = 4.0
-        survey = SimpleNamespace(
-            airborne=True,
-            state=state,
-            ground_campaign=None,
-            terrain_samples_complete=True,
-            production=False,
-            observations=pd.DataFrame(
-                {
-                    "line_id": ["L1", "L2", "L3"],
-                    "levelled_nt": [1.0, 2.0, 3.0],
-                    "uncertainty_nt": [0.5, 1.0, 6.0],
-                }
+        ties=pd.DataFrame(ties),
+        coverage=None,
+        dem_path=None,
+    )
+    magnetic_inversions.invert_campaign(
+        survey, (), targets=None, output_dir=tmp_path, settings=settings
+    )
+    ((readings, context),) = captured
+    return readings, context, state
+
+
+def test_a_flown_record_holds_every_production_check_and_the_acceptance_changes_no_reading(
+    tmp_path, monkeypatch
+):
+    """The context every scope of a flown campaign is recorded with holds all six production
+    checks, the network's completeness and the days of its flights; the campaign's status, the
+    readings' uncertainty floor and the context are the same whether or not the licence accepts
+    the flown survey."""
+
+    checks = _checks(
+        "base_diurnal_coverage_complete", "platform_compensation", "tie_line_network_complete"
+    )
+    runs = [
+        _inverted_flown_campaign(tmp_path, monkeypatch, settings, checks)
+        for settings in (
+            CampaignSettings(target_epsg=32649, inversion_mode="scalar"),
+            CampaignSettings(
+                target_epsg=32649, inversion_mode="scalar", flown_decision_use=FLOWN_ACCEPTANCE
             ),
-            coverage=None,
-            dem_path=None,
         )
-        magnetic_inversions.invert_campaign(
-            survey, (), targets=None, output_dir=tmp_path, settings=settings
-        )
-        states.append(state)
-    (plain_readings, plain_context), (accepted_readings, accepted_context) = captured
+    ]
+    (plain_readings, plain_context, plain), (accepted_readings, accepted_context, accepted) = runs
     pd.testing.assert_frame_equal(plain_readings, accepted_readings)
     assert plain_readings["uncertainty_nt"].tolist() == [4.0, 4.0, 6.0]
     assert plain_context == accepted_context
     assert "flown_decision_use" not in plain_context
-    assert [state.status.value for state in states] == ["PROVISIONAL_NON_SCORING"] * 2
-    assert states[0].metrics == states[1].metrics
-    checks = plain_context["production_correction_checks"]
-    assert {"geometry_valid", "sensor_qaqc_valid"} <= set(checks)
-    assert production_checks(checks) == {
+    assert [state.status.value for state in (plain, accepted)] == ["PROVISIONAL_NON_SCORING"] * 2
+    assert plain.metrics == accepted.metrics
+    assert plain_context["campaign_flight_dates"] == FLIGHT_DATES
+    recorded = plain_context["production_correction_checks"]
+    assert {"geometry_valid", "sensor_qaqc_valid"} <= set(recorded)
+    assert recorded["tie_line_network_complete"] is False
+    assert production_checks(recorded) == {
         "geometry_valid": True,
         "sensor_qaqc_valid": True,
         "platform_compensation": False,
@@ -773,12 +999,91 @@ def test_a_flown_record_holds_every_production_check_and_the_acceptance_changes_
         "tie_line_leveling_passed": True,
         "terrain_clearance_resolved": True,
     }
-    accepted = accepted_provisional_use({**plain_context, "flown_decision_use": FLOWN_ACCEPTANCE})
-    assert accepted is not None
-    assert accepted["accepted_checks"] == [
+    # The acceptance leaves the incomplete network out, so it covers nothing; naming it covers.
+    assert (
+        accepted_provisional_use({**plain_context, "flown_decision_use": FLOWN_ACCEPTANCE}) is None
+    )
+    with_network = {
+        **FLOWN_ACCEPTANCE,
+        "accepts": [*FLOWN_ACCEPTANCE["accepts"], "tie_line_network_complete"],
+    }
+    covered = accepted_provisional_use({**plain_context, "flown_decision_use": with_network})
+    assert covered is not None
+    assert covered["accepted_checks"] == [
         "platform_compensation",
         "base_diurnal_coverage_complete",
+        "tie_line_network_complete",
     ]
+
+
+_LATE_TIE = {"start_utc": ["2026-12-10T23:50:00Z"], "end_utc": ["2026-12-11T00:10:00Z"]}
+
+
+@pytest.mark.parametrize(
+    "times,ties,dates",
+    [
+        (
+            ("2026-12-04T00:00:00+00:00", "2026-12-07T05:00:00Z", "2026-12-10T23:59:59.900Z"),
+            TIES,
+            FLIGHT_DATES,
+        ),
+        (
+            ("2026-12-04T03:00:00Z", "2026-12-07T05:00:00Z", "2026-12-11T07:30:00+08:00"),
+            TIES,
+            FLIGHT_DATES,
+        ),
+        (
+            ("2026-12-04T03:00:00Z", "2026-12-07T05:00:00Z", "2026-12-11T00:00:00.100Z"),
+            TIES,
+            {"first": "2026-12-04", "last": "2026-12-11"},
+        ),
+        (
+            ("2026-12-03T23:59:59Z", "2026-12-07T05:00:00Z", "2026-12-10T09:00:00Z"),
+            TIES,
+            {"first": "2026-12-03", "last": "2026-12-10"},
+        ),
+        (READING_TIMES, _LATE_TIE, {"first": "2026-12-04", "last": "2026-12-11"}),
+        (READING_TIMES, {"geometry": []}, FLIGHT_DATES),
+    ],
+    ids=[
+        "boundary-instants",
+        "local-time-same-utc-day",
+        "one-reading-a-day-late",
+        "one-reading-a-day-early",
+        "tie-flown-a-day-late",
+        "no-tie-lines",
+    ],
+)
+def test_the_campaign_s_flight_days_are_the_utc_days_of_every_flown_reading(
+    tmp_path, monkeypatch, times, ties, dates
+):
+    """The days a run records are those of every production-line reading and tie line of the
+    campaign, counted in UTC; one reading or tie a day outside the acceptance's days leaves the
+    campaign's models diagnostic."""
+
+    settings = CampaignSettings(
+        target_epsg=32649, inversion_mode="scalar", flown_decision_use=FLOWN_ACCEPTANCE
+    )
+    checks = _checks("base_diurnal_coverage_complete")
+    _readings, context, _state = _inverted_flown_campaign(
+        tmp_path, monkeypatch, settings, checks, times=times, ties=ties
+    )
+    assert context["campaign_flight_dates"] == dates
+    record = {**_metadata(), **context, "flown_decision_use": settings.flown_decision_use}
+    assert magnetic_model_support(record, "scalar").eligible is (dates == FLIGHT_DATES)
+
+
+def test_a_campaign_with_a_reading_or_tie_without_a_time_has_no_flight_days():
+    from mining_pipeline.engine.workflows.magnetic_inversions import campaign_flight_dates
+
+    readings = pd.DataFrame({"timestamp_utc": list(READING_TIMES)})
+    assert campaign_flight_dates(readings, pd.DataFrame(TIES)) == FLIGHT_DATES
+    untimed = pd.DataFrame({"timestamp_utc": [*READING_TIMES, None]})
+    assert campaign_flight_dates(untimed, pd.DataFrame(TIES)) is None
+    untimed_tie = pd.DataFrame({"start_utc": [None], "end_utc": ["2026-12-05T02:20:00Z"]})
+    assert campaign_flight_dates(readings, untimed_tie) is None
+    nothing = pd.DataFrame({"timestamp_utc": pd.Series([], dtype=object)})
+    assert campaign_flight_dates(nothing, pd.DataFrame({"geometry": []})) is None
 
 
 def _real_bodies(tmp_path, monkeypatch, context, record):
@@ -848,15 +1153,9 @@ def test_bodies_and_parts_of_an_accepted_flown_survey_quote_its_acceptance(tmp_p
     decision use and basis, which name the acceptance and the check it covers."""
 
     record = _flown("base_diurnal_coverage_complete")
-    context = {
-        key: record[key]
-        for key in ("campaign_status", "production_correction_checks", "flown_decision_use")
-    }
+    context = {key: record[key] for key in CAMPAIGN_RECORD_KEYS if key in record}
     document, scene_records, parts = _real_bodies(tmp_path, monkeypatch, context, record)
-    quoted = (
-        "accepted for decision use on 2026-12-11 without base-station coverage of every reading. "
-        + FLOWN_BASIS
-    )
+    quoted = f"{ACCEPTED_ON} without base-station coverage of every reading. " + FLOWN_BASIS
     assert all(body["decision_use"] == "eligible" for body in document["bodies"])
     assert all(quoted in body["decision_basis"] for body in document["bodies"])
     assert all(

@@ -292,7 +292,13 @@ def test_invalid_inversion_controls_do_not_start_processing(
 ACCEPTANCE = {"accepted_on": "2026-11-05", "basis": "Owner decision: walking surveys only."}
 FLOWN_ACCEPTANCE = {
     "accepted_on": "2026-12-11",
-    "accepts": ["base_diurnal_coverage_complete", "platform_compensation"],
+    "accepts": [
+        "tie_line_network_complete",
+        "base_diurnal_coverage_complete",
+        "platform_compensation",
+    ],
+    "flights_from": "2026-12-04",
+    "flights_until": "2026-12-10",
     "basis": "Owner decision: a drone survey is accepted without a base station.",
 }
 
@@ -337,10 +343,15 @@ def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_c
     assert settings.base_record_dates_basis == "the walking records of that day name the 24th"
     assert settings.delivered_table_columns == (("corrected", ("TMI_diurnal_coreected", "TMI_dc")),)
     assert settings.provisional_decision_use == ACCEPTANCE
-    # Held with its checks in production-check order, as its checker returns them.
+    # Held with its checks in production-check order, the network after the levelling it
+    # qualifies, as its checker returns them.
     assert settings.flown_decision_use == {
         **FLOWN_ACCEPTANCE,
-        "accepts": ["platform_compensation", "base_diurnal_coverage_complete"],
+        "accepts": [
+            "platform_compensation",
+            "base_diurnal_coverage_complete",
+            "tie_line_network_complete",
+        ],
     }
 
     monkeypatch.setattr(magnetics, "process_campaign", lambda **kw: pytest.fail("refuse first"))
@@ -421,6 +432,39 @@ def test_an_acceptance_of_a_flown_survey_names_only_checks_it_may_accept(
     config, _output = configured_commands
     document = json.loads(config.read_text(encoding="utf8"))
     document["magnetic_survey"] = {"flown_decision_use": {**FLOWN_ACCEPTANCE, "accepts": accepts}}
+    config.write_text(json.dumps(document), encoding="utf8")
+    with pytest.raises(ValidationError, match=reason):
+        load_config(config)
+
+
+@pytest.mark.parametrize(
+    "declared,reason",
+    [
+        (
+            {key: value for key, value in FLOWN_ACCEPTANCE.items() if key != "flights_from"},
+            "needs flights_from as YYYY-MM-DD",
+        ),
+        (
+            {key: value for key, value in FLOWN_ACCEPTANCE.items() if key != "flights_until"},
+            "needs flights_until as YYYY-MM-DD",
+        ),
+        (
+            {**FLOWN_ACCEPTANCE, "flights_from": "2026-12-10", "flights_until": "2026-12-04"},
+            "flights_until 2026-12-04 before flights_from 2026-12-10",
+        ),
+        ({**FLOWN_ACCEPTANCE, "flights_until": "2026-12-32"}, "flights_until as YYYY-MM-DD"),
+        ({**FLOWN_ACCEPTANCE, "blocks": ["MAG-B01"]}, "unknown fields: blocks"),
+    ],
+    ids=["no-flights-from", "no-flights-until", "misordered", "not-a-day", "unknown-field"],
+)
+def test_an_acceptance_of_a_flown_survey_names_the_days_of_its_flights(
+    configured_commands, declared, reason
+):
+    from pydantic import ValidationError
+
+    config, _output = configured_commands
+    document = json.loads(config.read_text(encoding="utf8"))
+    document["magnetic_survey"] = {"flown_decision_use": declared}
     config.write_text(json.dumps(document), encoding="utf8")
     with pytest.raises(ValidationError, match=reason):
         load_config(config)

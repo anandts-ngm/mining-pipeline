@@ -343,10 +343,12 @@ class ProvisionalDecisionUse(BaseModel):
 
 class FlownDecisionUse(BaseModel):
     """The owner's acceptance of a licence's flown survey for decision use while it fails the
-    production checks named in ``accepts`` (a drone survey flown without a base station, say).
+    checks named in ``accepts`` (a drone survey flown without a base station, say), for the
+    flights flown on the UTC days ``flights_from`` to ``flights_until``.
 
-    ``accepted_on`` (``YYYY-MM-DD``), ``accepts`` and ``basis`` are required; ``accepts`` names
-    one or more of ``base_diurnal_coverage_complete``, ``platform_compensation`` and
+    ``accepted_on``, ``accepts``, ``flights_from``, ``flights_until`` (each day ``YYYY-MM-DD``)
+    and ``basis`` are required; ``accepts`` names one or more of ``platform_compensation``,
+    ``base_diurnal_coverage_complete``, ``tie_line_network_complete`` and
     ``terrain_clearance_resolved``. ``core.magnetics.decision_acceptance`` holds the rules, which
     the campaign settings and the inversion records apply too, so the declared values are the
     ones it returns.
@@ -355,6 +357,8 @@ class FlownDecisionUse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     accepted_on: str
     accepts: list[str]
+    flights_from: str
+    flights_until: str
     basis: str
 
     @model_validator(mode="before")
@@ -452,11 +456,13 @@ class MagneticSurveyConfig(BaseModel):
     record never carries it.
 
     ``flown_decision_use`` is the owner's acceptance of the licence's flown survey for decision
-    use while its campaign is provisional for the failing production checks it names
+    use while its campaign is provisional for the failing production checks it names, and its
+    tie-line network incomplete where it names that, for the flights of the days it names
     (``FlownDecisionUse``). The campaign keeps its status; the records of its flown blocks carry
-    the acceptance beside every production check's result, and a model is judged on its fit and
-    depth of investigation alone only where every check that failed is one it names. A walked
-    block's record never carries it.
+    the acceptance beside every production check's result, the network's completeness and the
+    days of the campaign's flights, and a model is judged on its fit and depth of investigation
+    alone only where every check that failed is one it names and every flight was flown within
+    its days. A walked block's record never carries it.
 
     ``base_station`` says whether the base magnetometer stood at one place for the whole survey
     (``BaseStation``), which decides the datum the diurnal correction measures each base record

@@ -141,11 +141,13 @@ class CampaignSettings:
     #: computation.
     provisional_decision_use: dict[str, str] | None = None
     #: The licence owner's acceptance of the licence's flown survey for decision use while it
-    #: fails the production checks it names, ``{"accepted_on": YYYY-MM-DD, "accepts": [check
-    #: names], "basis": text}`` (``decision_acceptance.checked_flown_decision_use``), or ``None``.
-    #: ``magnetics.process`` fills it from the area config's ``magnetic_survey``; the record of
-    #: every flown block carries it beside ``campaign_status`` and ``production_correction_checks``.
-    #: It changes no status and no computation.
+    #: fails the checks it names, for the flights of the UTC days it names, ``{"accepted_on":
+    #: YYYY-MM-DD, "accepts": [check names], "flights_from": YYYY-MM-DD, "flights_until":
+    #: YYYY-MM-DD, "basis": text}`` (``decision_acceptance.checked_flown_decision_use``), or
+    #: ``None``. ``magnetics.process`` fills it from the area config's ``magnetic_survey``; the
+    #: record of every flown block carries it beside ``campaign_status``,
+    #: ``production_correction_checks`` and ``campaign_flight_dates``. It changes no status and
+    #: no computation.
     flown_decision_use: dict[str, Any] | None = None
     #: Whether the licence's base station stood at one place for the whole survey
     #: (``magnetic_survey.base_station``). A fixed station's records are all measured against one

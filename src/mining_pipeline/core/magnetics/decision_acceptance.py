@@ -16,11 +16,24 @@ what was established and on what evidence; the checks still apply it to the run'
 
 An owner may also accept a licence's flown survey for decision use while it fails some of its
 production checks (``checked_flown_decision_use``), naming each failing check accepted, such as
-a drone survey flown without a base station. The campaign keeps its status; the acceptance is
+a drone survey flown without a base station, and the UTC days of the flights it was made for
+(``flights_from`` to ``flights_until``). The campaign keeps its status; the acceptance is
 recorded beside it in the record of each flown block only, with the result of every production
-check (``production_checks``), and it covers a model only where every check that failed is one
-it names. Levelling by tie lines is never accepted: without a base record it is what removes the
-diurnal drift.
+check (``production_checks``), whether the tie-line network is complete, and the first and last
+UTC day of the campaign's flights (``campaign_flight_dates``). It covers a model only where every
+check that failed is one it names and every flight of the campaign was flown within its days: a
+flight added later needs an acceptance of its own, because the checks are the campaign's and a
+new flight changes them. Levelling by tie lines is never accepted: without a base record it is
+what removes the diurnal drift.
+
+An incomplete tie-line network (``tie_line_network_complete`` false: a line no tie crosses, or a
+block whose lines fall into parts no crossover joins) is not a production check, and the
+levelling passes where it is only partly accepted, but an acceptance of a flown survey must name
+it all the same. Without a base record the tie lines are the only control of the drift through
+each flight. Each unjoined part is levelled about its own mean, so the level steps between the
+parts are never measured, and a line no tie crosses keeps the drift it was flown with.
+Microlevelling (decorrugation) smooths the steps between neighbouring lines without measuring a
+level, so it is no evidence that the levels are right.
 
 The area configuration (``magnetic_survey``), the campaign settings and the model support all
 check these here; the module imports nothing from the project so the configuration can use it
@@ -51,11 +64,18 @@ PRODUCTION_CHECKS = (
     "tie_line_leveling_passed",
     "terrain_clearance_resolved",
 )
-#: The failing production checks a flown survey may be accepted for decision use without, each
-#: in the plain words a model's decision basis quotes.
+#: The campaign check that says every line of every block is tied into one network
+#: (``levelling.accept_levelling``). It is not a production check, but an acceptance of a flown
+#: survey whose network is incomplete must name it.
+TIE_LINE_NETWORK_CHECK = "tie_line_network_complete"
+#: What a flown survey may be accepted for decision use without, each in the plain words a
+#: model's decision basis quotes: three of the production checks and the tie-line network. An
+#: acceptance holds and quotes them in this order, the production checks' with the network after
+#: the levelling it qualifies.
 FLOWN_ACCEPTABLE_CHECKS = {
-    "base_diurnal_coverage_complete": "base-station coverage of every reading",
     "platform_compensation": "platform compensation",
+    "base_diurnal_coverage_complete": "base-station coverage of every reading",
+    TIE_LINE_NETWORK_CHECK: "a complete tie-line network",
     "terrain_clearance_resolved": "a validated terrain clearance",
 }
 #: The production checks no acceptance of a flown survey covers, and why.
@@ -73,13 +93,14 @@ _FLOWN_REFUSED_CHECKS = {
         "and readings noisier than the limit are not accepted"
     ),
 }
-_FLOWN_FIELDS = ("accepted_on", "accepts", "basis")
+_FLOWN_FIELDS = ("accepted_on", "accepts", "flights_from", "flights_until", "basis")
 #: The keys of an inversion record that state its campaign and the licence's acceptances of it.
 #: A run reads them from the campaign as it now is, never from a record made with an earlier
 #: numerical model.
 CAMPAIGN_RECORD_KEYS = (
     "campaign_status",
     "production_correction_checks",
+    "campaign_flight_dates",
     "provisional_decision_use",
     "flown_decision_use",
 )
@@ -152,21 +173,26 @@ def checked_provisional_decision_use(value: object) -> dict[str, str] | None:
 
 
 def checked_flown_decision_use(value: object) -> dict[str, object] | None:
-    """The acceptance of a licence's flown survey for decision use while it fails the production
-    checks named in ``accepts``, as ``{"accepted_on": YYYY-MM-DD, "accepts": [check names],
-    "basis": text}`` with the checks in ``PRODUCTION_CHECKS`` order; ``None`` where none is
-    declared.
+    """The acceptance of a licence's flown survey for decision use while it fails the checks
+    named in ``accepts``, for the flights flown on the UTC days ``flights_from`` to
+    ``flights_until``, as ``{"accepted_on": YYYY-MM-DD, "accepts": [check names],
+    "flights_from": YYYY-MM-DD, "flights_until": YYYY-MM-DD, "basis": text}`` with the checks in
+    the order of ``FLOWN_ACCEPTABLE_CHECKS``; ``None`` where none is declared.
 
-    ValueError for one without a real day or a stated basis, with other fields, or whose
-    ``accepts`` is empty, repeats a check or names one outside ``FLOWN_ACCEPTABLE_CHECKS``: the
-    levelling never, and the geometry and sensor QA/QC only through their own declarations.
+    ValueError for one without a real day of decision, real flight days in order or a stated
+    basis, with other fields, or whose ``accepts`` is empty, repeats a check or names one outside
+    ``FLOWN_ACCEPTABLE_CHECKS``: the levelling never, and the geometry and sensor QA/QC only
+    through their own declarations.
     """
 
     name = "flown_decision_use"
     if value is None:
         return None
     if not isinstance(value, Mapping):
-        raise ValueError(f"{name} must be an object with accepted_on, accepts and basis")
+        raise ValueError(
+            f"{name} must be an object with accepted_on, accepts, flights_from, flights_until "
+            "and basis"
+        )
     unknown = sorted(str(key) for key in value if key not in _FLOWN_FIELDS)
     if unknown:
         raise ValueError(f"{name} has unknown fields: {', '.join(unknown)}")
@@ -193,9 +219,17 @@ def checked_flown_decision_use(value: object) -> dict[str, object] | None:
                 f"{name} accepts an unknown check {check!r}; it may accept "
                 f"{', '.join(FLOWN_ACCEPTABLE_CHECKS)}"
             )
+    flights_from = _iso_day(value.get("flights_from"), "flights_from", name)
+    flights_until = _iso_day(value.get("flights_until"), "flights_until", name)
+    if flights_until < flights_from:
+        raise ValueError(
+            f"{name} has flights_until {flights_until} before flights_from {flights_from}"
+        )
     return {
         "accepted_on": _iso_day(value.get("accepted_on"), "accepted_on", name),
-        "accepts": [check for check in PRODUCTION_CHECKS if check in checks],
+        "accepts": [check for check in FLOWN_ACCEPTABLE_CHECKS if check in checks],
+        "flights_from": flights_from,
+        "flights_until": flights_until,
         "basis": _text(value.get("basis"), "the basis of the acceptance", name),
     }
 
@@ -294,10 +328,12 @@ def accepted_provisional_use(metadata: Mapping) -> Mapping[str, object] | None:
 
 def accepted_flown_use(metadata: Mapping) -> dict[str, object] | None:
     """The acceptance of a flown survey that covers an inversion record's campaign, with
-    ``accepted_checks``, the failing production checks it covers; ``None`` unless the campaign
-    is ``PROVISIONAL_NON_SCORING``, the record holds every production check, at least one
-    failed and the acceptance names each that failed. It may name a check that passed; one that
-    leaves out a failing check covers nothing.
+    ``accepted_checks``, the failing checks it covers; ``None`` unless the campaign is
+    ``PROVISIONAL_NON_SCORING``, the record holds every production check and the network's
+    completeness, at least one production check failed, the acceptance names each that failed
+    and the network where it is incomplete, and the record's ``campaign_flight_dates`` lie
+    within the acceptance's days. It may name a check that passed; one that leaves out a failing
+    check covers nothing.
     """
 
     if metadata.get("campaign_status") != ACCEPTED_CAMPAIGN_STATUS:
@@ -306,11 +342,39 @@ def accepted_flown_use(metadata: Mapping) -> dict[str, object] | None:
         acceptance = checked_flown_decision_use(metadata.get("flown_decision_use"))
     except ValueError:
         return None
-    passed = production_checks(metadata.get("production_correction_checks"))
-    if acceptance is None or passed is None:
+    checks = metadata.get("production_correction_checks")
+    passed = production_checks(checks)
+    if acceptance is None or passed is None or not isinstance(checks, Mapping):
+        return None
+    if TIE_LINE_NETWORK_CHECK not in checks:
         return None
     failing = [check for check, result in passed.items() if not result]
-    accepts = acceptance["accepts"]
-    if not failing or not isinstance(accepts, list) or not set(failing) <= set(accepts):
+    if not failing:
         return None
-    return {**acceptance, "accepted_checks": failing}
+    if not bool(checks[TIE_LINE_NETWORK_CHECK]):
+        failing.append(TIE_LINE_NETWORK_CHECK)
+    accepts = acceptance["accepts"]
+    if not isinstance(accepts, list) or not set(failing) <= set(accepts):
+        return None
+    flights = _flight_dates(metadata.get("campaign_flight_dates"))
+    if flights is None:
+        return None
+    first, last = flights
+    if first < str(acceptance["flights_from"]) or last > str(acceptance["flights_until"]):
+        return None
+    covered = [check for check in FLOWN_ACCEPTABLE_CHECKS if check in failing]
+    return {**acceptance, "accepted_checks": covered}
+
+
+def _flight_dates(value: object) -> tuple[str, str] | None:
+    """The first and last UTC day of a record's ``campaign_flight_dates``, or ``None`` where it
+    holds no such days in order."""
+
+    if not isinstance(value, Mapping):
+        return None
+    try:
+        first = _iso_day(value.get("first"), "first", "campaign_flight_dates")
+        last = _iso_day(value.get("last"), "last", "campaign_flight_dates")
+    except ValueError:
+        return None
+    return (first, last) if first <= last else None

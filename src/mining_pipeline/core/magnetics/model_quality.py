@@ -240,9 +240,10 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
     A ``PROVISIONAL_NON_SCORING`` or ``DATA_GAP`` source campaign keeps its models from
     decisions, except a provisional campaign its licence accepted for decision use: a walked
     block's by ``provisional_decision_use`` in its record, a flown block's by
-    ``flown_decision_use`` where that names every production check the campaign failed (see
+    ``flown_decision_use`` where that names every production check the campaign failed and its
+    incomplete tie-line network, and covers the days of every flight of the campaign (see
     ``decision_acceptance``). Such a model is judged on its fit and DOI like any other, and its
-    decision basis quotes the acceptance and the failing checks it covers.
+    decision basis quotes the acceptance, the flight days it covers and the failing checks.
     """
 
     label = _MODEL_LABEL[kind]
@@ -304,9 +305,14 @@ def _accepted_sentence(campaign_status, acceptance: Mapping) -> str:
         else " without "
         + (accepted[0] if len(accepted) == 1 else f"{', '.join(accepted[:-1])} or {accepted[-1]}")
     )
+    flights = (
+        f" for its flights of {acceptance['flights_from']} to {acceptance['flights_until']} (UTC)"
+        if "flights_from" in acceptance
+        else ""
+    )
     return (
         f" The source campaign is {campaign_status} and was accepted for decision use on "
-        f"{acceptance['accepted_on']}{without}. {acceptance['basis']}"
+        f"{acceptance['accepted_on']}{flights}{without}. {acceptance['basis']}"
     )
 
 
