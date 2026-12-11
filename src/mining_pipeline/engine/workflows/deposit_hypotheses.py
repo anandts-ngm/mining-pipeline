@@ -374,7 +374,8 @@ def read_ip(
         for model, view in zip(models, chargeability_views(metadata), strict=True):
             label = f"{run_id}:{model.key}"
             withheld = _withheld(label, model.support, notes)
-            result = None if withheld else inventory.volume_inventory(model)
+            # As for the magnetic models: the base bodies and the interpretable mask, no variant.
+            result = None if withheld else inventory.volume_inventory(model, variants=False)
             if result is not None:
                 cells.append(
                     ip_volume_cells(

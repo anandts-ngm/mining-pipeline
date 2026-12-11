@@ -322,6 +322,9 @@ def test_an_inventory_body_s_cells_carry_the_ground_its_depths_were_measured_on(
     }
     assert set(drawn) == set(table.index)
     for target, body in drawn.items():
+        # The operation draws the base bodies of either kind alone, no variant: what it reads of
+        # them is the same with or without the variants (test_body_inventory).
+        assert body.variants == []
         assert body.record["volume_m3"] == pytest.approx(table.loc[target, "volume_m3"])
         assert body.ranges["volume_m3"]["base"] == pytest.approx(table.loc[target, "volume_m3"])
 

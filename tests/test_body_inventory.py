@@ -578,15 +578,22 @@ def test_a_bodys_plan_footprint_is_drawn_around_its_own_cells():
     )
 
 
-def test_the_base_bodies_alone_are_the_bodies_of_the_full_inventory(tmp_path):
-    from mining_pipeline.core.interpretation.deposit_sources import body_target
-
+def _magnetic_with_variants(tmp_path):
     paths = _write_scope(
         tmp_path,
         members={"member_01": lambda centres: 1.05 * _slab_values(centres)},
         sensitivity_doi=lambda centres: np.where(centres[:, 2] >= CENTRE[2], 0.1, 0.9),
     )
     (model,) = _models(paths)
+    return model
+
+
+@pytest.mark.parametrize("kind", ["magnetic", "chargeability"])
+def test_the_base_bodies_alone_are_the_bodies_of_the_full_inventory(tmp_path, kind):
+    from mining_pipeline.core.interpretation.deposit_sources import body_target
+
+    draw = {"magnetic": _magnetic_with_variants, "chargeability": _chargeability_fit}[kind]
+    model = draw(tmp_path)
     full = inventory.volume_inventory(model)
     base = inventory.volume_inventory(model, variants=False)
     assert full.bodies and len(base.bodies) == len(full.bodies)
@@ -1305,10 +1312,11 @@ def test_the_operation_binds_every_file_its_specification_reads(project, tmp_pat
         resolve_operation("interpretation.body-inventory", invocation)
 
 
-def test_a_3d_chargeability_body_is_drawn_and_related_like_a_magnetic_one(tmp_path):
-    import pyvista as pv
+def _chargeability_fit(tmp_path):
+    """A joint 3-D model's chargeability fit holding a sheet dipping 45 degrees east, judged by its
+    reference-pair DOI and carrying the sensitivity DOI beside it."""
 
-    from mining_pipeline.core.interpretation.body_relations import RelationRule, relate_bodies
+    import pyvista as pv
 
     folder = tmp_path / "inversion" / "IP_3D"
     folder.mkdir(parents=True)
@@ -1342,6 +1350,13 @@ def test_a_3d_chargeability_body_is_drawn_and_related_like_a_magnetic_one(tmp_pa
         "lines": [],
     }
     (volume,) = inventory_volumes.ip_volume_models(model_path, metadata)
+    return volume
+
+
+def test_a_3d_chargeability_body_is_drawn_and_related_like_a_magnetic_one(tmp_path):
+    from mining_pipeline.core.interpretation.body_relations import RelationRule, relate_bodies
+
+    volume = _chargeability_fit(tmp_path)
     assert volume.judged == "reference_pair" and set(volume.dois) == {
         "reference_pair",
         "sensitivity",
