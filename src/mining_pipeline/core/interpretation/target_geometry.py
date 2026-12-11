@@ -147,15 +147,17 @@ class Orientation:
 
     @property
     def shape_class(self) -> str:
-        """Whether the attitude should be read as a plane, a line, or neither."""
+        """Whether the attitude should be read as a plane, a line, or neither: a sheet or a rod
+        where a span is at least ``body_characteristics.SHEET`` times the next shorter one."""
+
+        # Imported here because body_characteristics imports this module.
+        from mining_pipeline.core.interpretation.body_characteristics import SHEET
 
         if not math.isfinite(self.length_to_width) or not math.isfinite(self.width_to_thickness):
             return "indeterminate"
-        # Judgement: a span three times the next shorter one is taken as the least at which a
-        # body a few model cells thick reads as a sheet or a rod; no published class sets it.
-        if self.width_to_thickness >= 3.0:
+        if self.width_to_thickness >= SHEET:
             return "tabular (geometric plane orientation; geological support separate)"
-        if self.length_to_width >= 3.0:
+        if self.length_to_width >= SHEET:
             return "rod-like (plunge meaningful, strike weak)"
         return "blob-like (no reliable attitude)"
 

@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from mining_pipeline.core.interpretation.body_characteristics import ELONGATED
+
 if TYPE_CHECKING:
     from mining_pipeline.core.interpretation.body_inventory import InventoryBody
 
@@ -54,12 +56,6 @@ STABILITY_BASIS = (
     "the body's cells between regions or merged it with other bodies, and which. No threshold "
     "is applied to any of them: they describe how the geometry moves and decide nothing"
 )
-
-
-#: A long axis is compared between a body and a variant only where both are elongated: their
-#: longest span at least this many times the next (``body_characteristics.ELONGATED``, Zingg's
-#: class), since a nearly round body's long axis is any direction.
-_ELONGATED = 1.5
 
 
 def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -> int:
@@ -155,7 +151,7 @@ def _turned(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict[str, fl
         ("long_axis_turn_deg", "plunge_change_deg", "dip_change_deg", "strike_change_deg")
     )
     elongated = all(
-        (_finite(item.get("length_to_width")) or 0.0) >= _ELONGATED for item in (base, variant)
+        (_finite(item.get("length_to_width")) or 0.0) >= ELONGATED for item in (base, variant)
     )
     first = _axis(base.get("long_axis_azimuth_deg"), base.get("long_axis_plunge_deg"))
     second = _axis(variant.get("long_axis_azimuth_deg"), variant.get("long_axis_plunge_deg"))
