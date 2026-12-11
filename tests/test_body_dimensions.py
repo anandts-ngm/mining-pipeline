@@ -266,17 +266,47 @@ def test_the_package_gives_every_body_s_dimensions_beside_its_ranking(tmp_path):
     assert again["plan_length_m"].tolist() == table["plan_length_m"].tolist()
 
 
-def test_a_run_written_before_its_cells_carried_depths_or_before_it_had_cells_is_read(tmp_path):
-    """A run of 20 November to 1 December 2026 recorded cells without depths, and one before 20
-    November none: the first takes the top and base it recorded, the second is read as prisms,
-    and neither fails."""
+def test_a_run_s_dimensions_are_read_as_it_sealed_them(tmp_path):
+    """A run since 2 December 2026 is read from the dimensions table it sealed, so a package
+    citing it gives the sizes the run's own package gives even after the way a body is measured
+    changes; measured again by the code that wrote it, the table is the same, value for value."""
 
-    from mining_pipeline.products.deposit_hypotheses import read_results
+    from mining_pipeline.products import deposit_hypotheses as dh
 
     run = _run(tmp_path)
+    table = run / "package" / dh.DIMENSIONS_TABLE
+    sealed = dh.read_results(run).dimensions()
+    assert sealed.attrs["basis"] == dh.DIMENSIONS_SEALED
+    kept = table.rename(table.with_suffix(".kept"))
+    again = dh.read_results(run).dimensions()
+    assert again.attrs["basis"] == dh.DIMENSIONS_MEASURED
+    pd.testing.assert_frame_equal(sealed, again, check_exact=True)
+    # A sealed size is what is read, never one measured again.
+    changed = pd.read_csv(kept)
+    changed.loc[changed["body"] == "B-01", "plan_length_m"] = 999.0
+    changed.to_csv(table, index=False)
+    read = dh.read_results(run).dimensions().set_index("body")
+    assert read.loc["B-01", "plan_length_m"] == 999.0
+    assert read.attrs["basis"] == dh.DIMENSIONS_SEALED
+
+
+def test_a_run_written_before_its_cells_carried_depths_or_before_it_had_cells_is_read(tmp_path):
+    """A run of 20 November to 1 December 2026 sealed no dimensions table and recorded cells
+    without depths, and one before 20 November no cells either: both are measured again, the
+    first taking the top and base it recorded, the second read as prisms, and neither fails."""
+
+    from mining_pipeline.products.deposit_hypotheses import (
+        DIMENSIONS_MEASURED,
+        DIMENSIONS_TABLE,
+        read_results,
+    )
+
+    run = _run(tmp_path)
+    (run / "package" / DIMENSIONS_TABLE).unlink()
     path = next((run / "package").glob("*_Body_Cells.parquet"))
     pd.read_parquet(path).drop(columns="depth_m").to_parquet(path, index=False)
     table = read_results(run).dimensions().set_index("body")
+    assert table.attrs["basis"] == DIMENSIONS_MEASURED
     assert table.loc["B-01", "depth_basis"] == bd.DEPTH_RECORDED
     assert (table.loc["B-01", "depth_to_top_m"], table.loc["B-01", "depth_to_base_m"]) == (
         10.0,
@@ -459,14 +489,23 @@ def test_the_packages_read_and_bind_the_run_the_deposit_body_tier_read(tmp_path)
         }
     }
     bound = {path.name for path in source_paths(spec, tmp_path)}
-    assert {"Operation_Facts.json", "Test_licence_Deposit_Hypotheses_Body_Cells.parquet"} <= bound
+    assert {
+        "Operation_Facts.json",
+        "Test_licence_Deposit_Hypotheses_Body_Cells.parquet",
+        "body_dimensions.csv",
+    } <= bound
     scene = _scene(None)
     scene.spec, scene.resolve, scene.notes, scene.inputs = spec, Path, [], []
     _deposit_bodies(scene)
     assert set(scene.deposit_bodies) == {"run B-01", "run B-02", "run B-03"}
     assert scene.deposit_bodies["run B-01"]["plan_length_m"] == 250.0
     assert scene.deposit_bodies_run == "hypotheses"
-    assert any(path.name.endswith("_Body_Cells.parquet") for _, path, _ in scene.inputs)
+    # The sizes are the run's sealed table's, which the package binds; no note is needed.
+    assert {path.name for _, path, _ in scene.inputs} >= {
+        "Test_licence_Deposit_Hypotheses_Body_Cells.parquet",
+        "body_dimensions.csv",
+    }
+    assert not scene.notes
     # The trench package names what a body trench's logging looks for from the models the run
     # ranks for its body, barren ground among them, and draws the body's plan footprint.
     ranked = scene.deposit_rankings["run B-01"]
@@ -500,6 +539,16 @@ def test_the_packages_read_and_bind_the_run_the_deposit_body_tier_read(tmp_path)
     gone.spec, gone.resolve, gone.notes, gone.inputs = missing, Path, [], []
     _deposit_bodies(gone)
     assert gone.deposit_bodies is None and "not there" in gone.notes[0]
+    # A run written before it sealed its dimensions is measured again, and the package says so.
+    from mining_pipeline.products.deposit_hypotheses import DIMENSIONS_TABLE
+
+    (run / "package" / DIMENSIONS_TABLE).unlink()
+    older = _scene(None)
+    older.spec, older.resolve, older.notes, older.inputs = spec, Path, [], []
+    _deposit_bodies(older)
+    assert older.deposit_bodies is not None
+    assert older.deposit_bodies["run B-01"]["plan_length_m"] == 250.0
+    assert len(older.notes) == 1 and "measured again" in older.notes[0]
 
 
 # ---- the 3-D view --------------------------------------------------------------------------------

@@ -135,6 +135,13 @@ DIMENSION_COLUMNS = (
     "depth_basis",
     "dimensions",
 )
+#: The dimensions table in the package folder, written by every run since 2 December 2026.
+DIMENSIONS_TABLE = "tables/body_dimensions.csv"
+#: Where :meth:`HypothesesRun.dimensions` took the bodies' dimensions from, as its frame's
+#: ``attrs["basis"]`` records it: the table the run sealed, or, for a run that sealed none,
+#: measured again on what the run recorded.
+DIMENSIONS_SEALED = "sealed"
+DIMENSIONS_MEASURED = "measured again"
 #: What each column of the dimensions table is, as the workbook's notes sheet says it.
 DIMENSION_NOTES = (
     ("reading", body_dimensions.ANOMALY_STATEMENT),
@@ -671,11 +678,25 @@ class HypothesesRun:
         }
 
     def dimensions(self) -> pd.DataFrame:
-        """Every body's depth below ground and size (:func:`dimension_table`), measured on the
-        cells the run recorded. A run written before 2 December 2026 recorded no depth for its
-        cells, and its bodies take the top and base it recorded; one written before 20 November
-        2026 recorded no cells, and its bodies are read as the prism of their footprint."""
+        """Every body's depth below ground and size (:func:`dimension_table`) as the run sealed
+        them in its package (:data:`DIMENSIONS_TABLE`), so a package citing the run gives the
+        sizes the run's own package gives, whatever has changed since in how a body is measured.
 
+        A run written before 2 December 2026 sealed no table, and its bodies are measured again
+        on the cells it recorded: they recorded no depth, so its bodies take the top and base it
+        recorded; one written before 20 November 2026 recorded no cells, and its bodies are read
+        as the prism of their footprint. The frame's ``attrs["basis"]`` says which it is
+        (:data:`DIMENSIONS_SEALED`, :data:`DIMENSIONS_MEASURED`)."""
+
+        sealed = self.folder / FOLDER / DIMENSIONS_TABLE
+        if sealed.is_file():
+            table = pd.read_csv(sealed)
+            # A column empty throughout (no body has a level, say) reads back as numbers, but
+            # was written from None, which is how dimension_table gives it.
+            for name in table.columns[table.isna().all()]:
+                table[name] = pd.Series([None] * len(table), index=table.index, dtype=object)
+            table.attrs["basis"] = DIMENSIONS_SEALED
+            return table
         labels = (
             dict(
                 zip(
@@ -687,12 +708,14 @@ class HypothesesRun:
             if "label" in self.rankings
             else {}
         )
-        return dimension_table(
+        table = dimension_table(
             self.bodies,
             self.body_cells,
             barren=str(self.facts["licence"]["barren"]),
             labels=labels,
         )
+        table.attrs["basis"] = DIMENSIONS_MEASURED
+        return table
 
     def evidence(self) -> pd.DataFrame:
         """Every kind of evidence of every target, observed or why not
@@ -1200,7 +1223,7 @@ def write_results(
         ],
         "body_dimensions": {
             "statement": body_dimensions.ANOMALY_STATEMENT,
-            "table": "tables/body_dimensions.csv",
+            "table": DIMENSIONS_TABLE,
             "measured_on": {
                 body_dimensions.CELLS: body_dimensions.DEPTH_FROM_CELLS,
                 body_dimensions.FOOTPRINT: body_dimensions.PRISM_BASIS,

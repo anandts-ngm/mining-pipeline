@@ -232,14 +232,14 @@ def _hypotheses_files(spec: dict[str, Any], resolve) -> tuple[Path | None, list[
     read from; none where the specification names no such run."""
 
     from mining_pipeline.engine.workflows.drill_body_holes import HYPOTHESES_FILES, body_source
-    from mining_pipeline.products.deposit_hypotheses import FOLDER
+    from mining_pipeline.products.deposit_hypotheses import DIMENSIONS_TABLE, FOLDER
 
     source = body_source(spec, resolve)
     if source is None:
         return None, []
     folder = Path(source["folder"])
     found = [folder / "Operation_Facts.json"]
-    for pattern in HYPOTHESES_FILES:
+    for pattern in (*HYPOTHESES_FILES, DIMENSIONS_TABLE):
         found += sorted((folder / FOLDER).glob(pattern))
     return folder, found
 
@@ -248,13 +248,13 @@ def _deposit_bodies(scene) -> None:
     """Give the scene every body of the deposit-hypotheses run its specification links that each
     drawn hole's planned path crosses (``PackageScene.body_crossings``, :func:`_crossings`); and,
     where it draws a deposit-body hole or trench or a hole crosses a body, the depth below ground
-    and size of the run's bodies (``PackageScene.deposit_bodies``, by body key), measured as that
-    run's package measures them (``HypothesesRun.dimensions``), and the cells of the bodies its
+    and size of the run's bodies (``PackageScene.deposit_bodies``, by body key), as that run's
+    package gives them (``HypothesesRun.dimensions``), and the cells of the bodies its
     holes and trenches test or its holes cross (``PackageScene.deposit_body_cells``). A run that
     is no longer there is noted where a hole or trench tests one of its bodies, and given none."""
 
     from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY
-    from mining_pipeline.products.deposit_hypotheses import read_results
+    from mining_pipeline.products.deposit_hypotheses import DIMENSIONS_SEALED, read_results
 
     tested = any(d["tier"] == DEPOSIT_BODY for d in scene.designs) or any(
         t["kind"] == DEPOSIT_BODY for t in scene.trench_designs
@@ -276,7 +276,14 @@ def _deposit_bodies(scene) -> None:
     crossed = {item["key"] for items in scene.body_crossings.values() for item in items}
     if not tested and not crossed:
         return
-    scene.deposit_bodies = {str(row["target"]): row for row in run.dimensions().to_dict("records")}
+    dimensions = run.dimensions()
+    if dimensions.attrs["basis"] != DIMENSIONS_SEALED:
+        scene.notes.append(
+            f"The deposit-hypotheses run {run.run_id} sealed no body dimensions table (it was "
+            "written before 2 December 2026), so its bodies' dimensions are measured again on "
+            "what it recorded."
+        )
+    scene.deposit_bodies = {str(row["target"]): row for row in dimensions.to_dict("records")}
     # The trench package names what a body trench's logging should look for, from the models
     # the body's run ranks, and draws the body's plan footprint.
     barren = str((run.facts.get("licence") or {}).get("barren") or "")
