@@ -128,7 +128,7 @@ def test_area_without_a_declared_crs_or_polygons_is_refused(tmp_path):
     frame = gpd.GeoDataFrame(geometry=[box(683000, 5450000, 684000, 5451000)], crs=32649)  # ty: ignore[no-matching-overload]
     frame.to_file(shapefile)
     shapefile.with_suffix(".prj").unlink()
-    with pytest.raises(ValueError, match="declares no coordinate reference system"):
+    with pytest.raises(ValueError, match="declares no (coordinate reference system|CRS)"):
         catalogue.read_area(shapefile)
     lines = tmp_path / "lines.gpkg"
     track = LineString([(113.3, 49.1), (113.5, 49.2)])

@@ -41,6 +41,7 @@ def test_only_active_processing_resources_remain():
         "processing_standard.json",
         "terrain_profiles.json",
         "trench_log_layouts.json",
+        "validation_scorecard.json",
     }
 
 

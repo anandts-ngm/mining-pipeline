@@ -1042,7 +1042,7 @@ def _section_page(
     content.extend(_rect(left, p_bottom, right - left, p_top - p_bottom))
     # Location inset.
     if residual_grid is not None and transform is not None:
-        extent = atlas._grid_extent(np.asarray(residual_grid).shape, transform)
+        extent = atlas.grid_extent(np.asarray(residual_grid).shape, transform)
         inset = pdf_map.map_frame(
             extent,
             map_left=column_x,
