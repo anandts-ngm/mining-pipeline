@@ -18,11 +18,11 @@ import math
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field
 
 from mining_pipeline.core.geology.structural_analysis import LICENCE, AnalysisSettings
 from mining_pipeline.core.geology.structures import TYPES
@@ -48,7 +48,7 @@ POINT_MM = 25.4 / 72
 GROUPS = ("Structures", "Lineaments", "Crossings and bends", geology_map.GROUP)
 
 
-class PackageSpec(BaseModel):
+class PackageSpec(geology_map.MapsOverDeclaredAreas):
     """The geology package's native specification.
 
     ``structures`` names the licence's structure declaration (``core.geology.structures``);
@@ -72,11 +72,6 @@ class PackageSpec(BaseModel):
     provenance: tuple[ProvenanceRegister, ...] = ()
     #: The processing standard's analysis values this licence changes, each with its reason.
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _maps_name_declared_areas(self) -> Self:
-        geology_map.check_areas(self.geology, [area.name for area in self.areas])
-        return self
 
 
 def write_package(

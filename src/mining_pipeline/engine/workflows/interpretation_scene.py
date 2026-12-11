@@ -22,7 +22,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.geology.geology_maps import GeologyMap, check_areas
+from mining_pipeline.core.geology.geology_maps import GeologyMap, MapsOverDeclaredAreas
 from mining_pipeline.core.geology.trench_logs import TrenchLogSource
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products.scene_geology import (
@@ -72,7 +72,7 @@ class TrenchDimensions(BaseModel):
     width_m: float = Field(default=1.0, gt=0)
 
 
-class SceneSpec(BaseModel):
+class SceneSpec(MapsOverDeclaredAreas):
     """What the view draws beside its runs; every setting is presentation.
 
     ``terrain`` is the elevation raster the packages draw their hillshade from: the view's
@@ -131,9 +131,8 @@ class SceneSpec(BaseModel):
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def _maps_name_declared_areas(self) -> Self:
+    def _layers_name_declared_areas(self) -> Self:
         names = [area.name for area in self.areas]
-        check_areas(self.geology, names)
         check_declarations(self.geology, self.geology_layers, self.intrusive_contacts, names)
         return self
 

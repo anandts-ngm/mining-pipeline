@@ -23,11 +23,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, ClassVar
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.values import as_float
@@ -106,7 +106,7 @@ _SCOPE_LABELS = {"airborne": "Airborne block", "ground": "Walking block"}
 DetailArea = sheet_package.AreaOutline
 
 
-class PackageSpec(BaseModel):
+class PackageSpec(geology_map.MapsOverDeclaredAreas):
     """The native specification of ``magnetics.package``. Every setting is presentation.
 
     ``quantities`` are the licence-wide sheets (every grid of the field when not given) and
@@ -118,6 +118,7 @@ class PackageSpec(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+    AREAS: ClassVar[str] = "detail_areas"
 
     project: str = Field(min_length=1)
     epsg: int
@@ -130,11 +131,6 @@ class PackageSpec(BaseModel):
     detail_margin_m: float = Field(default=300.0, ge=0.0)
     archive_root: str | None = None
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
-
-    @model_validator(mode="after")
-    def _maps_name_declared_areas(self) -> Self:
-        geology_map.check_areas(self.geology, [area.name for area in self.detail_areas])
-        return self
 
 
 # ---- the package ---------------------------------------------------------------------------------

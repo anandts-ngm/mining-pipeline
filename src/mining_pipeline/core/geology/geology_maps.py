@@ -13,9 +13,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.spatial.vector_io import layer_named, read_layer_in
@@ -26,6 +26,7 @@ __all__ = [
     "GeologyMap",
     "MapOverlay",
     "MapUnits",
+    "MapsOverDeclaredAreas",
     "OverlayLayer",
     "check_areas",
     "read_map",
@@ -109,6 +110,21 @@ def check_areas(
                 f"the {what} {item.title!r} is declared for the area {item.area!r}, "
                 f"which is not one of the areas the specification declares: {names}"
             )
+
+
+class MapsOverDeclaredAreas(BaseModel):
+    """A specification that names geological maps (its field ``MAPS``) and declares the areas
+    they are drawn over (its field ``AREAS``, each with a ``name``): a map naming an area it does
+    not declare is refused (:func:`check_areas`). The specification declares both fields; this
+    holds the one check every such specification makes."""
+
+    MAPS: ClassVar[str] = "geology"
+    AREAS: ClassVar[str] = "areas"
+
+    @model_validator(mode="after")
+    def _maps_name_declared_areas(self) -> Self:
+        check_areas(getattr(self, self.MAPS), [area.name for area in getattr(self, self.AREAS)])
+        return self
 
 
 def read_map(item: GeologyMap, path: Path, epsg: int) -> MapUnits:

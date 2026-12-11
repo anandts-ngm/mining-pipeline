@@ -41,9 +41,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field
 
 from mining_pipeline.products import color_ramps, geology_map, map_sheets, package_outputs
 from mining_pipeline.products.geology_map import GeologyMap
@@ -118,7 +118,7 @@ PACKAGE_SUBJECTS = {kind: subject.name for subject in SUBJECTS for kind in subje
 PACKAGE_CATEGORIES = {kind: subject.category for subject in SUBJECTS for kind in subject.kinds}
 
 
-class LicenceProjectSpec(BaseModel):
+class LicenceProjectSpec(geology_map.MapsOverDeclaredAreas):
     """What the licence project draws beside its packages; every setting is presentation.
 
     ``boundary`` is the licence the project opens on, ``areas`` the named outlines and
@@ -138,11 +138,6 @@ class LicenceProjectSpec(BaseModel):
     geology: tuple[GeologyMap, ...] = ()
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
-
-    @model_validator(mode="after")
-    def _maps_name_declared_areas(self) -> Self:
-        geology_map.check_areas(self.geology, [area.name for area in self.areas])
-        return self
 
 
 @dataclass(frozen=True)

@@ -19,13 +19,13 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import map_sheets
-from mining_pipeline.products.geology_map import GeologyMap, check_areas
+from mining_pipeline.products.geology_map import GeologyMap, MapsOverDeclaredAreas
 
 if TYPE_CHECKING:
     from mining_pipeline.products.satellite_background import Background
@@ -86,7 +86,7 @@ class ProvenanceRegister(BaseModel):
     root: str = Field(min_length=1)
 
 
-class PresentationSpec(BaseModel):
+class PresentationSpec(MapsOverDeclaredAreas):
     """What a package draws beside its runs; every setting is presentation.
 
     ``terrain`` is the hillshade under the maps, ``boundary`` the licence and ``areas`` the named
@@ -107,11 +107,6 @@ class PresentationSpec(BaseModel):
     plan_margin_m: float = Field(default=250.0, ge=0.0)
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
-
-    @model_validator(mode="after")
-    def _maps_name_declared_areas(self) -> Self:
-        check_areas(self.geology, [area.name for area in self.areas])
-        return self
 
 
 def safe_name(text: str, fallback: str) -> str:

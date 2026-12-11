@@ -28,10 +28,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, ClassVar
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field
 
 from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
@@ -110,7 +110,7 @@ class DetailArea(sheet_package.AreaOutline):
     lines: tuple[str, ...] = ()
 
 
-class PackageSpec(BaseModel):
+class PackageSpec(geology_map.MapsOverDeclaredAreas):
     """How the package is drawn. Every value is presentation; the runs are read as they are.
 
     ``archive_root`` and ``provenance`` say where the files behind the package lie in the archive
@@ -118,6 +118,7 @@ class PackageSpec(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+    AREAS: ClassVar[str] = "detail_areas"
 
     project: str = Field(min_length=1)
     epsg: int
@@ -127,11 +128,6 @@ class PackageSpec(BaseModel):
     geology: tuple[geology_map.GeologyMap, ...] = ()
     archive_root: str | None = None
     provenance: tuple[sheet_package.ProvenanceRegister, ...] = ()
-
-    @model_validator(mode="after")
-    def _maps_name_declared_areas(self) -> Self:
-        geology_map.check_areas(self.geology, [area.name for area in self.detail_areas])
-        return self
 
 
 @dataclass
