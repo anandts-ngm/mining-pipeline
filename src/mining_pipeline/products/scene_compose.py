@@ -326,15 +326,29 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
     return record, points
 
 
+def pieces_extent(pieces: dict, which: Sequence[int] | None = None) -> dict:
+    """How many of a shell's pieces (its ``solid_pieces``) ``which`` names, every one where it
+    names none, and the shallowest top, the deepest base and the volume of them, each counted on
+    their cells as each piece's is (``body_dimensions.of_cells``). A top or base is unknown where
+    any of theirs is, since the piece not measured could lie shallower or deeper."""
+
+    chosen = range(len(pieces["cells"])) if which is None else list(which)
+    tops = [pieces["depth_to_top_m"][k] for k in chosen]
+    bases = [pieces["depth_to_base_m"][k] for k in chosen]
+    return {
+        "pieces": len(chosen),
+        "depth_to_top_m": min(tops) if tops and None not in tops else None,
+        "depth_to_base_m": max(bases) if bases and None not in bases else None,
+        "volume_m3": sum(pieces["cells"][k] for k in chosen) * pieces["cell_m"] ** 3,
+    }
+
+
 def _cell_size(body: dict) -> dict:
     """A body's depth to top and volume as the page gives them, each counted on the model cells
     it is drawn as: a deposit body's and a coincidence volume's as their records hold them,
     measured on their own cells; a shell's from its pieces (``solid_pieces``,
-    ``scene_solids.pieces_extent``), with its depth to base, and none where it has no pieces,
+    :func:`pieces_extent`), with its depth to base, and none where it has no pieces,
     never its run's, which were measured on the surface its run contoured."""
-
-    # scene_solids reads this module's cell masks, so it is read here, when a page is written.
-    from mining_pipeline.products.scene_solids import pieces_extent
 
     if body.get("deposit") or body.get("coincidence"):
         return {key: body.get(key) for key in ("depth_to_top_m", "volume_m3")}

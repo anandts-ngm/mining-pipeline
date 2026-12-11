@@ -219,7 +219,7 @@ def test_a_shells_extent_is_its_pieces_and_unknown_where_one_of_theirs_is():
     counted on their cells; where any piece's top or base was not measured, the shell's is not
     known either, since that piece could lie shallower or deeper."""
 
-    from mining_pipeline.products.scene_solids import pieces_extent
+    from mining_pipeline.products.scene_compose import pieces_extent
 
     pieces = {"cell_m": 10.0, "cells": [640, 48, 1], "depth_to_top_m": [20.0, 0.0, 190.0],
               "depth_to_base_m": [100.0, 60.0, 200.0]}  # fmt: skip

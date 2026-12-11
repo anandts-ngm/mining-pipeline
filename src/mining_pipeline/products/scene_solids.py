@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.core.datasets.values import optional_finite
-from mining_pipeline.products.scene_compose import cell_mask, mask_cells
+from mining_pipeline.products.scene_compose import cell_mask, mask_cells, pieces_extent
 from mining_pipeline.products.scene_models import (
     ShellReading,
     shell_model,
@@ -37,7 +37,6 @@ __all__ = [
     "PIECE_DIMENSIONS",
     "cell_pieces",
     "cell_surface",
-    "pieces_extent",
     "shell_cells",
 ]
 
@@ -222,7 +221,7 @@ def _other_levels(shells: Sequence[tuple[dict, list[np.ndarray]]]) -> None:
     """Give each piece of each of ``shells`` (the shells of one quantity of one model, painted on
     one grid, each with its pieces' cells there) the pieces of each other level it shares cells
     with (``levels``): how many, the shallowest top and deepest base of them and their volume
-    (:func:`pieces_extent`), or none, so a reader sees how its depth and extent move with the
+    (``scene_compose.pieces_extent``), or none, so a reader sees how its depth and extent move with the
     level its run drew it at."""
 
     if len(shells) < 2:
@@ -257,23 +256,6 @@ def _other_levels(shells: Sequence[tuple[dict, list[np.ndarray]]]) -> None:
                     }
                 )
             character["levels"] = sorted(levels, key=lambda item: float(item["level"]))
-
-
-def pieces_extent(pieces: dict, which: Sequence[int] | None = None) -> dict:
-    """How many of a shell's pieces (its ``solid_pieces``) ``which`` names, every one where it
-    names none, and the shallowest top, the deepest base and the volume of them, each counted on
-    their cells as each piece's is (``body_dimensions.of_cells``). A top or base is unknown where
-    any of theirs is, since the piece not measured could lie shallower or deeper."""
-
-    chosen = range(len(pieces["cells"])) if which is None else list(which)
-    tops = [pieces["depth_to_top_m"][k] for k in chosen]
-    bases = [pieces["depth_to_base_m"][k] for k in chosen]
-    return {
-        "pieces": len(chosen),
-        "depth_to_top_m": min(tops) if tops and None not in tops else None,
-        "depth_to_base_m": max(bases) if bases and None not in bases else None,
-        "volume_m3": sum(pieces["cells"][k] for k in chosen) * pieces["cell_m"] ** 3,
-    }
 
 
 def cell_pieces(held: np.ndarray) -> list[np.ndarray]:
