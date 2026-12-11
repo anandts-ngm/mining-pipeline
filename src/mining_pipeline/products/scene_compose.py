@@ -14,7 +14,6 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.core.magnetics.bodies import (
-    MIN_STRIKE_ELONGATION,
     QUANTITY_UNITS,
     body_label,
     level_tag,
@@ -137,7 +136,6 @@ def write_scene_html(
         "view_span_m": view_span_m,
         "bounds": bounds,
         "surface_elevation_m": float(surface_elevation_m),
-        "min_strike_elongation": MIN_STRIKE_ELONGATION,
         "core_depth_m": next(
             (
                 float(body["core_depth_m"])

@@ -52,8 +52,6 @@ def scene(points, **hole_changes):
                 "n1": toe,
                 "z1": -50 * math.sqrt(3),
                 "depth_m": 100,
-                "display_extent_m": 100,
-                "depth_extent_basis": "Logged display extent, not an end-of-hole declaration",
                 "path_basis": "Illustrative straight local225deg/dip60deg; north reference unknown; no measured survey",
                 "elevation_basis": "Relative origin0m, not surveyed RL",
                 "point_logs": [

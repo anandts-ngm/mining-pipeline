@@ -354,25 +354,20 @@ const SceneInspection = (() => {
         if (hole.proposal) return proposalDetails(hole, epsg);
         const proposed=hole.kind==="proposed", history=proposed?null:historicalDetails(hole.historical);
         const local=hole.coordinate_mode==='local_hole';
-        const depth=hole.collar_only?say("Never recorded"):number(local?(hole.display_extent_m??hole.depth_m):hole.depth_m,1,"m");
+        const depth=hole.collar_only?say("Never recorded"):number(hole.depth_m,1,"m");
         const rows: DetailRow[]=[[local?'Logged display extent':'Depth',depth],[local?'Local X':'Easting',number(hole.e,2)],[local?'Local Y':'Northing',number(hole.n,2)]];
-        if(local)rows.push(['Spatial basis',say('Illustrative local metres; no authoritative collar or licence alignment')],['Display extent basis',hole.depth_extent_basis||say('Recorded log coverage, not an end-of-hole declaration')]);
+        if(local)rows.push(['Spatial basis',say('Illustrative local metres; no authoritative collar or licence alignment')],['Display extent basis',say('Recorded log coverage, not an end-of-hole declaration')]);
         rows.push(...drillBasis(hole));
         if(proposed) rows.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(history) rows.push(...history.rows);
-        if(proposed && hole.rig) rows.push(["Rig",`${hole.rig}${hole.core_size?" / "+hole.core_size:""}`]);
-        if(finite(hole.reported_depth_m)) rows.push(["Reported drilled length",number(hole.reported_depth_m,1,"m")]);
-        const updated=Array.isArray(hole.model_intervals);
-        if(proposed && !updated && finite(hole.target_intercept_from_m) && finite(hole.target_intercept_to_m)) rows.push(["Target interval",`${number(hole.target_intercept_from_m)}–${number(hole.target_intercept_to_m)} m`]);
         const collar: DetailRow[]=[["CRS",local?say('LOCAL metres — CRS unknown'):`EPSG:${epsg}`],[local?'Relative Z (not RL)':'Elevation',number(hole.z,2,"m")]];
         if(local)collar.push(['Elevation basis',say(hole.elevation_basis)||say('Relative origin; RL and vertical datum unknown')]);
         if(!proposed) collar.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(proposed && finite(hole.z) && finite(hole.z1)) collar.push(["Vertical depth",number(hole.z-hole.z1,1,"m")]);
         const register=hole.historical?.register || {};
         for(const [key,label] of [["year","Year"],["area","Area"],["occurrence","Occurrence"],["profile","Line"],["picket","Station"]]) if(register[key]!=null&&register[key]!=="") collar.push([label,value(register[key])]);
-        const models: DetailSection[]=updated?[hole.model_intervals!.length?{title:"Updated model intervals",open:true,table:{columns:[["model","Model"],["interval","Downhole depth"]],records:hole.model_intervals!.map(r=>({model:value(r.model).replaceAll("_"," "),interval:interval(r)}))}}:{title:"Updated model intervals",rows:[["Above selected threshold",say("None")]]}]:[];
-        return {title:hole.id || say("Drill hole"),...(hole.id?{id:hole.id}:{}),exploration:proposed,subtitle:proposed?(hole.stage==='COMMITTED'?'Committed design · Retained drill path':`${hole.stage || "Proposed"} · Planned drill hole`):hole.kind==='current'?'Current drill hole':"Historical drill hole",rows,
-            sections:[...crossingSections(hole),...models,...(history?.sections || []),{title:"Collar details",rows:collar},...evidenceSections(hole)]};
+        return {title:hole.id || say("Drill hole"),...(hole.id?{id:hole.id}:{}),exploration:proposed,subtitle:proposed?"Proposed · Planned drill hole":hole.kind==='current'?'Current drill hole':"Historical drill hole",rows,
+            sections:[...crossingSections(hole),...(history?.sections || []),{title:"Collar details",rows:collar},...evidenceSections(hole)]};
     }
 
     function vertexBounds(vertices: ArrayLike<number>) {
@@ -597,7 +592,6 @@ const SceneInspection = (() => {
         for(const [key,label] of [["fit_status","Fit"],["doi_state","DOI state"]] as const)if(body[key])model.push([label,say(String(body[key]))]);
         model.push(["DOI coverage",finite(body.doi_constrained_fraction)?number(body.doi_constrained_fraction*100,1,"%"):say("Unknown")],...decisionRows(body));
         if(body.exclusion_reason) model.push(["Exclusion reason",body.exclusion_reason]);
-        if(body.planning_use) model.push(["Planning",body.planning_use]);
         const drawn: DetailRow[]=body.render_method?[["Surface",body.render_method]]:[];
         drawn.push(...cellRows(body));
         if(body.display_cell_m) drawn.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
@@ -613,7 +607,6 @@ const SceneInspection = (() => {
                 ...(drawn.length?[{title:"How it is drawn",open:true,rows:drawn}]:[]),{title:"Location",rows:locationRows(epsg,bounds)},...evidenceSections(body)]};
     }
     function featureDetails(overlay: SceneOverlay,feature: OverlayRing,epsg: number | null | undefined): Details {
-        if(feature.historical_hole)return drillDetails(feature.historical_hole,epsg);
         if(feature.proposed_trench)return proposedTrenchDetails(feature.proposed_trench);
         const rows: DetailRow[]=[], attributes=feature.attributes || {};
         for(const [key,item] of Object.entries(attributes)){

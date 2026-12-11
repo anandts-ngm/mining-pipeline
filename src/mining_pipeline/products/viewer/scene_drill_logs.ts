@@ -183,7 +183,7 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
             ...(campaigns.has('historical')?[{colour:style.historical_color,text:say('Historical drill hole')}]:[])];
         const order=scales?scales.elements.map(item=>item.element).filter(element=>elementTracks.some(t=>t.element===element)):[];
         const maximum=scales?.maximum_tracks||4;
-        let active: string=data.channels.find(c=>c.key===scene.drill_log_channel&&available(c.key))?.key || (order.length?'':data.channels.find(c=>c.label==='Cu (copper)'&&available(c.key))?.key || data.channels.find(c=>available(c.key))?.key || ''), meshes: (DrillMesh|null)[]=[], picks: DrillPick[]=[];
+        let active: string=(order.length?'':data.channels.find(c=>c.label==='Cu (copper)'&&available(c.key))?.key || data.channels.find(c=>available(c.key))?.key || ''), meshes: (DrillMesh|null)[]=[], picks: DrillPick[]=[];
         let ticked: string[]=scales?scales.opening.filter(element=>order.includes(element)):[],trackMeshes: (DrillMesh|null)[]=[],trackPicks: DrillPick[]=[];
         function select(key: string) {
             meshes=[];picks=[];active=key;

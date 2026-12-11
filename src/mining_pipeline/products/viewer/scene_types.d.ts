@@ -22,12 +22,44 @@ type SceneAssetReference = {
     } & Partial<SceneAssetFile>;
 };
 
-/** The fields of a record that say where it came from and how far it can be trusted. */
+/** The fields of a record that say where it came from and how far it can be trusted. The scene
+    keeps the rest of them (core/datasets/scientific_scene.ScientificScene) for its native
+    adapters and exports, and the page reads none of those: the states of its coordinate systems,
+    the shift raising it to its ground, the model and inputs it was drawn from and their hashes. */
 type EvidenceRecord = {
+    /** The scene's name for the record, by which its ``nodes`` list it. */
+    node_id?: string;
     role?: unknown;
     qualification?: unknown;
     dataset_manifest?: unknown;
     scientific_metadata?: unknown;
+    dataset_manifest_fingerprint?: string;
+    dataset_manifest_asset_root?: string;
+    source_crs_state?: string;
+    processing_crs_state?: string;
+    geometry_authority?: string;
+    elevation_shift_m?: number;
+    source_elevation_shift_m?: number;
+    authoritative_vtu?: unknown;
+    authoritative_vtu_path?: string;
+    authoritative_vtu_sha256?: string;
+    quantity_field?: string;
+    source_ids?: unknown;
+    source_hashes?: unknown;
+    acquisition_ids?: unknown;
+    evidence_family_ids?: unknown;
+    uncertainty?: unknown;
+    native_support?: unknown;
+    vertical_datum?: string;
+    processing_parameters?: unknown;
+    software_versions?: unknown;
+    parent_product_ids?: unknown;
+    model_qualification?: unknown;
+    source_node_id?: string;
+    source_scene_sha256?: string;
+    centroid_basis?: string;
+    orientation_basis?: string;
+    orientation_basis_description?: string;
 };
 
 /** A surface's ``vertex_count`` vertices and ``triangle_count`` triangles in meshoptimizer's
@@ -46,9 +78,15 @@ type SceneMeshRecord = {
     render_origin_m?: Vec3;
     quantization_origin_m?: Vec3;
     quantization_step_m?: Vec3;
+    /** The hash of the surface's packed vertices and triangles, how far packing them moved a
+        vertex, in metres, and that it is drawn for display alone (scientific_scene.encode_display_surface),
+        which the page does not read. */
+    geometry_sha256?: string;
+    coordinate_rounding_m?: number;
+    geometry_authority?: string;
 };
 
-type SceneGeologySurface = SceneMeshRecord & {name: string; colour: Colour; visible_default?: boolean};
+type SceneGeologySurface = EvidenceRecord & SceneMeshRecord & {name: string; colour: Colour; visible_default?: boolean};
 
 /** A picture laid on the ground (licence_scene.ground_picture): the satellite natural colour, a
     picture of the ground, not data (``role`` ``optical_context``), over its ``extent`` on the
@@ -135,7 +173,6 @@ type SceneBody = EvidenceRecord & {
     leading?: boolean;
     planning_excluded?: boolean;
     exclusion_reason?: string;
-    planning_use?: string;
     inside_doi_fraction?: number | null;
     inside_doi_basis?: string;
     doi_constrained_fraction?: number | null;
@@ -586,7 +623,6 @@ type OverlayRing = {
     label?: string;
     title?: string;
     attributes?: Record<string, unknown>;
-    historical_hole?: SceneDrillhole;
     /** A trench a drill calculation designed, with what its details show. */
     proposed_trench?: SceneProposedTrench;
 };
@@ -720,7 +756,6 @@ type SceneDrillhole = EvidenceRecord & {
     label?: string;
     title?: string;
     kind?: string;
-    stage?: string;
     /** The sub-area holding its collar, which the layer tree lists it under. */
     area?: string;
     e: number;
@@ -736,11 +771,7 @@ type SceneDrillhole = EvidenceRecord & {
     /** The stretches of the hole inside the deposit-hypothesis bodies the view draws
         (scene_deposits.hole_crossings), each drawn in its body's colour while that body is shown. */
     deposit_crossings?: SceneDepositCrossing[];
-    body?: string;
-    part?: number;
     coordinate_mode?: string;
-    display_extent_m?: number | null;
-    depth_extent_basis?: string;
     path_basis?: string;
     position_basis?: string;
     elevation_basis?: string;
@@ -748,12 +779,6 @@ type SceneDrillhole = EvidenceRecord & {
     azimuth_reference?: string;
     azimuth_deg?: number | null;
     dip_deg?: number | null;
-    rig?: string;
-    core_size?: string;
-    reported_depth_m?: number | null;
-    target_intercept_from_m?: number | null;
-    target_intercept_to_m?: number | null;
-    model_intervals?: (DepthInterval & {model?: string})[];
     historical?: HistoricalRecord | null;
     /** A hole a drill calculation designed (products/proposed_holes.py). */
     proposal?: SceneProposal;
@@ -780,6 +805,12 @@ type SceneDepositCrossing = {
 type SceneBlock = {scope: string; title: string; facts: string; note?: string};
 
 type SceneDocument = {
+    /** The version of the scene's form (core/datasets/scientific_scene.SCENE_SCHEMA), which the
+        native adapters check; the page does not read it. */
+    scene_schema?: string;
+    /** The scene's datasets, one a layer, with their provenance (ScientificScene.from_portable),
+        which the native adapters read; the page does not read them. */
+    nodes?: Record<string, unknown>[];
     title?: string;
     project?: string;
     run_id?: string;
@@ -807,7 +838,6 @@ type SceneDocument = {
     /** What each drill programme drawn asks of a collar and a hole, which the hole sketch
         reads a sketched hole by. */
     collar_rules?: SceneCollarRules[];
-    drill_log_channel?: string;
     drill_documents?: {url: string; label: string}[];
     focus_areas?: {name: string; bounds: Extent; elevation_m: number}[];
     scene_notes?: string[];

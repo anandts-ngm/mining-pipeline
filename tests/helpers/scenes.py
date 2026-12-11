@@ -59,7 +59,6 @@ def _scene():
         "bounds": {"emin": -100, "emax": 100, "nmin": -100, "nmax": 100, "zmin": -100, "zmax": 100},
         "view_span_m": 350,
         "surface_elevation_m": 0,
-        "min_strike_elongation": 2,
         "surfaces": [],
         "terrain": None,
         "boundary": [],

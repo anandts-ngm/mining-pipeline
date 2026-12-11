@@ -859,9 +859,6 @@ function labelRole(ov: SceneOverlay,ring: OverlayRing): 'area' | 'line' | 'trenc
 // camera works in displayed ones, so its height takes the vertical exaggeration.
 SceneCamera.install(camera,canvas,document.getElementById('labels')!,draw,(x,y)=>{if(!currentMvp||contextLost)return null;const p=pointAt(x,y);return p&&[p[0],p[1],p[2]*vexag];});
 // Which proposed hole tests which body, so its row can say so.
-const targets=holes.filter(o=>o.kind==='proposed'&&o.h.body);
-const targetsByBody: Record<string, string[]>={};
-targets.forEach(o=>{(targetsByBody[o.h.body!]=targetsByBody[o.h.body!]||[]).push(o.h.id);});
 const hud=document.getElementById('hud')!;const panel=document.getElementById('panel')!;
 // A slider is drawn as Blueprint draws one, its track filled in the pressed blue up to the
 // handle. Firefox draws that fill itself (::-moz-range-progress); Chrome and Safari have no part
@@ -1060,8 +1057,6 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
  if(S.bodies.length)html+=note(say('Shells show alternative thresholds of each model. Flat caps can mark the terrain or model limits.'));
  const judgedBases=[...new Set(S.bodies.filter(b=>b.inside_doi_basis).map(b=>say(b.inside_doi_basis!)))];
  if(judgedBases.length)html+=note(format("Each shell and body is drawn as the surface where its model's values as inverted cross its level between the cell centres, nothing smoothed, or as the cells that hold it while Show bodies as blocks is on: solid inside the depth of investigation ({0}, the levels the holes are judged at), ground outside the run's footprint counted as unresolved, and faint, at {1} %, beyond it, since the readings constrain that ground too weakly to draw a body there. The share inside is the share of its cells, and a shell that lies wholly beyond it says so in its list. Each shell's details keep its run's qualification. {2}",judgedBases.join('; '),Math.round(100*FAINT_BEYOND),floorNote()));
- if(targets.length){html+=`<div class="grp">${escapeHTML(format('Where this survey says to test ({0})',targets.length))}</div>`;
-  targets.forEach(o=>{html+=`<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m?` ${escapeHTML(format('{0} m planned',fmt(o.h.depth_m)))}`:''}.</div>`;});}
  if(geoMeshes.length)html+=note(say("The drill runs' modelled fault surfaces, drawn solid, are listed under Geology, Structural geology."));
  if(S.bodies.some(bd=>(bd.depth_to_top_m??0)>0))html+=note(say(DROPPER_NOTE));
  return html+displayNotes(note);}
@@ -1141,11 +1136,10 @@ function treeHtml(){
  // A shell's certain core and widest extent, each a row under it, its swatch as faint as it is drawn.
  const certaintyRows=(shell: number)=>S.bodies.map((bd,i)=>({bd,i})).filter(({i})=>certaintyOf[i]===shell).map(({bd,i})=>{const c=bd.colour.map(v=>Math.round(v*255));
   return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)};opacity:${FAINT_ENSEMBLE}"></span>${escapeHTML(say(CERTAINTY_ROWS[bd.certainty||'']??bd.name))}</label>${rowActions(`body:${i}`)}</div>`;}).join('');
- const shellRow=(i: number,named=shellName(S.bodies[i]),level='')=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));const tested=targetsByBody[bd.stem||''],inside=bd.inside_doi_fraction;
+ const shellRow=(i: number,named=shellName(S.bodies[i]),level='')=>{const bd=S.bodies[i];const c=bd.colour.map(v=>Math.round(v*255));const inside=bd.inside_doi_fraction;
     const facts: string[]=level?[escapeHTML(level)]:[];
     if(inside!=null&&isFinite(inside))facts.push(inside>0?`${(100*inside).toFixed(0)}% ${escapeHTML(say('within the depth of investigation'))}`:escapeHTML(say('wholly beyond the depth of investigation; drawn faint')));
     else{if(bd.depth_to_top_m!=null&&isFinite(bd.depth_to_top_m))facts.push(escapeHTML(format('top {0} m below ground',bd.depth_to_top_m.toFixed(0))));if(bd.doi_constrained_fraction!=null&&isFinite(bd.doi_constrained_fraction))facts.push(escapeHTML(format(bd.doi_basis==='sensitivity'?'within sensitivity DOI {0}%':'within DOI {0}%',(100*bd.doi_constrained_fraction).toFixed(0))));}
-    if(tested)facts.push(escapeHTML(tested.join(', ')));
     return `<div class="layer-row"><label class="shell"><input type="checkbox" data-i="${i}" ${visible[i]?'checked':''}><span class="sw" style="background:${swatchBackground(c,!!meshes[i].stripes)}"></span>${escapeHTML(named)}${facts.length?` <small>${facts.join(' · ')}</small>`:''}</label>${rowActions(`body:${i}`)}</div>`+certaintyRows(i);};
  // A method's shells in an area, by level (the owner's decision of 4 December 2026): each level
  // a group of its own holding every inversion's shell at it, so ticking a level's group shows the

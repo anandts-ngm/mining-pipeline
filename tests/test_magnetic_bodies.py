@@ -832,7 +832,7 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     )
     target = records[0]
     stem = target["path"].stem
-    # A planned hole at 60 degrees towards 330, 240 m long, aimed at the body.
+    # A planned hole at 60 degrees towards 330, 240 m long, over the body.
     plan = 240.0 * math.cos(math.radians(60.0))
     holes = [
         {
@@ -849,7 +849,6 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
             "kind": "proposed",
             "azimuth_deg": 330.0,
             "dip_deg": -60.0,
-            "body": stem,
         }
     ]
 
@@ -886,8 +885,7 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     assert {body["scope"] for body in data["bodies"]} == {"block_MAG_B01"}
     assert any(body["stem"] == stem for body in data["bodies"])
     proposed = [hole for hole in data["drillholes"] if hole["kind"] == "proposed"]
-    assert proposed and proposed[0]["body"] == stem
-    assert "Where this survey says to test" in html
+    assert proposed and proposed[0]["id"] == "DH-01"
     # A level floor at one RL closes the box the ground grid opens, named with its RL.
     assert "floorGrid" in html and "say('Floor')" in html and "floorFrame(FLOOR_RL)" in html
     # The floor is the box's outline and upright edges, not a second grid, and the ground grid
