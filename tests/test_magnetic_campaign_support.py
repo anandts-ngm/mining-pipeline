@@ -742,9 +742,15 @@ def test_body_rendering_takes_the_flown_acceptance_and_checks_from_the_current_c
     assert "campaign_flight_dates" in CAMPAIGN_RECORD_KEYS
 
 
-def _scope_records(tmp_path, monkeypatch, settings, context):
+#: What ``invert_campaign`` hands a flown campaign's walked blocks (``walking_context``): the
+#: walking campaign's own status and gaps.
+WALKING_CONTEXT = {"campaign_status": "PROVISIONAL_NON_SCORING", "data_gaps": ["walking gap"]}
+
+
+def _scope_records(tmp_path, monkeypatch, settings, context, ground_context=WALKING_CONTEXT):
     """The records, rendering contexts and fitted inputs of a flown scope (``regional``) and a
-    walked one inverted in one campaign under ``settings``, the fit itself stubbed."""
+    walked one inverted in one campaign under ``settings``, the flown campaign's ``context`` and
+    the walking campaign's ``ground_context``, the fit itself stubbed."""
 
     from discretize import TensorMesh
 
@@ -792,6 +798,7 @@ def _scope_records(tmp_path, monkeypatch, settings, context):
         mode="scalar",
         render_products=render,
         context=context,
+        ground_context=ground_context,
     )
     records = {
         path.name.removesuffix("_Inversion_Metadata_v01.json"): json.loads(path.read_text())
@@ -822,7 +829,7 @@ def test_only_a_walked_block_s_record_carries_the_acceptance(tmp_path, monkeypat
 def test_each_acceptance_is_recorded_only_for_its_own_kind_of_survey(tmp_path, monkeypatch):
     """The flown survey's acceptance goes into the flown block's record and the walking
     surveys' into the walked block's, so neither covers a block of the other kind: a flown
-    campaign's walked blocks carry its production checks but not its flown acceptance."""
+    campaign's walked blocks carry neither its production checks nor its flown acceptance."""
 
     context = {
         "campaign_status": "PROVISIONAL_NON_SCORING",
@@ -847,6 +854,8 @@ def test_each_acceptance_is_recorded_only_for_its_own_kind_of_survey(tmp_path, m
     assert flown_accepted["accepted_checks"] == ["base_diurnal_coverage_complete"]
     walking_accepted = accepted_provisional_use(records[walked])
     assert walking_accepted is not None and "accepted_checks" not in walking_accepted
+    for key in ("production_correction_checks", "campaign_flight_dates"):
+        assert key not in records[walked] and key not in rendered[walked]
 
     only_flown, _rendered, _fitted, _walked = _scope_records(
         tmp_path / "flown",
@@ -907,6 +916,113 @@ def test_the_flown_acceptance_changes_no_input_or_number_of_a_fit(tmp_path, monk
     flown = dict(after["regional"])
     assert flown.pop("flown_decision_use") == FLOWN_ACCEPTANCE
     assert flown == before["regional"]
+
+
+def test_a_walked_block_is_recorded_under_the_walking_campaign_not_the_flown_one(
+    tmp_path, monkeypatch
+):
+    """A flown campaign that passed every production check is ``PRODUCTION``; the walking
+    campaign inverted beside it never is. Its walked block's record and products carry the
+    walking campaign's status and gaps, so the model stays diagnostic with no acceptance
+    declared, and none of the flown survey's checks, days, uncertainty basis or gaps."""
+
+    flown = {
+        "campaign_status": "PRODUCTION",
+        "production_correction_checks": _checks(),
+        "campaign_flight_dates": FLIGHT_DATES,
+        "inversion_uncertainty_basis": "explicit inversion noise floor",
+        "data_gaps": ["flown gap"],
+    }
+    records, rendered, _fitted, walked = _scope_records(
+        tmp_path, monkeypatch, CampaignSettings(target_epsg=32649), flown
+    )
+    assert records["regional"]["campaign_status"] == "PRODUCTION"
+    assert records["regional"]["interpretation_status"].startswith("PRODUCTION_CORRECTED")
+    walking = records[walked]
+    assert walking["campaign_status"] == rendered[walked]["campaign_status"]
+    assert walking["campaign_status"] == "PROVISIONAL_NON_SCORING"
+    assert walking["interpretation_status"].startswith("PROVISIONAL")
+    assert walking["data_gaps"] == ["walking gap"]
+    for key in ("production_correction_checks", "campaign_flight_dates"):
+        assert key not in walking and key not in rendered[walked]
+    assert "explicit inversion noise floor" not in json.dumps(walking)
+    assert not magnetic_model_support({**_metadata(None), **walking}, "scalar").eligible
+
+
+def test_a_flown_campaign_s_walked_blocks_need_the_walking_campaign_s_context(tmp_path):
+    """Inverting a flown and a walked survey together without the walking campaign's own context
+    would record the walked blocks under the flown campaign's status, so it is refused."""
+
+    from mining_pipeline.core.magnetics import numerical_inversion as driver
+    from tests.test_magnetic_field_basis import _frame
+
+    frame = _frame()
+    with pytest.raises(ValueError, match="walking campaign's context"):
+        driver.run_inversions(
+            frame,
+            None,
+            tmp_path,
+            CampaignSettings(target_epsg=32649),
+            mode="scalar",
+            render_products=lambda *_a, **_kw: (),
+            context={"campaign_status": "PRODUCTION"},
+            ground_observations=frame,
+        )
+
+
+def test_invert_campaign_hands_the_walked_blocks_the_walking_campaign_s_context(
+    tmp_path, monkeypatch
+):
+    """``invert_campaign`` gives a flown campaign's walked blocks the walking campaign's status
+    and gaps, as the manifest's ``ground_campaign`` records them, and the walked readings' error
+    model; the flown blocks keep the flown campaign's."""
+
+    from mining_pipeline.core.magnetics.contracts import CampaignStatus, ProcessingState
+    from mining_pipeline.engine.workflows import magnetic_inversions
+
+    captured = {}
+
+    def run(_observations, _targets, _output_dir, _settings, **kwargs):
+        captured.update(kwargs)
+        return (), {}
+
+    monkeypatch.setattr(magnetic_inversions, "run_inversions", run)
+    state = ProcessingState()
+    state.status = CampaignStatus.PRODUCTION
+    state.gaps.append("flown gap")
+    walked = SimpleNamespace(
+        observations=pd.DataFrame({"line_id": ["W1"]}),
+        coverage=None,
+        metrics={"status": "PROVISIONAL_NON_SCORING"},
+        gaps=("walking gap",),
+    )
+    survey = SimpleNamespace(
+        airborne=True,
+        state=state,
+        ground_campaign=walked,
+        terrain_samples_complete=True,
+        production=True,
+        observations=pd.DataFrame(
+            {"line_id": ["L1"], "timestamp_utc": [READING_TIMES[0]], "uncertainty_nt": [1.0]}
+        ),
+        ties=pd.DataFrame(TIES),
+        coverage=None,
+        dem_path=None,
+    )
+    magnetic_inversions.invert_campaign(
+        survey,
+        (),
+        targets=None,
+        output_dir=tmp_path,
+        settings=CampaignSettings(target_epsg=32649, inversion_mode="scalar"),
+    )
+    assert captured["context"]["campaign_status"] == "PRODUCTION"
+    assert captured["context"]["data_gaps"] == ["flown gap"]
+    assert captured["ground_context"] == {
+        "campaign_status": "PROVISIONAL_NON_SCORING",
+        "inversion_uncertainty_basis": magnetic_inversions.ERROR_MODEL,
+        "data_gaps": ["walking gap"],
+    }
 
 
 #: The times of a flown campaign's production-line readings and of its tie lines, all within the

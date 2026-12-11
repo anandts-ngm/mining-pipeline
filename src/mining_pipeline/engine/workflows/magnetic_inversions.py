@@ -106,6 +106,7 @@ def invert_campaign(
             # ground sensor is placed at its carried height over the DEM, not at the GPS altitude.
             ground_observations=None if walked is None else walked.observations,
             ground_coverage=None if walked is None else walked.coverage,
+            ground_context=None if walked is None else walking_context(walked),
             context={
                 "campaign_status": state.status.value,
                 # Every production check (``decision_acceptance.PRODUCTION_CHECKS``) and the tie
@@ -158,7 +159,7 @@ def invert_campaign(
                 settings,
                 ground_observations=survey.observations,
                 ground_coverage=survey.coverage,
-                context={
+                ground_context={
                     "campaign_status": state.status.value,
                     "inversion_uncertainty_basis": ERROR_MODEL,
                     "data_gaps": list(state.gaps),
@@ -177,6 +178,20 @@ def invert_campaign(
     if body_records:
         state.metrics["inversion_bodies"] = len(body_records)
     return outputs
+
+
+def walking_context(walked) -> dict:
+    """What the record of each walked block inverted beside a flown survey says of its campaign:
+    the walking campaign's own status and data gaps, as the campaign manifest's
+    ``ground_campaign`` gives them, and its readings' error model. The flown survey's status,
+    production checks, flight days and provisional uncertainty floor are not the walking
+    campaign's, so none of them is recorded with it."""
+
+    return {
+        "campaign_status": str(walked.metrics["status"]),
+        "inversion_uncertainty_basis": ERROR_MODEL,
+        "data_gaps": list(walked.gaps),
+    }
 
 
 def run_inversions(*args, **kwargs):

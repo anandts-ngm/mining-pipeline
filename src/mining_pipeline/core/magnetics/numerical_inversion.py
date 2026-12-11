@@ -132,10 +132,17 @@ def run_inversions(
     constraint_paths: Sequence[Path] = (),
     ground_observations=None,
     ground_coverage=None,
+    ground_context: dict | None = None,
     areas: Sequence[tuple[str, Any]] = (),
 ):
     """Invert every survey block: the flown ones from ``observations``, the walked ones from
     ``ground_observations``. Either may be absent; at least one block has to qualify.
+
+    ``context`` is what each flown scope's record and products say of its campaign (its status,
+    production checks, flight days, uncertainty basis and data gaps), ``ground_context`` the
+    same of the walking campaign for each walked scope. A walked scope takes ``context`` where
+    no ``ground_context`` is given, which only a walking survey on its own may do: there the
+    campaign is the walking one.
 
     ``areas`` (name and polygon) take the blocks' place: each area is inverted with every
     reading of each kind within ``inversion_area_margin_m`` of it, and drawn inside it alone.
@@ -143,6 +150,11 @@ def run_inversions(
 
     if mode not in {"auto", "scalar", "both"}:
         raise MagneticCampaignError(f"unsupported inversion mode: {mode}")
+    if observations is not None and ground_observations is not None and ground_context is None:
+        # A flown campaign's status and checks are not the walking campaign's: without its own
+        # context a walked block would be recorded as production-corrected once the flown
+        # survey is.
+        raise ValueError("a flown campaign's walked blocks need the walking campaign's context")
     output_dir.mkdir(parents=True, exist_ok=True)
     scopes, skipped_blocks = inversion_scopes(
         observations,
@@ -179,7 +191,9 @@ def run_inversions(
             mode=mode,
             render_products=render_products,
             dem_path=dem_path,
-            context=dict(context or {}),
+            context=dict(
+                (context if not scope.walked or ground_context is None else ground_context) or {}
+            ),
             constraint_paths=constraint_paths,
             identity=identity,
             outputs=outputs,
@@ -205,9 +219,9 @@ def _invert_scope(
 
     name, frame, depth, settings = scope.name, scope.frame, scope.depth, scope.settings
     scope_dir.mkdir(parents=True, exist_ok=True)
-    # Each acceptance covers one kind of survey, so only that kind's records carry it beside the
+    # Each acceptance covers one kind of survey, so only that kind's records carry it beside its
     # campaign's status: the walking surveys' a walked block's, the flown survey's a flown
-    # block's. A block of the other kind in the same campaign is judged without it.
+    # block's. A block of the other kind inverted in the same run is judged without it.
     if scope.walked and settings.provisional_decision_use is not None:
         context = {**context, "provisional_decision_use": dict(settings.provisional_decision_use)}
     elif not scope.walked and settings.flown_decision_use is not None:
