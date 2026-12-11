@@ -23,7 +23,6 @@ intervals are the run's, and its class and values are the hole-value run's.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -31,6 +30,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.products import color_ramps
 
 __all__ = [
@@ -262,14 +262,6 @@ def _text(value) -> str | None:
     return (value.strip() or None) if isinstance(value, str) else None
 
 
-def _number(value) -> float | None:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return None
-    return number if math.isfinite(number) else None
-
-
 def _hole(
     row: dict,
     programme: bool,
@@ -305,10 +297,10 @@ def _hole(
 
     name = _name(row, programme)
     e, n = float(row["easting"]), float(row["northing"])
-    z = _number(row.get("rl_m"))
+    z = optional_finite(row.get("rl_m"))
     elevation_basis = ELEVATION_BASIS
     if z is None:
-        ground = None if terrain is None else _number(np.atleast_1d(terrain([e], [n]))[0])
+        ground = None if terrain is None else optional_finite(np.atleast_1d(terrain([e], [n]))[0])
         if ground is None:
             raise ValueError(
                 f"{run_id} records no collar RL for {name}, and the view's terrain "
@@ -322,7 +314,7 @@ def _hole(
     key = "drill_hole_id" if programme else "design_id"
     logs = _rows(tables.logs, key, name)
     grades = _rows(tables.grade_intervals, key, name)
-    programme_rank = _number(row.get("programme_rank")) if programme else None
+    programme_rank = optional_finite(row.get("programme_rank")) if programme else None
     proposal: dict[str, Any] = {
         "drill_run": run_id,
         "value_run": value_run,
@@ -345,9 +337,9 @@ def _hole(
         # hole is the first of its drill calculation, whichever areas its holes are collared in.
         "best": rank == 1,
         "hole_class": str(value["hole_class"]) if value is not None else None,
-        "hit_fraction": _number(row.get("hit_fraction")),
-        "deviated_hit_fraction": _number(row.get("deviated_hit_fraction")),
-        "expected_target_m": _number(row.get("expected_target_m")),
+        "hit_fraction": optional_finite(row.get("hit_fraction")),
+        "deviated_hit_fraction": optional_finite(row.get("deviated_hit_fraction")),
+        "expected_target_m": optional_finite(row.get("expected_target_m")),
         "intervals": _intervals(row, logs, grades, dip, minerals),
         "site_flag": row[SITE_FLAG] if flagged(row) else None,
         "site_note": site_footnote(sites, beyond=beyond_limits(row))
@@ -355,18 +347,22 @@ def _hole(
         else None,
         # Where its collar stands: the slope the search read there and, where a vehicle reaches
         # it, the route's length over the ground (site_reach), which its details give.
-        "terrain_slope_deg": _number(row.get("terrain_slope_deg")),
-        "route_length_m": _number(row.get("route_length_m")),
+        "terrain_slope_deg": optional_finite(row.get("terrain_slope_deg")),
+        "route_length_m": optional_finite(row.get("route_length_m")),
     }
     if value is not None:
         proposal |= {
             "hole_value_rank": int(value["rank"]),
             "candidates": candidates,
             "information_target": _text(value.get("information_target")),
-            "value_of_information_usd": _number(value.get("value_of_information_usd")),
-            "value_of_information_se_usd": _number(value.get("value_of_information_se_usd")),
-            "hole_cost_usd": _number(value.get("hole_cost_usd")),
-            "net_value_of_information_usd": _number(value.get("net_value_of_information_usd")),
+            "value_of_information_usd": optional_finite(value.get("value_of_information_usd")),
+            "value_of_information_se_usd": optional_finite(
+                value.get("value_of_information_se_usd")
+            ),
+            "hole_cost_usd": optional_finite(value.get("hole_cost_usd")),
+            "net_value_of_information_usd": optional_finite(
+                value.get("net_value_of_information_usd")
+            ),
             "base_rate": base_rate,
             "at_base_rates": at_base_rates(value, "hole_class"),
         }
@@ -405,17 +401,17 @@ def _deposit_body(row: dict) -> dict[str, Any]:
         "target": _text(row.get("body_target")),
         "body": _text(row.get("body_id")),
         "area": _text(row.get("body_area")),
-        "rank": _number(row.get("body_rank")),
-        "ranked": _number(row.get("body_ranked")),
+        "rank": optional_finite(row.get("body_rank")),
+        "ranked": optional_finite(row.get("body_ranked")),
         "model": _text(row.get("body_model")),
         "model_label": _text(row.get("body_model_label")),
-        "bayes_factor": _number(row.get("body_bayes_factor")),
+        "bayes_factor": optional_finite(row.get("body_bayes_factor")),
         "band": _text(row.get("body_band")),
         "flag": _text(row.get("body_flag")),
-        "from_m": _number(row.get("body_from_m")),
-        "to_m": _number(row.get("body_to_m")),
-        "metres": _number(row.get("body_m")),
-        "crossing_share": _number(row.get("body_crossing_share")),
+        "from_m": optional_finite(row.get("body_from_m")),
+        "to_m": optional_finite(row.get("body_to_m")),
+        "metres": optional_finite(row.get("body_m")),
+        "crossing_share": optional_finite(row.get("body_crossing_share")),
         "crossed": json.loads(crossed) if isinstance(crossed, str) and crossed else [],
     }
 
@@ -445,7 +441,7 @@ def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, 
         }
 
     found = []
-    start, end = _number(row.get("body_from_m")), _number(row.get("body_to_m"))
+    start, end = optional_finite(row.get("body_from_m")), optional_finite(row.get("body_to_m"))
     if _text(row.get("body_id")) and start is not None and end is not None and end > start:
         # A deposit-body hole's stretch through the body it is aimed at, drawn as a sleeve as a
         # target zone is.
@@ -456,12 +452,12 @@ def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, 
                 end,
                 body=_text(row.get("body_id")),
                 model=_text(row.get("body_model_label")),
-                bayes_factor=_number(row.get("body_bayes_factor")),
+                bayes_factor=optional_finite(row.get("body_bayes_factor")),
                 band=_text(row.get("body_band")),
             )
         )
-    entry = [_number(row.get(f"entry_m_p{q}")) for q in (10, 50, 90)]
-    exit_ = [_number(row.get(f"exit_m_p{q}")) for q in (10, 50, 90)]
+    entry = [optional_finite(row.get(f"entry_m_p{q}")) for q in (10, 50, 90)]
+    exit_ = [optional_finite(row.get(f"exit_m_p{q}")) for q in (10, 50, 90)]
     if entry[1] is not None and exit_[1] is not None and exit_[1] > entry[1]:
         found.append(
             span(
@@ -472,8 +468,8 @@ def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, 
                 minerals=list(minerals),
                 entry_m=entry,
                 exit_m=exit_,
-                hit_fraction=_number(row.get("hit_fraction")),
-                expected_target_m=_number(row.get("expected_target_m")),
+                hit_fraction=optional_finite(row.get("hit_fraction")),
+                expected_target_m=optional_finite(row.get("expected_target_m")),
             )
         )
     if len(logs):
@@ -489,10 +485,10 @@ def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, 
                 r.from_m,
                 r.to_m,
                 element=str(r.element),
-                cutoff=_number(r.cutoff),
+                cutoff=optional_finite(r.cutoff),
                 unit=str(r.unit),
-                probability=_number(r.probability_mean),
-                expected_grade=_number(r.expected_grade),
+                probability=optional_finite(r.probability_mean),
+                expected_grade=optional_finite(r.expected_grade),
             )
         )
     return found

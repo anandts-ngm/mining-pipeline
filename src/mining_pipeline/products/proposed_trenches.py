@@ -20,7 +20,6 @@ designed no hole still draws its trenches. Nothing is recalculated: every value 
 from __future__ import annotations
 
 import json
-import math
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -28,6 +27,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from mining_pipeline.core.datasets.values import optional_finite
 
 __all__ = [
     "BENCH_M",
@@ -150,7 +151,7 @@ def _settings(record: dict[str, Any]) -> tuple[dict[str, float], str]:
     keys = ("reach_m", "width_m", "wall_slope_h_per_v", "pit_width_m", "pit_depth_m")
     default = TrenchSearch()
     recorded = record.get("settings") or {}
-    values = {key: _finite(recorded.get(key)) for key in keys}
+    values = {key: optional_finite(recorded.get(key)) for key in keys}
     if all(value is not None for value in values.values()):
         return {key: float(value) for key, value in values.items() if value is not None}, (
             "the run's trench settings"
@@ -158,14 +159,6 @@ def _settings(record: dict[str, Any]) -> tuple[dict[str, float], str]:
     return {key: float(getattr(default, key)) for key in keys}, (
         "the standard's trench defaults: the run recorded no trench settings"
     )
-
-
-def _finite(value: Any) -> float | None:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return None
-    return number if math.isfinite(number) else None
 
 
 def dimensions(row: dict, settings: dict[str, float], source: str) -> dict[str, Any]:
@@ -187,7 +180,7 @@ def dimensions(row: dict, settings: dict[str, float], source: str) -> dict[str, 
 
     from mining_pipeline.core.drilling.trench_settings import PROTECTIVE_DEPTH_M
 
-    depth = _finite(row.get("reach_m")) or settings["reach_m"]
+    depth = optional_finite(row.get("reach_m")) or settings["reach_m"]
     slope = settings["wall_slope_h_per_v"] if depth > PROTECTIVE_DEPTH_M else 0.0
     vertical = min(depth, PROTECTIVE_DEPTH_M)
     floor = settings["width_m"]

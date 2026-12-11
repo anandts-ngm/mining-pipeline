@@ -57,6 +57,7 @@ from mining_pipeline.core.geostatistics import (
     Kind,
     censored_indicator,
     cross_validate,
+    declustering_weights,
     experimental_variogram,
     fit_variogram,
     krige,
@@ -330,16 +331,6 @@ def grid_axes(xy, settings: SurfaceSettings) -> tuple[np.ndarray, np.ndarray]:
     return xs, ys
 
 
-def _declustering_weights(xy: np.ndarray, cell_m: float | None) -> np.ndarray:
-    """Each sample's weight is one over the count of samples sharing its declustering cell."""
-
-    if not cell_m:
-        return np.ones(len(xy))
-    keys = np.floor(xy / float(cell_m)).astype(np.int64)
-    _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
-    return 1.0 / counts[inverse.reshape(-1)]
-
-
 def _reach(xy: np.ndarray, targets: np.ndarray, reach_m: float) -> np.ndarray:
     from scipy.spatial import KDTree
 
@@ -482,7 +473,7 @@ def _normal_score_surface(
     # Kaplan-Meier estimate cannot place, so it enters as its interval on the others' transform.
     below_limit = located & ~measured & np.isfinite(upper) & (upper > 0)
     counted = measured | below_limit
-    weights = _declustering_weights(points[counted], settings.declustering_cell_m)
+    weights = declustering_weights(points[counted], settings.declustering_cell_m)
     transform = geochem.censored_normal_score(
         lower[measured],
         upper[below_limit],

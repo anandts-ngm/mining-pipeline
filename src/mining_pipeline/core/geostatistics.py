@@ -31,6 +31,7 @@ __all__ = [
     "censored_indicator",
     "covariance_components",
     "cross_validate",
+    "declustering_weights",
     "experimental_variogram",
     "fit_anisotropic_variogram",
     "fit_variogram",
@@ -39,6 +40,19 @@ __all__ = [
 ]
 
 Kind = Literal["spherical", "exponential", "gaussian", "wendland"]
+
+
+def declustering_weights(points: np.ndarray, cell_m: float | None) -> np.ndarray:
+    """Each point's weight: one over the count of points sharing its cell of a lattice
+    ``cell_m`` on a side (in the plane or in three dimensions, as ``points`` has columns); one
+    each without a cell. The grade model weights its composites and the geochemical zonation its
+    samples by it."""
+
+    if not cell_m:
+        return np.ones(len(points))
+    keys = np.floor(points / float(cell_m)).astype(np.int64)
+    _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+    return 1.0 / counts[inverse.reshape(-1)]
 
 
 def wendland(distance, radius: float) -> np.ndarray:

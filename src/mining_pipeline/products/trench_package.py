@@ -28,6 +28,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling import trench_strip
 from mining_pipeline.core.drilling.information import INFORMATION_MEANING, information_words
 from mining_pipeline.core.drilling.package_scene import PackageScene
@@ -407,14 +408,6 @@ def field_layers(S: PackageScene, field: FieldReading) -> list[package_outputs.L
 
 
 # ---- the summary ---------------------------------------------------------------------------------
-def _number(value) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return float("nan")
-    return number if np.isfinite(number) else float("nan")
-
-
 def _regions(S: PackageScene) -> dict[str, dict[str, Any]]:
     """What the run's trench search recorded of each target volume, by its id."""
 
@@ -431,7 +424,7 @@ def why_trenched(S: PackageScene, t: dict) -> str:
     record = _regions(S).get(region, {})
     searched = {str(r["region_id"]): r for r in S.no_hole["regions"]}.get(region, {})
     parts = []
-    reach = _number(t["row"].get("reach_m"))
+    reach = finite_float(t["row"].get("reach_m"))
     if t["kind"] == "near miss":
         ground = S.tier_grounds.get(region, {})
         what = (
@@ -441,9 +434,9 @@ def why_trenched(S: PackageScene, t: dict) -> str:
         )
         parts.append(
             f"{region} is {what}, ground whose persistence came near the bar without clearing "
-            f"it; {int(_number(record.get('cells_in_reach')))} of its cells lie within the "
+            f"it; {int(finite_float(record.get('cells_in_reach')))} of its cells lie within the "
             f"trench's reach, with persistence up to "
-            f"{_number(record.get('persistence_max_in_reach')):.2f} there"
+            f"{finite_float(record.get('persistence_max_in_reach')):.2f} there"
         )
         if ground.get("status") == "too shallow":
             parts.append(f"it is too shallow for a hole ({ground.get('reason')})")
@@ -452,18 +445,18 @@ def why_trenched(S: PackageScene, t: dict) -> str:
     elif t["kind"] == "deposit body":
         parts.append(
             f"{region} is the {drill_package_trenches.body_words(S, t)}; "
-            f"{int(_number(record.get('cells_in_reach')))} of its grid cells lie within the "
+            f"{int(finite_float(record.get('cells_in_reach')))} of its grid cells lie within the "
             "trench's reach, and the trench is proposed for what its channel samples would tell "
             "about the body, whatever they tell the calculation's own models"
         )
     elif t["kind"] == "shared anomaly":
-        top = _number(record.get("persistence_max_in_reach"))
-        columns = int(_number(record.get("cells_in_reach")))
+        top = finite_float(record.get("persistence_max_in_reach"))
+        columns = int(finite_float(record.get("cells_in_reach")))
         families = str(record.get("families") or "").replace("; ", " and ")
         parts.append(
             f"{region} is shallow ground where {families} argue for a target: "
             f"{columns} column{'s' if columns != 1 else ''}, mean belief up to "
-            f"{_number(record.get('belief_max_in_reach')):.2f}"
+            f"{finite_float(record.get('belief_max_in_reach')):.2f}"
             + (
                 ", which no plausible model makes a target"
                 if not top > 0
@@ -471,7 +464,7 @@ def why_trenched(S: PackageScene, t: dict) -> str:
             )
         )
     elif record.get("cells_in_reach"):
-        top = _number(record.get("persistence_max_in_reach"))
+        top = finite_float(record.get("persistence_max_in_reach"))
         parts.append(
             f"{region} reaches the ground: {int(record['cells_in_reach'])} of its cells lie within "
             "the trench's reach"
@@ -485,7 +478,7 @@ def why_trenched(S: PackageScene, t: dict) -> str:
             f"deeper than the minimum target depth of {S.no_hole['minimum_target_depth_m']:g} m, "
             f"fewer than the {S.no_hole['minimum_cells']} a hole needs"
         )
-    elif status == "searched" and _number(searched.get("feasible_designs")) > 0:
+    elif status == "searched" and finite_float(searched.get("feasible_designs")) > 0:
         parts.append("it was searched for holes too, which the drill package draws")
     elif status == "searched":
         parts.append("it was searched for holes, and no hole was feasible")
@@ -498,15 +491,15 @@ def why_trenched(S: PackageScene, t: dict) -> str:
     )
     if shared:
         parts.append(f"it is also the best trench of {', '.join(shared)}")
-    strike = _number(t["row"].get("strike_deg"))
+    strike = finite_float(t["row"].get("strike_deg"))
     if np.isfinite(strike):
         parts.append(
-            f"it is laid {_number(t['row'].get('angle_to_strike_deg')):.0f} degrees from the "
+            f"it is laid {finite_float(t['row'].get('angle_to_strike_deg')):.0f} degrees from the "
             f"strike {strike:.0f} that the {t['row'].get('strike_source')} give"
         )
-    nats = _number(t["row"].get("information_gain_nats"))
+    nats = finite_float(t["row"].get("information_gain_nats"))
     along = along_strike_words(t["row"], record)
-    if _number(t["row"].get("ground_trench")) > 1:
+    if finite_float(t["row"].get("ground_trench")) > 1:
         # A further trench along the ground's strike is chosen for what it adds to the trenches
         # before it there, which its own sentence says, not as the best line across the ground.
         return "Why: " + "; ".join(parts) + ". " + along
@@ -536,9 +529,9 @@ def totals_lines(S: PackageScene) -> list[str]:
         return []
 
     def total(key: str) -> float:
-        return float(sum(_number(row.get(key)) for row in rows))
+        return float(sum(finite_float(row.get(key)) for row in rows))
 
-    costs = [_number(row.get("cost_usd")) for row in rows]
+    costs = [finite_float(row.get("cost_usd")) for row in rows]
     cost = (
         f"cost USD {sum(costs):,.0f} at the declared prices"
         if all(np.isfinite(c) for c in costs)

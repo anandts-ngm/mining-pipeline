@@ -37,6 +37,8 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import LineString, Point, box
 
+from mining_pipeline.core.datasets.values import finite_float
+
 if TYPE_CHECKING:
     from mining_pipeline.core.drilling.package_scene import PackageScene
 
@@ -67,14 +69,6 @@ CROSSED_TYPES = ("vein", "fault", "dyke")
 #: How many deposit models the sampling sheet names for a deposit-body trench: the body's
 #: leading model and the next ones its run ranks above the rest.
 LOOK_FOR_MODELS = 3
-
-
-def _number(value) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return math.nan
-    return number if math.isfinite(number) else math.nan
 
 
 # ---- the grounds a trench crosses -------------------------------------------------------------
@@ -183,7 +177,7 @@ def read_grounds(S: PackageScene, traces=None) -> GroundColumns:
     )
     found.dilation = int(S.trench_record.get("region_dilation_cells", 1))
     for ground in [*grounds, *shared]:
-        recorded = _number(records.get(ground.ground_id, {}).get("footprint_columns"))
+        recorded = finite_float(records.get(ground.ground_id, {}).get("footprint_columns"))
         if math.isfinite(recorded) and int(recorded) != len(ground.columns):
             found.notes.append(
                 f"{ground.ground_id}: {len(ground.columns)} columns read again from the stored "
@@ -318,8 +312,8 @@ def _sampling(row: dict[str, Any], step: float) -> tuple[float, int]:
 
     from mining_pipeline.core.drilling.trench_design import sampling
 
-    length = _number(row.get("length_m"))
-    line = _number(row.get("line_length_m"))
+    length = finite_float(row.get("length_m"))
+    line = finite_float(row.get("line_length_m"))
     if not math.isfinite(line):
         line = length
     _, spacing = sampling(line, step)
@@ -327,7 +321,7 @@ def _sampling(row: dict[str, Any], step: float) -> tuple[float, int]:
 
 
 def _count(value, otherwise: int) -> int:
-    number = _number(value)
+    number = finite_float(value)
     return int(number) if math.isfinite(number) else otherwise
 
 
@@ -382,7 +376,9 @@ def _strip(S: PackageScene, t: dict, grounds: GroundColumns) -> StripLog:
         along=along,
         length=float(row["length_m"]),
         spacing=spacing,
-        reach=_number(row.get("reach_m")) if math.isfinite(_number(row.get("reach_m"))) else 3.0,
+        reach=finite_float(row.get("reach_m"))
+        if math.isfinite(finite_float(row.get("reach_m")))
+        else 3.0,
         edges=edges,
         chainage=chainage,
         e=e,
@@ -557,7 +553,7 @@ def _ip(S: PackageScene, logs: list[StripLog]) -> None:
                 f" {volume.scope}" if getattr(volume, "fits", 1) > 1 else ""
             )
             source[joint & (read["pick"][:size] == index)] = name
-            weak = _number(getattr(volume, "weak_mv_v", math.nan))
+            weak = finite_float(getattr(volume, "weak_mv_v", math.nan))
             chargeable = float(volume.chargeable_mv_v)
             thresholds[name] = (weak if math.isfinite(weak) else chargeable / 2, chargeable)
     unresolved &= ~np.isfinite(value)

@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling.package_tiers import expected_target
 
 __all__ = ["attainability", "persistence_reason", "undecided_reasons", "why_no_hole"]
@@ -39,14 +40,6 @@ def _table(path: Path) -> pd.DataFrame:
 
 def _json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-
-
-def _number(value, default=float("nan")) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return default
-    return number if np.isfinite(number) else default
 
 
 def attainability(folder: Path) -> dict[str, Any] | None:
@@ -87,7 +80,7 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
     targets_spec = spec["targets"]
     bar = float(targets_spec["persistence_threshold"])
     minimum_cells = int(targets_spec["minimum_cells"])
-    depth = _number(spec.get("designs", {}).get("minimum_target_depth_m"))
+    depth = finite_float(spec.get("designs", {}).get("minimum_target_depth_m"))
     summary = _json(folder / "05_targets" / "Target_Summary.json")
     rule = summary.get("persistence_decision", {})
     realisations = int(summary.get("realisations", 0) or 0)
@@ -110,11 +103,11 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
     programme = _table(folder / "06_designs" / "Drill_Programme.csv")
     designs = _json(folder / "06_designs" / "Designs_Summary.json")
     if np.isnan(depth):
-        depth = _number(designs.get("minimum_target_depth_m"))
+        depth = finite_float(designs.get("minimum_target_depth_m"))
     trenches = designs.get("trenches") or {}
     trench_of = {str(record["region_id"]): record for record in trenches.get("regions", []) or []}
     programme_trenches = {str(row["trench_id"]): row for row in trenches.get("programme", []) or []}
-    confidence = _number(rule.get("confidence"), 0.95)
+    confidence = finite_float(rule.get("confidence"), 0.95)
     found = []
     for row in coverage.to_dict("records") if len(coverage) else []:
         region = str(row["region_id"])
@@ -125,12 +118,12 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
                 "region_id": region,
                 "cells": int(row.get("cells", 0) or 0),
                 "deep_cells": int(row.get("deep_cells", 0) or 0),
-                "persistence_max": _number(own["persistence_max"].iloc[0])
+                "persistence_max": finite_float(own["persistence_max"].iloc[0])
                 if len(own) and "persistence_max" in own
                 else float("nan"),
                 "status": str(row.get("status", "")),
                 "reason": "" if pd.isna(row.get("reason")) else str(row.get("reason", "")),
-                "feasible_designs": _number(row.get("feasible_designs")),
+                "feasible_designs": finite_float(row.get("feasible_designs")),
                 "trench": trench.get("programme_trench") or "",
                 # A ground with a strike may hold further trenches along it, named after its
                 # first (``trench_design``); a run made before them records none.
@@ -233,7 +226,7 @@ def undecided_reasons(record: dict[str, Any], design: str = "hole") -> list[str]
 
     return [
         f"{row['region_id']}, {int(row['cells'])} cells (persistence up to "
-        f"{_number(row.get('persistence_max')):.2f}), could reach the bar of "
+        f"{finite_float(row.get('persistence_max')):.2f}), could reach the bar of "
         f"{record['persistence_threshold']:g} but is not decided to by the realisations; it is "
         f"no target volume, so no target {design} is designed for it, and it is tested as a "
         f"near miss where a near-miss {design} can reach it."

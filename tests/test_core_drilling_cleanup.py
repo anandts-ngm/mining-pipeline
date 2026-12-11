@@ -142,3 +142,18 @@ def test_a_design_row_samples_as_the_collar_record_of_the_same_hole():
 
     shorter = design_collars(rows, lengths=[10.0, 4.0])
     assert shorter["length_m"].tolist() == [10.0, 4.0]
+
+
+def test_declustering_weights_share_each_cell_s_weight_among_its_points():
+    from mining_pipeline.core.drilling import grade_model
+    from mining_pipeline.core.geochemistry import zonation
+    from mining_pipeline.core.geostatistics import declustering_weights
+
+    plane = np.array([[1.0, 1.0], [2.0, 9.0], [9.0, 2.0], [15.0, 5.0], [-1.0, 5.0]])
+    np.testing.assert_array_equal(declustering_weights(plane, 10.0), [1 / 3, 1 / 3, 1 / 3, 1, 1])
+    space = np.array([[1.0, 1.0, 1.0], [1.0, 1.0, 11.0], [2.0, 2.0, 2.0]])
+    np.testing.assert_array_equal(declustering_weights(space, 10.0), [0.5, 1.0, 0.5])
+    np.testing.assert_array_equal(declustering_weights(plane, None), np.ones(5))
+    # Each cell weighs one, however many points it holds.
+    assert declustering_weights(plane, 10.0).sum() == pytest.approx(3.0)
+    assert grade_model.declustering_weights is zonation.declustering_weights is declustering_weights

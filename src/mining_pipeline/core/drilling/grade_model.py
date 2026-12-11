@@ -84,6 +84,7 @@ from mining_pipeline.core.geostatistics import (
     KrigingSystem,
     NormalScore,
     covariance_components,
+    declustering_weights,
     experimental_variogram,
     fit_anisotropic_variogram,
 )
@@ -612,16 +613,6 @@ def grade_data(
     return chosen[columns].reset_index(drop=True)
 
 
-def _declustering_weights(xyz: np.ndarray, cell_m: float | None) -> np.ndarray:
-    """Each composite's weight is one over the count of composites sharing its cell."""
-
-    if not cell_m:
-        return np.ones(len(xyz))
-    keys = np.floor(xyz / float(cell_m)).astype(np.int64)
-    _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
-    return 1.0 / counts[inverse.reshape(-1)]
-
-
 def _orientation(settings: dict[str, Any]) -> tuple[Anisotropy, list[float]]:
     anisotropy = settings["anisotropy"]
     ranges = [float(v) for v in anisotropy["ranges_m"]]
@@ -687,7 +678,7 @@ def _fit_element(
     # as its interval on the others' transform.
     below_limit = ~detected & np.isfinite(upper) & (upper > 0)
     counted = detected | below_limit
-    weights = _declustering_weights(xyz[counted], cell)
+    weights = declustering_weights(xyz[counted], cell)
     transform = censored_normal_score(
         lower[detected],
         upper[below_limit],

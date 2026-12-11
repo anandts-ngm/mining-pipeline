@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import box
 
+from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling.body_holes import evidence_words
 from mining_pipeline.core.drilling.trench_strip import (
     CHAINAGE_STEP_M,
@@ -79,24 +80,16 @@ class FieldContext:
     traces: Any = None
 
 
-def _number(value) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return math.nan
-    return number if math.isfinite(number) else math.nan
-
-
 def _given(words: str, value) -> str:
     """``words`` with ``value`` set in its one field, or nothing where the run recorded no
     number, so a missing value drops its clause rather than printing ``nan``."""
 
-    number = _number(value)
+    number = finite_float(value)
     return words.format(number) if math.isfinite(number) else ""
 
 
 def _count(value) -> int:
-    number = _number(value)
+    number = finite_float(value)
     return int(number) if math.isfinite(number) else 0
 
 
@@ -138,7 +131,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
     would be worth and what it costs."""
 
     row = t["row"]
-    reach = _number(row.get("reach_m"))
+    reach = finite_float(row.get("reach_m"))
     reach = reach if math.isfinite(reach) else 3.0
     record = next(
         (r for r in S.trench_record.get("regions") or [] if r.get("region_id") == t["region_id"]),
@@ -150,7 +143,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
     out = []
     if t["kind"] == "deposit body":
         hole = row.get("body_hole")
-        factor = _number(row.get("body_bayes_factor"))
+        factor = finite_float(row.get("body_bayes_factor"))
         why = (
             f"Why here: across deposit-hypothesis body {row.get('body_id')}, "
             f"{_count(row.get('body_area_rank'))} of {_count(row.get('body_area_ranked'))} "
@@ -163,7 +156,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
         crossed = [b for b in log.bodies if b["own"]] if log is not None else []
         tests = (
             f"What it tests: dug {_metres(length)} long and {reach:g} m deep, it crosses the "
-            f"body's top over {_number(row.get('body_m')):,.0f} m"
+            f"body's top over {finite_float(row.get('body_m')):,.0f} m"
             + (
                 f" (at {_stretches([(b['from_m'], b['to_m']) for b in crossed])})"
                 if crossed
@@ -173,7 +166,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
             "(the sampling sheet lists what to look for)."
         )
         found = valued(S, t)
-        if _number(row.get("ground_trench")) > 1:
+        if finite_float(row.get("ground_trench")) > 1:
             worth = (
                 "Worth: what a trench across the body would tell is valued once, with its first "
                 f"trench, {record.get('programme_trench')}; this one is dug for what its samples "
@@ -183,8 +176,8 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
         elif found is None:
             worth = "Worth: given by the drill calculation's hole-value run (Trench_Values.csv)."
         else:
-            low = _number(found.get("value_of_information_usd_low"))
-            high = _number(found.get("value_of_information_usd_high"))
+            low = finite_float(found.get("value_of_information_usd_low"))
+            high = finite_float(found.get("value_of_information_usd_high"))
             worth = (
                 "Worth: what its samples would tell about the body is worth "
                 + (
@@ -220,7 +213,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
                 f"Why here: across {t['region_id']}, where the {families} point to "
                 f"mineralisation in the same {cells} grid columns."
             )
-        expected = _number(row.get("expected_target_m"))
+        expected = finite_float(row.get("expected_target_m"))
         tests = f"What it tests: dug {_metres(length)} long and {reach:g} m deep across it, " + (
             f"it is expected to cross {expected:.0f} m of target."
             if expected >= 0.5
@@ -235,7 +228,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
             + ("most" if rank == 1 else f"{ordinal(rank)} most")
             + (
                 ", given the trenches chosen before it on its ground,"
-                if _number(row.get("ground_trench")) > 1
+                if finite_float(row.get("ground_trench")) > 1
                 else ""
             )
             + " about which geological picture holds (the number is in the trench table)."
@@ -250,7 +243,7 @@ def _along_strike(t: dict, record: dict) -> str:
     nothing for a ground with one trench."""
 
     ids = [name for name in str(record.get("programme_trenches") or "").split("; ") if name]
-    place = _number(t["row"].get("ground_trench"))
+    place = finite_float(t["row"].get("ground_trench"))
     if len(ids) < 2 or not math.isfinite(place):
         return ""
     together = (
@@ -259,7 +252,7 @@ def _along_strike(t: dict, record: dict) -> str:
     )
     if place == 1:
         return f"It is {together}."
-    away = abs(_number(t["row"].get("along_strike_m")))
+    away = abs(finite_float(t["row"].get("along_strike_m")))
     return (
         f"It is {together}; it lies {away:.0f} m along strike from "
         f"{record.get('programme_trench')}."
@@ -270,7 +263,7 @@ def facts_line(t: dict) -> str:
     """Where a trench runs and how it is dug, in one line."""
 
     row = t["row"]
-    volume = _number(row.get("volume_m3"))
+    volume = finite_float(row.get("volume_m3"))
     return (
         f"{float(row['length_m']):.0f} m at azimuth {t['azimuth_grid']:.0f} grid "
         f"({t['azimuth_true']:.1f} true, {t['azimuth_magnetic']:.1f} magnetic) from E "
@@ -568,7 +561,7 @@ def sample_runs(samples: pd.DataFrame) -> list[dict[str, Any]]:
 
 
 def _cost_words(row: dict[str, Any]) -> str:
-    cost = _number(row.get("cost_usd"))
+    cost = finite_float(row.get("cost_usd"))
     if math.isfinite(cost):
         return f"{usd(cost)} at the declared prices ({row.get('cost_basis')})."
     return "not costed until trench prices are declared."
@@ -588,7 +581,7 @@ def sheet_lines(
     row = t["row"]
     settings = S.trench_record.get("settings") or {}
     wrap = textwrap.TextWrapper(width=170, subsequent_indent="    ")
-    reach = _number(row.get("reach_m"))
+    reach = finite_float(row.get("reach_m"))
     dug = "; ".join(f"{kind} {a:.1f}-{b:.1f} m" for a, b, kind in log.pieces) or "none"
     out = [
         "SETTING OUT AND DIGGING",

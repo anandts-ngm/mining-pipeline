@@ -40,6 +40,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_folders import run_folder
+from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.drilling.collar_sites import beyond_limits, flagged, marked
 
 __all__ = [
@@ -209,15 +210,8 @@ ALTERNATIVES = (
 )
 
 
-def _number(value: Any) -> float:
-    try:
-        return float(value)
-    except TypeError, ValueError:
-        return math.nan
-
-
 def _millions(value: Any) -> str:
-    number = _number(value)
+    number = as_float(value)
     return f"{number / 1e6:,.1f}" if math.isfinite(number) else "-"
 
 
@@ -244,7 +238,7 @@ def at_base_rates(row: Mapping[str, Any], class_column: str) -> list[dict[str, A
     from mining_pipeline.core.economics.mine_economics import BASE_RATES
 
     def given(value: Any) -> float | None:
-        number = _number(value)
+        number = as_float(value)
         return number if math.isfinite(number) else None
 
     return [
@@ -264,7 +258,7 @@ def information_usd(value: Any, *, millions: bool = False) -> str:
     decimal where ``millions``, followed by :data:`NO_CHOICE_CHANGED` where it rounds to
     nothing; ``not valued`` where the run gives none."""
 
-    number = _number(value)
+    number = as_float(value)
     if not math.isfinite(number):
         return "not valued"
     shown = f"USD {number / 1e6:,.1f} M" if millions else f"USD {number:,.0f}"
@@ -273,7 +267,7 @@ def information_usd(value: Any, *, millions: bool = False) -> str:
 
 
 def _thousands(value: Any) -> str:
-    number = _number(value)
+    number = as_float(value)
     return f"{number / 1e3:,.0f}" if math.isfinite(number) else "-"
 
 
@@ -281,7 +275,7 @@ def _chances(row: Any) -> str:
     """A target's chance of a deposit now and after either log of mineralisation alone."""
 
     found = [
-        _number(getattr(row, name, None))
+        as_float(getattr(row, name, None))
         for name in (
             "p_deposit_now",
             "p_deposit_after_mineralised_log",
@@ -471,7 +465,7 @@ def _trench_lines(record: Mapping[str, Any], trenches: pd.DataFrame) -> list[str
         hole = row.body_hole if isinstance(row.body_hole, str) and row.body_hole else "none"
         lines.append(
             f"| {row.trench_id} | {row.body_id} ({row.body_model_label}, "
-            f"{_number(row.body_bayes_factor):.3g}) | {hole} | {_number(row.body_m):.0f} | "
+            f"{as_float(row.body_bayes_factor):.3g}) | {hole} | {as_float(row.body_m):.0f} | "
             f"{_millions(row.value_of_information_usd)} | {_thousands(row.trench_cost_usd)} | "
             f"{row.trench_class} |"
         )
@@ -584,7 +578,7 @@ def rig_time_words(by_rig: Any) -> str:
                 ", no move measured"
                 if found.get("move_days") is None
                 else ", moving within the shift the move began in"
-                if round(_number(found.get("move_days_high", found["move_days"])), 1) == 0
+                if round(as_float(found.get("move_days_high", found["move_days"])), 1) == 0
                 else f", moving {_range(found, 'move_days')} days"
             )
             deeper = (
@@ -630,7 +624,7 @@ def rig_time_statement(record: Mapping[str, Any]) -> str:
             "no move measured"
             if not rate["moves"]
             else measured + "each done within the shift it began in"
-            if round(_number(rate["move_shifts_max"]), 1) == 0
+            if round(as_float(rate["move_shifts_max"]), 1) == 0
             else measured + f"{rate['move_shifts']:.1f} whole shifts on average "
             f"({rate['move_shifts_min']:.0f}-{rate['move_shifts_max']:.0f})"
         )
@@ -707,8 +701,8 @@ def _rig_time_lines(record: Mapping[str, Any], holes: pd.DataFrame) -> list[str]
         lines += ["", "Rows not read:", ""]
         lines += [
             f"- {row.get('hole_id')} {row.get('date')} {row.get('shift')}, rig "
-            f"{row.get('rig_written') or 'blank'}, {_number(row.get('from_m')):g}-"
-            f"{_number(row.get('to_m')):g} m: {row['reason']}"
+            f"{row.get('rig_written') or 'blank'}, {as_float(row.get('from_m')):g}-"
+            f"{as_float(row.get('to_m')):g} m: {row['reason']}"
             for row in left
         ]
     other = record["rows"]["other_tables"]
@@ -766,7 +760,7 @@ def _rig_time_lines(record: Mapping[str, Any], holes: pd.DataFrame) -> list[str]
             cells = [_hole_cell(by_rig.get(rig, {})) for rig in rigs]
             lines.append(
                 f"| {row.get('rank')} | {marked(row['hole_id'], row)} | {row['candidate']} | "
-                f"{_number(row['planned_depth_m']):,.0f} | " + " | ".join(cells) + " |"
+                f"{as_float(row['planned_depth_m']):,.0f} | " + " | ".join(cells) + " |"
             )
     programme = record["programme"]
     lines += ["", "### Programme", ""]
@@ -794,7 +788,7 @@ def _rig_time_lines(record: Mapping[str, Any], holes: pd.DataFrame) -> list[str]
 
 
 def _tenths(value: Any) -> str:
-    number = _number(value)
+    number = as_float(value)
     return f"{number:.1f}" if math.isfinite(number) else "-"
 
 

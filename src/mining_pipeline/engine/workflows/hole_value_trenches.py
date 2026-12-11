@@ -40,6 +40,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import as_float
+
 __all__ = [
     "TRENCH_CLASSES",
     "TRENCH_CLASS_RULES",
@@ -86,14 +88,6 @@ def _read(path: Path) -> pd.DataFrame:
         return pd.DataFrame()
 
 
-def _number(value: Any) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return math.nan
-    return number
-
-
 def body_trenches(drill: Path) -> pd.DataFrame:
     """Each programme trench of each deposit-body ground of the drill calculation in ``drill``
     (``Trench_Grounds.csv``), with its row (``Trench_Designs.csv``), how far it reads the body
@@ -137,7 +131,7 @@ def body_trenches(drill: Path) -> pd.DataFrame:
                     "body_target": str(ground["body_target"]),
                     "body_id": ground.get("body_id"),
                     "body_model_label": ground.get("body_model_label"),
-                    "body_bayes_factor": _number(ground.get("body_bayes_factor")),
+                    "body_bayes_factor": as_float(ground.get("body_bayes_factor")),
                     "body_band": ground.get("body_band"),
                     "body_flag": ground.get("body_flag")
                     if isinstance(ground.get("body_flag"), str)
@@ -145,14 +139,14 @@ def body_trenches(drill: Path) -> pd.DataFrame:
                     "body_hole": ground.get("body_hole")
                     if isinstance(ground.get("body_hole"), str)
                     else "",
-                    "length_m": _number(row.get("length_m")),
-                    "volume_m3": _number(row.get("volume_m3")),
-                    "samples": _number(row.get("samples")),
-                    "body_m": _number(read.get("body_m")),
-                    "crossing_share": _number(read.get("body_crossing_share")),
-                    "information_gain_nats": _number(row.get("information_gain_nats")),
-                    "added_information_nats": _number(row.get("added_information_nats")),
-                    "trench_cost_usd": _number(row.get("cost_usd")),
+                    "length_m": as_float(row.get("length_m")),
+                    "volume_m3": as_float(row.get("volume_m3")),
+                    "samples": as_float(row.get("samples")),
+                    "body_m": as_float(read.get("body_m")),
+                    "crossing_share": as_float(read.get("body_crossing_share")),
+                    "information_gain_nats": as_float(row.get("information_gain_nats")),
+                    "added_information_nats": as_float(row.get("added_information_nats")),
+                    "trench_cost_usd": as_float(row.get("cost_usd")),
                     "cost_basis": row.get("cost_basis"),
                 }
             )
