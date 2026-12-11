@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field, model_validator
 
-from mining_pipeline.core.geochemistry.geochem import median_ratio_conversion
+from mining_pipeline.core.geochemistry.geochem import FenceRule, median_ratio_conversion
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.geostatistics import Kind
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
@@ -154,9 +154,11 @@ class _Population:
     ``observations`` has a row per station and element: ``value_ppm`` (none when censored),
     ``censored``, ``detection_limit_ppm`` and ``over_limit`` (the value is then a ceiling).
     ``pairs`` holds each element's repeat measurements of one sample as ``first`` and ``second``.
+    ``rule`` is the background fence its own specification lays over the processing standard.
     """
 
     method: str
+    rule: FenceRule
     observations: pd.DataFrame
     pairs: pd.DataFrame
     samples: pd.DataFrame
@@ -236,7 +238,14 @@ def surface_indicators(
             )
             tables[f"Surface_{element}_Infill_Pairs"] = infill["pairs"]
         result, report, element_tables = _indicator(
-            element, stations, pairs, columns, plan, infill=infill, source=declared.population
+            element,
+            stations,
+            pairs,
+            columns,
+            plan,
+            rule=population.rule,
+            infill=infill,
+            source=declared.population,
         )
         reports[element] = {
             "population": declared.population,
@@ -345,6 +354,7 @@ def _pxrf_population(declared: SurfacePopulation, elements: list[str], resolve) 
     }
     return _Population(
         method="pXRF",
+        rule=campaign.fence_rule,
         observations=observations,
         pairs=pd.concat(frames, ignore_index=True),
         samples=samples,
@@ -373,6 +383,7 @@ def _assay_population(declared: SurfacePopulation, elements: list[str], resolve)
     pairs = data.pairs.dropna(subset=["original_ppm", "duplicate_ppm"])
     return _Population(
         method="laboratory assay",
+        rule=spec.fence_rule,
         observations=data.observations[data.observations.element.isin(elements)],
         pairs=pd.DataFrame(
             {
@@ -495,10 +506,12 @@ def _indicator(
     columns,
     plan,
     *,
+    rule: FenceRule,
     infill: dict[str, Any] | None = None,
     source: str = "",
 ):
-    """One element's indicator surface, its report and its tables, or why it has none.
+    """One element's indicator surface, its report and its tables, or why it has none, against
+    the background fence ``rule`` of the population's own specification.
 
     ``infill`` (:func:`calibrated_infill`) adds converted pXRF readings, each as the chance it
     lies above the fence the element's own stations draw.
@@ -528,7 +541,7 @@ def _indicator(
         censored.any() and np.isfinite(censored_limits).all() and (censored_limits > 0).all()
     )
     fence, reason = geochem.background_fence(
-        ranked, detection_limits=censored_limits if known_limits else ()
+        ranked, detection_limits=censored_limits if known_limits else (), rule=rule
     )
     counts = {
         "stations": len(stations),

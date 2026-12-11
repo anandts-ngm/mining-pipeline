@@ -416,16 +416,19 @@ def body_target(body, key: str, area: str | None) -> Target:
 
 def _fence_rule(fences, element: str, values, cuts: Mapping[str, float]) -> tuple[str, float]:
     """How a population's results of one element are judged: ``run`` against the run's fence,
-    ``run_per_method`` by the run's own flags, ``above_maximum`` (nothing anomalous),
-    ``percentile`` against the fallback percentile, or ``none`` (nothing can be judged)."""
+    ``run_per_method`` by the run's own verdicts where it analysed the element by more than one
+    method and fenced any of them (each method's results against that method's fence, unjudged
+    where it has none: the results are not told apart by method here, so one method's fence
+    never judges another's), ``above_maximum`` (nothing anomalous), ``percentile`` against the
+    fallback percentile, or ``none`` (nothing can be judged)."""
 
     rows = fences[fences["element"] == element]
     thresholds = rows["threshold_ppm"].astype(float)
     finite = thresholds[np.isfinite(thresholds)]
+    if len(finite) and len(rows) > 1:
+        return "run_per_method", float(finite.min())
     if len(finite) == 1:
         return "run", float(finite.iloc[0])
-    if len(finite) > 1:
-        return "run_per_method", float(finite.min())
     reasons = " ".join(str(reason) for reason in rows["reason"].fillna(""))
     if ABOVE_MAXIMUM in reasons:
         return "above_maximum", math.inf
@@ -485,10 +488,7 @@ def judged_samples(
             if rule == "above_maximum":
                 judged[:] = False
             elif rule == "run_per_method":
-                detected = ~censored & np.isfinite(value)
-                judged[detected] = group["anomalous"].astype("boolean").array[detected]
-                below = censored & np.isfinite(limit) & (limit <= fence)
-                judged[below] = False
+                judged = group["anomalous"].astype("boolean").array.copy()
             elif rule in ("run", "percentile"):
                 over = group["over_range"].to_numpy(bool) if "over_range" in group else None
                 judged = screen(

@@ -689,6 +689,29 @@ def test_a_result_no_fence_of_its_method_judged_stays_unknown_under_a_fence_per_
     assert [None if pd.isna(v) else bool(v) for v in judged.anomalous] == [False, True, None, None]
 
 
+def test_one_methods_fence_never_judges_another_methods_results():
+    """An element analysed by two methods of which the run fenced one: each result keeps the
+    run's own verdict, so a result of the unfenced method is unjudged rather than judged against
+    the other method's fence, and a result below a limit under its own method's fence is not
+    above it."""
+
+    cuts = CUTS.kind_cuts("geochemistry")
+    flags = pd.array([False, True, None, False], dtype="boolean")
+    values = _population("Zn", [50.0, 500.0, 5000.0, 0.0], censored=(3,), limit=5.0, flags=flags)
+    fences = _fences(
+        ("Zn", "IC40A", 100.0, ""),
+        ("Zn", "ICP90A", np.nan, "only 1 detection(s); too few to describe a background"),
+    )
+    judged = sources.judged_samples([("assay/rock", values, fences)], cuts)
+    assert judged.fence_rule.unique().tolist() == ["run_per_method"]
+    assert [None if pd.isna(v) else bool(v) for v in judged.anomalous] == [
+        False,
+        True,
+        None,
+        False,
+    ]
+
+
 def test_a_suite_is_as_strong_as_the_share_of_its_elements_anomalous_in_the_target():
     cuts = CUTS.kind_cuts("geochemistry")
     values = pd.concat(

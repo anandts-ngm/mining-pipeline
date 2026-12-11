@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
+from mining_pipeline.core.geochemistry.geochem import FenceRule, background_fence
 from mining_pipeline.core.geochemistry.surface_indicators import (
     SurfaceInfill,
     SurfaceSpec,
@@ -110,10 +111,9 @@ def test_converted_readings_enter_as_chances_above_the_laboratorys_own_fence():
     pxrf = _observations(laboratory_xy + east, reading, [f"P{k}" for k in range(len(reading))])
     infill = calibrated_infill(stations, [(_fill("pxrf"), pxrf)])
     columns = np.array([[600150.0, 5400250.0], [600450.0, 5400125.0]])
-    plain = _indicator("Pb", stations, pd.DataFrame(columns=["first", "second"]), columns, _plan())
-    filled = _indicator(
-        "Pb", stations, pd.DataFrame(columns=["first", "second"]), columns, _plan(), infill=infill
-    )
+    no_pairs = pd.DataFrame(columns=["first", "second"])
+    plain = _indicator("Pb", stations, no_pairs, columns, _plan(), rule=FenceRule())
+    filled = _indicator("Pb", stations, no_pairs, columns, _plan(), rule=FenceRule(), infill=infill)
     # The fence is the laboratory's own either way.
     assert filled[1]["fence_ppm"] == pytest.approx(plain[1]["fence_ppm"])
     assert filled[1]["infill"]["readings"] == len(east)
@@ -163,3 +163,23 @@ def test_an_infill_names_a_pxrf_population_other_than_its_elements_own():
         SurfaceSpec.model_validate(laboratory)
     with pytest.raises(ValidationError, match="gap_m"):
         _fill("pxrf", gap_m=2.0)
+
+
+def test_the_fence_is_drawn_by_the_rule_of_the_populations_own_specification():
+    """The surface stage draws each element's fence by the rule its population's specification
+    lays over the processing standard, as the population's own run does, not by a default."""
+
+    rng = np.random.default_rng(11)
+    xy = _grid(8, 6)
+    values = rng.lognormal(np.log(30.0), 0.5, len(xy))
+    values[[0, 1, 8]] = [400.0, 600.0, 900.0]
+    stations = _observations(xy, values, [f"L{k}" for k in range(len(xy))])
+    columns = np.array([[600150.0, 5400250.0]])
+    no_pairs = pd.DataFrame(columns=["first", "second"])
+    for rule in (FenceRule(), FenceRule(minimum_detections=8, iqr_multiple=3.0)):
+        _, report, _ = _indicator("Pb", stations, no_pairs, columns, _plan(), rule=rule)
+        fence, _ = background_fence(values, rule=rule)
+        assert report["fence_ppm"] == pytest.approx(fence)
+    wide, _ = background_fence(values, rule=FenceRule(minimum_detections=8, iqr_multiple=3.0))
+    narrow, _ = background_fence(values, rule=FenceRule())
+    assert wide is not None and narrow is not None and wide > narrow
