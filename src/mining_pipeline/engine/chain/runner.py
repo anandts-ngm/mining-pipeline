@@ -23,7 +23,7 @@ from typing import Any, cast
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.paths import beside, comparison_key
-from mining_pipeline.core.resource_budget import available_memory_bytes
+from mining_pipeline.core.resource_budget import admissible_memory_bytes
 from mining_pipeline.engine import processes
 from mining_pipeline.engine.chain.chain_file import (
     CHAIN_SPEC_SUFFIX,
@@ -592,7 +592,7 @@ def run_chain(
     start: str | None = None,
     clear_stale_locks: bool = False,
     launcher: Launcher = launch,
-    available: Callable[[], int] = available_memory_bytes,
+    available: Callable[[], int] = admissible_memory_bytes,
     sleep: Callable[[float], None] = time.sleep,
     poll_seconds: float = POLL_SECONDS,
     echo: Callable[[str], None] | None = None,

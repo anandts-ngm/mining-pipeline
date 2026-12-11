@@ -5,15 +5,34 @@ from pathlib import Path
 
 
 def available_memory_bytes():
-    return _physical_memory()[1]
+    """The physical memory available now."""
+    return _memory()[1]
+
+
+def admissible_memory_bytes():
+    """The memory new work may take now: the smaller of the physical memory available and the
+    commit the system has left.
+
+    Windows refuses an allocation once the system's commit charge reaches its limit (physical
+    memory plus page file), however much physical memory is free, so a process that physical
+    memory alone admits can still fail to allocate when other processes have committed memory
+    they have not yet touched. Linux enforces its commit limit only under strict overcommit, so
+    elsewhere the physical memory available decides.
+    """
+
+    _total, available, commit = _memory()
+    return available if commit is None else min(available, commit)
 
 
 def total_memory_bytes():
     """Installed physical memory, which unlike the available amount is the same on every run."""
-    return _physical_memory()[0]
+    return _memory()[0]
 
 
-def _physical_memory() -> tuple[int, int]:
+def _memory() -> tuple[int, int, int | None]:
+    """Installed and available physical memory, and the commit left where the system enforces
+    a commit limit (None where it does not)."""
+
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -40,7 +59,9 @@ def _physical_memory() -> tuple[int, int]:
         status.length = ctypes.sizeof(status)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
             raise OSError("cannot inspect available physical memory")
-        return int(status.total), int(status.available)
+        # ullAvailPageFile is the commit this process may still make: the system's commit limit
+        # less its commit charge, or this process's job limit where that is lower.
+        return int(status.total), int(status.available), int(status.page_available)
     values = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
     total = int(values["MemTotal"].split()[0]) * 1024
     available = int(values["MemAvailable"].split()[0]) * 1024
@@ -48,7 +69,12 @@ def _physical_memory() -> tuple[int, int]:
     if limit.is_file() and used.is_file() and limit.read_text().strip() != "max":
         total = min(total, int(limit.read_text()))
         available = min(available, max(0, int(limit.read_text()) - int(used.read_text())))
-    return total, available
+    commit = None
+    overcommit = Path("/proc/sys/vm/overcommit_memory")
+    if overcommit.is_file() and overcommit.read_text().strip() == "2":
+        committed = int(values["Committed_AS"].split()[0]) * 1024
+        commit = max(0, int(values["CommitLimit"].split()[0]) * 1024 - committed)
+    return total, available, commit
 
 
 def private_memory_bytes(*, peak: bool = False) -> int:
@@ -101,9 +127,12 @@ def private_memory_bytes(*, peak: bool = False) -> int:
 
 
 def memory_limited_workers(requested, bytes_per_worker, *, available=None):
+    """The workers, at most ``requested``, that 60 % of ``available`` holds, which is by default
+    the memory new work may take (``admissible_memory_bytes``)."""
+
     if requested < 1 or bytes_per_worker <= 0:
         raise ValueError("positive worker count and memory estimate required")
-    available = available_memory_bytes() if available is None else available
+    available = admissible_memory_bytes() if available is None else available
     budget = int(available * 0.6)
     if bytes_per_worker > budget:
         raise MemoryError(
