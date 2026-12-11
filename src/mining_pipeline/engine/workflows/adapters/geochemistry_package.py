@@ -61,6 +61,8 @@ OPERATION = ScientificOperation(
         }
     ),
     native_sources=_sources,
+    # The deposit catalogue, with the mineral-systems library it names, gives the element suites the Suites sheet looks for.
+    methodology=("deposit_models.json", "mineral_systems.json"),
     required_outputs=(
         "package/*_Geochemistry_Package.pdf",
         "package/*_Geochemistry_Package_Facts.json",

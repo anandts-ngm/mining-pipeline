@@ -119,4 +119,6 @@ OPERATION = ScientificOperation(
     native_sources=_native_sources,
     bind=_bind,
     extra_inputs=_extra_inputs,
+    # The registered ground terrain is chosen by the products the terrain profiles name.
+    methodology=("terrain_profiles.json",),
 )

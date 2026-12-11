@@ -63,5 +63,7 @@ OPERATION = ScientificOperation(
     run=_run,
     input_keys=("source_roots", "boundary", "dem"),
     bind=_bind,
+    # The registered ground terrain is chosen by the products the terrain profiles name.
+    methodology=("terrain_profiles.json",),
     required_outputs=("*_Phase11_Radiometric_Ingest.json",),
 )

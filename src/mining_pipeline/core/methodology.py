@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import bisect
 import math
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,6 +18,75 @@ from mining_pipeline.strict_json import StrictJSONError, parse_json
 
 class MethodologyError(ValueError):
     """A versioned processing contract is malformed or unavailable."""
+
+
+#: The files every run binds through its methodology identity
+#: (``pipeline._methodology_contract_identity``), whichever operation it runs. An operation
+#: declares any other it reads (``ScientificOperation.methodology``).
+CONTRACT_FILES = frozenset({"execution_policy.json", "processing_standard.json"})
+
+
+class UnboundMethodologyError(MethodologyError):
+    """An operation read a methodology file its run does not bind."""
+
+
+@dataclass
+class MethodologyReads:
+    """The methodology files one operation reads, checked against those its run binds.
+
+    A run's identity follows the files it binds, so a file read but not bound could change the
+    operation's results while the identity stayed the same, and neither ``update`` nor
+    ``runs compare`` would see it. Until the run has resolved its inputs the reads are only
+    noted (:meth:`bind` checks them); after, a read of a file the run does not bind is refused
+    as it is made.
+    """
+
+    owner: str
+    bound: frozenset[str] | None = None
+    read: set[str] = field(default_factory=set)
+
+    def note(self, filename: str) -> None:
+        if self.bound is not None and filename not in self.bound:
+            raise UnboundMethodologyError(self._unbound((filename,)))
+        self.read.add(filename)
+
+    def bind(self, bound: Iterable[str]) -> None:
+        """Take ``bound`` with :data:`CONTRACT_FILES` as the files the run binds, refusing the
+        reads already noted outside them."""
+
+        self.bound = frozenset(bound) | CONTRACT_FILES
+        unbound = sorted(self.read - self.bound)
+        if unbound:
+            raise UnboundMethodologyError(self._unbound(unbound))
+
+    def _unbound(self, names: Iterable[str]) -> str:
+        return (
+            f"{self.owner} reads the methodology file(s) {', '.join(names)}, which its run does "
+            "not bind, so a change to them would leave the run's identity unchanged; declare "
+            "them in the operation's methodology"
+        )
+
+
+_reads: MethodologyReads | None = None
+
+
+@contextmanager
+def noting_reads(reads: MethodologyReads) -> Iterator[MethodologyReads]:
+    """Note in ``reads`` every methodology file this process reads until the block ends.
+
+    A read made in another process (a worker pool's) is not seen."""
+
+    global _reads
+    previous, _reads = _reads, reads
+    try:
+        yield reads
+    finally:
+        _reads = previous
+
+
+def _note(filename: str) -> None:
+    if _reads is not None:
+        _reads.note(filename)
 
 
 class DemProcessingProfile(BaseModel):
@@ -256,22 +328,21 @@ def load_element_scales() -> ElementScaleContract:
 def methodology_resource_bytes(filename: str) -> bytes:
     """Read versioned processing controls from the installed package or checkout."""
 
+    _note(filename)
     try:
-        resource = resources.files("mining_pipeline").joinpath("methodology_data", filename)
-        return resource.read_bytes()
-    except FileNotFoundError, OSError:
-        try:
-            checkout = Path(__file__).parents[3] / "config" / "methodology" / filename
-            return checkout.read_bytes()
-        except (FileNotFoundError, OSError) as exc:
-            raise MethodologyError(
-                f"packaged methodology resource is unavailable: {filename}"
-            ) from exc
+        return _resource_path(filename).read_bytes()
+    except OSError as exc:
+        raise MethodologyError(f"packaged methodology resource is unavailable: {filename}") from exc
 
 
 def methodology_resource_path(filename: str) -> Path:
     """The file a methodology resource is read from, for a run to bind as one of its inputs."""
 
+    _note(filename)
+    return _resource_path(filename)
+
+
+def _resource_path(filename: str) -> Path:
     resource = resources.files("mining_pipeline").joinpath("methodology_data", filename)
     if resource.is_file():
         return Path(str(resource))
@@ -279,6 +350,24 @@ def methodology_resource_path(filename: str) -> Path:
     if checkout.is_file():
         return checkout
     raise MethodologyError(f"packaged methodology resource is unavailable: {filename}")
+
+
+def bound_files(paths: Iterable[Path]) -> frozenset[str]:
+    """The methodology files among ``paths``: those that are the file
+    :func:`methodology_resource_path` gives for their name."""
+
+    names: set[str] = set()
+    for folder in (
+        resources.files("mining_pipeline").joinpath("methodology_data"),
+        Path(__file__).parents[3] / "config" / "methodology",
+    ):
+        if folder.is_dir():
+            names.update(item.name for item in folder.iterdir())
+    found = set()
+    for path in paths:
+        if path.name in names and path.resolve() == _resource_path(path.name).resolve():
+            found.add(path.name)
+    return frozenset(found)
 
 
 def _load_packaged_json(filename: str) -> object:

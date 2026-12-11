@@ -53,6 +53,12 @@ class ScientificOperation:
     native_sources: Callable[[OperationPhase, dict[str, Any], Path], Iterable[Path]] | None = None
     #: Further (role, path) inputs the operation reads beyond its declared inputs.
     extra_inputs: Callable[[OperationPhase], Iterable[tuple[str, Path]]] | None = None
+    #: The packaged methodology files (``config/methodology``) the operation reads beyond the
+    #: execution policy and the processing standard every run binds, each bound as an input of
+    #: its run (role ``methodology``). A file it reads only with some inputs may be bound with
+    #: those inputs instead (the trench log layouts with the trench logs). A read of one its run
+    #: binds neither way is refused (``core.methodology.MethodologyReads``).
+    methodology: tuple[str, ...] = ()
     #: Result files, relative to the output folder, quoted in full in the operation's facts.
     result_artifacts: tuple[str, ...] = ()
 

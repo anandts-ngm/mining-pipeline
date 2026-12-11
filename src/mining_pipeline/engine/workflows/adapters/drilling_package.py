@@ -88,6 +88,8 @@ OPERATION = ScientificOperation(
     native_keys=NATIVE_KEYS,
     native_sources=_sources,
     extra_inputs=_extra_inputs,
+    # The deposit catalogue, with the mineral-systems library it names, gives what a deposit-body hole's logging should look for.
+    methodology=("deposit_models.json", "mineral_systems.json"),
     required_outputs=(
         "package/*_Drill_Design_Package.pdf",
         "package/*_Drill_Design_Package_Facts.json",

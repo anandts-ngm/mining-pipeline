@@ -108,7 +108,7 @@ from mining_pipeline.pipeline import _methodology_contract_identity
 assert str(Path(mining_pipeline.__file__).resolve()).startswith(str(Path({target_repr}).resolve()))
 load_execution_policy()
 load_terrain_profiles()
-methodology_identity = _methodology_contract_identity(["00"])
+methodology_identity = _methodology_contract_identity()
 assert mining_pipeline.__version__ == {expected_version!r}
 distribution = metadata.distribution('mining-pipeline')
 assert distribution.version == {expected_version!r}

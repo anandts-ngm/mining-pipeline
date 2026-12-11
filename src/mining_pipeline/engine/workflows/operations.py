@@ -10,6 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.methodology import (
+    MethodologyReads,
+    bound_files,
+    methodology_resource_path,
+    noting_reads,
+)
 from mining_pipeline.core.processing_standard import (
     EXCEPTIONS,
     operation_standard,
@@ -269,8 +275,13 @@ class OperationPhase:
         self._cloned: dict[Path, tuple[int, int]] = {}
         self._result_facts: object = None
         self.sealed_run_inputs: dict[str, dict | list[dict | None]] = {}
+        self.methodology_reads = MethodologyReads(operation.id)
 
     def bind_context(self, config, register):
+        with noting_reads(self.methodology_reads):
+            self._bind_context(config, register)
+
+    def _bind_context(self, config, register):
         self.config, self.register = config, register
         for key in sorted(set(self.operation.run_folder_inputs) & set(self.inputs)):
             value = self.inputs[key]
@@ -335,6 +346,17 @@ class OperationPhase:
         return declared_paths(spec, lambda value: resolve_path(value, native_path.parent))
 
     def input_candidates(self) -> tuple[InputCandidate, ...]:
+        """The run's inputs. Every methodology file the operation has read so far must be among
+        them, and while it runs it may read no other (``methodology.MethodologyReads``)."""
+
+        with noting_reads(self.methodology_reads):
+            candidates = self._input_candidates()
+        self.methodology_reads.bind(
+            bound_files(item.path for item in candidates if item.path is not None)
+        )
+        return candidates
+
+    def _input_candidates(self) -> tuple[InputCandidate, ...]:
         from mining_pipeline.core.datasets.files import dataset_files
         from mining_pipeline.core.spatial.sidecars import find_sidecars
 
@@ -348,6 +370,9 @@ class OperationPhase:
             selected.extend((key, path) for path in input_paths(value, self.spec_path.parent))
         if self.operation.extra_inputs is not None:
             selected.extend(self.operation.extra_inputs(self))
+        selected.extend(
+            ("methodology", methodology_resource_path(name)) for name in self.operation.methodology
+        )
         candidates = []
         seen = set()
 
@@ -395,7 +420,10 @@ class OperationPhase:
 
     def run(self, ctx: RunContext) -> PhaseResult:
         output = ctx.phase_dir(self.id) / "scientific"
-        result = self.operation.run(self, ctx, output)
+        # A run resolves its inputs first, so the reads are checked against what it binds; called
+        # without them, as a test may call it, the reads are only noted.
+        with noting_reads(self.methodology_reads):
+            result = self.operation.run(self, ctx, output)
         outputs = sorted(path for path in output.rglob("*") if path.is_file())
         self._written = tuple(path for path in outputs if not self._unchanged_copy(path))
         self._completed = True

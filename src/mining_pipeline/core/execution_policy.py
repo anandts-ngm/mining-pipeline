@@ -11,8 +11,6 @@ import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import lru_cache
-from importlib import resources
-from pathlib import Path
 from typing import Literal, Self
 
 from pydantic import (
@@ -320,17 +318,12 @@ class ExecutionAuthorization(ExecutionAuthorizationIdentity):
 
 
 def _policy_bytes() -> bytes:
-    filename = "execution_policy.json"
+    from mining_pipeline.core.methodology import MethodologyError, methodology_resource_bytes
+
     try:
-        return (
-            resources.files("mining_pipeline").joinpath("methodology_data", filename).read_bytes()
-        )
-    except FileNotFoundError, OSError:
-        path = Path(__file__).parents[3] / "config" / "methodology" / filename
-        try:
-            return path.read_bytes()
-        except OSError as exc:
-            raise ExecutionPolicyError("execution-policy resource is unavailable") from exc
+        return methodology_resource_bytes("execution_policy.json")
+    except MethodologyError as exc:
+        raise ExecutionPolicyError("execution-policy resource is unavailable") from exc
 
 
 @lru_cache(maxsize=1)

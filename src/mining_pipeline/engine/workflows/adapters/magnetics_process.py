@@ -202,4 +202,6 @@ OPERATION = ScientificOperation(
     run_folder_inputs=("ip_delivery",),
     bind=_bind,
     extra_inputs=_extra_inputs,
+    # The registered ground terrain is chosen by the products the terrain profiles name.
+    methodology=("terrain_profiles.json",),
 )

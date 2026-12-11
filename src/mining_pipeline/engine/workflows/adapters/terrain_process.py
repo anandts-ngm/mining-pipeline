@@ -66,5 +66,7 @@ OPERATION = ScientificOperation(
         }
     ),
     native_sources=_sources,
+    # The terrain profiles name each global elevation product's surface, datum and clip buffer.
+    methodology=("terrain_profiles.json",),
     required_outputs=("Terrain_Processing.json",),
 )

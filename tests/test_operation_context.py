@@ -13,6 +13,7 @@ from shapely.geometry import box
 from mining_pipeline.config import InputRecord
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.paths import logical_path
+from mining_pipeline.core.methodology import methodology_resource_path
 from mining_pipeline.engine.input_snapshot import InputHashCache, build_input_snapshot
 from mining_pipeline.engine.run_context import RunContext
 from mining_pipeline.engine.workflows.operations import resolve_operation
@@ -94,7 +95,9 @@ def test_reciprocal_native_sidecars_preserve_source_roles_and_snapshot_closure(p
         register,
     )
     candidates = operation.input_candidates()
-    assert {item.path for item in candidates} == {operation.spec_path, *original}
+    profiles = methodology_resource_path("terrain_profiles.json")
+    assert {item.path for item in candidates} == {operation.spec_path, profiles, *original}
+    assert any(item.path == profiles and item.source_key == "methodology" for item in candidates)
     for source in original:
         assert any(item.path == source and item.source_key == "source_roots" for item in candidates)
     assert any(item.path == boundary and item.source_key == "boundary" for item in candidates)

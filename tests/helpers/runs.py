@@ -41,14 +41,15 @@ LITERAL_OPERATION = _LiteralOperation(
 )
 
 
-def register_literal_operation(monkeypatch, phase_id: str | None = None) -> None:
+def register_literal_operation(monkeypatch, phase_id: str | None = None, **changes) -> None:
     """Make ``LITERAL_WORKFLOW`` a registered operation for this test, sealed under
-    ``phase_id`` when given, as older runs recorded the retired phases."""
+    ``phase_id`` when given, as older runs recorded the retired phases, and with the other
+    declarations ``changes`` makes."""
 
     registered = operations.operation_spec
-    literal = (
-        LITERAL_OPERATION if phase_id is None else replace(LITERAL_OPERATION, phase_id=phase_id)
-    )
+    if phase_id is not None:
+        changes["phase_id"] = phase_id
+    literal = replace(LITERAL_OPERATION, **changes)
 
     def declared(workflow: str):
         return literal if workflow == LITERAL_WORKFLOW else registered(workflow)

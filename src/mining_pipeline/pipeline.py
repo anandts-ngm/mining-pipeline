@@ -25,7 +25,7 @@ from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
 from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
 from mining_pipeline.core.execution_policy import ExecutionPolicyBinding, resolve_execution_policy
 from mining_pipeline.core.gates import evaluate_gate
-from mining_pipeline.core.methodology import methodology_resource_bytes
+from mining_pipeline.core.methodology import CONTRACT_FILES, methodology_resource_bytes
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.engine.input_snapshot import (
     InputCandidate,
@@ -76,15 +76,13 @@ def _project_configuration_identity(config: ProjectConfig) -> str:
     return sha256_json(data)
 
 
-def _methodology_contract_identity(selected_phases: list[str]) -> str:
-    """Hash the packaged methodology bytes the selected runtime can load."""
+def _methodology_contract_identity() -> str:
+    """Hash the methodology files every run reads: the execution policy and the processing
+    standard, which lies under every licence's configuration. An operation's other methodology
+    files are bound as its inputs (``ScientificOperation.methodology``)."""
 
-    # The processing standard lies under every licence config, so every run reads it.
-    names = {"execution_policy.json", "processing_standard.json"}
-    if "02" in selected_phases:
-        names.add("terrain_profiles.json")
     records: list[dict[str, object]] = []
-    for name in sorted(names):
+    for name in sorted(CONTRACT_FILES):
         payload = methodology_resource_bytes(name)
         records.append(
             {
@@ -120,7 +118,7 @@ def _execution_identity(
     return {
         "input_register_sha256": sha256_json(register_data),
         "project_configuration_sha256": _project_configuration_identity(config),
-        "methodology_contract_sha256": _methodology_contract_identity(selected_phases),
+        "methodology_contract_sha256": _methodology_contract_identity(),
         "code_version": _code_identity(),
         "environment_sha256": sha256_json(environment),
         "parameters_sha256": sha256_json(parameters),
