@@ -574,11 +574,8 @@ def test_the_measured_span_runs_between_the_electrodes_of_the_chargeability_read
 def test_a_member_is_held_at_the_bounds_its_own_fits_record():
     import math
 
-    from mining_pipeline.core.ip.model_support import (
-        BOUND_RELATIVE_TOLERANCE,
-        at_bound,
-        member_bounds,
-    )
+    from mining_pipeline.core.ip.model_support import at_bound, member_bounds
+    from mining_pipeline.core.model_support import BOUND_RELATIVE_TOLERANCE
 
     record = {
         "dc_fit": {"bounds": [math.log(1e-5), math.log(10.0)]},
@@ -607,6 +604,29 @@ def test_a_member_is_held_at_the_bounds_its_own_fits_record():
         False,
         True,
     ]
+
+
+def test_electrical_and_magnetic_fits_are_held_at_their_bounds_by_one_rule():
+    """A DC/IP model and a magnetic model judge a value against a bound with the same tolerance;
+    they differ only in which bounds count (a floor of zero is no limit for either, and only a
+    magnetic ceiling of zero, a relative tolerance being none there, takes a tolerance in SI)."""
+
+    from mining_pipeline.core.ip.model_support import at_bound
+    from mining_pipeline.core.magnetics.model_quality import ZERO_BOUND_TOLERANCE_SI, held_at_bounds
+    from mining_pipeline.core.model_support import BOUND_RELATIVE_TOLERANCE
+
+    inside = 1.0 + 0.99 * BOUND_RELATIVE_TOLERANCE
+    outside = 1.0 + 1.01 * BOUND_RELATIVE_TOLERANCE
+    values = np.array([0.5, 0.5 * inside, 0.5 * outside, 0.3, 0.02, 0.02 / inside, np.nan])
+    electrical = at_bound(values, (0.02, 0.5))
+    magnetic = held_at_bounds(values, 0.02, 0.5)
+    assert electrical.tolist() == magnetic.tolist() == [True, True, False, False, True, True, False]
+    # An unbounded side holds nothing, however far the values lie.
+    assert not at_bound(values, (np.inf, -np.inf)).any()
+    assert not held_at_bounds(values, -np.inf, np.inf).any()
+    near_zero = np.array([0.0, 0.5 * ZERO_BOUND_TOLERANCE_SI, 2 * ZERO_BOUND_TOLERANCE_SI])
+    assert held_at_bounds(near_zero, -1.0, 0.0).tolist() == [True, True, False]
+    assert at_bound(near_zero, (0.0,)).tolist() == [True, False, False]
 
 
 def _ijk(model) -> list[np.ndarray]:

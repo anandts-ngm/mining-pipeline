@@ -15,14 +15,23 @@ from dataclasses import asdict, dataclass
 from typing import Self
 
 __all__ = [
+    "BOUND_RELATIVE_TOLERANCE",
     "DECISION_ELIGIBLE",
     "DIAGNOSTIC_ONLY",
     "FIT_TARGET_REACHED",
     "ModelSupport",
     "doi_supported_fraction",
+    "held_by_bound",
 ]
 
 FIT_TARGET_REACHED = "FIT_TARGET_REACHED"
+#: How far from an inversion bound a value may lie and still be held by it, as a fraction of the
+#: bound's own value, for every method's fits (``held_by_bound``). The solver projects a cell that
+#: crosses a bound back onto it, so a held cell sits exactly at the bound; a cell it later
+#: releases can stay just off it, as Sant ST-L2's member 03 shows, its conductor lying at
+#: 1.009-1.04 times the 0.1 ohm m floor where the other members' conductor is exactly at it.
+#: Five per cent takes such cells and is far smaller than any contrast a smooth model resolves.
+BOUND_RELATIVE_TOLERANCE = 0.05
 DECISION_ELIGIBLE = "eligible"
 DIAGNOSTIC_ONLY = "diagnostic_only"
 
@@ -39,6 +48,22 @@ _UNQUALIFIED_FIT_STATUSES = frozenset(
     }
 )
 _UNQUALIFIED_DOI_STATES = frozenset({"failed", "unrecorded", "unknown", "unavailable"})
+
+
+def held_by_bound(values, bound, *, zero_tolerance: float = 0.0):
+    """Which ``values`` lie within ``BOUND_RELATIVE_TOLERANCE`` of ``bound``, measured as a
+    fraction of the bound. A bound of zero allows no relative tolerance, so there a value is held
+    within ``zero_tolerance`` of it, in the values' unit. ``bound`` is one value or one per value
+    (a magnetic fit's petrophysical constraints bound cells differently); an infinite bound, or
+    a value that is not finite, holds nothing. Which bounds count (a floor of zero is the
+    physical floor, not a limit the fit was given) is each method's own rule."""
+
+    import numpy as np
+
+    values = np.asarray(values, dtype=float)
+    bound = np.broadcast_to(np.asarray(bound, dtype=float), values.shape)
+    tolerance = np.where(bound == 0, zero_tolerance, BOUND_RELATIVE_TOLERANCE * np.abs(bound))
+    return np.isfinite(bound) & np.isfinite(values) & (np.abs(values - bound) <= tolerance)
 
 
 def doi_supported_fraction(indices, threshold: float) -> float:

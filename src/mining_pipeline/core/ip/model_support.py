@@ -36,10 +36,12 @@ from typing import NamedTuple
 import numpy as np
 
 from mining_pipeline.core.model_support import (
+    BOUND_RELATIVE_TOLERANCE,
     DECISION_ELIGIBLE,
     DIAGNOSTIC_ONLY,
     FIT_TARGET_REACHED,
     ModelSupport,
+    held_by_bound,
 )
 
 from .geometry import line_electrodes
@@ -64,14 +66,6 @@ __all__ = [
     "resistivity_doi_basis",
     "resistivity_model_support",
 ]
-
-#: How far from an inversion bound a value may lie and still be held by it, as a fraction of the
-#: bound's own value. The solver projects a cell that crosses a bound back onto it, so a held cell
-#: sits exactly at the bound; a cell it later releases can stay just off it, as Sant ST-L2's
-#: member 03 shows, its conductor lying at 1.009-1.04 times the 0.1 ohm m floor where the other
-#: members' conductor is exactly at it. Five per cent takes such cells and is far smaller than any
-#: contrast a smooth 2.5-D section resolves.
-BOUND_RELATIVE_TOLERANCE = 0.05
 
 #: Judgement: the largest share of the chargeability's core cells its fit may hold at a bound it
 #: was given before the chargeability is diagnostic only. It has no published source. A few held
@@ -374,13 +368,13 @@ def member_bounds(record: Mapping) -> MemberBounds | None:
     )
 
 
-def at_bound(values, bounds, *, tolerance: float = BOUND_RELATIVE_TOLERANCE) -> np.ndarray:
-    """Values within ``tolerance`` of any of ``bounds``, measured as a fraction of that bound."""
+def at_bound(values, bounds) -> np.ndarray:
+    """Values held by any of ``bounds`` (``core.model_support.held_by_bound``)."""
 
     values = np.asarray(values, dtype=float)
     held = np.zeros(values.shape, dtype=bool)
     for bound in bounds:
-        held |= np.abs(values - bound) <= tolerance * abs(bound)
+        held |= held_by_bound(values, bound)
     return held
 
 

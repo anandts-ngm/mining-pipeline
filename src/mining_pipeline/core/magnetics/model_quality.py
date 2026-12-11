@@ -16,15 +16,12 @@ from mining_pipeline.core.model_support import (
     DIAGNOSTIC_ONLY,
     FIT_TARGET_REACHED,
     ModelSupport,
+    held_by_bound,
 )
 
 #: The normalised misfit a model must reach to count as fitting its assigned uncertainties.
 MAXIMUM_NRMS = 1.2
 
-#: How far from a bound, as a fraction of the bound, a value is still held by it: the DC/IP rule
-#: (``ip.model_support.BOUND_RELATIVE_TOLERANCE``). It is stated again here rather than imported
-#: so the code identity of a magnetic fit does not take in the electrical modules.
-BOUND_RELATIVE_TOLERANCE = 0.05
 #: A value within this many SI of a ceiling at zero is held at it, where a relative tolerance
 #: is none: 1e-6 SI in a 25 m cell 15 m below a walker gives about 0.04 nT, far under any
 #: reading's noise.
@@ -62,7 +59,7 @@ def held_cells(arrays: Mapping[str, np.ndarray], field: str) -> np.ndarray | Non
 
 def held_at_bounds(values, lower, upper) -> np.ndarray:
     """The cells a fit held at a limit it was given: within ``BOUND_RELATIVE_TOLERANCE`` of a
-    ceiling, or of a floor that lies above zero. ``lower`` and ``upper`` are one value or one
+    ceiling, or of a floor that lies above zero (``core.model_support.held_by_bound``). ``lower`` and ``upper`` are one value or one
     per cell (petrophysical constraints bound cells differently). Such a value is set by the
     limit, not by the readings.
 
@@ -79,17 +76,8 @@ def held_at_bounds(values, lower, upper) -> np.ndarray:
     values = np.asarray(values, dtype=float)
     lower = np.broadcast_to(np.asarray(lower, dtype=float), values.shape)
     upper = np.broadcast_to(np.asarray(upper, dtype=float), values.shape)
-    held = np.zeros(values.shape, dtype=bool)
-    for bound, limiting in ((lower, lower > 0), (upper, np.ones(values.shape, dtype=bool))):
-        tolerance = np.where(
-            bound == 0, ZERO_BOUND_TOLERANCE_SI, BOUND_RELATIVE_TOLERANCE * np.abs(bound)
-        )
-        held |= (
-            limiting
-            & np.isfinite(bound)
-            & np.isfinite(values)
-            & (np.abs(values - bound) <= tolerance)
-        )
+    held = held_by_bound(values, upper, zero_tolerance=ZERO_BOUND_TOLERANCE_SI)
+    held |= (lower > 0) & held_by_bound(values, lower)
     return held & ~(np.isfinite(lower) & (lower == upper))
 
 

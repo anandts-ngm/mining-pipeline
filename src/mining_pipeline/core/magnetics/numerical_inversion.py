@@ -35,7 +35,6 @@ from mining_pipeline.core.magnetics.inversion_scopes import (
 )
 from mining_pipeline.core.magnetics.model_quality import (
     AMPLITUDE_AT_BOUND,
-    BOUND_RELATIVE_TOLERANCE,
     IN_CORE,
     SUSCEPTIBILITY_AT_BOUND,
     ZERO_BOUND_TOLERANCE_SI,
@@ -53,6 +52,7 @@ from mining_pipeline.core.magnetics.response_validation import (
 )
 from mining_pipeline.core.magnetics.smoothing import smoothing_record
 from mining_pipeline.core.magnetics.solvers import _irls_iterations, _iterations
+from mining_pipeline.core.model_support import BOUND_RELATIVE_TOLERANCE
 
 
 @dataclass(frozen=True)
