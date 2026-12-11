@@ -173,9 +173,7 @@ def write_campaign_figures(
             )
     body_notes = []
     if body_pages:
-        drawn, body_notes = body_dimension_pages(
-            output_dir, prefix, subtitle, len(pages) + 1, epsg=epsg
-        )
+        drawn, body_notes = body_dimension_pages(output_dir, prefix, subtitle, len(pages) + 1)
         pages.extend(drawn)
     if not pages:
         return ()
@@ -211,7 +209,7 @@ def body_method(target_id: str) -> str | None:
 
 
 def body_dimension_pages(
-    output_dir: Path, prefix: str, subtitle: str, first_page: int, *, epsg: int
+    output_dir: Path, prefix: str, subtitle: str, first_page: int
 ) -> tuple[list[pdf_map.PdfPage], list[str]]:
     """One page per MVI and joint-IP body: the body drawn with its dimensions, and its fit.
 
@@ -228,7 +226,7 @@ def body_dimension_pages(
     if not target_table.discover_blocks(output_dir):
         return [], []
     try:
-        interpreted = target_table.interpret_campaign(output_dir, data_prefix=prefix, epsg=epsg)
+        interpreted = target_table.interpret_campaign(output_dir, data_prefix=prefix)
     except (OSError, ValueError, KeyError) as exc:
         return [], [f"Body dimension figures were not drawn: {exc}"]
     cells = interpreted.body_cells()

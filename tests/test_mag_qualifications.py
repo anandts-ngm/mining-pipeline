@@ -295,7 +295,7 @@ def test_interpreted_scalar_and_joint_ip_bodies_carry_their_qualifications(
         },
         hot_value=10.0,
     )
-    interpreted = target_table.interpret_campaign(root, data_prefix="Test", epsg=EPSG)
+    interpreted = target_table.interpret_campaign(root, data_prefix="Test")
     rows = [target_table.target_row(target) for target in interpreted.volume]
     scalar = [row for row in rows if "-SCALAR-" in row["target_id"]]
     joint = [row for row in rows if row["target_id"].startswith("IP3D-")]

@@ -435,8 +435,8 @@ def test_section_support_fraction_uses_the_recorded_threshold(tmp_path):
 
 
 def test_section_cells_past_the_electrodes_or_at_a_bound_support_no_decision(tmp_path):
-    """The table reads a section's decision support by the drill calculation's rules, and the
-    line records how many cells each rule set aside."""
+    """The table reads a section's decision support by the drill calculation's rules: a zone's
+    cells past the end electrodes or held at a bound the inversion was given support nothing."""
 
     import math
 
@@ -449,15 +449,14 @@ def test_section_cells_past_the_electrodes_or_at_a_bound_support_no_decision(tmp
         tmp_path / "deliverables", {"L1": ("L1", metadata, 5_000_000.0, 0.1)}
     )
     base = root / f"{PREFIX}_Phase11_IP_Inversion_L1"
-    # Electrodes 25 m apart from 50 to 350 m along. The core's cells run from 5 to 395 m, so
-    # those from 5 to 45 m and from 355 to 395 m lie within two spacings past the end
-    # electrodes, where none stood.
+    # Electrodes 25 m apart from 50 to 200 m along. The chargeable zone runs from 155 to 245 m
+    # along, so its cells from 205 m on lie past the end electrode, where none stood.
     pd.DataFrame(
         {
             "line_id": "L1",
             "r_ohm": 1.0,
-            "x_a": [50.0, 200.0],
-            "x_m": [200.0, 350.0],
+            "x_a": [50.0, 125.0],
+            "x_m": [125.0, 200.0],
             "x_b": 99999.99,
             "x_n": 99999.99,
             "remote_b": True,
@@ -466,34 +465,23 @@ def test_section_cells_past_the_electrodes_or_at_a_bound_support_no_decision(tmp
         }
     ).to_parquet(f"{base}_Data_v01.parquet", index=False)
     model = pd.read_parquet(f"{base}_Model_v01.parquet")
-    floor = ((model.along_m == 105.0) & (model.elevation_m == 615.0)).to_numpy()
-    ceiling = ((model.along_m == 205.0) & (model.elevation_m == 665.0)).to_numpy()
+    # One zone cell at the resistivity floor, one at the chargeability ceiling, both inside the
+    # electrode span.
+    floor = ((model.along_m == 165.0) & (model.elevation_m == 655.0)).to_numpy()
+    ceiling = ((model.along_m == 185.0) & (model.elevation_m == 665.0)).to_numpy()
     model.loc[floor, "resistivity_ohm_m"] = 0.1
     model.loc[ceiling, "chargeability_mv_v"] = 500.0
     model.to_parquet(f"{base}_Model_v01.parquet", index=False)
 
     processing = target_table._section_processing_for(root, PREFIX)
-    supported = processing.models["L1"]["decision_supported"].to_numpy(bool)
-    outside = ~model.along_m.between(50.0, 350.0).to_numpy()
-    assert not supported[outside | floor | ceiling].any()
-    assert supported[~(outside | floor | ceiling)].all()
-    (line,) = processing.document["lines"]
-    assert line["electrode_span_m"] == [50.0, 350.0]
-    # Ten of the 40 columns of ten cells lie outside the span.
-    assert line["set_aside_cells"] == {
-        "base": {
-            "outside_electrode_span": 100,
-            "at_resistivity_bound": 1,
-            "at_chargeability_bound": 1,
-        }
-    }
-    assert line["without_recorded_bounds"] == []
-    assert line["supported_model_cells"] == 400 - 100 - 2
-    # A zone's cells carry the same support: its ceiling cell supports nothing.
     (zone,) = processing.cells.values()
-    held = (zone.along_m == 205.0) & (zone.elevation_m == 665.0)
-    assert held.sum() == 1 and not zone.loc[held, "decision_supported"].any()
-    assert zone.loc[~held, "decision_supported"].all()
+    outside = ~zone.along_m.between(50.0, 200.0)
+    held = ((zone.along_m == 165.0) & (zone.elevation_m == 655.0)) | (
+        (zone.along_m == 185.0) & (zone.elevation_m == 665.0)
+    )
+    assert outside.any() and (~outside).any() and held.sum() == 2
+    assert not zone.loc[outside | held, "decision_supported"].any()
+    assert zone.loc[~(outside | held), "decision_supported"].all()
 
 
 def test_3d_ip_target_extraction_honors_the_persisted_horizontal_core(tmp_path):

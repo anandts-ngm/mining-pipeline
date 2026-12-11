@@ -37,7 +37,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
-from mining_pipeline.core.interpretation import section_coverage as sc
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.ip.contracts import IP3D_SCOPE, recorded_chargeable_floor
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
@@ -943,8 +943,6 @@ class _SectionProcessing:
     targets: list[tg.SectionTarget]
     cells: dict
     geometry: dict
-    models: dict
-    document: dict
 
 
 def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionProcessing:
@@ -952,20 +950,19 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
 
     Lines are read through the IP package's own loader, which finds each line's products from
     its recorded metadata rather than rebuilding file names here, so a line id the writer
-    tokenised differently still resolves.
+    tokenised differently still resolves. A line id that more than one export or line record
+    carries is ambiguous: no zone is drawn from it.
     """
 
     import geopandas as gpd
     import pandas as pd
 
-    from mining_pipeline.core.datasets.fingerprints import sha256_file
     from mining_pipeline.core.interpretation.section_cells import section_set_aside
     from mining_pipeline.core.ip.inversion_2d import LINE_LAYER
     from mining_pipeline.core.ip.model_support import (
         chargeability_electrode_span,
         electrical_cell_support,
         electrical_model_support,
-        ip_doi_basis,
         recorded_doi_threshold,
     )
     from mining_pipeline.core.ip.storage import read_collection
@@ -974,104 +971,31 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
     targets: list[tg.SectionTarget] = []
     cells: dict[str, pd.DataFrame] = {}
     geometry: dict[str, object] = {}
-    models: dict[str, pd.DataFrame] = {}
-    document: dict = {
-        "schema": "mining-pipeline.ip-model-coverage.v1",
-        "status": "unavailable",
-        "lines": [],
-        "body_coverage": [],
-        "producer": {
-            "target_table_sha256": sha256_file(Path(__file__)),
-            "target_geometry_sha256": sha256_file(Path(tg.__file__)),
-            "versions": {
-                "numpy": np.__version__,
-                "pandas": pd.__version__,
-                "geopandas": gpd.__version__,
-            },
-        },
-        "basis": (
-            "Coverage is the finite recovered model-cell domain and separately recorded local "
-            "IP DOI support. Positive zones and intersections are separate results. It does not "
-            "establish field-survey absence, geological uniqueness or surveyed vertical datum."
-        ),
-    }
     with read_collection(deliverables, data_prefix, "2D"):
         support = load_ip_inversion(deliverables, data_prefix)
         if support is None or support.geopackage is None:
             log.info("no IP inversion package under %s; no section targets", deliverables)
-            return _SectionProcessing(targets, cells, geometry, models, document)
+            return _SectionProcessing(targets, cells, geometry)
         lines = gpd.read_file(support.geopackage, layer=LINE_LAYER)
         lines["line_id"] = lines["line_id"].astype(str)
         lines = lines.set_index("line_id")
-        identities = {
-            str(path): {
-                "path": str(path),
-                "sha256": sha256_file(path),
-                "bytes": path.stat().st_size,
-            }
-            for path in support.outputs
-        }
         metadata_paths = [
             path for path in support.outputs if path.name.endswith("_Metadata_v01.json")
         ]
-        exports = {}
-        for line, path in zip(support.lines, metadata_paths, strict=True):
-            stem = str(path).removesuffix("_Metadata_v01.json")
-            source_files = [
-                identities[str(support.geopackage)],
-                identities[str(path)],
-                identities[f"{stem}_Data_v01.parquet"],
-                identities[f"{stem}_Model_v01.parquet"],
-            ]
-            qc = identities.get(f"{stem}_QC_v01.parquet")
-            if qc is not None:
-                source_files.append(qc)
-            exports.setdefault(line.line_id, []).append(
-                {
-                    "metadata_path": str(path),
-                    "line_id": line.line_id,
-                    "array": line.array,
-                    "source_files": source_files,
-                }
-            )
+        exports: dict[str, int] = {}
+        for line, _path in zip(support.lines, metadata_paths, strict=True):
+            exports[line.line_id] = exports.get(line.line_id, 0) + 1
         ambiguous = {
             line_id
-            for line_id, group in exports.items()
-            if len(group) != 1 or int((lines.index == line_id).sum()) != 1
+            for line_id, count in exports.items()
+            if count != 1 or int((lines.index == line_id).sum()) != 1
         }
-        for line_id in sorted(ambiguous):
-            document["lines"].append(
-                {
-                    "line_id": line_id,
-                    "processing_status": "ambiguous",
-                    "source_exports": exports[line_id],
-                    "source_files": [
-                        item for export in exports[line_id] for item in export["source_files"]
-                    ],
-                    "dimensionality": "2.5-D model plane",
-                    "decision_use": "not_assessed",
-                    "decision_basis": "Ambiguous line identity: numerical and spatial assessments are withheld; every source export is retained.",
-                    "finite_model_cells": None,
-                    "supported_model_cells": None,
-                    "above_threshold_cells": None,
-                    "supported_above_threshold_cells": None,
-                    "threshold_mv_v": None,
-                    "threshold_bracket_mv_v": None,
-                    "threshold_status": "unassessed",
-                    "positive_zone_count": None,
-                    "positive_status": "unassessed",
-                    "model_geometry_status": "unassessed",
-                    "model_domain": None,
-                    "acquisition_ids": [],
-                }
-            )
-        document["status"] = "loaded"
     for line in support.lines:
         line_id = line.line_id
         if line_id in ambiguous:
             continue
         model = line.cells
-        threshold = sc.finite_section_threshold(lines.loc[line_id].get("chargeable_threshold_mv_v"))
+        threshold = optional_finite(lines.loc[line_id].get("chargeable_threshold_mv_v"))
         state = electrical_model_support(line.metadata)
         held_threshold = recorded_doi_threshold(line.metadata)
         doi_threshold = (
@@ -1111,65 +1035,6 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
         aside = section_set_aside(model, line.metadata, chargeability_electrode_span(line.readings))
         held_model = model.copy()
         held_model["decision_supported"] = admitted & ~aside.base.cells
-        models[line_id] = held_model
-        finite = sc.finite_section_model_cells(model)
-        supported = np.asarray(held_model["decision_supported"], dtype=bool) & finite
-        positive = (
-            finite & (np.asarray(model["chargeability_mv_v"], dtype=float) >= threshold)
-            if threshold is not None
-            else None
-        )
-        domain = {}
-        for name in ("easting", "northing", "elevation_m", "along_m", "cell_m"):
-            values = model.loc[finite, name].to_numpy(float) if name in model else np.array([])
-            values = values[np.isfinite(values)]
-            domain[name] = [float(values.min()), float(values.max())] if values.size else None
-        document["lines"].append(
-            {
-                "line_id": line_id,
-                "array": line.array,
-                "dimensionality": "2.5-D model plane",
-                "processing_status": "loaded",
-                "source_files": exports[line_id][0]["source_files"],
-                "crs": lines.crs.to_string() if lines.crs is not None else None,
-                "vertical_datum": line.metadata.get("vertical_datum", "unrecorded"),
-                "quantity": "chargeability_mv_v",
-                "unit": "mV/V",
-                "threshold_mv_v": threshold,
-                "threshold_bracket_mv_v": list(bracket) if bracket is not None else None,
-                "threshold_status": "recorded" if threshold is not None else "unassessed",
-                "doi_threshold": held_threshold,
-                "doi_basis": ip_doi_basis(line.metadata) if state.doi_state == "computed" else None,
-                "finite_model_cells": int(finite.sum()),
-                "finite_model_basis": "Finite along_m, elevation_m and chargeability values in the section plane.",
-                "model_geometry_status": "complete"
-                if sc.section_model_geometry_complete(model, finite)
-                else "incomplete",
-                "model_domain": domain,
-                **aside.record(admitted),
-                "supported_model_cells": int(supported.sum()),
-                "above_threshold_cells": int(positive.sum()) if positive is not None else None,
-                "supported_above_threshold_cells": int((positive & supported).sum())
-                if positive is not None
-                else None,
-                "positive_zone_count": len(found) if threshold is not None else None,
-                "positive_status": (
-                    "unassessed"
-                    if positive is None
-                    else (
-                        "no_finite_values"
-                        if not finite.any()
-                        else (
-                            "below_threshold"
-                            if not positive.any()
-                            else ("zones_extracted" if found else "no_qualifying_zone")
-                        )
-                    )
-                ),
-                "acquisition_ids": [f"IP:{line_id}"],
-                **state.fields(),
-            }
-        )
         for target in found:
             inside = (
                 (model["chargeability_mv_v"] >= target.level)
@@ -1183,9 +1048,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
             for target in found
         )
         if threshold is None:
-            log.info(
-                "%s: positive threshold is unrecorded or invalid; model coverage retained", line_id
-            )
+            log.info("%s: positive threshold is unrecorded or invalid; no zone drawn", line_id)
         else:
             log.info(
                 "%s: %d chargeable zones at >= %.2f mV/V (%s)",
@@ -1194,7 +1057,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
                 threshold,
                 state.decision_use,
             )
-    return _SectionProcessing(targets, cells, geometry, models, document)
+    return _SectionProcessing(targets, cells, geometry)
 
 
 @dataclass(frozen=True)
@@ -1228,17 +1091,12 @@ def target_row(target) -> dict:
 
 @dataclass(frozen=True)
 class CampaignTargets:
-    """Every interpreted body and zone of one campaign folder."""
+    """Every interpreted body of one campaign folder, with the masks and lattices its cells are
+    read from."""
 
-    blocks: tuple[str, ...]
     volume: list
     masks: dict
     lattices: dict
-    facts: dict
-    section_processing: _SectionProcessing
-    overlaps: list
-    ip_line_reach_m: float
-    ip_line_reach_basis: str
 
     def body_cells(self) -> dict[str, BodyCells]:
         """Each body's cells as centre coordinates, exactly as its row measured them."""
@@ -1264,11 +1122,7 @@ class CampaignTargets:
 
 
 def interpret_campaign(
-    deliverables: Path,
-    *,
-    data_prefix: str,
-    epsg: int,
-    blocks: tuple[str, ...] | None = None,
+    deliverables: Path, *, data_prefix: str, blocks: tuple[str, ...] | None = None
 ) -> CampaignTargets:
     """Contour every inverted block and the joint IP model, and relate them to the IP lines."""
 
@@ -1280,82 +1134,37 @@ def interpret_campaign(
     volume: list[tg.VolumeTarget] = []
     masks: dict[str, np.ndarray] = {}
     lattices: dict[str, tuple] = {}
-    facts: dict[str, dict] = {}
     for block in chosen:
-        found, block_masks, block_lattices, block_facts = _volume_targets_for(deliverables, block)
+        found, block_masks, block_lattices, _facts = _volume_targets_for(deliverables, block)
         volume.extend(found)
         masks.update(block_masks)
         lattices.update(block_lattices)
-        facts.update(block_facts)
 
-    ip3d, ip3d_masks, ip3d_lattices, ip3d_facts = ip3d_targets(deliverables)
+    ip3d, ip3d_masks, ip3d_lattices, _facts = ip3d_targets(deliverables)
     volume.extend(ip3d)
     masks.update(ip3d_masks)
     lattices.update(ip3d_lattices)
-    facts.update(ip3d_facts)
 
-    section_processing = _section_processing_for(deliverables, data_prefix)
-    sections, section_cells, line_geometry = (
-        section_processing.targets,
-        section_processing.cells,
-        section_processing.geometry,
-    )
-
+    sections = _section_processing_for(deliverables, data_prefix)
     found_overlaps: list[tg.TargetOverlap] = []
-    body_coverage: list[dict] = []
     for key, (origin, cell, shape) in lattices.items():
         scope, tag = key.split(":")
         prefix = f"{tag}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
-        subset = [target for target in volume if target.target_id.startswith(prefix)]
         found_overlaps.extend(
             tg.overlaps_with_sections(
-                subset,
-                sections,
+                [target for target in volume if target.target_id.startswith(prefix)],
+                sections.targets,
                 masks=masks,
                 origin=origin,
                 cell=cell,
                 shape=shape,
-                section_cells=section_cells,
-                line_geometry=line_geometry,
+                section_cells=sections.cells,
+                line_geometry=sections.geometry,
             )
         )
-        body_coverage.extend(
-            sc.section_model_coverage(
-                subset,
-                masks=masks,
-                origin=origin,
-                cell=cell,
-                shape=shape,
-                line_models=section_processing.models,
-                line_facts=section_processing.document["lines"],
-                comparison_crs=f"EPSG:{epsg}",
-            )
-        )
-    for record in body_coverage:
-        record["qualifying_overlap_count"] = (
-            None
-            if record.get("positive_status") == "unassessed"
-            else sum(
-                item.volume_target_id == record["volume_target_id"]
-                and item.line_id == record["line_id"]
-                and item.decision_use == "eligible"
-                for item in found_overlaps
-            )
-        )
-    section_processing.document["body_coverage"] = body_coverage
 
     lines, reach, reach_basis = ip3d_line_geometry(deliverables, data_prefix)
     volume = with_ip_line_relations(
         volume, found_overlaps, lines=lines, reach_m=reach, reach_basis=reach_basis
     )
-    return CampaignTargets(
-        blocks=chosen,
-        volume=volume,
-        masks=masks,
-        lattices=lattices,
-        facts=facts,
-        section_processing=section_processing,
-        overlaps=found_overlaps,
-        ip_line_reach_m=reach,
-        ip_line_reach_basis=reach_basis,
-    )
+    return CampaignTargets(volume=volume, masks=masks, lattices=lattices)
