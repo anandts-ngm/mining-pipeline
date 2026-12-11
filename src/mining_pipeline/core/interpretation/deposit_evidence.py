@@ -46,8 +46,8 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     Geology,
     SystemRaster,
     Target,
-    _inside,
-    _unobserved,
+    inside_footprint,
+    unobserved,
 )
 from mining_pipeline.core.interpretation.geophysical_levels import (
     ip_level,
@@ -89,7 +89,7 @@ def geochemistry_levels(
     judged against its fence, ``deposit_sources.judged_samples``) and ``reliability``.
     """
 
-    inside = _inside(
+    inside = inside_footprint(
         footprint, samples["easting"].to_numpy(float), samples["northing"].to_numpy(float)
     )
     here = samples[inside & samples["anomalous"].notna().to_numpy()]
@@ -226,7 +226,7 @@ def suite_levels(
             "elements_not_observed": _not_observed(elements, pooled, observed, cuts, unjudged),
         }
         if len(observed) < needed:
-            found[key] = _unobserved(
+            found[key] = unobserved(
                 f"elements with {cuts['minimum_samples']:g} judged results inside: "
                 f"{len(observed)} of the {needed} needed",
                 **measure,
@@ -273,7 +273,9 @@ def rock_levels(
     ``deposit_sources.judged_rocks``).
     """
 
-    inside = _inside(footprint, rocks["easting"].to_numpy(float), rocks["northing"].to_numpy(float))
+    inside = inside_footprint(
+        footprint, rocks["easting"].to_numpy(float), rocks["northing"].to_numpy(float)
+    )
     here = rocks[inside & rocks["moderate"].notna().to_numpy() & rocks["strong"].notna().to_numpy()]
     return rock_suite_levels(here, suites, cuts, unjudged=unjudged)
 
@@ -317,7 +319,7 @@ def rock_suite_levels(
             "elements_not_observed": _not_observed(elements, pooled, observed, cuts, unjudged),
         }
         if len(observed) < needed:
-            found[key] = _unobserved(
+            found[key] = unobserved(
                 f"elements with {cuts['minimum_samples']:g} judged rock chips inside: "
                 f"{len(observed)} of the {needed} needed",
                 **measure,
@@ -374,7 +376,7 @@ def mineral_system_levels(
         observed = masks[key] & (raster.counts != NOT_OBSERVED)
         cells = int(observed.sum())
         if cells < cuts["minimum_cells"]:
-            found[system] = _unobserved(
+            found[system] = unobserved(
                 f"{cells} observed cells of the mineral-systems run inside; "
                 f"{cuts['minimum_cells']:g} needed"
             )
@@ -423,7 +425,7 @@ def geology_levels(
     clipped = rock.geometry.intersection(footprint).area.to_numpy(float)
     total = float(clipped.sum())
     if total <= 0:
-        found["host_rock"] = _unobserved("no mapped rock other than cover lies under it")
+        found["host_rock"] = unobserved("no mapped rock other than cover lies under it")
     else:
         shares: dict[str, float] = {}
         for name, value in zip(rock["host"], clipped, strict=True):
@@ -442,7 +444,7 @@ def geology_levels(
         )
     covered = footprint.intersection(geology.coverage)
     if covered.area <= 0:
-        found["intrusion_proximity"] = _unobserved("no declared map covers it")
+        found["intrusion_proximity"] = unobserved("no declared map covers it")
         return found
     bands = _bands(covered, geology, proximity)
     allowed = tuple(
@@ -532,7 +534,7 @@ def body_levels(target: Target, compiled: CompiledHypotheses) -> dict[str, Obser
 
     if target.kind != BODY:
         why = "an area is a declared outline, not a body"
-        return {kind: _unobserved(why) for kind in ("shape", "size", "depth")}
+        return {kind: unobserved(why) for kind in ("shape", "size", "depth")}
     geometry = target.geometry
     shape = hypotheses.shape_level(
         str(geometry.get("shape")),
@@ -547,7 +549,7 @@ def body_levels(target: Target, compiled: CompiledHypotheses) -> dict[str, Obser
         return (
             Observation((level,), reason, measured)
             if level is not None
-            else _unobserved(reason, **measured)
+            else unobserved(reason, **measured)
         )
 
     return {
@@ -590,7 +592,7 @@ def assemble(
     found: dict[str, Observation] = dict(body_levels(target, compiled))
 
     def absent(kind: str, default: str) -> Observation:
-        return _unobserved(inputs.missing.get(kind, default))
+        return unobserved(inputs.missing.get(kind, default))
 
     body = target.kind == BODY
 
@@ -695,7 +697,7 @@ def conditioned(
         if item is None or not item.observed or basis is None or not basis.observed:
             continue
         if hypotheses.contradicts(model, name, item.levels, basis.levels):
-            found[name] = _unobserved(
+            found[name] = unobserved(
                 f"{' or '.join(item.levels or ())} ({item.reason}) cannot go with the "
                 f"{link.given} {' or '.join(basis.levels or ())}: the map's link fixes one by "
                 f"the other, so the {name} is left out and the {link.given} kept",
@@ -727,7 +729,7 @@ def given_selection(item: Observation, kind: str, selection: tuple[str, ...]) ->
     assert item.levels is not None
     drawn = " or ".join(selection)
     if not set(item.levels) <= set(selection):
-        return _unobserved(
+        return unobserved(
             f"drawn as {drawn}, yet its cells read {' or '.join(item.levels)} ({item.reason}); "
             f"the {kind} evidence it was drawn for is left out",
             **item.measure,

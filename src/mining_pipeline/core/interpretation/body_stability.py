@@ -1,12 +1,12 @@
 """How a body of the inventory holds over its variants (:mod:`body_inventory`).
 
 The same body in a variant is the region holding the base body's peak cell, or failing that the
-region overlapping most of it (:func:`_matched`), and each variant records how that region
-compares with the body (:func:`_compared`, :func:`_topology`, :func:`_turned`). Over the
+region overlapping most of it (:func:`matched_region`), and each variant records how that region
+compares with the body (:func:`compared_region`, :func:`topology`, :func:`attitude_change`). Over the
 variants that test something (:func:`tested_variants`), a body's persistence is the share it is
 present in (:func:`persistence`), its stability how far its geometry holds
 (:func:`stability`), and each geometric quantity is given as its base value with the lowest and
-highest over the variants (:func:`_ranges`). None of them is a threshold: they describe how the
+highest over the variants (:func:`quantity_ranges`). None of them is a threshold: they describe how the
 geometry moves and decide nothing.
 """
 
@@ -26,9 +26,17 @@ if TYPE_CHECKING:
 __all__ = [
     "PRESENCE_BASIS",
     "STABILITY_BASIS",
+    "attitude_change",
+    "compared_region",
+    "marked_absent",
+    "matched_region",
     "persistence",
+    "plane_spread",
+    "quantity_change",
+    "quantity_ranges",
     "stability",
     "tested_variants",
+    "topology",
 ]
 
 #: Why a body counts as present in a variant, recorded with every model's variants.
@@ -58,9 +66,10 @@ STABILITY_BASIS = (
 )
 
 
-def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -> int:
+def matched_region(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -> int:
     """The variant region that is the same body: the one at its peak, else the largest overlap.
-    One shared cell is enough, so :func:`_kept` says how much of the body the region holds."""
+    One shared cell is enough, so :func:`compared_region` says how much of the body the
+    region holds."""
 
     at_peak = int(labels[peak])
     if at_peak:
@@ -72,7 +81,7 @@ def _matched(labels: np.ndarray, peak: tuple[int, ...], base_mask: np.ndarray) -
     return int(np.argmax(np.bincount(shared)))
 
 
-def _compared(
+def compared_region(
     labels: np.ndarray,
     sizes: np.ndarray,
     region: int,
@@ -101,11 +110,11 @@ def _compared(
     }
 
 
-def _absent(entry: Mapping[str, Any]) -> dict[str, Any]:
+def marked_absent(entry: Mapping[str, Any]) -> dict[str, Any]:
     return {**entry, "present": False, "base_cells_kept_share": 0.0, "jaccard": 0.0}
 
 
-def _topology(compared: Mapping[str, Any], merged_with: Sequence[str]) -> dict[str, Any]:
+def topology(compared: Mapping[str, Any], merged_with: Sequence[str]) -> dict[str, Any]:
     """Whether the body stayed one region of its own in a variant, split between regions of a
     drawable size, merged into the region of other bodies (``merged_with``: their ids), or both."""
 
@@ -141,7 +150,7 @@ def _finite(value: Any) -> float | None:
     return float(value) if math.isfinite(float(value)) else None
 
 
-def _turned(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict[str, float | None]:
+def attitude_change(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict[str, float | None]:
     """How a 3-D body's attitude moved in a variant (both ``_attitude`` records): the angle
     between their long axes and the change in plunge where both are elongated, and the change
     in dip and in strike (as a line, so 10 and 190 degrees are the same) where both keep a
@@ -161,8 +170,8 @@ def _turned(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict[str, fl
         found["plunge_change_deg"] = abs(
             float(variant["long_axis_plunge_deg"]) - float(base["long_axis_plunge_deg"])
         )
-    found["dip_change_deg"] = _change(base.get("dip_deg"), variant.get("dip_deg"))
-    turn = _change(base.get("strike_deg"), variant.get("strike_deg"))
+    found["dip_change_deg"] = quantity_change(base.get("dip_deg"), variant.get("dip_deg"))
+    turn = quantity_change(base.get("strike_deg"), variant.get("strike_deg"))
     if found["dip_change_deg"] is not None and turn is not None:
         found["strike_change_deg"] = min(turn % 180.0, 180.0 - turn % 180.0)
     else:
@@ -170,7 +179,7 @@ def _turned(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict[str, fl
     return found
 
 
-def _change(before: Any, after: Any) -> float | None:
+def quantity_change(before: Any, after: Any) -> float | None:
     """How far a quantity moved, ``None`` where either value is missing."""
 
     first, second = _finite(before), _finite(after)
@@ -233,7 +242,7 @@ def stability(body: InventoryBody) -> dict[str, Any]:
     }
 
 
-def _ranges(base: Mapping[str, Any], variants: Sequence[Mapping[str, Any]], names) -> dict:
+def quantity_ranges(base: Mapping[str, Any], variants: Sequence[Mapping[str, Any]], names) -> dict:
     """Base, low and high of each quantity over ``variants`` (those that test something) the
     body is present in."""
 
@@ -272,7 +281,7 @@ def _ranges(base: Mapping[str, Any], variants: Sequence[Mapping[str, Any]], name
     return found
 
 
-def _plane_spread(base_normal, variants: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def plane_spread(base_normal, variants: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     normals = [
         np.asarray(item["normal"], dtype=float)
         for item in variants

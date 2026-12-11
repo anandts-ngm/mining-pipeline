@@ -3,7 +3,7 @@ scalar and MVI models (:func:`magnetic_models`) and a joint 3-D DC/IP model's ch
 (:func:`ip_volume_models`), each with its depth-of-investigation measures, accepted ensemble
 members, physical floor and, for a joint model, the reach of the lines it was fitted to.
 
-A variant reads only the cells the model interprets (:func:`_keep`): inside its judged depth of
+A variant reads only the cells the model interprets (:func:`kept_cells`): inside its judged depth of
 investigation and depth core, above the sensitivity floor (:func:`sensitivity_admits`) and off
 every bound its fit held a cell at. The 2.5-D sections are read by ``inventory_sections``.
 """
@@ -37,13 +37,18 @@ from mining_pipeline.core.model_support import ModelSupport
 from mining_pipeline.core.sensitivity_doi import model_core, sensitivity_floor
 
 __all__ = [
+    "DOI_LABELS",
     "VolumeModel",
+    "held_by_rule",
+    "interpretable_cells",
     "ip_volume_models",
+    "kept_cells",
     "magnetic_models",
     "sensitivity_admits",
+    "supporting_lines",
 ]
 
-_DOI_LABEL = {"reference_pair": "reference-pair DOI", "sensitivity": "sensitivity DOI"}
+DOI_LABELS = {"reference_pair": "reference-pair DOI", "sensitivity": "sensitivity DOI"}
 
 
 @dataclass
@@ -183,7 +188,7 @@ def magnetic_models(
                 doi_state="computed",
                 decision_basis=(
                     f"{support.decision_basis} The inventory judges this model by its "
-                    f"{_DOI_LABEL[judged]}, because the scope declares its reference pair "
+                    f"{DOI_LABELS[judged]}, because the scope declares its reference pair "
                     f"unusable: {reference_pair.get('basis', '')}"
                 ).strip(),
             )
@@ -348,7 +353,7 @@ def _line_reach(metadata: Mapping, lines: Sequence[str]) -> dict[str, tuple[np.n
     return reach
 
 
-def _supporting_lines(
+def supporting_lines(
     points: np.ndarray, reach: Mapping[str, tuple[np.ndarray, float]], cell: float
 ) -> tuple[str, ...]:
     """The lines a body's cell centres ``points`` come within reach of in plan, sorted: within
@@ -368,7 +373,7 @@ def _supporting_lines(
     return tuple(sorted(found))
 
 
-def _held(model: VolumeModel, field: str) -> dict[str, np.ndarray] | None:
+def held_by_rule(model: VolumeModel, field: str) -> dict[str, np.ndarray] | None:
     """The cells of the model field ``field`` its fit held at a bound, by rule, or ``None``
     where the model marks none."""
 
@@ -379,19 +384,19 @@ def _held(model: VolumeModel, field: str) -> dict[str, np.ndarray] | None:
     return None if held is None else {"at_bound": held}
 
 
-def _keep(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
+def kept_cells(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
     """The interpretable cells of one variant, drawn on the model field ``field``: the mask the
     interpreted-body table applies. A cell its fit held at a bound carries the limit's value, not
-    the readings', so it is left out where the model marks it (:func:`_held`), as the model's own
+    the readings', so it is left out where the model marks it (:func:`held_by_rule`), as the model's own
     shells and their percentiles leave it out."""
 
-    keep = _interpretable(model, field, doi)
-    held = _held(model, field)
+    keep = interpretable_cells(model, field, doi)
+    held = held_by_rule(model, field)
     return keep & ~np.logical_or.reduce(list(held.values())) if held else keep
 
 
-def _interpretable(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
-    """The cells of one variant :func:`_keep` reads before the cells held at a bound are left
+def interpretable_cells(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
+    """The cells of one variant :func:`kept_cells` reads before the cells held at a bound are left
     out."""
 
     values = np.asarray(model.arrays[field], dtype=float)

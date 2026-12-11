@@ -11,7 +11,12 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.interpretation.evidence_inputs import OWNERSHIP, Cells, Ownership, _xyz
+from mining_pipeline.core.interpretation.evidence_inputs import (
+    OWNERSHIP,
+    Cells,
+    Ownership,
+    cell_xyz,
+)
 
 __all__ = ["one_per_place"]
 
@@ -93,7 +98,7 @@ def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional")
         # The interpreted cell of model j whose cube holds each point, -1 for none.
         if j not in trees:
             index = np.flatnonzero(interpreted[j])
-            tree = KDTree(_xyz(models[j], interpreted[j])) if index.size else None
+            tree = KDTree(cell_xyz(models[j], interpreted[j])) if index.size else None
             trees[j] = (tree, index)
         tree, index = trees[j]
         found = np.full(len(points), -1, dtype=np.int64)
@@ -124,7 +129,7 @@ def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional")
             found.append(cells)
             continue
         index = np.flatnonzero(interpreted[i])
-        points = _xyz(cells, interpreted[i])
+        points = cell_xyz(cells, interpreted[i])
         mine = rank(i, points, index)
         best = tuple(key.copy() for key in mine)
         owner = np.full(cells.value.size, -1, dtype=np.int64)

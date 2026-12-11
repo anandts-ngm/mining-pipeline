@@ -34,6 +34,9 @@ __all__ = [
     "ReadingRule",
     "SystemRaster",
     "Target",
+    "cell_xyz",
+    "inside_footprint",
+    "unobserved",
 ]
 
 AREA, BODY = "area", "body"
@@ -68,7 +71,7 @@ class Target:
     depths: np.ndarray | None = None
 
 
-def _unobserved(reason: str, **measure) -> Observation:
+def unobserved(reason: str, **measure) -> Observation:
     return Observation(None, reason, measure)
 
 
@@ -361,7 +364,7 @@ class EvidenceInputs:
 # --------------------------------------------------------------------------- shared geometry
 
 
-def _inside(footprint, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+def inside_footprint(footprint, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     import shapely
 
     found = np.zeros(len(x), dtype=bool)
@@ -373,7 +376,7 @@ def _inside(footprint, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     return found
 
 
-def _xyz(cells: Cells, mask: np.ndarray | None = None) -> np.ndarray:
+def cell_xyz(cells: Cells, mask: np.ndarray | None = None) -> np.ndarray:
     """Easting, northing and elevation of the cells of ``mask`` (all where ``None``). Distances
     in three dimensions are measured in elevation, never in depth below ground: under sloping
     ground two cells at one depth can lie far apart, and two at different depths side by side."""

@@ -424,7 +424,7 @@ def _targets_for_model(
     """Mask one voxel model to its interpretable core, grid it, and contour its bodies.
 
     ``held`` marks, by rule, the cells the fit held at a bound, which the mask leaves out as the
-    body inventory's does (``inventory_volumes._keep``); the facts count, by rule, the cells each
+    body inventory's does (``inventory_volumes.kept_cells``); the facts count, by rule, the cells each
     set aside that the mask would otherwise keep (``cells_set_aside``). No level, the bracket's
     included, is drawn below ``level_floor``'s physical floor, and the body level not below its
     nominal floor, as in the inventory. Returns ``(targets, masks,

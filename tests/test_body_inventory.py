@@ -544,18 +544,19 @@ def test_a_variants_turn_of_its_long_axis_is_that_of_a_line():
 
     rod = {"length_to_width": 4.0, "long_axis_plunge_deg": 30.0}
     east, west = {**rod, "long_axis_azimuth_deg": 90.0}, {**rod, "long_axis_azimuth_deg": 270.0}
-    turned = body_stability._turned(east, west)
+    turned = body_stability.attitude_change(east, west)
     assert turned["long_axis_turn_deg"] == pytest.approx(60.0)
     assert turned["plunge_change_deg"] == pytest.approx(0.0)
     level = {"length_to_width": 4.0, "long_axis_plunge_deg": 0.0}
-    assert body_stability._turned(
+    assert body_stability.attitude_change(
         {**level, "long_axis_azimuth_deg": 0.0}, {**level, "long_axis_azimuth_deg": 180.0}
     )["long_axis_turn_deg"] == pytest.approx(0.0, abs=1e-6)
     # A nearly round body's long axis is any direction, so its turn is not given.
     assert (
-        body_stability._turned({**east, "length_to_width": 1.2}, west)["long_axis_turn_deg"] is None
+        body_stability.attitude_change({**east, "length_to_width": 1.2}, west)["long_axis_turn_deg"]
+        is None
     )
-    planes = body_stability._turned(
+    planes = body_stability.attitude_change(
         {"dip_deg": 40.0, "strike_deg": 10.0}, {"dip_deg": 55.0, "strike_deg": 185.0}
     )
     assert planes["dip_change_deg"] == pytest.approx(15.0)
@@ -1594,8 +1595,8 @@ def test_a_bodys_peak_depth_median_and_supporting_lines():
     }
     # Cells 25 m wide 40 m north of A: within A's reach, and within B's by half a cell.
     points = np.array([[500.0, 40.0, 1000.0], [525.0, 40.0, 1000.0]])
-    assert inventory_volumes._supporting_lines(points, reach, 25.0) == ("A", "B")
-    assert inventory_volumes._supporting_lines(points, {}, 25.0) == ()
+    assert inventory_volumes.supporting_lines(points, reach, 25.0) == ("A", "B")
+    assert inventory_volumes.supporting_lines(points, {}, 25.0) == ()
 
 
 def test_the_line_reach_is_the_runs_own_footprint_width():

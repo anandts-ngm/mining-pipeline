@@ -26,9 +26,9 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     Cells,
     ReadingRule,
     Target,
-    _inside,
-    _unobserved,
-    _xyz,
+    cell_xyz,
+    inside_footprint,
+    unobserved,
 )
 from mining_pipeline.core.interpretation.proximity import halo, within
 
@@ -63,7 +63,7 @@ def _under(cells: Cells, target: Target, mask: np.ndarray) -> np.ndarray:
     selected = mask.copy()
     if points is None or z is None:
         selected &= (cells.depth >= target.depth_from_m) & (cells.depth <= target.depth_to_m)
-    selected[selected] = _inside(target.footprint, cells.x[selected], cells.y[selected])
+    selected[selected] = inside_footprint(target.footprint, cells.x[selected], cells.y[selected])
     if points is None or z is None or not selected.any():
         return selected
     from scipy.spatial import KDTree
@@ -87,7 +87,9 @@ def _near(cells: Cells, target: Target, mask: np.ndarray, distance: float) -> np
         reach = distance + target.cell_m / 2.0
         selected = mask.copy()
         selected[selected] = _within(target.footprint, cells.x[selected], cells.y[selected], reach)
-        selected[selected] = within(_xyz(cells, selected), np.asarray(target.points, float), reach)
+        selected[selected] = within(
+            cell_xyz(cells, selected), np.asarray(target.points, float), reach
+        )
         return selected
     in_depth = (cells.depth >= target.depth_from_m - distance) & (
         cells.depth <= target.depth_to_m + distance
@@ -362,7 +364,7 @@ def magnetic_level(
     more than half cannot judge it
     (:func:`_holds_most`) and is left out; where no run can, the level is not observed. The
     levels, the runs' shares and the ratios are recorded with the observation. A cell its fit
-    held at a bound lies outside the inventory's interpretable mask (``inventory_volumes._keep``),
+    held at a bound lies outside the inventory's interpretable mask (``inventory_volumes.kept_cells``),
     so it is unknown here: neither high nor low (halo) ground, and out of the run's percentiles.
 
     With ``rule.ground_weighting`` every share is a share of ground: within a run each cell
@@ -426,11 +428,11 @@ def magnetic_level(
     if not scored:
         if apart:
             return _none_judges("magnetic model", apart, "share_of_run", "models_not_judging", rule)
-        return _unobserved("no magnetic model interprets the ground under it")
+        return unobserved("no magnetic model interprets the ground under it")
     count = sum(part.count for part in scored)
     support = _covered(target, [part.xy() for part in scored], cuts, count, "magnetic models")
     if support is None:
-        return _unobserved("the magnetic cells under it see none of its plan")
+        return unobserved("the magnetic cells under it see none of its plan")
 
     def stands_out(parts: Sequence[_Part], name: str) -> tuple[float, float, float]:
         share = _share(parts, name, rule.ground_weighting)
@@ -541,7 +543,7 @@ def _none_judges(
     # Shares are written as fractions: the deposit-hypotheses summary prints these reasons and
     # keeps every percentage out, so that none is read as a probability of a deposit.
     held = ", ".join(f"{item[share]:.2f} of {item['model']}" for item in apart)
-    return _unobserved(
+    return unobserved(
         f"it holds more than half of the interpreted "
         f"{'ground' if rule.ground_weighting else 'cells'} of every {what} that reaches it "
         f"({held}), which leaves too little of their ground outside it to judge it against",
@@ -614,7 +616,7 @@ def magnetic_background(
     high = keep & (cells.value >= direct_from) & (cells.value > halo_below)
     beside = keep & (cells.value >= halo_high) & (cells.value > halo_below)
     low = keep & (cells.value < halo_below)
-    found = halo(_xyz(cells), beside, low, cuts["halo_within_m"])
+    found = halo(cell_xyz(cells), beside, low, cuts["halo_within_m"])
     return MagneticBackground(
         direct_from, halo_high, halo_below, high, found, int(keep.sum()), weight
     )
@@ -710,7 +712,7 @@ def ip_level(
         why = "no IP cell inside its depth of investigation lies under it"
         if unjudged:
             why += f" ({', '.join(unjudged)} record no chargeable threshold)"
-        return _unobserved(why)
+        return unobserved(why)
     count = sum(part.count for part in scored)
     support = _covered(target, [part.xy() for part in scored], cuts, count, "IP fits")
 
@@ -735,14 +737,14 @@ def ip_level(
         "covered_share": covered,
     }
     if not rule.ip_partial_coverage and (covered is None or covered < cuts["minimum_coverage"]):
-        return _unobserved(
+        return unobserved(
             f"the IP fits that judge it see {100 * (covered or 0.0):.0f} % of its plan within "
             f"{cuts['coverage_within_m']:g} m of a cell they interpret, less than the "
             f"{100 * cuts['minimum_coverage']:.0f} % needed to speak for it",
             **measure,
         )
     if support is None:
-        return _unobserved("the IP cells under it see none of its plan")
+        return unobserved("the IP cells under it see none of its plan")
     sources = tuple(part.cells.source for part in scored)
     representation = _representation(
         scored,
@@ -837,7 +839,7 @@ def resistivity_level(
 
     shelled = [cells for cells in models if cells.conductor_ms_m is not None]
     if not shelled:
-        return _unobserved("no joint 3-D model with a conductor shell was read")
+        return unobserved("no joint 3-D model with a conductor shell was read")
     reads: list[tuple[Cells, np.ndarray]] = []
     layers: dict[str, tuple[np.ndarray, dict[str, np.ndarray]]] = {}
     for cells in shelled:
@@ -862,7 +864,7 @@ def resistivity_level(
 
     scored, unscored = _readings(reads, build)
     if not scored:
-        return _unobserved(
+        return unobserved(
             "no joint 3-D model interprets its resistivity under it (inside its DC fit's depth "
             "of investigation, core and sensitivity floor)"
             if rule.resistivity_sensitivity_floor
@@ -898,7 +900,7 @@ def resistivity_level(
         target, [part.xy() for part in scored], cuts, count, "joint 3-D models' resistivity"
     )
     if support is None:
-        return _unobserved("the resistivity cells under it see none of its plan", **measure)
+        return unobserved("the resistivity cells under it see none of its plan", **measure)
     representation = _representation(scored, unscored, lambda parts: " or ".join(shells(parts)[2]))
     sources = tuple(part.cells.source for part in scored)
 

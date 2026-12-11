@@ -193,7 +193,7 @@ def test_targets_and_inventory_bodies_are_cut_at_the_same_sensitivity(tmp_path, 
         floors.append(facts[f"{SCOPE.removeprefix('block_')}:SCALAR"]["sensitivity_floor"])
         (model,) = inventory_volumes.magnetic_models(SCOPE, {"scalar": path}, record)
         core = _octree(rings)[3]
-        kept.append(inventory_volumes._keep(model, model.field, model.judged)[core])
+        kept.append(inventory_volumes.kept_cells(model, model.field, model.judged)[core])
     centres, widths, sensitivity, core = _octree(1)
     volumes = widths.prod(axis=1)
     if mark_core:

@@ -61,24 +61,24 @@ from mining_pipeline.core.interpretation.body_dimensions import ANOMALY_STATEMEN
 from mining_pipeline.core.interpretation.body_stability import (
     PRESENCE_BASIS,
     STABILITY_BASIS,
-    _absent,
-    _change,
-    _compared,
-    _matched,
-    _plane_spread,
-    _ranges,
-    _topology,
-    _turned,
+    attitude_change,
+    compared_region,
+    marked_absent,
+    matched_region,
+    plane_spread,
+    quantity_change,
+    quantity_ranges,
     tested_variants,
+    topology,
 )
 from mining_pipeline.core.interpretation.inventory_sections import SectionModel, section_doi
 from mining_pipeline.core.interpretation.inventory_volumes import (
-    _DOI_LABEL,
+    DOI_LABELS,
     VolumeModel,
-    _held,
-    _interpretable,
-    _keep,
-    _supporting_lines,
+    held_by_rule,
+    interpretable_cells,
+    kept_cells,
+    supporting_lines,
 )
 from mining_pipeline.core.interpretation.target_table import (
     BRACKET_PERCENTILES,
@@ -458,7 +458,7 @@ def painted(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies:
         facts={},
         lattice=lattice,
         owner=owner,
-        keep=_keep(model, model.field, model.judged),
+        keep=kept_cells(model, model.field, model.judged),
         values=np.asarray(model.arrays[model.field], dtype=float),
     )
 
@@ -476,11 +476,11 @@ def volume_inventory(
 
     owner, lattice, depth_cube = _owner_lattice(model, cell)
     base_values = np.asarray(model.arrays[model.field], dtype=float)
-    base_keep = _keep(model, model.field, model.judged)
+    base_keep = kept_cells(model, model.field, model.judged)
     base_grid = _lookup(owner, base_values, base_keep)
     population = base_grid[np.isfinite(base_grid)]
-    held = _held(model, model.field)
-    interpretable = _interpretable(model, model.field, model.judged)
+    held = held_by_rule(model, model.field)
+    interpretable = interpretable_cells(model, model.field, model.judged)
     facts: dict[str, Any] = {
         "model": model.key,
         "path": str(model.path),
@@ -548,7 +548,7 @@ def volume_inventory(
         f"{floor.lead(population, model.unit)} of the interpretable model "
         f"(sensitivity >= p{SENSITIVITY_PERCENTILE:g}, "
         + (
-            f"{_DOI_LABEL[model.judged]} <= {model.doi_threshold:g}"
+            f"{DOI_LABELS[model.judged]} <= {model.doi_threshold:g}"
             if model.judged
             else "no DOI mask"
         )
@@ -599,7 +599,7 @@ def volume_inventory(
             bracketed = cutoffs[variant.name]
             variant_level = float(bracketed["level"])
         else:
-            grid = _lookup(owner, values, _keep(model, variant.field, variant.doi))
+            grid = _lookup(owner, values, kept_cells(model, variant.field, variant.doi))
             finite = grid[np.isfinite(grid)]
             variant_level = (
                 level
@@ -625,11 +625,13 @@ def volume_inventory(
         facts["variants"].append({**entry, "doi": variant.doi})
         labels, count = tg.label_regions(grid, variant_level)
         sizes = np.bincount(labels.ravel(), minlength=count + 1)
-        regions = [_matched(labels, peak, mask) for peak, mask in zip(peaks, masks, strict=True)]
+        regions = [
+            matched_region(labels, peak, mask) for peak, mask in zip(peaks, masks, strict=True)
+        ]
         for index, mask in enumerate(masks):
             region = regions[index]
             if not region:
-                measured_variants[index].append(_absent(entry))
+                measured_variants[index].append(marked_absent(entry))
                 continue
             region_mask = labels == region
             measured = tg.measure_body(
@@ -648,14 +650,14 @@ def volume_inventory(
                 lattice.cell,
                 open_base_fraction(region_mask, grid),
             )
-            compared = _compared(labels, sizes, region, mask, MIN_BODY_CELLS, centroid)
+            compared = compared_region(labels, sizes, region, mask, MIN_BODY_CELLS, centroid)
             base_shape = base_shapes[index]
             measured_variants[index].append(
                 {
                     **entry,
                     "present": True,
                     **compared,
-                    **_topology(
+                    **topology(
                         compared,
                         [
                             ids[other]
@@ -670,7 +672,7 @@ def volume_inventory(
                     "strike_deg": shape["strike_deg"],
                     "long_axis_azimuth_deg": shape["long_axis_azimuth_deg"],
                     "long_axis_plunge_deg": shape["long_axis_plunge_deg"],
-                    **(_turned(base_shape, shape) if base_shape is not None else {}),
+                    **(attitude_change(base_shape, shape) if base_shape is not None else {}),
                     "shape": shape["shape"],
                     "shape_class": shape["shape_class"],
                     "base_open_fraction": shape["base_open_fraction"],
@@ -711,7 +713,7 @@ def volume_inventory(
             cell_m=size.cell_m,
             strong=bool(target.value_max >= strong),
             **_peak_and_median(base_grid[mask], depth_cube[mask]),
-            supporting_lines=list(_supporting_lines(points, model.line_reach, lattice.cell)),
+            supporting_lines=list(supporting_lines(points, model.line_reach, lattice.cell)),
             **{
                 f"doi_constrained_fraction_{basis}": _fraction(cube, mask, model.doi_threshold)
                 for basis, cube in dois.items()
@@ -727,12 +729,14 @@ def volume_inventory(
                 scope=model.scope,
                 record=record,
                 variants=variants_here,
-                ranges=_ranges(base_measured, tested_variants(variants_here), VOLUME_RANGES),
+                ranges=quantity_ranges(
+                    base_measured, tested_variants(variants_here), VOLUME_RANGES
+                ),
                 points=points,
                 cell=lattice.cell,
                 attitude={
                     **{key: value for key, value in shape.items() if key != "normal"},
-                    **_plane_spread(shape["normal"], tested_variants(variants_here)),
+                    **plane_spread(shape["normal"], tested_variants(variants_here)),
                     "basis": _attitude_basis(shape),
                     "normal": None
                     if shape["normal"] is None
@@ -972,7 +976,9 @@ def section_inventory(section: SectionModel) -> ModelBodies:
             continue
         labels, count = tg.label_regions(painted[f"_v{number}"], level)
         sizes = np.bincount(labels.ravel(), minlength=count + 1)
-        regions = [_matched(labels, peak, mask) for peak, mask in zip(peaks, masks, strict=True)]
+        regions = [
+            matched_region(labels, peak, mask) for peak, mask in zip(peaks, masks, strict=True)
+        ]
         entry = {
             "name": variant.name,
             "family": variant.family,
@@ -982,18 +988,18 @@ def section_inventory(section: SectionModel) -> ModelBodies:
         for index, mask in enumerate(masks):
             region = regions[index]
             if not region:
-                measured_variants[index].append(_absent(entry))
+                measured_variants[index].append(marked_absent(entry))
                 continue
             measured = tg.measure_section(
                 labels == region, painted, along_axis, elevation_axis, pixel, f"_v{number}", None
             )
-            compared = _compared(labels, sizes, region, mask, min_cells, centroid)
+            compared = compared_region(labels, sizes, region, mask, min_cells, centroid)
             measured_variants[index].append(
                 {
                     **entry,
                     "present": True,
                     **compared,
-                    **_topology(
+                    **topology(
                         compared,
                         [
                             ids[other]
@@ -1004,7 +1010,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
                     **{name: measured[name] for name in SECTION_RANGES},
                     # The dip a single section shows is apparent (``SECTION_BLIND``): its change
                     # is the only turn a 2.5-D zone can show.
-                    "dip_change_deg": _change(
+                    "dip_change_deg": quantity_change(
                         base_measures[index].get("apparent_dip_deg"),
                         measured.get("apparent_dip_deg"),
                     ),
@@ -1039,7 +1045,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
             "level_basis": (
                 f"{section.threshold_mv_v:.2f} mV/V, the line's chargeable threshold, within its "
                 + (
-                    f"{_DOI_LABEL[section.judged]} <= {section.doi_threshold:g}"
+                    f"{DOI_LABELS[section.judged]} <= {section.doi_threshold:g}"
                     if section.judged
                     else "model (no DOI)"
                 )
@@ -1081,7 +1087,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
                 scope=section.line_id,
                 record=record,
                 variants=measured_variants[rank - 1],
-                ranges=_ranges(
+                ranges=quantity_ranges(
                     measured, tested_variants(measured_variants[rank - 1]), SECTION_RANGES
                 ),
                 points=points,
