@@ -1,0 +1,23 @@
+{
+  "schema": "mining-pipeline.validation-scorecard.v1",
+  "version": "1.0.0",
+  "status": "Judgement of 11 December 2026 for the owner's review, written before any paired difference between two runs was computed. A frozen benchmark records this file's digest, and the scorecard refuses to judge a candidate against a benchmark frozen under other settings, so the settings cannot be moved after the results are seen without freezing the benchmark again, which the benchmark's record then shows.",
+  "confidence": 0.95,
+  "bootstrap": {
+    "draws": 2000,
+    "seed": 0
+  },
+  "precision_at": [3, 5],
+  "calibration_bins": 5,
+  "minimum_groups": 10,
+  "minimum_difference": 0.0,
+  "basis": {
+    "confidence": "The 95 % interval the deposit maps' drilled test quotes (deposit_map_validation, validation.grouped_auc_interval), so the scorecard and the maps' sheets quote one interval.",
+    "bootstrap.draws": "The draws of validation.grouped_auc_interval: a 2.5 % tail then rests on 50 resamples.",
+    "bootstrap.seed": "A fixed seed, so the same runs give the same intervals; the baseline and the candidate are resampled with the same draws, so their difference is paired.",
+    "precision_at": "Judgement: a first programme in one area. The 2026 campaign drilled 1 to 6 holes per area (Urtiin Gol 1, Khargant 2, Sant 2, Zuun 6, Dorniin Tumur 6), so three and five places are the programmes a ranking would decide.",
+    "calibration_bins": "Judgement: a licence's drilled holes number tens, so more than five bins of stated probability would hold a few holes each.",
+    "minimum_groups": "A bootstrap over fewer than about ten independent groups understates its interval (Cameron, Gelbach and Miller 2008, Review of Economics and Statistics 90, 414-427), so an interval over fewer groups is reported and marked unreliable, never hidden.",
+    "minimum_difference": "No smallest difference that matters to a drilling decision has a recorded basis for any metric, so none is declared: a candidate is better or worse only where the paired interval of its difference from the baseline lies wholly on one side of zero, and otherwise not measurably different."
+  }
+}
