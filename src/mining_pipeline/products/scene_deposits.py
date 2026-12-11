@@ -299,6 +299,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
     from mining_pipeline.core.interpretation.body_dimensions import of_cells
     from mining_pipeline.core.interpretation.target_table import magnetic_body_words
     from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.model_names import short_label
     from mining_pipeline.products.scene_compose import DEPOSIT_QUANTITY, cell_record
     from mining_pipeline.products.scene_solids import cell_surface
     from mining_pipeline.products.sheet_package import safe_name
@@ -307,6 +308,9 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
     size = of_cells(body.points, body.cell)
     target = str(row.target)
     area = rank["area"]
+    for item in ranking["models"]:
+        # The leading and top models are among these, so each carries its short name too.
+        item["short_label"] = short_label(item["model"], item["label"])
     leading = ranking["leading"]
     barren_first = bool(ranking["top"] and ranking["top"]["barren"])
     factor = leading["bayes_factor_vs_barren"]

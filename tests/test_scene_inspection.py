@@ -384,6 +384,8 @@ const body={run:'r',target:'r IP3D-04',body:'IP3D-04',area:'Altan Jim',rank:3,ra
 assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,leading:{...lead,bayes_factor_vs_barren:2.04,factor_text:'2'},evidence:'weak',glow:'weak',barren_first:false}),'#1 Porphyry Mo · BF 2 (weak)');
 assert.equal(SceneInspection.depositLabel({...body,rank:1,barren_weight:0.2,leading:{...lead,bayes_factor_vs_barren:4.7,factor_text:'4.7'},evidence:'positive',glow:'positive',barren_first:false}),'#1 Porphyry Mo · BF 4.7 (positive)');
 assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,bayes_factor_vs_barren:1234.5,factor_text:'1,234'},evidence:'very strong',glow:'very strong',barren_first:false}),'#3 Porphyry Mo · BF 1,234 (very strong)');
+// The short name its scene carries (model_names.short_label) names the model.
+assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,model:'polymetallic_vein',label:'Polymetallic Ag-Pb-Zn(-Cu) vein or replacement',short_label:'Ag-Pb-Zn vein'},glow:'weak',barren_first:false}),'#3 Ag-Pb-Zn vein · BF 1.3 (weak)');
 assert.equal(SceneInspection.depositLabel({...body,evidence:'barren',glow:'weak',barren_first:true}),'#3 Porphyry Mo · BF 1.3 (weak)');
 assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,bayes_factor_vs_barren:47,factor_text:'47'},evidence:'strong',glow:'strong',barren_first:true}),'#3 Porphyry Mo · BF 47 (strong)');
 assert.equal(SceneInspection.depositLabel({...body,evidence:'barren'}),'#3 Porphyry Mo · BF 1.3');

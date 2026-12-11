@@ -31,11 +31,12 @@ const SceneInspection = (() => {
     // What the view calls a deposit body: a magnetic body in words
     // (target_table.magnetic_body_words), in the reader's language; any other by its id.
     function bodyName(deposit) { return deposit.name ? say(deposit.name) : deposit.body; }
-    // The short name of each deposit model of the catalogue (config/methodology/deposit_models.json,
-    // by its key), which a body's label in the scene carries: the catalogue's full name is a
-    // sentence that no label at licence scale has room for, and stays on the label's hover and
-    // in the body's details. A model this table lacks is named in full.
-    const SHORT_MODEL_NAMES = {
+    // A deposit model's short name is the one its scene carries (``short_label``, written from
+    // products/model_names.SHORT_NAMES, which the packages name it by too): the catalogue's full
+    // name is a sentence that no label at licence scale has room for, and stays on the label's
+    // hover and in the body's details. A page written before 12 December 2026 carries none, and
+    // reads it here, from a copy of that table which tests/test_model_names.py holds equal to it.
+    const EARLIER_SHORT_NAMES = {
         porphyry_cu_mo: "Porphyry Cu-Mo", porphyry_mo: "Porphyry Mo", buried_intrusion: "Buried intrusion",
         cu_au_skarn: "Cu skarn", fe_zn_skarn: "Fe-Zn skarn", polymetallic_vein: "Polymetallic vein",
         epithermal_ag_au: "Epithermal Ag-Au", greisen: "Greisen Sn-W", intrusion_related_gold: "Intrusion-related Au",
@@ -57,7 +58,7 @@ const SceneInspection = (() => {
         name follows its rank, as the layer tree and its details give it (depositName), where
         another body's label would read the same (namedDeposits). */
     function depositLabel(deposit, named = false) {
-        const lead = deposit.leading, short = lead ? say(SHORT_MODEL_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
+        const lead = deposit.leading, short = lead ? say(lead.short_label ?? EARLIER_SHORT_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
         const head = named ? `#${deposit.rank} ${bodyName(deposit)} ·` : `#${deposit.rank}`;
         if (!lead)
             return `${head} ${short}`;
@@ -1131,5 +1132,5 @@ const SceneInspection = (() => {
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
     return { drillDetails, historicalDetails, bodyDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, featureDetails,
-        proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, SHORT_MODEL_NAMES, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install };
+        proposedTrenchDetails, trenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install };
 })();

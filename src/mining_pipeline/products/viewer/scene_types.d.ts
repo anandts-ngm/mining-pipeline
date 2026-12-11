@@ -292,6 +292,9 @@ type SceneDepositModel = {
     rank: number;
     model: string;
     label: string;
+    /** Its short name, as every package names it (products/model_names.short_label); none on a
+        page written before 12 December 2026. */
+    short_label?: string;
     barren: boolean;
     bayes_factor_vs_barren: number;
     /** The Bayes factor as the run's package prints it (``deposit_hypotheses.factor_text``). */

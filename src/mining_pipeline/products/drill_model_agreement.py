@@ -29,6 +29,7 @@ import pandas as pd
 from mining_pipeline.core.drilling.deposit_check import judge_readings
 from mining_pipeline.core.interpretation.evidence_contract import HOLE_UNSEEN
 from mining_pipeline.products.deposit_hypotheses import factor_text
+from mining_pipeline.products.model_names import short_label
 
 __all__ = [
     "BARREN",
@@ -46,7 +47,6 @@ __all__ = [
     "elements_table",
     "methods",
     "read_deposit_models",
-    "short_label",
     "suites_table",
 ]
 
@@ -209,13 +209,6 @@ class DepositModels:
         rows = self.fences[self.fences["element"] == element]
         reason = rows["reason"].iloc[0] if len(rows) and "reason" in rows else None
         return str(reason) if isinstance(reason, str) and reason else "no fence"
-
-
-def short_label(label: str) -> str:
-    """A model's label without its parenthesised qualifier or its alternative ("vein or
-    replacement" is "vein"), for a table cell or a sentence."""
-
-    return label.split(" (", 1)[0].split(" or ", 1)[0]
 
 
 def _measure(value) -> dict[str, Any]:
@@ -523,12 +516,12 @@ def _statement(models, item: Hypothesis, hole_top: str, factors) -> str:
     target = _target(item)
     leading = item.leading
     led = (
-        f"{target} leads with {short_label(leading.label)} "
+        f"{target} leads with {short_label(leading.model, leading.label)} "
         f"({factor_text(leading.bayes_factor)} times before drilling)"
         if leading is not None
         else f"{target} ranks no deposit model"
     )
-    favoured = short_label(models.labels.get(hole_top, hole_top))
+    favoured = short_label(hole_top, models.labels.get(hole_top, hole_top))
     own = (
         f"{favoured} ({factor_text(float(factors.get(hole_top, math.nan)))} times likelier "
         "than under barren ground)"
@@ -547,7 +540,7 @@ def _statement(models, item: Hypothesis, hole_top: str, factors) -> str:
     name = (
         "Barren ground"
         if item.first == models.barren
-        else short_label(models.labels.get(item.first, item.first))
+        else short_label(item.first, models.labels.get(item.first, item.first))
     )
     before, after = item.first_before, item.first_after
     if item.movement in ("as barren", "as expected"):

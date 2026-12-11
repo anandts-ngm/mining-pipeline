@@ -1,0 +1,35 @@
+"""Every package and the 3-D view name a deposit model by one short name (``products.model_names``),
+so a model reads the same on a drill page and on its body's label in the view."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from mining_pipeline.products.model_names import SHORT_NAMES, short_label
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_every_catalogue_model_has_a_short_name_and_a_new_one_its_labels_head():
+    catalogue = json.loads(
+        (ROOT / "config" / "methodology" / "deposit_models.json").read_text(encoding="utf-8")
+    )
+    assert set(SHORT_NAMES) == set(catalogue["models"])
+    label = catalogue["models"]["polymetallic_vein"]["label"]
+    assert short_label("polymetallic_vein", label) == "Polymetallic vein"
+    assert short_label("a_new_model", "Sediment-hosted Cu (reduced) or Co") == "Sediment-hosted Cu"
+
+
+def test_the_views_names_for_pages_without_them_are_the_pipelines():
+    """The page reads each model's short name from its scene; a page written before the scene
+    carried them reads its own copy of the table, which is held to Python's here, as the hole
+    sketch's keys are."""
+
+    source = (
+        ROOT / "src" / "mining_pipeline" / "products" / "viewer" / "scene_inspection.ts"
+    ).read_text(encoding="utf-8")
+    table = re.search(r"const EARLIER_SHORT_NAMES[^{]*\{(.*?)\};", source, flags=re.S)
+    assert table is not None
+    assert dict(re.findall(r"(\w+): \"([^\"]+)\"", table.group(1))) == SHORT_NAMES

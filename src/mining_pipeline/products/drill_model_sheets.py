@@ -27,6 +27,7 @@ from mining_pipeline.products.drill_database_layers import (
     lithology_names,
     rock_class_column,
 )
+from mining_pipeline.products.model_names import short_label
 
 if TYPE_CHECKING:
     from mining_pipeline.products.drill_database_package import _Context
@@ -69,7 +70,7 @@ def _priors_line(models: drill_model_agreement.DepositModels) -> str:
         )
     ranked = sorted(others.items(), key=lambda item: -item[1])[:3]
     return f"barren ground {barren:.2f}; " + ", ".join(
-        f"{drill_model_agreement.short_label(models.labels.get(k, k))} {v:.2f}" for k, v in ranked
+        f"{short_label(k, models.labels.get(k, k))} {v:.2f}" for k, v in ranked
     )
 
 
@@ -77,7 +78,6 @@ def summary_sheet(c: _Context, models: drill_model_agreement.DepositModels):
     figure = map_sheets.new_sheet()
     map_sheets.titles(figure, c.spec.project, "Core pXRF against the deposit models: every hole")
     figure.text(0.04, 0.875, _models_line(models), fontsize=7.5, va="top", color="#333333")
-    short = drill_model_agreement.short_label
     rows: list[tuple[str, ...]] = [
         (
             "Hole",
@@ -95,12 +95,16 @@ def summary_sheet(c: _Context, models: drill_model_agreement.DepositModels):
         if item is None:
             continue
         suites = ", ".join(
-            f"{short(suite.label)} {suite.level}"
+            f"{short_label(suite.model, suite.label)} {suite.level}"
             for suite in item.suites
             if suite.level in ("strong", "moderate", "weak")
         )
         top = next((r for r in item.favoured if r.model == item.hole_top), None)
-        favoured = f"{short(top.label)} {factor_text(top.bayes_factor)}" if top else "barren ground"
+        favoured = (
+            f"{short_label(top.model, top.label)} {factor_text(top.bayes_factor)}"
+            if top
+            else "barren ground"
+        )
         if item.own_suite is not None and item.own_suite.level is None:
             favoured += " *"
         hypothesis = item.before_drilling
@@ -118,7 +122,7 @@ def summary_sheet(c: _Context, models: drill_model_agreement.DepositModels):
             counts[hypothesis.agreement] = counts.get(hypothesis.agreement, 0) + 1
             leading = hypothesis.leading
             led = (
-                f"{short(leading.label)} {factor_text(leading.bayes_factor)}; "
+                f"{short_label(leading.model, leading.label)} {factor_text(leading.bayes_factor)}; "
                 f"{hypothesis.barren_weight:.2f}"
                 if leading
                 else "-"
@@ -340,7 +344,6 @@ def _model_blocks(
     """The page's right-hand text: what the check read, the model the hole favours, the verdict
     against the licence's priors, the hypotheses before drilling and whether the hole agrees."""
 
-    short = drill_model_agreement.short_label
     suites = []
     # The suites the check read come first, so the levels lead and the reasons follow.
     for suite in sorted(item.suites, key=lambda suite: suite.level is None):
@@ -372,7 +375,9 @@ def _model_blocks(
     if after:
         favoured.append(
             "Next: "
-            + ", ".join(f"{short(r.label)} {factor_text(r.bayes_factor)}" for r in after)
+            + ", ".join(
+                f"{short_label(r.model, r.label)} {factor_text(r.bayes_factor)}" for r in after
+            )
             + "."
         )
     blocks = [
@@ -401,7 +406,7 @@ def _model_blocks(
         before = []
         for hypothesis in item.hypotheses:
             ranked = ", ".join(
-                f"{short(r.label)} {factor_text(r.bayes_factor)} ({r.weight:.2f})"
+                f"{short_label(r.model, r.label)} {factor_text(r.bayes_factor)} ({r.weight:.2f})"
                 for r in hypothesis.ranked[:3]
             )
             place = (
