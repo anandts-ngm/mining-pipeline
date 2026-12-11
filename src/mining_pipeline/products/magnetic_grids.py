@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.magnetics.contracts import CampaignStatus
 from mining_pipeline.core.magnetics.interpretation import (
     GRID_PRODUCTS,
     GridProduct,
@@ -36,7 +37,9 @@ from mining_pipeline.products.map_sheets import SHEET_DPI
 
 #: The footer's reading of the campaign status, which the run's own status word would not give.
 SHEET_STATUS = {
-    "PRODUCTION": "Production campaign grids; magnetic interpretation remains non-unique.",
+    CampaignStatus.PRODUCTION.value: (
+        "Production campaign grids; magnetic interpretation remains non-unique."
+    ),
 }
 SHEET_FOOTER = "Provisional, non-scoring magnetic interpretation."
 #: The outline of the ground a survey covers, on a grid's sheet and in the QGIS project (points).

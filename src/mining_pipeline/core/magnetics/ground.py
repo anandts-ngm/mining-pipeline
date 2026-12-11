@@ -12,7 +12,11 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.magnetics import corrections, equivalent_sources, interpretation
-from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.contracts import (
+    CampaignSettings,
+    CampaignStatus,
+    MagneticCampaignError,
+)
 from mining_pipeline.core.magnetics.ground_readers import _locate_measurement
 from mining_pipeline.core.magnetics.processing import (
     LineDetectionSettings,
@@ -522,7 +526,7 @@ def process_ground_campaign(
         "coverage_area_ha": float(coverage.geometry.area.sum() / 10_000.0),
         "instrument_correction_offset_nt": correction_offset,
         "instrument_correction_residual_rmse_nt": correction_rmse,
-        "status": "PROVISIONAL_NON_SCORING",
+        "status": CampaignStatus.PROVISIONAL_NON_SCORING.value,
         "stage": "BASE_CORRECTED" if base_complete else "QA_VALID",
         **base_metrics,
         **{f"grid_{key}": value for key, value in grid_metrics.items()},

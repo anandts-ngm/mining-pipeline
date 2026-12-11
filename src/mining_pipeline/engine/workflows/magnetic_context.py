@@ -139,7 +139,9 @@ def geological_model_support(
                 else None
             ),
         )
-    except Exception as exc:  # noqa: BLE001 - the model is support; its failure is a recorded gap
+    except ValueError as exc:
+        # The model is support for the scene and sections, so a map it cannot be built from is
+        # a recorded gap; any other failure is a defect and stops the campaign.
         state.gaps.append(f"geological model not built: {exc}")
         return None
     if model is not None:

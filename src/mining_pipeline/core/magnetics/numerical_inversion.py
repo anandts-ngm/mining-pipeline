@@ -13,7 +13,11 @@ import numpy as np
 
 from mining_pipeline.core.magnetics import base_fits, cache, units
 from mining_pipeline.core.magnetics import constraints as constraint_models
-from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.contracts import (
+    CampaignSettings,
+    CampaignStatus,
+    MagneticCampaignError,
+)
 from mining_pipeline.core.magnetics.depth_of_investigation import (
     assessment_region,
     judged_doi,
@@ -879,7 +883,7 @@ def _scope_record(
         "interpretation_status": (
             (
                 "PROVISIONAL"
-                if context.get("campaign_status") != "PRODUCTION"
+                if context.get("campaign_status") != CampaignStatus.PRODUCTION
                 else "PRODUCTION_CORRECTED"
             )
             + (

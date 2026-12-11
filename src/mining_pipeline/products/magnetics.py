@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mining_pipeline.core.magnetics.contracts import TARGET_COVERAGE_FIELDS
+from mining_pipeline.core.magnetics.contracts import TARGET_COVERAGE_FIELDS, CampaignStatus
 from mining_pipeline.core.magnetics.interpretation import PREDICTION_SURFACE_CAVEAT
 from mining_pipeline.core.spatial import raster_writers, vector_io
 from mining_pipeline.products import (
@@ -80,7 +80,7 @@ def write_rasters(output_dir, prefix, epsg, grids, transform, state, settings):
         tags = {
             "campaign_status": state.status.value,
             "processing_stage": state.stage.value,
-            "target_scoring_allowed": str(state.status.value == "PRODUCTION").lower(),
+            "target_scoring_allowed": str(state.status == CampaignStatus.PRODUCTION).lower(),
             "grid_method": "Harmonica EquivalentSources",
             "grid_spacing_m": str(settings.grid_spacing_m),
             "igrf_model": "IGRF-14",
@@ -129,7 +129,7 @@ def write_ground_rasters(output_dir, prefix, epsg, ground, settings):
     outputs = []
     for name, values in ground.grids.items():
         tags = {
-            "campaign_status": "PROVISIONAL_NON_SCORING",
+            "campaign_status": CampaignStatus.PROVISIONAL_NON_SCORING.value,
             "processing_stage": str(ground.metrics["stage"]),
             "base_coverage_fraction": str(ground.metrics["base_coverage_fraction"]),
             "target_scoring_allowed": "false",

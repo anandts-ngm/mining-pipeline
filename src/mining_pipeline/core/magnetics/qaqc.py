@@ -65,6 +65,19 @@ _CROSSOVER_COLUMNS = [
 ]
 
 
+def stand_on_terrain(observations, raw_m, vertical_offset_m: float) -> None:
+    """Give each reading its ground: ``raw_m`` as sampled from the terrain (NaN where there is
+    none), the terrain's ``vertical_offset_m`` into the readings' vertical frame, the ground in
+    that frame and the reading's clearance above it."""
+
+    observations["terrain_raw_m"] = raw_m
+    observations["terrain_vertical_offset_m"] = float(vertical_offset_m)
+    observations["terrain_m"] = (
+        observations["terrain_raw_m"] + observations["terrain_vertical_offset_m"]
+    )
+    observations["agl_m"] = observations["gps_altitude_m"] - observations["terrain_m"]
+
+
 def prepare_survey(
     inputs: CampaignInputs,
     exports: tuple[ExportSet, ...],
@@ -153,18 +166,13 @@ def prepare_survey(
         lines = lines.copy()
         lines["geometry"] = lines.geometry.intersection(boundary_union)
     lines = lines[~lines.geometry.is_empty].copy()
-    if dem_path is not None and dem_path.is_file():
-        observations["terrain_raw_m"] = sample_raster(dem_path, observations)
-        observations["terrain_vertical_offset_m"] = float(settings.dem_vertical_offset_m or 0.0)
-        observations["terrain_m"] = (
-            observations["terrain_raw_m"] + observations["terrain_vertical_offset_m"]
-        )
-        observations["agl_m"] = observations["gps_altitude_m"] - observations["terrain_m"]
-    else:
-        observations["terrain_raw_m"] = np.nan
-        observations["terrain_vertical_offset_m"] = float(settings.dem_vertical_offset_m or 0.0)
-        observations["terrain_m"] = np.nan
-        observations["agl_m"] = np.nan
+    stand_on_terrain(
+        observations,
+        sample_raster(dem_path, observations)
+        if dem_path is not None and dem_path.is_file()
+        else np.nan,
+        float(settings.dem_vertical_offset_m or 0.0),
+    )
     lines = _noise_metrics(
         lines, observations, exports, source_labels((*inputs.survey, *inputs.point_survey))
     )
@@ -1244,3 +1252,64 @@ def _apply_precision_navigation(observations, lines, paths, settings: CampaignSe
         ),
     }
     return result, rebuilt, metrics
+
+
+def target_coverage_evidence(
+    targets, coverage, production: bool
+) -> dict[str, dict[str, float | str | bool]]:
+    """Each target's share of area inside the survey's coverage, by ``target_id``: geometric
+    overlap with the union of the acquisition footprints, interpreted as covered only for a
+    production campaign. Not survey resolution or model support."""
+
+    if targets is None or targets.empty:
+        return {}
+    crs = coverage.crs
+    if (
+        crs is None
+        or not crs.is_projected
+        or len(crs.axis_info) < 2
+        or any(axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2])
+    ):
+        raise MagneticCampaignError("Magnetic coverage requires a declared projected CRS in metres")
+    if targets.crs is None:
+        raise MagneticCampaignError("Magnetic coverage targets require a declared CRS")
+    if (
+        "target_id" not in targets
+        or targets["target_id"].isna().any()
+        or targets["target_id"].astype(str).str.strip().eq("").any()
+        or targets["target_id"].astype(str).duplicated().any()
+    ):
+        raise MagneticCampaignError(
+            "Magnetic coverage targets require unique nonempty target_id values"
+        )
+    if targets.crs != coverage.crs:
+        targets = targets.to_crs(coverage.crs)
+    for label, geometries in (("targets", targets.geometry), ("coverage", coverage.geometry)):
+        if any(
+            geometry is None
+            or geometry.geom_type not in {"Polygon", "MultiPolygon"}
+            or geometry.is_empty
+            or not geometry.is_valid
+            or not np.isfinite(geometry.area)
+            or geometry.area <= 0
+            for geometry in geometries
+        ):
+            raise MagneticCampaignError(
+                f"Magnetic {label} must contain valid nonempty polygons with finite positive area"
+            )
+    observed = coverage.geometry.union_all()
+    evidence = {}
+    for row in targets.itertuples():
+        target_area = float(row.geometry.area)
+        overlap_area = min(target_area, float(row.geometry.intersection(observed).area))
+        evidence[str(row.target_id)] = {
+            "target_area_m2": target_area,
+            "overlap_area_m2": overlap_area,
+            "coverage_fraction": overlap_area / target_area,
+            "processing_production": bool(production),
+            "interpreted_coverage": bool(production and overlap_area > 0),
+            "area_crs": crs.to_string(),
+            "support_basis": "geometric overlap with the union of survey_coverage magnetic "
+            "acquisition footprints; not survey resolution, model support or general geophysics completion",
+        }
+    return evidence

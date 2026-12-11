@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.core.body_model_support import body_model_support
-from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+from mining_pipeline.core.magnetics.contracts import CampaignSettings
 from mining_pipeline.core.magnetics.decision_acceptance import CAMPAIGN_RECORD_KEYS
 from mining_pipeline.core.magnetics.model_quality import magnetic_doi_basis
 from mining_pipeline.core.magnetics.numerical_inversion import _full_model, _terrain_values
@@ -106,77 +106,68 @@ def _write_qgis_products(
                 held={quantity: cells for quantity, (_field, cells) in held_at_bound.items()},
             )
         )
-    try:
-        from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.magnetics import bodies
 
-        # The campaign's state and its licence's acceptances are read from the campaign as it is
-        # now, never from what was recorded with the numerical model.
-        recorded = {
-            key: value
-            for key, value in (model_metadata or {}).items()
-            if key not in CAMPAIGN_RECORD_KEYS
-        }
-        qualification_metadata = {**recorded, **context}
-        widths = mesh.h_gridded[active]
-        quantities = {"susceptibility": scalar_model}
-        if mvi_amplitude is not None:
-            quantities = {"mvi_amplitude": mvi_amplitude, **quantities}
-        outputs.extend(
-            bodies.write_scope_bodies(
-                centres=mesh.cell_centers[active],
-                widths=widths,
-                quantities=quantities,
-                output_dir=output_dir,
-                scope=scope,
-                cell=float(np.median(widths.min(axis=1))),
-                epsg=settings.target_epsg,
-                max_depth_m=depth_core_m,
-                footprint_geometry=scope_geometry,
-                footprint_basis="survey coverage of the inversion scope",
-                terrain_of=lambda eastings, northings: _terrain_values(
-                    np.asarray(eastings, dtype=float),
-                    np.asarray(northings, dtype=float),
-                    frame,
-                    dem_path,
-                    settings,
-                ),
-                sensitivity={
-                    **(
-                        {"mvi_amplitude": vector_sensitivity}
-                        if vector_sensitivity is not None
-                        else {}
-                    ),
-                    "susceptibility": scalar_sensitivity,
-                },
-                min_sensitivity_percentile=settings.voxel_min_sensitivity_percentile,
-                absolute_levels_si=settings.body_absolute_levels_si,
-                vector_components=vector,
-                inducing_field=inducing_field,
-                doi_index=doi_index or None,
-                doi_threshold=float(settings.doi_threshold),
-                doi_basis={
-                    quantity: magnetic_doi_basis(
-                        qualification_metadata, "scalar" if quantity == "susceptibility" else "mvi"
-                    )
-                    for quantity in doi_index
-                },
-                model_support={
-                    quantity: body_model_support(qualification_metadata, quantity)
-                    for quantity in quantities
-                },
-                held_at_bound={
-                    quantity: held
-                    for quantity, held in held_at_bound.items()
-                    if quantity in quantities
-                },
-            )
+    # A scope whose bodies cannot be drawn stops here rather than sealing without them: the
+    # bodies are what the targets, inventories and the view read of the model. A model with no
+    # body to draw (too few cells, no surface at a level) is not an error; ``write_scope_bodies``
+    # passes over it.
+    # The campaign's state and its licence's acceptances are read from the campaign as it is
+    # now, never from what was recorded with the numerical model.
+    recorded = {
+        key: value
+        for key, value in (model_metadata or {}).items()
+        if key not in CAMPAIGN_RECORD_KEYS
+    }
+    qualification_metadata = {**recorded, **context}
+    widths = mesh.h_gridded[active]
+    quantities = {"susceptibility": scalar_model}
+    if mvi_amplitude is not None:
+        quantities = {"mvi_amplitude": mvi_amplitude, **quantities}
+    outputs.extend(
+        bodies.write_scope_bodies(
+            centres=mesh.cell_centers[active],
+            widths=widths,
+            quantities=quantities,
+            output_dir=output_dir,
+            scope=scope,
+            cell=float(np.median(widths.min(axis=1))),
+            epsg=settings.target_epsg,
+            max_depth_m=depth_core_m,
+            footprint_geometry=scope_geometry,
+            footprint_basis="survey coverage of the inversion scope",
+            terrain_of=lambda eastings, northings: _terrain_values(
+                np.asarray(eastings, dtype=float),
+                np.asarray(northings, dtype=float),
+                frame,
+                dem_path,
+                settings,
+            ),
+            sensitivity={
+                **({"mvi_amplitude": vector_sensitivity} if vector_sensitivity is not None else {}),
+                "susceptibility": scalar_sensitivity,
+            },
+            min_sensitivity_percentile=settings.voxel_min_sensitivity_percentile,
+            absolute_levels_si=settings.body_absolute_levels_si,
+            vector_components=vector,
+            inducing_field=inducing_field,
+            doi_index=doi_index or None,
+            doi_threshold=float(settings.doi_threshold),
+            doi_basis={
+                quantity: magnetic_doi_basis(
+                    qualification_metadata, "scalar" if quantity == "susceptibility" else "mvi"
+                )
+                for quantity in doi_index
+            },
+            model_support={
+                quantity: body_model_support(qualification_metadata, quantity)
+                for quantity in quantities
+            },
+            held_at_bound={
+                quantity: held for quantity, held in held_at_bound.items() if quantity in quantities
+            },
         )
-    except (MagneticCampaignError, ValueError, RuntimeError, OSError) as exc:
-        # Bodies are a visualisation of the voxel model; their absence must not void the model,
-        # and pyvista/VTK report their refusals as ValueError or RuntimeError.
-        (output_dir / f"{scope}_Inversion_Bodies_SKIPPED.txt").write_text(
-            f"isosurface extraction skipped: {exc}\n", encoding="utf-8"
-        )
+    )
     return tuple(outputs)
 
 

@@ -831,17 +831,16 @@ def load_ip_support(directory: Path, prefix: str) -> IpLineSupport | None:
     images: tuple[Path, ...] = ()
     repeats: tuple[dict[str, Any], ...] = ()
     if manifest.is_file():
-        try:
-            payload = json.loads(manifest.read_text(encoding="utf-8"))
-            notes = tuple(payload.get("notes", ()))
-            repeats = tuple(payload.get("repeats", ()))
-            images = tuple(
-                Path(directory) / name
-                for name in payload.get("images", ())
-                if (Path(directory) / name).is_file()
-            )
-        except OSError, ValueError:
-            pass
+        # The campaign writes this manifest beside its lines, so one that cannot be read is a
+        # defect to stop on, not a line without notes; only an image no longer on disk is left out.
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+        notes = tuple(payload.get("notes", ()))
+        repeats = tuple(payload.get("repeats", ()))
+        images = tuple(
+            Path(directory) / name
+            for name in payload.get("images", ())
+            if (Path(directory) / name).is_file()
+        )
     return IpLineSupport(
         lines=gpd.read_file(package, layer=LINE_LAYER),
         stations=gpd.read_file(package, layer=STATION_LAYER),

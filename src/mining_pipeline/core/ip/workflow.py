@@ -415,6 +415,15 @@ def _load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | Non
     membership = set(gpd.read_file(package, layer=LINE_LAYER)["line_id"].astype(str))
     if document is not None and membership != set(document["line_ids"]):
         raise ValueError("IP collection and GeoPackage membership disagree")
+    from mining_pipeline.core.spatial import vector_io
+
+    # Packages written before the chargeable zones were drawn hold no zone layer; a package that
+    # holds one and cannot be read is a defect, not a line without zones.
+    all_zones = (
+        gpd.read_file(package, layer=ZONE_LAYER)
+        if ZONE_LAYER in vector_io.layer_names(package)
+        else None
+    )
     lines = []
     outputs = [package]
     for metadata_path in sorted(
@@ -435,15 +444,11 @@ def _load_ip_inversion(directory: Path, prefix: str) -> IpInversionSupport | Non
         qc = pd.read_parquet(qc_path) if qc_path.is_file() else None
         if qc is not None:
             outputs.append(qc_path)
-        zones = pd.DataFrame()
-        try:
-            from mining_pipeline.core.spatial import vector_io
-
-            if ZONE_LAYER in vector_io.layer_names(package):
-                all_zones = gpd.read_file(package, layer=ZONE_LAYER)
-                zones = all_zones[all_zones["line_id"] == metadata.get("line_id")]
-        except OSError, ValueError:
-            zones = pd.DataFrame()
+        zones = (
+            pd.DataFrame()
+            if all_zones is None
+            else all_zones[all_zones["line_id"] == metadata.get("line_id")]
+        )
         lines.append(
             LineInversion(
                 line_id=str(metadata.get("line_id", "")),

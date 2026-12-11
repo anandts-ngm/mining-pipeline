@@ -16,6 +16,7 @@ import numpy as np
 from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.magnetics import cartography
 from mining_pipeline.core.magnetics.anomalies import PICK_COLUMNS
+from mining_pipeline.core.magnetics.contracts import CampaignStatus
 from mining_pipeline.core.spatial import vector_io
 from mining_pipeline.products import color_ramps, magnetic_grids, map_sheets, pdf_map, qgis_project
 
@@ -543,7 +544,9 @@ def resolve_atlas_context(records, raw_index, *, epsg: int) -> AtlasContext:
         elif "geolog" in group and suffix in {".gpkg", ".shp"}:
             try:
                 layers = _vector_layers(path)
-            except Exception as exc:  # noqa: BLE001 - a broken layer must not sink the atlas
+            except vector_io.VectorDatasetError as exc:
+                # A registered file GDAL cannot read is named among the sources and left off
+                # the maps; any other failure is a defect and stops the atlas.
                 sources.append(f"Skipped {record.filename}: {exc}")
                 continue
             for layer_name, frame in layers:
@@ -674,7 +677,7 @@ def write_merged_raster(
                 **magnetic_grids.grid_tags(name, field),
                 grid_method="Harmonica EquivalentSources, merged residual-field fit",
                 # A source campaign's readiness does not qualify the combined interpolation.
-                campaign_status="PROVISIONAL_NON_SCORING",
+                campaign_status=CampaignStatus.PROVISIONAL_NON_SCORING.value,
                 target_scoring_allowed="false",
                 decision_use="diagnostic_only",
                 decision_basis="Merged equivalent-source context; decision support is not independently qualified.",

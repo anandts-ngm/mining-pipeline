@@ -147,6 +147,37 @@ def _rendered_support(tmp_path, monkeypatch, context, model_metadata):
     return captured
 
 
+def test_a_scope_whose_bodies_fail_stops_instead_of_sealing_without_them(tmp_path, monkeypatch):
+    from shapely.geometry import box
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.products.magnetic_inversion import _write_qgis_products
+
+    def refuse(**_kwargs):
+        raise RuntimeError("VTK refused the grid")
+
+    monkeypatch.setattr(bodies, "write_scope_bodies", refuse)
+    mesh = SimpleNamespace(h_gridded=np.full((8, 3), 10.0), cell_centers=np.zeros((8, 3)))
+    with pytest.raises(RuntimeError, match="VTK refused the grid"):
+        _write_qgis_products(
+            mesh,
+            np.ones(8, dtype=bool),
+            np.ones(8),
+            np.ones(8),
+            None,
+            None,
+            None,
+            box(-100, -100, 100, 100),
+            tmp_path,
+            "block_LITERAL",
+            100.0,
+            CampaignSettings(target_epsg=32649, output_profile="essentials"),
+            None,
+            {},
+        )
+    assert not list(tmp_path.glob("*SKIPPED*"))
+
+
 @pytest.mark.parametrize("campaign_status", ["PROVISIONAL_NON_SCORING", "DATA_GAP"])
 @pytest.mark.parametrize("kind,doi_state", [("scalar", "computed"), ("mvi", "not_estimated")])
 def test_campaign_exclusion_preserves_successful_fit_and_real_doi(campaign_status, kind, doi_state):
@@ -1282,3 +1313,25 @@ def test_bodies_and_parts_of_an_accepted_flown_survey_quote_its_acceptance(tmp_p
     assert all(body["decision_use"] == "eligible" for body in scene_records)
     assert set(parts.decision_use) == {"eligible"}
     assert all(quoted in basis for basis in parts.decision_basis)
+
+
+def test_the_status_an_acceptance_covers_is_the_campaign_status_word():
+    from mining_pipeline.core.magnetics.contracts import CampaignStatus
+    from mining_pipeline.core.magnetics.decision_acceptance import ACCEPTED_CAMPAIGN_STATUS
+
+    assert CampaignStatus.PROVISIONAL_NON_SCORING.value == ACCEPTED_CAMPAIGN_STATUS
+
+
+def test_a_reading_stands_on_its_terrain_in_the_readings_frame_or_on_none():
+    import pandas as pd
+
+    from mining_pipeline.core.magnetics.qaqc import stand_on_terrain
+
+    readings = pd.DataFrame({"gps_altitude_m": [1030.0, 1041.5]})
+    stand_on_terrain(readings, np.array([1000.0, np.nan]), -2.5)
+    assert readings["terrain_m"].tolist()[0] == 997.5 and np.isnan(readings["terrain_m"][1])
+    assert readings["agl_m"].tolist()[0] == 32.5 and np.isnan(readings["agl_m"][1])
+    assert readings["terrain_vertical_offset_m"].tolist() == [-2.5, -2.5]
+    without = pd.DataFrame({"gps_altitude_m": [1030.0]})
+    stand_on_terrain(without, np.nan, 0.0)
+    assert without[["terrain_raw_m", "terrain_m", "agl_m"]].isna().all().all()

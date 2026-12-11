@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from mining_pipeline.core.magnetics.contracts import CampaignStatus
 from mining_pipeline.core.magnetics.decision_acceptance import (
     FLOWN_ACCEPTABLE_CHECKS,
     accepted_provisional_use,
@@ -246,7 +247,8 @@ def magnetic_model_support(metadata: Mapping, kind: str) -> ModelSupport:
         problems.append("the inversion record has no depth-of-investigation entry")
     campaign_status = metadata.get("campaign_status")
     acceptance = accepted_provisional_use(metadata)
-    if campaign_status in ("PROVISIONAL_NON_SCORING", "DATA_GAP") and acceptance is None:
+    excluded = (CampaignStatus.PROVISIONAL_NON_SCORING, CampaignStatus.DATA_GAP)
+    if campaign_status in excluded and acceptance is None:
         problems.append(f"source campaign {campaign_status} excludes decision use")
     fit_status = f"{label} {status}" + (
         " (derived from the recorded misfit and iteration count)" if derived else ""

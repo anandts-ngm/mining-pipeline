@@ -128,6 +128,10 @@ def test_support_products_are_written_read_back_and_carried_by_atlas_and_project
     assert loaded is not None and loaded.block_count == 30 and loaded.line_count == 1
     assert loaded.images == (out / "XV_Test_IP_ZN-T1_res2d.jpg",)
     assert ip_survey.load_ip_support(out, "other") is None
+    # The manifest the campaign wrote is read or the load stops; its notes never vanish.
+    support.manifest.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError):
+        ip_survey.load_ip_support(out, "XV_Test")
     assert (
         ip_survey.build_ip_line_support(tmp_path / "empty", out, data_prefix="X", target_epsg=EPSG)
         is None

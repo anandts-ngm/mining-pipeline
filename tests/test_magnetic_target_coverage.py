@@ -4,6 +4,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import LineString, Point, Polygon, box
 
+from mining_pipeline.core.magnetics import qaqc
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.engine.workflows import magnetics
 
@@ -34,11 +35,11 @@ def _coverage(*geometries, crs="EPSG:32649"):
 )
 def test_geometric_overlap_measures_positive_area_coverage(footprint, fraction):
     coverage = magnetics._covered(
-        magnetics._target_coverage_evidence(_targets(), _coverage(footprint), True)
+        qaqc.target_coverage_evidence(_targets(), _coverage(footprint), True)
     )
 
     assert coverage == {"T1": fraction > 0}
-    evidence = magnetics._target_coverage_evidence(_targets(), _coverage(footprint), True)["T1"]
+    evidence = qaqc.target_coverage_evidence(_targets(), _coverage(footprint), True)["T1"]
     assert evidence["coverage_fraction"] == pytest.approx(fraction)
     assert evidence["overlap_area_m2"] == pytest.approx(fraction * 1_000_000)
 
@@ -49,7 +50,7 @@ def test_fraction_union_holes_and_acceptance_are_separate(production):
     footprint = target.geometry.iloc[0].difference(box(500_250, 5_500_250, 500_750, 5_500_750))
     coverage = _coverage(footprint, footprint)
 
-    evidence = magnetics._target_coverage_evidence(target, coverage, production)["T1"]
+    evidence = qaqc.target_coverage_evidence(target, coverage, production)["T1"]
 
     assert evidence["target_area_m2"] == pytest.approx(1_000_000)
     assert evidence["overlap_area_m2"] == pytest.approx(750_000)
@@ -63,7 +64,7 @@ def test_fraction_union_holes_and_acceptance_are_separate(production):
 def test_declared_geographic_targets_reproject_to_coverage_metric_crs():
     geographic_targets = _targets().to_crs(4326)
     footprint = box(500_000, 5_500_000, 500_500, 5_501_000)
-    evidence = magnetics._target_coverage_evidence(geographic_targets, _coverage(footprint), True)
+    evidence = qaqc.target_coverage_evidence(geographic_targets, _coverage(footprint), True)
     assert evidence["T1"]["coverage_fraction"] == pytest.approx(0.5, abs=1e-10)
     assert evidence["T1"]["target_area_m2"] == pytest.approx(1_000_000, abs=1e-5)
 
@@ -72,12 +73,12 @@ def test_declared_geographic_targets_reproject_to_coverage_metric_crs():
 def test_coverage_requires_declared_projected_metre_crs(crs):
     coverage = _coverage(box(0, 0, 1000, 1000), crs=crs)
     with pytest.raises(MagneticCampaignError, match="projected CRS in metres"):
-        magnetics._target_coverage_evidence(_targets(), coverage, True)
+        qaqc.target_coverage_evidence(_targets(), coverage, True)
 
 
 def test_target_crs_cannot_be_invented():
     with pytest.raises(MagneticCampaignError, match="declared CRS"):
-        magnetics._target_coverage_evidence(_targets(crs=None), _coverage(box(0, 0, 1, 1)), True)
+        qaqc.target_coverage_evidence(_targets(crs=None), _coverage(box(0, 0, 1, 1)), True)
 
 
 @pytest.mark.parametrize(
@@ -95,11 +96,11 @@ def test_invalid_area_geometry_fails_explicitly(geometry, invalid_side):
     targets = _targets(geometry) if invalid_side == "target" else _targets()
     coverage = _coverage(geometry if invalid_side == "coverage" else targets.geometry.iloc[0])
     with pytest.raises(MagneticCampaignError, match="valid nonempty polygons"):
-        magnetics._target_coverage_evidence(targets, coverage, True)
+        qaqc.target_coverage_evidence(targets, coverage, True)
 
 
 def test_empty_declared_coverage_is_measured_zero_not_missing():
-    evidence = magnetics._target_coverage_evidence(_targets(), _coverage(), False)["T1"]
+    evidence = qaqc.target_coverage_evidence(_targets(), _coverage(), False)["T1"]
     assert evidence["overlap_area_m2"] == 0
     assert evidence["coverage_fraction"] == 0
     assert evidence["interpreted_coverage"] is False
@@ -111,12 +112,12 @@ def test_ambiguous_target_identifiers_do_not_overwrite_evidence(ids):
         {"target_id": ids}, geometry=[box(0, 0, 10, 10)] * 2, crs="EPSG:32649"
     )
     with pytest.raises(MagneticCampaignError, match="unique nonempty target_id"):
-        magnetics._target_coverage_evidence(targets, _coverage(box(0, 0, 10, 10)), True)
+        qaqc.target_coverage_evidence(targets, _coverage(box(0, 0, 10, 10)), True)
 
 
 def test_target_hole_is_not_counted_in_the_denominator():
     target = _targets().geometry.iloc[0].difference(box(500_250, 5_500_250, 500_750, 5_500_750))
-    evidence = magnetics._target_coverage_evidence(
+    evidence = qaqc.target_coverage_evidence(
         _targets(target), _coverage(box(500_000, 5_500_000, 500_500, 5_501_000)), True
     )["T1"]
     assert evidence["target_area_m2"] == 750_000

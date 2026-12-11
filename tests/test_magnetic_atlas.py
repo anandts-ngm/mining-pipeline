@@ -239,7 +239,16 @@ def test_registered_context_retains_imagery_ratio_geology_and_source_identity(
             evidence_group="02_Topography",
             is_sidecar=False,
         ),
+        SimpleNamespace(
+            no=14,
+            filename="Unreadable_geology.gpkg",
+            processing_role="",
+            evidence_group="03_Geology",
+            is_sidecar=False,
+        ),
     ]
+    unreadable = tmp_path / "Unreadable_geology.gpkg"
+    unreadable.write_bytes(b"not a geopackage")
     index = {
         "Alos_Palsar_DEM_12.5m.tif": context_layers["dem"],
         "T49UFQ_20250527_True.tif": context_layers["basemap"],
@@ -251,8 +260,11 @@ def test_registered_context_retains_imagery_ratio_geology_and_source_identity(
             Affine(25.0, 0.0, 559_000.0, 0.0, -25.0, 4_947_000.0),
         ),
         "Nergui_undur_2026.gpkg": context_layers["geology"],
+        "Unreadable_geology.gpkg": unreadable,
     }
     context = magnetic_maps.resolve_atlas_context(records, index, epsg=EPSG)
+    # A registered file GDAL cannot read is named and left off the maps.
+    assert any(source.startswith("Skipped Unreadable_geology.gpkg") for source in context.sources)
 
     assert context.dem == context_layers["dem"] and context.basemap == context_layers["basemap"]
     # The same ratio is registered clipped two ways; the working-area clip covers the survey

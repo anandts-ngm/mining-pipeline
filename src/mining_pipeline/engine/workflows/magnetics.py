@@ -956,7 +956,7 @@ def _write_campaign(
 
     state, walked = survey.state, survey.ground_campaign
     dem_path = survey.dem_path
-    target_coverage_evidence = _target_coverage_evidence(
+    target_coverage_evidence = qaqc.target_coverage_evidence(
         targets, survey.coverage, survey.production
     )
     target_coverage = _covered(target_coverage_evidence)
@@ -1203,7 +1203,7 @@ def _finish_campaign(
             "target_coverage_evidence": target_coverage_evidence,
             "ground_campaign": (
                 {
-                    "status": "PROVISIONAL_NON_SCORING",
+                    "status": CampaignStatus.PROVISIONAL_NON_SCORING.value,
                     "stage": ground_stage,
                     "metrics": ground_campaign.metrics,
                     "data_gaps": ground_campaign.gaps,
@@ -1410,63 +1410,6 @@ def _write_map_sheets(output_dir, data_prefix, *, state: ProcessingState, **kwar
     return sheets
 
 
-def _target_coverage_evidence(
-    targets, coverage, production: bool
-) -> dict[str, dict[str, float | str | bool]]:
-    if targets is None or targets.empty:
-        return {}
-    crs = coverage.crs
-    if (
-        crs is None
-        or not crs.is_projected
-        or len(crs.axis_info) < 2
-        or any(axis.unit_conversion_factor != 1 for axis in crs.axis_info[:2])
-    ):
-        raise MagneticCampaignError("Magnetic coverage requires a declared projected CRS in metres")
-    if targets.crs is None:
-        raise MagneticCampaignError("Magnetic coverage targets require a declared CRS")
-    if (
-        "target_id" not in targets
-        or targets["target_id"].isna().any()
-        or targets["target_id"].astype(str).str.strip().eq("").any()
-        or targets["target_id"].astype(str).duplicated().any()
-    ):
-        raise MagneticCampaignError(
-            "Magnetic coverage targets require unique nonempty target_id values"
-        )
-    if targets.crs != coverage.crs:
-        targets = targets.to_crs(coverage.crs)
-    for label, geometries in (("targets", targets.geometry), ("coverage", coverage.geometry)):
-        if any(
-            geometry is None
-            or geometry.geom_type not in {"Polygon", "MultiPolygon"}
-            or geometry.is_empty
-            or not geometry.is_valid
-            or not np.isfinite(geometry.area)
-            or geometry.area <= 0
-            for geometry in geometries
-        ):
-            raise MagneticCampaignError(
-                f"Magnetic {label} must contain valid nonempty polygons with finite positive area"
-            )
-    observed = coverage.geometry.union_all()
-    evidence = {}
-    for row in targets.itertuples():
-        target_area = float(row.geometry.area)
-        overlap_area = min(target_area, float(row.geometry.intersection(observed).area))
-        evidence[str(row.target_id)] = {
-            "target_area_m2": target_area,
-            "overlap_area_m2": overlap_area,
-            "coverage_fraction": overlap_area / target_area,
-            "processing_production": bool(production),
-            "interpreted_coverage": bool(production and overlap_area > 0),
-            "area_crs": crs.to_string(),
-            "support_basis": "geometric overlap with the union of survey_coverage magnetic "
-            "acquisition footprints; not survey resolution, model support or general geophysics completion",
-        }
-    return evidence
-
-
 def _re_exports(inputs, point_records) -> list[str]:
     """Labels of survey files that were read but contributed no row of their own.
 
@@ -1642,9 +1585,7 @@ def _drape_terrain_fallback(
     filled = np.flatnonzero(missing)[np.isfinite(sampled)]
     raw = observations["terrain_raw_m"].to_numpy(float).copy()
     raw[filled] = sampled[np.isfinite(sampled)]
-    observations["terrain_raw_m"] = raw
-    observations["terrain_m"] = raw + float(vertical_offset_m)
-    observations["agl_m"] = observations["gps_altitude_m"] - observations["terrain_m"]
+    qaqc.stand_on_terrain(observations, raw, vertical_offset_m)
     source = observations["terrain_source"].to_numpy(object)
     source[filled] = "drape-derived"
     observations["terrain_source"] = source
