@@ -214,7 +214,7 @@ def rebuild(path, metadata_path, data_path) -> JointModel:
     return model
 
 
-def _fit_rows(model: JointModel, number: int, lines: tuple[str, ...]) -> np.ndarray:
+def _fit_rows(model: JointModel, lines: tuple[str, ...]) -> np.ndarray:
     rows = model.readings["use_ip"].to_numpy(bool)
     if len(model.fits) > 1:
         rows = rows & model.readings["line_id"].astype(str).isin(lines).to_numpy()
@@ -382,7 +382,7 @@ def volume_test(
     fits = []
     for number, scope, lines in model.fits:
         own = fit == number
-        rows = _fit_rows(model, number, lines)
+        rows = _fit_rows(model, lines)
         record: dict[str, Any] = {"scope": scope, "lines": list(lines), "cubes": int(own.sum())}
         if own.any():
             found = _fit_test(model, rows, centres[own], size, cache)

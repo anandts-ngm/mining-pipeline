@@ -54,7 +54,7 @@ def test_a_joint_model_is_rebuilt_on_the_meshes_its_readings_were_fitted_on(join
     assert model.record()["forward_cells"] == metadata["mesh"]["forward_mesh"]["cells"]
     ((number, scope, lines),) = model.fits
     assert (number, scope, lines) == (1, "IP_3D", ("T1", "T2"))
-    rows = volume_body_test._fit_rows(model, number, lines)
+    rows = volume_body_test._fit_rows(model, lines)
     readings, simulation, store, scale = volume_body_test._sensitivity(model, rows)
     try:
         # The rebuilt potential gives the resistance the fit predicted, and the sensitivity

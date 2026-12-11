@@ -725,7 +725,7 @@ def execute(
     else:
         _check_realised(realised, values.run_id, drilling, drill_id)
         holes, target_rows, basis = _by_realisations(
-            found[~body], tested, targets[base_rate], realised, drilling, decided
+            found[~body], tested, targets[base_rate], realised, decided
         )
         basis["base_rate"] = base_rate
         if body.any():
@@ -1191,7 +1191,7 @@ def _check_realised(realised, value_run: str, drilling, drill_id: str) -> None:
         )
 
 
-def _by_realisations(found, tested, targets, realised, drilling, decided):
+def _by_realisations(found, tested, targets, realised, decided):
     """Every candidate valued as the drill calculation valued it, over its realisations, and
     classed by the go rule's decision on the linked target over the same realisations, with
     the linked target's row and the facts of this basis."""
