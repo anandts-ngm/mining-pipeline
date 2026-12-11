@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from mining_pipeline.core.interpretation.body_characteristics import ELONGATED
+from mining_pipeline.core.interpretation.target_geometry import ELONGATED
 
 if TYPE_CHECKING:
     from mining_pipeline.core.interpretation.body_inventory import InventoryBody

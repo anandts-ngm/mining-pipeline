@@ -41,6 +41,8 @@ from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
 from mining_pipeline.core.model_support import doi_supported_fraction
 
 __all__ = [
+    "ELONGATED",
+    "SHEET",
     "Orientation",
     "SectionTarget",
     "TargetOverlap",
@@ -63,6 +65,16 @@ __all__ = [
     "threshold_extent_record",
     "volume_targets",
 ]
+
+#: A span at least this many times the next shorter one makes a sheet (intermediate over
+#: shortest) or a pipe (longest over intermediate): the inventory's classes
+#: (``Orientation.shape_class``). Judgement: the least at which a body a few cells thick reads
+#: as one; no published class sets it.
+SHEET = 3.0
+#: Zingg's (1935) class boundary, a ratio of two thirds between successive axes: a body whose
+#: shortest span is at most two thirds of its intermediate is flattened, and one whose
+#: intermediate is at most two thirds of its longest is elongated.
+ELONGATED = 1.5
 
 #: Why a magnetic depth is weaker than an electrical one, carried on every magnetic record so
 #: a reader of one row does not have to have read the methodology.
@@ -148,10 +160,7 @@ class Orientation:
     @property
     def shape_class(self) -> str:
         """Whether the attitude should be read as a plane, a line, or neither: a sheet or a rod
-        where a span is at least ``body_characteristics.SHEET`` times the next shorter one."""
-
-        # Imported here because body_characteristics imports this module.
-        from mining_pipeline.core.interpretation.body_characteristics import SHEET
+        where a span is at least :data:`SHEET` times the next shorter one."""
 
         if not math.isfinite(self.length_to_width) or not math.isfinite(self.width_to_thickness):
             return "indeterminate"

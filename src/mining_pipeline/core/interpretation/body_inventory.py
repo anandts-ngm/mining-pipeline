@@ -36,10 +36,10 @@ which bodies. Each geometric quantity is reported as its base value with the low
 value over the variants it is present in, and the span of each family separately, so a reader
 sees which choice moves it.
 
-A tabular body (intermediate span at least ``body_characteristics.SHEET``, three, times the
-shortest, the rule used for drill targets: :meth:`Orientation.shape_class`) gets a plane: the principal axes of its cells give its dip and dip direction, and its
-true thickness is its volume divided by its area projected onto that plane, the mean thickness
-across it. The plane's uncertainty is the angle between it and the planes the variants make.
+A tabular body (intermediate span at least ``target_geometry.SHEET``, three, times the
+shortest, the rule used for drill targets: :meth:`Orientation.shape_class`) gets a plane: the
+principal axes of its cells give its dip and dip direction, and its true thickness is its volume
+divided by its area projected onto that plane, the mean thickness across it. The plane's uncertainty is the angle between it and the planes the variants make.
 These are properties of a smooth model body, not mapped contacts.
 
 The inventory never multiplies a geophysical body by a density or a grade: no tonnage, grade

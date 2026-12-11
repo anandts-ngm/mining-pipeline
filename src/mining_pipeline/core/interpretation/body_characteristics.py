@@ -45,15 +45,14 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.interpretation import target_geometry as tg
+from mining_pipeline.core.interpretation.target_geometry import ELONGATED, SHEET
 from mining_pipeline.core.interpretation.target_table import MIN_BODY_CELLS
 
 __all__ = [
     "ANOMALY_BODY",
     "DIP_CLASSES",
-    "ELONGATED",
     "INTERPRETED_BODY",
     "NOT_GIVEN",
-    "SHEET",
     "dip_class",
     "of_cells",
     "of_inventory_body",
@@ -74,15 +73,6 @@ NOT_GIVEN = (
     "not given: they are never taken from geophysics, and the company reports under the JORC "
     "Code, under which these bodies are exploration information, not a mineral resource."
 )
-#: A span at least this many times the next shorter one makes a sheet (intermediate over
-#: shortest) or a pipe (longest over intermediate): the inventory's classes
-#: (``Orientation.shape_class``). Judgement: the least at which a body a few cells thick reads
-#: as one; no published class sets it.
-SHEET = 3.0
-#: Zingg's (1935) class boundary, a ratio of two thirds between successive axes: a body whose
-#: shortest span is at most two thirds of its intermediate is flattened, and one whose
-#: intermediate is at most two thirds of its longest is elongated.
-ELONGATED = 1.5
 #: The words for a plane's dip, each up to the dip it names (degrees): horizontal, shallow
 #: dipping and moderately inclined to 3, 25 and 45 degrees as the mining classes of orebodies
 #: by dip have them (Agoshkov, Borisov and Boyarsky 1988, Mining of ores and non-metallic
