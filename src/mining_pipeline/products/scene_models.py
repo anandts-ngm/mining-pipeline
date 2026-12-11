@@ -139,24 +139,19 @@ class ShellReading:
     contour: float
 
 
-def shell_reading(
-    shell: dict, cells, model: Path, *, magnetic: float | None = None, ip: float | None = None
-) -> ShellReading | None:
+def shell_reading(shell: dict, cells, model: Path) -> ShellReading | None:
     """How a shell's solid is read from its model (``cells``: the model's cell fields, as read
     from ``model``): its values, its depth-of-investigation index and the level its inversion
-    judged it at (``recorded_doi_level``; where a model records none, ``ip`` or ``magnetic``
-    stands for it where given), its contour scale and its held cells. ``None`` where the model
-    lacks a field the shell names, records no level and none is given, or the shell's level has
-    no place on its scale."""
+    judged it at (``recorded_doi_level``), its contour scale and its held cells. ``None`` where
+    the model lacks a field the shell names, records no level, or the shell's level has no place
+    on its scale."""
 
-    from mining_pipeline.core.drilling.package_models import MAGNETIC_DOI_FIELDS
     from mining_pipeline.core.magnetics import contour_levels
 
     quantity = str(shell.get("quantity") or "").casefold()
     values_field = shell.get("quantity_field") or QUANTITY_FIELDS.get(quantity)
     fields = doi_fields(quantity)
-    recorded = recorded_doi_level(Path(model), quantity)
-    level = recorded if recorded is not None else magnetic if fields is MAGNETIC_DOI_FIELDS else ip
+    level = recorded_doi_level(Path(model), quantity)
     field = next((name for name in fields if name in cells), None)
     # The run's own contouring, as the shell records it: bodies recorded before a record existed
     # were contoured on the linear scale.

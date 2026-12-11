@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from mining_pipeline.core.interpretation import body_characteristics as bc
+from tests.helpers.scenes import record_doi_levels
 
 CELL = 5.0
 
@@ -284,7 +285,8 @@ def test_a_shells_pieces_say_how_they_move_with_the_level_and_the_depth_of_inves
 
     shells = _magnetic_shells(tmp_path)
     cells: list = []
-    shell_cells(shells, _ground, magnetic=0.2, cells=cells)
+    record_doi_levels(shells, magnetic=0.2)
+    shell_cells(shells, _ground, cells=cells)
     (low,), (high,) = (shell["solid_pieces"]["characteristics"] for shell in shells)
     assert len(cells) == 2 and cells[0][0] is low and len(cells[0][1]) == low["cells"]
     for shell, found in zip(shells, (low, high), strict=True):

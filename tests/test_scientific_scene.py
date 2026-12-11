@@ -528,7 +528,7 @@ def test_scene_validates_inline_canonical_contract_and_retains_fingerprint(tmp_p
 
 def test_republished_scene_rebases_qualified_volume_and_retains_source_identity(tmp_path):
     from mining_pipeline.products.scene_browser import render_scene_html
-    from mining_pipeline.products.scene_update import rebase_scene_links
+    from tests.helpers.scenes import rebased_links
 
     source = tmp_path / "science source"
     source.mkdir()
@@ -540,7 +540,7 @@ def test_republished_scene_rebases_qualified_volume_and_retains_source_identity(
     original = ScientificScene.from_portable(adapter.scene.payload).payload
     destination = tmp_path / "publication"
     destination.mkdir()
-    rebased = rebase_scene_links(original, source, destination)
+    rebased = rebased_links(original, source, destination)
     assert (
         rebased["bodies"][0]["authoritative_vtu"]["path"] == "../science%20source/authoritative.vtu"
     )

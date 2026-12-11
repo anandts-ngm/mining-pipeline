@@ -8,7 +8,7 @@
    A section or a volume draws each cell as it is (the view's drawing standard, the owner's
    decisions of 9 December 2026): a point takes the value of the cell holding it, found by
    walking down the octree from its root cell, and nothing is drawn between cells' centres. The
-   graphics card draws a section by GLSL (MODEL_GLSL), and valueAt is its twin, which the
+   graphics card draws a section by GLSL (MODEL_GLSL), and sectionAt is its twin, which the
    pointer's reading and the tests read. A point whose own cell holds no value stays blank.
 
    A section is drawn over the cells the packages draw a model over (FLAG.section: every cell
@@ -116,12 +116,6 @@ const SceneModelCells = (() => {
         }
         return v === EMPTY ? -1 : -v - 2;
     }
-    /** The model's value at a point (scene-relative): its own cell's, as the graphics card draws
-        it (MODEL_GLSL), or null where that cell holds no value or no cell holds the point. */
-    function valueAt(m, p) {
-        const own = locate(m, p);
-        return own < 0 || !(m.flags[own] & FLAG.value) ? null : m.values[own];
-    }
     /** What a section draws at a point (scene-relative) under the view's ground at ``ground``
         (scene-relative; null where the view draws none): null above the ground, below the
         model's core depth under it or where its own cell is not one a section draws, else the
@@ -150,7 +144,7 @@ const SceneModelCells = (() => {
         m.gpu = { cellF, cellI, nodes: m.nodes, width: TEXTURE_WIDTH };
         return m.gpu;
     }
-    /* The GLSL twin of locate and valueAt. ``cellF``, ``cellI`` and ``cellNodes`` are gpu's
+    /* The GLSL twin of locate and sectionAt. ``cellF``, ``cellI`` and ``cellNodes`` are gpu's
        arrays as textures, ``tree`` the octree's lowest corner (scene-relative) and finest side,
        ``treeRoots`` its root cells along each axis and ``treeDepth`` how often a root cell may
        split. modelCell gives the cell holding a point or -1; modelValue a cell's value, and
@@ -203,5 +197,5 @@ vec2 modelValue(int cell){return (modelFlags(cell)&${FLAG.value})==0?vec2(0.):ve
         const at = 3 * Math.round(position(c, value) * (c.band.length / 3 - 1));
         return [c.band[at] / 255, c.band[at + 1] / 255, c.band[at + 2] / 255];
     }
-    return { load, locate, valueAt, sectionAt, gpu, title, colouring, position, colourOf, FLAG, MODEL_GLSL, TEXTURE_WIDTH };
+    return { load, sectionAt, gpu, title, colouring, position, colourOf, FLAG, MODEL_GLSL };
 })();

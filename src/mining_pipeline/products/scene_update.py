@@ -2,7 +2,6 @@
 
 import copy
 import hashlib
-import os
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
@@ -89,16 +88,6 @@ def scene_links(scene: dict) -> list[tuple[str, str]]:
 
     _map_links(scene, note)
     return found
-
-
-def rebase_scene_links(scene: dict, source_parent: Path, output_parent: Path) -> dict:
-    """Retain local drill references when rendering beside the same asset tree."""
-
-    def relink(relative: str, kind: str) -> str:
-        target = (Path(source_parent) / relative).resolve()
-        return Path(os.path.relpath(target, output_parent)).as_posix()
-
-    return _map_links(scene, relink)
 
 
 def _copy_file(source: Path, target: Path) -> str:

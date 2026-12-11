@@ -60,8 +60,6 @@ def shell_cells(
     shells: Sequence[dict],
     terrain,
     *,
-    magnetic: float | None = None,
-    ip: float | None = None,
     cells: list[tuple[dict, np.ndarray]] | None = None,
 ) -> None:
     """Give each shell the model cells it holds (``cell_mask``) and its pieces.
@@ -77,8 +75,8 @@ def shell_cells(
     models cover, ``drawn_within_wkt``). A held cell whose depth-of-investigation index exceeds
     the level its own inversion judged it at (``recorded_doi_level``, the chargeability's index for
     chargeability, the resistivity's for a joint model's conductors and resistors, the magnetic
-    index otherwise; ``ip`` or ``magnetic`` stand for a model that records none) is beyond the
-    depth of investigation, and the mask marks it so (``beyond``).
+    index otherwise) is beyond the depth of investigation, and the mask marks it so
+    (``beyond``). A shell whose model records no such level is not drawn as a solid.
 
     Each shell also gains the surface where its values cross its level between the cell centres
     (:func:`cell_surface`, ``surface``), the share of its held cells inside the depth of investigation and the
@@ -111,7 +109,7 @@ def shell_cells(
         # other levels each piece shares cells with.
         made: dict[tuple, list[tuple[dict, list[np.ndarray]]]] = {}
         for shell in group:
-            reading = shell_reading(shell, mesh.cell_data, Path(model), magnetic=magnetic, ip=ip)
+            reading = shell_reading(shell, mesh.cell_data, Path(model))
             if reading is None:
                 continue
             values_field, field, level = reading.values_field, reading.doi_field, reading.doi_level

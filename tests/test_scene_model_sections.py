@@ -19,6 +19,7 @@ from mining_pipeline.core.ip.package import read_runs, read_volumes
 from mining_pipeline.products.ip_section_display import line_section, volume_section
 from mining_pipeline.products.scene_model_cells import model_cells
 from tests.helpers.browser import require_node, run_node
+from tests.helpers.scenes import record_doi_levels
 from tests.test_ip_package import E0, EPSG, GROUND, N0, _ip_run, _volume_run
 from tests.test_scene_cell_bodies import cell_scripts
 
@@ -89,7 +90,8 @@ def _models(model: Path) -> list[dict]:
         {**common, "scope": "ip-3d: IP_3D", "quantity": "chargeability", "level": 5.0, "unit": "mV/V"},
         {**common, "scope": "ip-3d: IP_3D_Resistors", "quantity": "resistivity", "level": 900.0, "unit": "ohm-m"},
     ]  # fmt: skip
-    return model_cells(shells, _ground, ip=0.4)
+    record_doi_levels(shells, ip=0.4)
+    return model_cells(shells, _ground)
 
 
 def _section_values(node: str, tmp_path: Path, models: list[dict], points: np.ndarray) -> dict:

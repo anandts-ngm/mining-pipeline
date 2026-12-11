@@ -45,6 +45,53 @@ def with_cells(records, centres, quantities, cell: float) -> list:
     return records
 
 
+def record_doi_levels(shells, *, magnetic: float | None = None, ip: float | None = None) -> None:
+    """Record beside each shell's model, as its run records it
+    (``<scope>_Inversion_Metadata_v01.json``), the level its inversion judged its depth of
+    investigation at, where the model's record states none: ``magnetic`` for a magnetic model's
+    shells, ``ip`` for the others. The view judges a shell only at its run's recorded level
+    (``scene_models.recorded_doi_level``)."""
+
+    import json
+    from pathlib import Path
+
+    from mining_pipeline.core.drilling.package_models import MAGNETIC_DOI_FIELDS
+    from mining_pipeline.products.scene_models import doi_fields, recorded_doi_level, shell_model
+
+    levels: dict[Path, float] = {}
+    for shell in shells:
+        model = shell_model(shell)
+        quantity = str(shell.get("quantity") or "").casefold()
+        level = magnetic if doi_fields(quantity) is MAGNETIC_DOI_FIELDS else ip
+        if model is None or level is None or recorded_doi_level(model, quantity) is not None:
+            continue
+        if levels.setdefault(Path(model).parent, level) != level:
+            raise ValueError(f"{Path(model).parent} holds models judged at different levels")
+    for scope, level in levels.items():
+        path = scope / f"{scope.name}_Inversion_Metadata_v01.json"
+        record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        judged = record.get("depth_of_investigation") or {}
+        record["depth_of_investigation"] = {**judged, "threshold": level}
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def rebased_links(scene: dict, source_parent, output_parent) -> dict:
+    """``scene`` with every local link it holds pointed from ``output_parent`` at the file it
+    named from ``source_parent``, as a scene written in another folder beside the same files
+    holds them, walked as ``scene_update.copy_scene_links`` walks them (``_map_links``)."""
+
+    import os
+    from pathlib import Path
+
+    from mining_pipeline.products.scene_update import _map_links
+
+    def relink(relative: str, _kind: str) -> str:
+        target = (Path(source_parent) / relative).resolve()
+        return Path(os.path.relpath(target, output_parent)).as_posix()
+
+    return _map_links(scene, relink)
+
+
 def _scene():
     vertices = np.array(
         [[-100, -100, 0], [100, -100, 0], [100, 100, 0], [-100, 100, 0]], dtype="<f4"

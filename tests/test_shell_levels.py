@@ -11,6 +11,7 @@ import pytest
 
 from mining_pipeline.core.magnetics import bodies, contour_levels
 from mining_pipeline.core.spatial.model_surfaces import read_surface
+from tests.helpers.scenes import record_doi_levels
 
 EPSG = 32649
 CELL = 25.0
@@ -179,7 +180,8 @@ def test_the_view_draws_a_fixed_level_as_the_model_cells_at_or_above_it(tmp_path
     block = _block(centres, width)
     (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
     assert shell["level_model"] == contour_levels.UNSMOOTHED_MODEL
-    shell_cells([shell], _ground, magnetic=0.2)
+    record_doi_levels([shell], magnetic=0.2)
+    shell_cells([shell], _ground)
     assert _drawn(shell) == _set(centres[block])
     run_points, run_faces = read_surface(shell["path"])
     assert _enclosed(run_points, run_faces, centres[block]).all()
@@ -212,7 +214,8 @@ def test_a_shell_leaves_out_the_cells_below_its_runs_sensitivity_floor(tmp_path)
     block = _block(centres, 5)
     (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
     assert shell["sensitivity_floor"] == pytest.approx(1.0)
-    shell_cells([shell], _ground, magnetic=0.2)
+    record_doi_levels([shell], magnetic=0.2)
+    shell_cells([shell], _ground)
     assert _drawn(shell) == _set(centres[block & ~weak])
     # The run's shell closes at the face of the last cell it wraps, where the cells end.
     run_points, _ = read_surface(shell["path"])
@@ -239,7 +242,8 @@ def test_a_block_cut_by_the_ground_and_the_core_depth_keeps_the_cells_between_th
         metadata={"depth_core_m": 130.0},
     )
     (shell,) = model_shells(folder, tmp_path / "shells", ground, EPSG, levels_si=(LEVEL,))
-    shell_cells([shell], ground, magnetic=0.2)
+    record_doi_levels([shell], magnetic=0.2)
+    shell_cells([shell], ground)
     kept = _column(centres, column) & (centres[:, 2] < TOP - 5.0) & (centres[:, 2] > TOP - 135.0)
     assert kept.sum() == 45 and _drawn(shell) == _set(centres[kept])
     # A blank cell counts as far below the level, so the run's surface crosses within a
@@ -273,7 +277,8 @@ def test_a_lone_cell_ringed_by_blanked_cells_is_one_cell_in_its_shell_and_the_vi
     model.cell_data["sensitivity"] = np.where(ring, 0.01, 1.0)
     model.save(path)
     (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
-    shell_cells([shell], _ground, magnetic=0.2)
+    record_doi_levels([shell], magnetic=0.2)
+    shell_cells([shell], _ground)
     assert _drawn(shell) == _set(centres[lone])
     shell_points, shell_faces = read_surface(shell["path"])
     assert _enclosed(shell_points, shell_faces, centres[lone]).all()
@@ -295,7 +300,8 @@ def test_a_shell_recorded_before_its_level_model_is_drawn_as_the_same_cells(tmp_
     )
     (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
     earlier = {key: value for key, value in shell.items() if key != "level_model"}
-    shell_cells([shell, earlier], _ground, magnetic=0.2)
+    record_doi_levels([shell, earlier], magnetic=0.2)
+    shell_cells([shell, earlier], _ground)
     assert _drawn(earlier) == _drawn(shell) == _set(centres[_block(centres, 2)])
 
 
@@ -308,7 +314,8 @@ def test_a_shell_that_records_no_display_cell_is_drawn_on_its_models_cells(tmp_p
     )
     (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
     unrecorded: dict = {**shell, "display_cell_m": None}
-    shell_cells([shell, unrecorded], _ground, magnetic=0.2)
+    record_doi_levels([shell, unrecorded], magnetic=0.2)
+    shell_cells([shell, unrecorded], _ground)
     assert unrecorded["cell_mask"]["cell"] == CELL
     assert unrecorded["cell_mask"] == shell["cell_mask"]
 
@@ -378,14 +385,16 @@ def test_a_licence_wide_model_is_drawn_beyond_the_areas_and_left_out_where_they_
     licence_wide_ground([licence, area])
     assert licence["drawn_within_basis"] == LICENCE_WIDE_GROUND
     assert "drawn_within_wkt" not in area
-    shell_cells([licence], _ground, magnetic=0.2)
+    record_doi_levels([licence], magnetic=0.2)
+    shell_cells([licence], _ground)
     # The eastern block is drawn; the western one, in ground the area's model covers, is not.
     assert _drawn(licence) == _set(centres[_block(centres, 3, corner=10)])
     # With no area model beside it the licence-wide model is drawn whole.
     name_scopes([alone], areas)
     licence_wide_ground([alone])
     assert alone["licence_wide"] is True and "drawn_within_wkt" not in alone
-    shell_cells([alone], _ground, magnetic=0.2)
+    record_doi_levels([alone], magnetic=0.2)
+    shell_cells([alone], _ground)
     assert _drawn(alone) == _set(centres[blocks(centres)])
 
 
@@ -460,7 +469,8 @@ def test_a_run_and_the_view_leave_the_same_held_cells_out_of_a_fixed_level(tmp_p
     np.testing.assert_allclose(read_surface(viewed["path"])[0], read_surface(drawn["path"])[0])
     from mining_pipeline.products.scene_solids import shell_cells
 
-    shell_cells([viewed], _ground, magnetic=0.2)
+    record_doi_levels([viewed], magnetic=0.2)
+    shell_cells([viewed], _ground)
     assert _drawn(viewed) == _set(centres[_block(centres, 3, corner=3)])
 
 

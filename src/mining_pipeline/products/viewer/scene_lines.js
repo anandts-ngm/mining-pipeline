@@ -206,6 +206,6 @@ void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2
         });
         return { step, indices: [...chosen.values()].sort((a, b) => a - b) };
     }
-    return { WEIGHTS, ORDER, DARK_CASING, LIGHT_CASING, PULL, VERTEX, FRAGMENT,
-        dark, casingFor, geometry, frame, materials, reach, weightOf, stationNumbers };
+    return { WEIGHTS, ORDER,
+        dark, geometry, frame, materials, reach, weightOf, stationNumbers };
 })();

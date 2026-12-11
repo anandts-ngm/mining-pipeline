@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from mining_pipeline.products.scene_compose import mask_cells
+from tests.helpers.scenes import record_doi_levels
 
 EPSG = 32649
 WEST, SOUTH = 683_000.0, 5_452_000.0
@@ -84,7 +85,8 @@ def test_a_shell_holds_every_model_cell_at_its_level_and_marks_those_beyond_the_
 
     shells = _magnetic_shells(tmp_path)
     _, centres, values = _model(tmp_path)
-    shell_cells(shells, _ground, magnetic=0.2)
+    record_doi_levels(shells, magnetic=0.2)
+    shell_cells(shells, _ground)
     for shell in shells:
         expected = centres[values >= shell["level"]]
         drawn = _centres(shell["cell_mask"])
@@ -149,7 +151,8 @@ def test_the_page_carries_each_shells_cells_shifted_with_it(tmp_path):
     from mining_pipeline.products.scene_solids import shell_cells
 
     shells = _magnetic_shells(tmp_path)
-    shell_cells(shells, _ground, magnetic=0.2)
+    record_doi_levels(shells, magnetic=0.2)
+    shell_cells(shells, _ground)
     shells[1] |= {"visible_default": False, "elevation_shift_m": 5.0}
     page = scene_compose.write_scene_html(
         tmp_path / "view",

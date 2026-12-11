@@ -21,7 +21,7 @@ from tests.helpers.browser import (
     run_node,
     viewer_scripts,
 )
-from tests.helpers.scenes import _scene
+from tests.helpers.scenes import _scene, record_doi_levels
 from tests.test_scene_below_doi import DOI_M, GROUND_M, _ground, _magnetic_shells
 
 CELL = 20.0
@@ -118,7 +118,8 @@ def test_a_shells_pieces_are_of_all_its_cells_inside_and_beyond_the_doi(tmp_path
 
     shells = _magnetic_shells(tmp_path)
     certain = [{**shell, "certainty": "core", "certainty_of": "shell"} for shell in shells]
-    shell_cells([*shells, *certain], _ground, magnetic=0.2)
+    record_doi_levels([*shells, *certain], magnetic=0.2)
+    shell_cells([*shells, *certain], _ground)
     for shell in shells:
         pieces = shell["solid_pieces"]
         held, _, _, _ = mask_cells(shell["cell_mask"])

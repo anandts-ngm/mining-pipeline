@@ -11,7 +11,7 @@ from mining_pipeline.core.datasets import scene_transport
 from mining_pipeline.core.datasets.scientific_scene import ScientificScene
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_native import NativeScene
-from mining_pipeline.products.scene_update import rebase_scene_links
+from tests.helpers.scenes import rebased_links
 
 
 def _scene():
@@ -112,7 +112,7 @@ def test_rebase_preserves_packed_assets_and_source_custody_fields(tmp_path):
     original, transport = _transport(source)
     transport["surfaces"][0]["scientific_metadata"]["source_path"] = "original/raw.tif"
     destination = tmp_path / "other directory"
-    rebased = rebase_scene_links(transport, source, destination)
+    rebased = rebased_links(transport, source, destination)
     ref = rebased["surfaces"][0]["image"]["scene_asset"]
     assert (destination / unquote(ref["path"])).resolve() == source / "preview.js"
     assert ref["sha256"] == transport["surfaces"][0]["image"]["scene_asset"]["sha256"]
@@ -132,7 +132,7 @@ def test_multidirectory_scene_views_keep_interval_and_document_links(tmp_path):
         "drillholes": [{"logs": [{"intervals": [{"photo": url}]}]}],
     }
     parent = tmp_path / "04_Magnetics"
-    moved = rebase_scene_links(scene, tmp_path, parent)
+    moved = rebased_links(scene, tmp_path, parent)
     parsed = urlsplit(moved["drillholes"][0]["logs"][0]["intervals"][0]["photo"])
     assert (parent / unquote(parsed.path)).resolve() == photo
     assert parsed.query == "view=1" and parsed.fragment == "core"
@@ -243,7 +243,7 @@ def test_reexport_preserves_the_asset_closure(tmp_path):
     transported = read_scene_payload(path, hydrate=False)
     assert read_scene_payload(path) == _scene()
     destination = tmp_path / "published"
-    rebased = rebase_scene_links(transported, source, destination)
+    rebased = rebased_links(transported, source, destination)
     republished = write_scene_document(destination / "scene.html", rebased)
     assert ScientificScene.read(republished).payload == original
     assert all(
@@ -344,7 +344,7 @@ def test_packed_native_scene_reexport_preserves_original_cell_identity_and_quant
     page = write_scene_document(source / "scene.html", original, asset_threshold_bytes=0)
     canonical = ScientificScene.read(page).payload
     destination = tmp_path / "republished"
-    rebased = rebase_scene_links(canonical, source, destination)
+    rebased = rebased_links(canonical, source, destination)
     republished = write_scene_document(destination / "scene.html", rebased, asset_threshold_bytes=0)
     native = NativeScene.read(republished)
     selected = native.pick("bodies:0", grid.get_cell(0).center)

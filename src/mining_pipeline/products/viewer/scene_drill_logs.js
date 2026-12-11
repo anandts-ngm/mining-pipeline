@@ -510,5 +510,5 @@ float w=max(drillSize.z,drillSize.w*metre);vh=s.y/w+s.x;return q+side*(r+0.4*w+s
         }
         return merged;
     }
-    return { create, colour, scale, details, pointDetails, trackDetails, trackColour, classRange, pieces, pointGeometry, ribbonGeometry, trackPlace, along, chainage, GLSL };
+    return { create, colour, scale, details, pointDetails, pieces, pointGeometry, trackPlace, along, chainage, GLSL };
 })();

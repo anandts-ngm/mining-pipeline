@@ -141,7 +141,6 @@ const SceneI18n = (() => {
         '3-D IP chargeable ground by resistivity': '3D ӨТ: цэнэглэгдэх бүс, эсэргүүцлээр ангилсан',
         'Chargeable, conductive': 'Цэнэглэгдэх, дамжуулагч', 'Chargeable, resistive': 'Цэнэглэгдэх, эсэргүүцэл ихтэй',
         // Ground labels and the floor
-        'ground surface ({0}-{1} m)': 'газрын гадарга ({0}-{1} m)', 'ground {0} m': 'газар {0} m',
         'Relative origin plane — not observed ground': 'Харьцангуй эхлэлийн хавтгай — ажигласан газар биш',
         "A level floor at RL {0} under everything drawn. Each body is drawn down to its own model's core depth ({1} m below ground for this view's magnetic models); a part whose base is flat there was cut by that limit, not by geology.":
             'Бүх зурагласан зүйлийн доор {0} өндөрт хэвтээ ёроол. Биет бүрийг өөрийн загварын цөмийн гүн хүртэл зурсан (энэ харагдацын соронзон загваруудад газраас доош {1} m); тэнд ёроол нь хавтгай болсон хэсгийг геологи биш, энэ хязгаар таслав.',
@@ -385,7 +384,6 @@ const SceneI18n = (() => {
         'Information': 'Мэдээлэл', '{0} ± {1} nats about the competing interpretations': 'өрсөлдөгч тайлбаруудын тухай {0} ± {1} нат',
         'Expected target': 'Хүлээгдэж буй зорилт', '{0} m, P10–P90 {1}–{2} m': '{0} m, P10–P90 нь {1}–{2} m',
         'Share crossing target': 'Зорилтыг огтлох хувь', 'Steepest ground': 'Хамгийн их налуу',
-        '{0}: no shell in this model': '{0}: энэ загварт ийм биет үүсээгүй',
         // Drill logs and details
         'Drillhole log channel': 'Цооногийн өгөгдлийн давхарга', 'Hole status': 'Цооногийн төлөв',
         'No value recorded / gap': 'Утга бүртгэгдээгүй / завсар',
@@ -407,7 +405,7 @@ const SceneI18n = (() => {
         // and the sentences the pipeline writes the same for every hole of a kind.
         'observation': 'ажиглалт', 'derived': 'тооцоолж гаргасан', 'model_prediction': 'загварын таамаг', 'interpretation': 'тайлал',
         'design_assumption': 'төслийн таамаглал', 'plan': 'төлөвлөгөө', 'geological_support': 'геологийн дэмжлэг',
-        'optical_context': 'оптик дэвсгэр', 'terrain_context': 'газрын гадаргын дэвсгэр',
+        'optical_context': 'оптик дэвсгэр',
         'eligible': 'шийдвэрт ашиглаж болно', 'diagnostic_only': 'зөвхөн оношилгоонд', 'support_evidence_only': 'зөвхөн дэмжих нотолгоо',
         'computed': 'тооцоолсон', 'failed': 'амжилтгүй', 'disabled': 'унтраасан', 'grid': 'торын',
         "planned straight path at the design's grid azimuth and dip; not drilled": 'төслийн торын азимут ба налуугаар төлөвлөсөн шулуун зам; өрөмдөөгүй',
@@ -466,8 +464,6 @@ const SceneI18n = (() => {
         'Evidence (Kass and Raftery, 1995)': 'Нотолгоо (Касс ба Рафтери, 1995)',
         "barren ground ranked first": "хүдэржилтгүй чулуулаг нэгдүгээр эрэмбэтэй",
         "barren ground first, weight {0}": "хүдэржилтгүй чулуулаг нэгдүгээрт, жин {0}",
-        "next {0}": "дараа нь {0}",
-        "barren ({0} next)": "хүдэржилтгүй (дараа нь {0})",
         "Deposit type (colour)": "Ордын төрөл (өнгө)",
         "Evidence (white glow)": "Нотолгоо (цагаан гэрэлтэлт)",
         "below 3: no glow": "3-аас бага: гэрэлтэхгүй",
@@ -546,8 +542,7 @@ const SceneI18n = (() => {
         'Cu-Zn volcanogenic massive sulphide': 'Cu-Zn галт уулын гаралтай массив сульфид',
         'Pyritic silicified replacement (distal or epithermal)': 'Пириттэй цахиуржсан орлуулалт (алслагдсан эсвэл эпитермал)',
         'Barren rock unit': 'Хүдэржилтгүй чулуулгийн нэгж',
-        'relative weight': 'харьцангуй жин', 'Deposit model ranked first': 'Нэгдүгээр эрэмбэтэй ордын загвар',
-        'no family observes the cell': 'нүдийг нэг ч нотолгооны бүлэг ажиглаагүй', 'no family': 'бүлэг алга', '1 family': '1 бүлэг',
+        'relative weight': 'харьцангуй жин',
         // Focus on a body.
         'Focus': 'Төвлөрөх', 'Leave focus': 'Төвлөрлөөс гарах',
         "Depth-to-top droppers, under Display and off when the page opens, are drawn from every shell, deposit body and coincidence volume shown: from the middle of the top face of its cell that lies least far below the ground up to the ground, labelled with its depth to top counted on its cells, a deposit body's after its name; a body whose top is at the ground has none. A deposit body too weak to glow is labelled only while the pointer rests on it, while its details are open or while Label everything is on.":

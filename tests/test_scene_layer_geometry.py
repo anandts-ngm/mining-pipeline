@@ -20,9 +20,8 @@ from mining_pipeline.engine.publication import headless
 from mining_pipeline.products import scene_assets
 from mining_pipeline.products.scene_assets import package_scene_assets, write_scene_document
 from mining_pipeline.products.scene_compose import cell_mask, textured_mesh
-from mining_pipeline.products.scene_update import rebase_scene_links
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
-from tests.helpers.scenes import _scene
+from tests.helpers.scenes import _scene, rebased_links
 
 SECTION_FIELDS = ["vertices", "faces", "uv"]
 
@@ -118,7 +117,7 @@ def test_a_hidden_layer_keeps_its_geometry_beside_the_page_and_reads_back_whole(
     assert (other.parent / reference["path"]).read_bytes() == (
         path.parent / reference["path"]
     ).read_bytes()
-    rebased = rebase_scene_links(transported, path.parent, tmp_path / "elsewhere")
+    rebased = rebased_links(transported, path.parent, tmp_path / "elsewhere")
     assert rebased["textured"][1]["geometry"]["scene_asset"]["path"] == (
         "../view/" + reference["path"]
     )

@@ -21,6 +21,7 @@ from mining_pipeline.products.scene_model_cells import (
     octree,
     read_model_cells,
 )
+from tests.helpers.scenes import record_doi_levels
 
 WEST, SOUTH, BASE = 683_000.0, 5_452_000.0, 600.0
 GROUND_M = 745.0
@@ -124,12 +125,9 @@ def test_a_model_s_cells_are_carried_as_its_own_octree_and_read_back_exactly(tmp
 
     path = _magnetic_model(tmp_path)
     notes: list[str] = []
-    (record,) = model_cells(
-        [_shell(path, "susceptibility", 0.01), _shell(path, "susceptibility", 0.02)],
-        _ground,
-        magnetic=DOI_LEVEL,
-        notes=notes,
-    )
+    shells = [_shell(path, "susceptibility", 0.01), _shell(path, "susceptibility", 0.02)]
+    record_doi_levels(shells, magnetic=DOI_LEVEL)
+    (record,) = model_cells(shells, _ground, notes=notes)
     assert notes == []
     assert record["key"] == "run-1: block_GROUND_B01|susceptibility"
     assert record["scale"] == "susceptibility" and record["log"] is False
@@ -185,9 +183,9 @@ def test_each_model_carries_its_own_stretch_over_its_cells_inside_in_its_palette
 
     from mining_pipeline.products import color_ramps
 
-    (magnetic,) = model_cells(
-        [_shell(_magnetic_model(tmp_path), "susceptibility", 0.01)], _ground, magnetic=DOI_LEVEL
-    )
+    magnetic_shells = [_shell(_magnetic_model(tmp_path), "susceptibility", 0.01)]
+    record_doi_levels(magnetic_shells, magnetic=DOI_LEVEL)
+    (magnetic,) = model_cells(magnetic_shells, _ground)
     centres = _centres()
     path = _write(
         tmp_path / "IP_3D" / "IP_3D_Chargeability_Model_v01.vtu",
@@ -204,7 +202,8 @@ def test_each_model_carries_its_own_stretch_over_its_cells_inside_in_its_palette
         _shell(path, "chargeability", 6.0, scope="ip-run: IP_3D", unit="mV/V"),
         _shell(path, "resistivity", 900.0, scope="ip-run: IP_3D_Resistors", unit="ohm-m"),
     ]
-    records = {record["quantity"]: record for record in model_cells(shells, _ground, ip=0.5)}
+    record_doi_levels(shells, ip=0.5)
+    records = {record["quantity"]: record for record in model_cells(shells, _ground)}
     expected = {
         "susceptibility": (magnetic, "geophysics rainbow", "linear", "SI"),
         "chargeability": (records["chargeability"], "plasma", "linear", "mV/V"),
@@ -249,7 +248,8 @@ def test_a_joint_ip_model_carries_its_chargeability_and_its_resistivity_in_log10
         _shell(path, "resistivity", 900.0, scope="ip-run: IP_3D_Resistors", unit="ohm-m"),
         _shell(path, "conductivity", 3.0, scope="ip-run: IP_3D_Conductors", unit="mS/m"),
     ]
-    records = {record["quantity"]: record for record in model_cells(shells, _ground, ip=0.5)}
+    record_doi_levels(shells, ip=0.5)
+    records = {record["quantity"]: record for record in model_cells(shells, _ground)}
     assert set(records) == {"chargeability", "resistivity"}
     assert records["resistivity"]["log"] is True and records["chargeability"]["log"] is False
     assert records["resistivity"]["key"] == "ip-run: IP_3D_Resistors|resistivity"
@@ -281,10 +281,8 @@ def test_a_model_that_is_no_octree_is_not_carried_and_the_view_says_so(tmp_path)
         high,
     )
     notes: list[str] = []
-    assert (
-        model_cells([_shell(path, "susceptibility", 0.01)], _ground, magnetic=0.5, notes=notes)
-        == []
-    )
+    record_doi_levels([_shell(path, "susceptibility", 0.01)], magnetic=0.5)
+    assert model_cells([_shell(path, "susceptibility", 0.01)], _ground, notes=notes) == []
     assert len(notes) == 1 and "not carried for sections" in notes[0]
     with pytest.raises(ValueError, match="lattice"):
         octree(
@@ -304,7 +302,8 @@ def test_a_view_s_model_cells_wait_beside_the_page_and_read_back_whole(tmp_path)
     from mining_pipeline.products.scene_assets import write_scene_document
 
     path = _magnetic_model(tmp_path)
-    models = model_cells([_shell(path, "susceptibility", 0.01)], _ground, magnetic=DOI_LEVEL)
+    record_doi_levels([_shell(path, "susceptibility", 0.01)], magnetic=DOI_LEVEL)
+    models = model_cells([_shell(path, "susceptibility", 0.01)], _ground)
     scene = {
         "epsg": 32649,
         "origin": [WEST, SOUTH, GROUND_M],

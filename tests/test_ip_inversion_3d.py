@@ -22,6 +22,7 @@ from mining_pipeline.core.ip.volume_outputs import CELL_LAYER
 
 # One writer for the receiver-file layout, shared with the 2.5-D test rather than copied.
 from tests.helpers.ip import _write_bin
+from tests.helpers.scenes import record_doi_levels
 
 EPSG = 32647
 REMOTE = REMOTE_M * 1.1
@@ -812,7 +813,8 @@ def test_the_view_reads_a_conductor_as_its_run_did(held):
         for b in bodies.load_bodies(out / "inversion")
         if b["scope"] == ip_inversion_3d.IP3D_CONDUCTOR_SCOPE
     ]
-    shell_cells(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    record_doi_levels(shells, magnetic=0.2, ip=0.4)
+    shell_cells(shells, lambda e, n: np.full(np.shape(e), z0))
     _cells_lie_within_their_shells(shells)
 
 
@@ -916,7 +918,8 @@ def test_the_view_reads_a_resistor_as_its_run_did(ceiling):
         if b["scope"] == ip_inversion_3d.IP3D_RESISTOR_SCOPE
     ]
     assert shells
-    shell_cells(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    record_doi_levels(shells, magnetic=0.2, ip=0.4)
+    shell_cells(shells, lambda e, n: np.full(np.shape(e), z0))
     _cells_lie_within_their_shells(shells)
     for shell in shells:
         assert shell["inside_doi_basis"].startswith(("sensitivity_doi_dc_index", "doi_dc_index"))
@@ -946,7 +949,8 @@ def test_a_run_written_before_the_resistor_shells_still_loads(inverted, tmp_path
         ip_inversion_3d.IP3D_SCOPE,
         ip_inversion_3d.IP3D_CONDUCTOR_SCOPE,
     }
-    shell_cells(shells, lambda e, n: np.full(np.shape(e), z0), magnetic=0.2, ip=0.4)
+    record_doi_levels(shells, magnetic=0.2, ip=0.4)
+    shell_cells(shells, lambda e, n: np.full(np.shape(e), z0))
     # Every shell that holds cells is judged against its depth of investigation.
     assert any(shell.get("cell_mask") for shell in shells)
     assert all("inside_doi_fraction" in shell for shell in shells if shell.get("cell_mask"))

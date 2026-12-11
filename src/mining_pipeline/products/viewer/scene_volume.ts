@@ -68,16 +68,6 @@ const SceneVolume = (() => {
         while (low < high) { const middle = (low + high) >> 1; if (values[middle] >= cutoff) low = middle + 1; else high = middle; }
         return low;
     }
-    /** The cells at or above ``cutoff`` and the cubic metres they fill, counted from the model's
-        own cells, of those inside the depth of investigation, or beyond it. */
-    function measure(cells: Cells, cutoff: number, flag: number = SceneModelCells.FLAG.inside) {
-        let count = 0, cubic = 0;
-        for (let c = 0; c < cells.count; c++) {
-            if (!(cells.flags[c] & flag) || !(cells.flags[c] & SceneModelCells.FLAG.value) || !(cells.values[c] >= cutoff)) continue;
-            count++; cubic += (cells.finest * 2 ** cells.level[c]) ** 3;
-        }
-        return {count, cubic};
-    }
     /** The levels a model's shells are drawn at, lowest first: each its shell's name, its value in
         the scale's unit, and what it is. */
     function presets(model: SceneModel, shells: SceneBody[]) {
@@ -260,5 +250,5 @@ const SceneVolume = (() => {
         return {sync, panel, summary, status: () => status, drawn: () => built?.key ?? "", presets: (key: string) => { const model = modelOf(key); return model ? presets(model, shells) : []; }};
     }
 
-    return {create, measure, presets, countAbove};
+    return {create};
 })();

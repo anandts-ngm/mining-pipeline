@@ -12,6 +12,7 @@ import pytest
 
 from tests.helpers.browser import before_first_draw, browser_result, require_browser
 from tests.helpers.laboratory import passing_gate
+from tests.helpers.scenes import record_doi_levels
 
 EPSG = 32649
 WEST, SOUTH = 683_000.0, 5_452_000.0
@@ -1158,7 +1159,8 @@ def test_a_shell_is_drawn_as_its_model_cells_inside_and_beyond_its_doi(tmp_path)
     # A shell the view contoured itself names the model it came from.
     assert {shell["authoritative_vtu"]["path"] for shell in shells} == {str(model)}
     ground = lambda e, n: np.full(np.shape(e), 800.0)  # noqa: E731
-    shell_cells(shells, ground, magnetic=0.2, ip=0.4)
+    record_doi_levels(shells, magnetic=0.2, ip=0.4)
+    shell_cells(shells, ground)
     for shell in shells:
         drawn = _cell_centres(shell["cell_mask"])
         assert drawn[:, 2].min() < 720.0 < drawn[:, 2].max()
@@ -1175,7 +1177,8 @@ def test_a_shell_is_drawn_as_its_model_cells_inside_and_beyond_its_doi(tmp_path)
         | {"footprint_wkt": box(WEST, SOUTH, edge, SOUTH + 400).wkt}
         for shell in shells
     ]
-    shell_cells(halves, ground, magnetic=0.2, ip=0.4)
+    record_doi_levels(halves, magnetic=0.2, ip=0.4)
+    shell_cells(halves, ground)
     for whole, half in zip(shells, halves, strict=True):
         assert _cell_centres(half["cell_mask"])[:, 0].max() < edge
         assert half["inside_doi_fraction"] == pytest.approx(whole["inside_doi_fraction"], abs=0.1)
@@ -1237,7 +1240,8 @@ def test_a_joint_models_conductor_is_judged_by_the_resistivitys_doi(tmp_path):
         for percentile, level in ((90.0, 12.0), (97.0, 25.0))
     ]
     ground = lambda e, n: np.full(np.shape(e), 800.0)  # noqa: E731
-    shell_cells(shells, ground, magnetic=0.2, ip=0.4)
+    record_doi_levels(shells, magnetic=0.2, ip=0.4)
+    shell_cells(shells, ground)
     for shell in shells:
         assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
         assert 0.0 < shell["inside_doi_fraction"] < 1.0
@@ -1328,7 +1332,8 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
             "level_kind": "absolute",
         },
     ]
-    shell_cells(resistors, lambda e, n: np.full(np.shape(e), 800.0), magnetic=0.2, ip=0.4)
+    record_doi_levels(resistors, magnetic=0.2, ip=0.4)
+    shell_cells(resistors, lambda e, n: np.full(np.shape(e), 800.0))
     for shell in resistors:
         assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
         assert len(_cell_centres(shell["cell_mask"]))
@@ -1713,7 +1718,8 @@ def test_a_resistivity_shell_leaves_out_the_cells_its_run_recorded_held_at_a_bou
         {k: v for k, v in shell.items() if k not in {"contour_scale", "held_at_bound_field"}}
         for shell in shells
     ]
-    shell_cells([*shells, *legacy], ground, magnetic=0.2, ip=0.4)
+    record_doi_levels([*shells, *legacy], magnetic=0.2, ip=0.4)
+    shell_cells([*shells, *legacy], ground)
 
     def nearest(points, point) -> float:
         return float(np.linalg.norm(points - point, axis=1).min())
@@ -2203,7 +2209,8 @@ def test_an_ip_shell_is_judged_at_its_runs_doi_and_holds_the_same_cells_however_
     monkeypatch.setattr(isosurfaces, "REFINED_SAMPLES", 100_000)
     (plain,) = _chargeability_model(tmp_path / "plain", 0.0)
     (padded,) = _chargeability_model(tmp_path / "padded", 1000.0)
-    scene_solids.shell_cells([plain, padded], ground, ip=0.4)
+    record_doi_levels([plain, padded], ip=0.4)
+    scene_solids.shell_cells([plain, padded], ground)
 
     assert plain["inside_doi_fraction"] == 1.0 and "beyond" not in plain["cell_mask"]
     assert plain["inside_doi_basis"] == "doi_ip_index at most 0.4"

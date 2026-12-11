@@ -321,8 +321,6 @@ def model_cells(
     shells: Sequence[dict],
     terrain,
     *,
-    magnetic: float | None = None,
-    ip: float | None = None,
     notes: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The cells of each model the view's ``shells`` were contoured from, one record per model
@@ -334,8 +332,7 @@ def model_cells(
     for none), its own colour stretch over its cells inside (:func:`model_stretch`) and its
     ``cells`` (``scene_transport.MODEL_CELL_FIELDS``).
 
-    Each model is read as its first shell's solid reads it (``scene_models.shell_reading``;
-    ``magnetic`` and ``ip`` stand for a level its model does not record, as for the solids),
+    Each model is read as its first shell's solid reads it (``scene_models.shell_reading``),
     within that shell's core depth and footprint under ``terrain``. A certainty shell and a
     deposit body add no model. A model that is no octree the page can read, or whose record would
     not fit one of the page's assets, is not carried, and ``notes`` says so."""
@@ -380,7 +377,7 @@ def model_cells(
         side = (high - low)[:, 0]
         centres = (low + high) / 2.0
         for (scope, quantity), shell in models.items():
-            reading = shell_reading(shell, mesh.cell_data, Path(path), magnetic=magnetic, ip=ip)
+            reading = shell_reading(shell, mesh.cell_data, Path(path))
             if reading is None:
                 continue
             raw = np.asarray(mesh.cell_data[reading.values_field], dtype=float)
