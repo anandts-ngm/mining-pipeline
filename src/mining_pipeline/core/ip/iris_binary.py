@@ -20,8 +20,18 @@ FORMAT_VERSION = 0x80000002
 #: stacks all sit at one limit is stored at that limit with q = 0, and it is not a measurement.
 #: ST-L1 reading 14 holds -299.99 (its windows average -3508) and reading 17 holds 999.99
 #: (its windows average 10345), both with a clear overload flag. The values are kept as stored;
-#: QC treats them as overloads.
+#: the reader marks them (``at_full_scale``) and QC sets them aside as overloads.
 CHARGEABILITY_LIMITS_MV_V = (-299.99, 999.99)
+
+
+def at_full_scale(m_mv_v) -> np.ndarray:
+    """Which stored chargeabilities lie at either limit of the receiver's range
+    (``CHARGEABILITY_LIMITS_MV_V``), an overload its flag can miss."""
+
+    lower, upper = CHARGEABILITY_LIMITS_MV_V
+    values = np.asarray(m_mv_v, dtype=float)
+    # The limits are stored as float32, which reads back as -299.98999 and 999.98999.
+    return (values <= lower + 0.005) | (values >= upper - 0.005)
 
 
 _HEADER = struct.Struct("<I c 1024s")

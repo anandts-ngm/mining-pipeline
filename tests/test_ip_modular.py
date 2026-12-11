@@ -204,9 +204,14 @@ def test_chargeability_at_either_receiver_limit_is_excluded_as_an_overload(tmp_p
 
 
 def test_a_primary_voltage_below_the_minimum_removes_the_resistance_and_the_chargeability():
+    from mining_pipeline.core.ip.contracts import FULL_SCALE_FIELD
+    from mining_pipeline.core.ip.iris_binary import at_full_scale
+
     frame = mixed_readings()
     frame["vp_mv"] = [120.0, 0.9, 1.0, np.nan]
     frame["m_mv_v"] = [5.0, 6.0, 999.99, 8.0]
+    # An IRIS line's readings, as its reader marks them.
+    frame[FULL_SCALE_FIELD] = at_full_scale(frame["m_mv_v"])
 
     result = assess_readings(frame, InversionSettings(minimum_primary_voltage_mv=1.0))
 
@@ -221,6 +226,38 @@ def test_a_primary_voltage_below_the_minimum_removes_the_resistance_and_the_char
     ]
     standard = assess_readings(frame, InversionSettings())
     assert standard.use_dc.tolist() == [True, True, False, False]
+
+
+def test_only_a_receiver_whose_range_is_known_sets_a_reading_aside_at_its_limits(tmp_path):
+    """-299.99 and 999.99 mV/V are the limits of an IRIS receiver's range. A GDP-32 line's
+    readings carry no mark of them, so one at those values is kept, alone and beside an IRIS
+    line whose reading at its limit is set aside, as the lines of a joint model are assessed."""
+
+    from mining_pipeline.core.ip.contracts import FULL_SCALE_FIELD
+    from mining_pipeline.core.ip.readers import read_elrec_bin
+    from tests.helpers.ip import REMOTE, _write_bin
+
+    common = {"x_b": REMOTE, "x_n": REMOTE, "z_a": 1000.0, "z_m": 1000.0, "iab_ma": 1000.0}
+    _write_bin(
+        tmp_path / "IRIS.bin",
+        [
+            {**common, "x_a": 0.0, "x_m": 50.0, "vp_mv": 120.0, "rho": 200.0, "m": 7.0},
+            {**common, "x_a": 0.0, "x_m": 100.0, "vp_mv": 80.0, "rho": 150.0, "m": 999.99},
+        ],
+    )
+    _instrument, iris = read_elrec_bin(tmp_path / "IRIS.bin")
+    assert iris[FULL_SCALE_FIELD].tolist() == [False, True]
+    # The same readings as another receiver's reader gives them: no mark, whatever the values.
+    other = iris.drop(columns=FULL_SCALE_FIELD).assign(m_mv_v=[-299.99, 999.99])
+
+    alone = assess_readings(other, InversionSettings())
+    assert alone.use_ip.tolist() == [True, True]
+    assert "chargeability_full_scale" not in alone.qc_reason.tolist()
+
+    together = pd.concat([iris.assign(line_id="IRIS"), other.assign(line_id="GDP")])
+    result = assess_readings(together.reset_index(drop=True), InversionSettings())
+    assert result.use_ip.tolist() == [True, False, True, True]
+    assert result.qc_reason.eq("chargeability_full_scale").tolist() == [False, True, False, False]
 
 
 def test_a_declared_injection_loses_its_resistances_and_chargeabilities_with_its_reason():

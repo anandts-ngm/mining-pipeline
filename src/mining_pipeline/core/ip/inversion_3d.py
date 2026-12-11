@@ -26,6 +26,7 @@ from .chargeability_groups import (
 )
 from .contracts import (
     CHARGEABILITY_GROUP_FIELD,
+    FULL_SCALE_FIELD,
     IP3D_CONDUCTOR_SCOPE,
     IP3D_RESISTOR_SCOPE,
     IP3D_SCOPE,
@@ -169,8 +170,9 @@ def _line_readings(ip_support, terrain_of):
         combined["station_geometry_ambiguous"] = (
             combined["station_geometry_ambiguous"].fillna(False).astype(bool)
         )
-    # Only the lines that declare a remote electrode carry its flag; the others placed none.
-    for flag in ("remote_b_located", "remote_n_located"):
+    # Only the lines that declare a remote electrode carry its flag; the others placed none. Only
+    # the lines of a receiver whose range is known carry the full-scale mark; the others have none.
+    for flag in ("remote_b_located", "remote_n_located", FULL_SCALE_FIELD):
         if flag in combined:
             combined[flag] = combined[flag].fillna(False).astype(bool)
     return combined, tuple(line_facts)

@@ -276,7 +276,7 @@ def _write_delivery(
         + ". Vertical coordinates are displayed in metres; no vertical-datum transformation was applied.",
         "Method: DC voltage/current data recover bounded log-conductivity. Linearized IP then recovers intrinsic chargeability with that conductivity fixed. Chargeability is inverted as a fraction and displayed in mV/V.",
         "The per-reading QC files retain all observations and exclusion reasons. Readings the "
-        "receiver flagged as overloaded, readings at either limit of its "
+        "receiver flagged as overloaded, readings at either limit of an IRIS receiver's "
         f"{CHARGEABILITY_LIMITS_MV_V[0]} to {CHARGEABILITY_LIMITS_MV_V[1]} mV/V chargeability "
         "range (which arrive without the flag) and readings at or below the minimum primary "
         "voltage are excluded. Decay-shape warnings increase IP uncertainty; negative "

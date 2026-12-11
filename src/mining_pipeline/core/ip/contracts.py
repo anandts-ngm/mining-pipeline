@@ -49,6 +49,12 @@ CLASS_UNIT = "x threshold"
 #: The model field naming, cell by cell, the chargeability fit whose ground the cell lies in
 #: (1 for the first), written where a model holds more than one (``chargeability_views``).
 CHARGEABILITY_GROUP_FIELD = "chargeability_group"
+#: The column of a line's readings that marks a chargeability its receiver stored at a limit of
+#: its range, an overload the receiver's own flag can miss, which QC sets aside
+#: (``quality.full_scale_chargeability``). Only the reader of a receiver whose range is known
+#: writes it (``iris_binary.at_full_scale``); a GDP-32 dump states none, so its readings carry no
+#: such column and none of them is set aside for it.
+FULL_SCALE_FIELD = "chargeability_full_scale"
 
 
 def chargeability_scope(group: int) -> str:

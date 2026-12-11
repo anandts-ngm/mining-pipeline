@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .contracts import FULL_SCALE_FIELD
 from .iris_binary import CHARGEABILITY_LIMITS_MV_V
 
 MONOTONE_FRACTION_FLOOR = 0.5
@@ -429,14 +430,14 @@ def judge_repeats(frame, settings, *, line_id=None) -> RepeatJudgement:
 
 
 def full_scale_chargeability(frame) -> np.ndarray:
-    """Readings at either limit of the receiver's range, an overload the flag can miss."""
+    """Readings their receiver's reader marked at a limit of its range (``FULL_SCALE_FIELD``),
+    an overload the flag can miss. The limits are a receiver's own, so only a reader that knows
+    them marks any: a line read from another receiver, or several lines of which only some are
+    IRIS lines, keeps every reading it did not mark."""
 
-    if "m_mv_v" not in frame:
+    if FULL_SCALE_FIELD not in frame:
         return np.zeros(len(frame), bool)
-    lower, upper = CHARGEABILITY_LIMITS_MV_V
-    values = frame["m_mv_v"].to_numpy(float)
-    # The limits are stored as float32, which reads back as -299.98999 and 999.98999.
-    return (values <= lower + 0.005) | (values >= upper - 0.005)
+    return frame[FULL_SCALE_FIELD].fillna(False).to_numpy(bool)
 
 
 def declared_exclusions(frame, settings, line_id=None):
@@ -668,7 +669,7 @@ def qc_summary(frame):
         "declared_exclusions": declared,
         "policy": (
             "Invalid numerical data/geometry, primary voltages at or below the minimum, receiver "
-            "overload, chargeability at either limit of the receiver's "
+            "overload, chargeability at either limit of an IRIS receiver's "
             f"{CHARGEABILITY_LIMITS_MV_V[0]} to {CHARGEABILITY_LIMITS_MV_V[1]} mV/V range and "
             "injections excluded by declaration, with their stated reason, are excluded; decay "
             "warnings retained with increased IP uncertainty; negative values alone are not "

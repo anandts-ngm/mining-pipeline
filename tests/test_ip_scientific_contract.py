@@ -15,6 +15,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     contract_from_normalized,
 )
 from mining_pipeline.core.ip import iris_binary
+from mining_pipeline.core.ip.contracts import FULL_SCALE_FIELD
 from mining_pipeline.core.ip.normalization import (
     _UNITS,
     _validate,
@@ -185,9 +186,15 @@ def test_public_default_frame_columns_values_and_metadata_stay_compatible(tmp_pa
     expected_metadata, expected = iris_binary._read_elrec_bin(source)
     metadata, frame = read_elrec_bin(source, cache_root=tmp_path / "cache")
     assert metadata == expected_metadata
-    assert list(frame.columns) == list(expected.columns) + ["normalization_valid"]
+    # The reader adds what it derives from the native values: their validity and the readings
+    # at a limit of the receiver's range, which QC sets aside.
+    assert list(frame.columns) == list(expected.columns) + [
+        "normalization_valid",
+        FULL_SCALE_FIELD,
+    ]
+    assert frame[FULL_SCALE_FIELD].tolist() == iris_binary.at_full_scale(expected.m_mv_v).tolist()
     pd.testing.assert_frame_equal(
-        frame.drop(columns="normalization_valid"), expected, check_flags=False
+        frame.drop(columns=["normalization_valid", FULL_SCALE_FIELD]), expected, check_flags=False
     )
     assert (
         frame.attrs["scientific_contract"]["provenance"]["source_id"]
