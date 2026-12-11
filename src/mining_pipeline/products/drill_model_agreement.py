@@ -27,6 +27,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.drilling.deposit_check import judge_readings
+from mining_pipeline.core.interpretation.evidence_contract import HOLE_UNSEEN
 from mining_pipeline.products.deposit_hypotheses import factor_text
 
 __all__ = [
@@ -62,8 +63,6 @@ SAME, RELATED, DIFFERENT, BARREN = (
 )
 #: A hole that no area or body of the hypotheses run holds is set against the licence's priors.
 NO_HYPOTHESIS = "licence priors only"
-#: The kinds a drill hole never shows (``deposit_check.UNSEEN``), left off the pages.
-UNSEEN = ("shape", "size", "depth", "resistivity")
 #: The kinds of evidence a hole shows, as the pages name them.
 KIND_WORDS = {
     "host_rock": "Host rock",
@@ -389,7 +388,7 @@ def _hole(models, hole, own, tested, observations, rankings, hypotheses, commodi
                     str(row.get("reason") or ""),
                 )
             )
-        elif evidence.startswith("rock_geochemistry:") or evidence in UNSEEN:
+        elif evidence.startswith("rock_geochemistry:") or evidence in HOLE_UNSEEN:
             continue
         else:
             name = KIND_WORDS.get(evidence) or (

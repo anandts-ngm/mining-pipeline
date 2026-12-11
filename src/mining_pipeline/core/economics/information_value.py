@@ -134,14 +134,14 @@ HOLE_PARTITIONS: dict[str, tuple[str, ...]] = {"intrusion_proximity": ("inside",
 def hole_readings(compiled) -> dict[str, tuple[tuple[str, ...], ...]]:
     """Each kind of evidence a drilled hole shows, with the sets of levels it can tell apart:
     every kind the licence's models score except those ``drilling.deposit-check`` finds no hole
-    showing (``deposit_check.UNSEEN``) and the rock chips, which are not core. The logged
-    magnetite and sulphides show their present levels or rule them out (``deposit_check.PRESENT``),
+    showing (``evidence_contract.HOLE_UNSEEN``) and the rock chips, which are not core. The logged
+    magnetite and sulphides show their present levels or rule them out (``HOLE_PRESENT``),
     a hole is inside intrusive rock or not, and every other kind is read level by level."""
 
-    from mining_pipeline.core.drilling.deposit_check import PRESENT, UNSEEN
+    from mining_pipeline.core.interpretation.evidence_contract import HOLE_PRESENT, HOLE_UNSEEN
 
-    unseen = {*UNSEEN, "rock_geochemistry"}
-    split = {**PRESENT, **HOLE_PARTITIONS}
+    unseen = {*HOLE_UNSEEN, "rock_geochemistry"}
+    split = {**HOLE_PRESENT, **HOLE_PARTITIONS}
     found: dict[str, tuple[tuple[str, ...], ...]] = {}
     for name in compiled.model.likelihoods:
         kind = name.split(":", 1)[0]

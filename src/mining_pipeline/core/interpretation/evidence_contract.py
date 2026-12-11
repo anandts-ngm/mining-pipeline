@@ -34,6 +34,8 @@ __all__ = [
     "DEPENDENCE_SETTINGS",
     "ELECTRICAL",
     "FAMILIES",
+    "HOLE_PRESENT",
+    "HOLE_UNSEEN",
     "MORPHOLOGY",
     "MORPHOLOGY_KINDS",
     "NOT_OBSERVED_STATUS",
@@ -234,6 +236,20 @@ class Observation:
 
 #: The IP levels that split chargeable ground by the resistivity of the same model.
 SPLIT_BY_RESISTIVITY = ("chargeable_conductive", "chargeable_resistive")
+#: The kinds of evidence a drilled hole does not show, and why: the deposit check reads none of
+#: them from a hole, and the value of information counts none of them among what a hole reads.
+HOLE_UNSEEN = {
+    "shape": "a drill hole shows no body's shape",
+    "size": "a drill hole shows no body's plan size",
+    "depth": "a drill hole shows no body's depth to top",
+    "resistivity": "the logs record no resistivity",
+}
+#: The levels a hole shows where its logged magnetite or sulphides reach the declared share of its
+#: logged metres; below that share the hole rules them out and allows every other level.
+HOLE_PRESENT = {
+    "magnetic": ("direct",),
+    "ip": ("chargeable_conductive", "chargeable_resistive"),
+}
 #: The dependency group the IP and the resistivity form where the IP reads the resistivity of
 #: its own model, and, where the scoring applies :data:`ACQUISITION`, where they are read from
 #: one acquisition.

@@ -80,6 +80,8 @@ from mining_pipeline.core.interpretation.deposit_hypotheses import (
 from mining_pipeline.core.interpretation.deposit_models import LEVELS, CompiledHypotheses, Cut
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 from mining_pipeline.core.interpretation.evidence_contract import (
+    HOLE_PRESENT,
+    HOLE_UNSEEN,
     Observation,
     bayes_factors,
     score,
@@ -109,18 +111,6 @@ __all__ = [
     "system_intervals",
 ]
 
-UNSEEN = {
-    "shape": "a drill hole shows no body's shape",
-    "size": "a drill hole shows no body's plan size",
-    "depth": "a drill hole shows no body's depth to top",
-    "resistivity": "the logs record no resistivity",
-}
-#: The levels a hole shows where its logged magnetite or sulphides reach the declared share of its
-#: logged metres; below that share the hole rules them out and allows every other level.
-PRESENT = {
-    "magnetic": ("direct",),
-    "ip": ("chargeable_conductive", "chargeable_resistive"),
-}
 #: The references every deposit model is set against (``reference_check``).
 REFERENCES = ("uniform", "null")
 REFERENCE_COLUMNS = (
@@ -437,15 +427,17 @@ def hole_evidence(
     (``settings.geochemistry.unusable``). A historical hole's laboratory assays are not the
     pXRF's, so it is read with none (``historical_check``)."""
 
-    found: dict[str, Observation] = {kind: Observation(None, why) for kind, why in UNSEEN.items()}
+    found: dict[str, Observation] = {
+        kind: Observation(None, why) for kind, why in HOLE_UNSEEN.items()
+    }
     found.update(_geology(rocks[rocks["hole_id"] == hole], compiled))
     own = features[features["hole_id"] == hole]
     if own.empty:
         for kind in ("magnetic", "ip"):
             found[kind] = Observation(None, "the hole has no logged mineral intensities")
     else:
-        found["magnetic"] = _response(own, settings.magnetite, PRESENT["magnetic"], "magnetic")
-        found["ip"] = _response(own, settings.sulphides, PRESENT["ip"], "ip")
+        found["magnetic"] = _response(own, settings.magnetite, HOLE_PRESENT["magnetic"], "magnetic")
+        found["ip"] = _response(own, settings.sulphides, HOLE_PRESENT["ip"], "ip")
     if own.empty:
         for system in compiled.systems:
             found[f"mineral_system:{system}"] = Observation(None, "no logged alteration")
