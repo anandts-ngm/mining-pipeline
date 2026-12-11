@@ -26,6 +26,7 @@ from mining_pipeline.products import (
     package_outputs,
     sheet_package,
 )
+from mining_pipeline.products.qgis_project import qgis_rgba
 
 __all__ = [
     "AREA_COLOUR",
@@ -159,7 +160,7 @@ def layers(
         style = categorized_qml(
             "block_id",
             [
-                (block, block, polygon_fill(_rgba(colour, 0.35), _rgba(colour), _mm(0.6)))
+                (block, block, polygon_fill(qgis_rgba(colour, 0.35), qgis_rgba(colour), _mm(0.6)))
                 for (_, block, _), colour in zip(blocks, colours, strict=True)
             ],
             geometry_type=2,
@@ -186,7 +187,7 @@ def layers(
                 gpd.GeoDataFrame(frame, geometry="geometry", crs=crs),  # ty: ignore[no-matching-overload]
                 "Survey lines",
                 COVERAGE,
-                single_symbol_qml(line_symbol(_rgba(LINE_COLOUR), _mm(0.15)), geometry_type=1),
+                single_symbol_qml(line_symbol(qgis_rgba(LINE_COLOUR), _mm(0.15)), geometry_type=1),
                 visible=False,
                 label="line_id",
                 label_scale=package_outputs.DETAIL_LABEL_SCALE,
@@ -243,16 +244,11 @@ def _mm(points: float) -> float:
     return round(points * package_outputs.MM_PER_POINT, 3)
 
 
-def _rgba(colour: str, alpha: float = 1.0) -> str:
-    red, green, blue = (round(255 * value) for value in color_ramps.hex_to_rgb(colour))
-    return f"{red},{green},{blue},{round(255 * alpha)}"
-
-
 def _outline(colour: str, points: float, *, dash: bool = False) -> str:
     from mining_pipeline.products.qgis_project import polygon_outline, single_symbol_qml
 
     return single_symbol_qml(
-        polygon_outline(_rgba(colour), _mm(points), dash=dash), geometry_type=2
+        polygon_outline(qgis_rgba(colour), _mm(points), dash=dash), geometry_type=2
     )
 
 

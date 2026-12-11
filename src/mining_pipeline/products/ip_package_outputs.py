@@ -47,6 +47,7 @@ from mining_pipeline.products import (
     sheet_package,
 )
 from mining_pipeline.products.ip_section_display import DOI_MEDIAN_WORDS
+from mining_pipeline.products.qgis_project import qgis_rgba
 
 if TYPE_CHECKING:
     from mining_pipeline.products.ip_package import _Context
@@ -558,7 +559,7 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
     line_style = categorized_qml(
         "detail_area",
         [
-            (area, f"{area} lines" if area else "other lines", line_symbol(_rgba(colour), 0.6))
+            (area, f"{area} lines" if area else "other lines", line_symbol(qgis_rgba(colour), 0.6))
             for area, colour in colours.items()
         ],
         geometry_type=1,
@@ -590,7 +591,7 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
         layers += [
             package_outputs.Layer(
                 "chargeable_stretches", stretch_frame, "Chargeable stretches inside the IP DOI",
-                "Lines", style=single_symbol_qml(line_symbol(_rgba(top), 1.4), geometry_type=1),
+                "Lines", style=single_symbol_qml(line_symbol(qgis_rgba(top), 1.4), geometry_type=1),
             ),
             package_outputs.Layer(
                 "electrodes", electrodes, "Electrodes (station chainage)", "Lines",
@@ -636,7 +637,10 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
         )
         style = categorized_qml(
             "name",
-            [(name, name, polygon_outline(_rgba(colour), 0.6)) for name, _, _, colour in c.areas],
+            [
+                (name, name, polygon_outline(qgis_rgba(colour), 0.6))
+                for name, _, _, colour in c.areas
+            ],
             geometry_type=2,
         )
         layers.append(
@@ -647,7 +651,7 @@ def _layers(c: _Context, stretches: list[dict]) -> list[package_outputs.Layer]:
     if c.boundary:
         licence = gpd.GeoDataFrame(geometry=list(c.boundary), crs=crs)  # ty: ignore[no-matching-overload]
         style = single_symbol_qml(
-            polygon_outline(_rgba(map_sheets.BOUNDARY_COLOUR), 0.5, dash=True), geometry_type=2
+            polygon_outline(qgis_rgba(map_sheets.BOUNDARY_COLOUR), 0.5, dash=True), geometry_type=2
         )
         layers.append(
             package_outputs.Layer(
@@ -672,7 +676,7 @@ def _class_style(shells) -> str:
                 quantity,
                 quantity.replace("_", ", ", 1).capitalize(),
                 polygon_outline(
-                    ",".join(str(round(v * 255)) for v in shell_colour(quantity)) + ",255",
+                    qgis_rgba(shell_colour(quantity)),
                     0.6,
                 ),
             )
@@ -707,8 +711,12 @@ def _shell_style(shells, scale: color_ramps.ColorScale, quantity: str = "chargea
     return categorized_qml(
         "body",
         [
-            (str(body.body), words(body), polygon_outline(f"{r},{g},{b},255", 0.6))
-            for body, (r, g, b, _) in zip(bodies.itertuples(), colours, strict=True)
+            (
+                str(body.body),
+                words(body),
+                polygon_outline(qgis_rgba(np.divide(colour[:3], 255)), 0.6),
+            )
+            for body, colour in zip(bodies.itertuples(), colours, strict=True)
         ],
         geometry_type=2,
     )
@@ -755,13 +763,6 @@ _SHELL_WORDS = {
 
 def _table_name(text: str) -> str:
     return sheet_package.safe_name(text.replace("-", "_"), "volume").lower()
-
-
-def _rgba(colour: str) -> str:
-    from matplotlib.colors import to_rgb
-
-    red, green, blue = (round(value * 255) for value in to_rgb(colour))
-    return f"{red},{green},{blue},255"
 
 
 # ---- rasters -------------------------------------------------------------------------------------

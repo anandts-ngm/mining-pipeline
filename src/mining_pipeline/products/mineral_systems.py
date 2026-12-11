@@ -31,6 +31,7 @@ from mining_pipeline.products import (
     qgis_project,
     sheet_package,
 )
+from mining_pipeline.products.qgis_project import qgis_rgba
 
 #: Number of a system's groups anomalous, from none to six, on the muted family of the
 #: geological legends (core/geology/geology_legend.py): an ordinal class, not a measured value.
@@ -222,13 +223,6 @@ def write_rasters(output: Path, records: Sequence[dict[str, Any]], folder: Path,
 
 
 # ---- layers ----------------------------------------------------------------------------------
-def _rgba(colour: str) -> str:
-    from mining_pipeline.products.color_ramps import hex_to_rgb
-
-    red, green, blue = (round(255 * channel) for channel in hex_to_rgb(colour))
-    return f"{red},{green},{blue},255"
-
-
 def _family(frame) -> str:
     """Whether a layer holds points, lines or polygons (``Point``, ``Line``, ``Polygon``); a
     layer of no feature is styled as lines, as mapped structures are."""
@@ -240,10 +234,10 @@ def _family(frame) -> str:
 def _outline(colour: str, width: float, *, dash: bool = False, geometry: str = "Polygon") -> str:
     if geometry == "Line":
         return qgis_project.single_symbol_qml(
-            qgis_project.line_symbol(_rgba(colour), width, dash=dash), geometry_type=1
+            qgis_project.line_symbol(qgis_rgba(colour), width, dash=dash), geometry_type=1
         )
     return qgis_project.single_symbol_qml(
-        qgis_project.polygon_outline(_rgba(colour), width, dash=dash), geometry_type=2
+        qgis_project.polygon_outline(qgis_rgba(colour), width, dash=dash), geometry_type=2
     )
 
 

@@ -487,8 +487,7 @@ def graduated_symbols(
     for index in range(len(edges) - 1):
         midpoint = (edges[index] + edges[index + 1]) / 2.0
         position = min(1.0, max(0.0, (midpoint - minimum) / (maximum - minimum)))
-        red, green, blue = color_ramps.sample(ramp, position)
-        colour = f"{round(red * 255)},{round(green * 255)},{round(blue * 255)},255"
+        colour = qgis_rgba(color_ramps.sample(ramp, position))
         if geometry == "line":
             specs.append(line_symbol(colour, width_mm))
         elif geometry == "marker":
@@ -1126,11 +1125,15 @@ def _contrast_enhancement(tag: str, minimum: float, maximum: float) -> ET.Elemen
     return element
 
 
-def qgis_rgba(colour: str, opacity: float = 1.0) -> str:
-    """A ``#rrggbb`` colour as the ``r,g,b,a`` text QGIS symbols take, opaque or at
-    ``opacity`` (0 to 1)."""
+def qgis_rgba(colour, opacity: float = 1.0) -> str:
+    """A colour (``#rrggbb``, a name matplotlib knows, or red, green and blue from 0 to 1) as the
+    ``r,g,b,a`` text QGIS symbols take, each channel rounded to the nearest of its 256 steps,
+    opaque or at ``opacity`` (0 to 1). Every QGIS style the packages write takes its colours
+    from here."""
 
-    red, green, blue = (round(channel * 255) for channel in color_ramps.hex_to_rgb(colour))
+    from matplotlib.colors import to_rgb
+
+    red, green, blue = (round(channel * 255) for channel in to_rgb(colour))
     return f"{red},{green},{blue},{round(255 * opacity)}"
 
 

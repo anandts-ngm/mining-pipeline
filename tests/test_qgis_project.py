@@ -1320,3 +1320,30 @@ def test_a_colour_is_written_as_qgis_takes_it_opaque_or_at_an_opacity():
 
     assert qgis_rgba("#ff8000") == "255,128,0,255"
     assert qgis_rgba("#ff8000", 0.6) == "255,128,0,153"
+
+
+def test_every_colour_form_the_packages_write_reads_as_its_own_channels():
+    """The one colour writer gives, for every form the packages hand it, the text they wrote
+    each their own way before (the presentation review of 11 December 2026, PRS-07): a hex
+    colour's channels as its own two digits read them, whether rounded or cut, a named colour,
+    red, green and blue from 0 to 1, and a colour already in 8-bit channels, and an opacity of
+    n/255 as n."""
+
+    import numpy as np
+    from matplotlib.colors import to_rgb
+
+    from mining_pipeline.products.qgis_project import qgis_rgba
+
+    for byte in range(256):
+        hex_colour = f"#{byte:02x}{255 - byte:02x}{byte // 2:02x}"
+        digits = ",".join(str(int(hex_colour[i : i + 2], 16)) for i in (1, 3, 5))
+        assert qgis_rgba(hex_colour, byte / 255) == f"{digits},{byte}"
+        cut = ",".join(str(int(v * 255)) for v in color_ramps.hex_to_rgb(hex_colour))
+        assert qgis_rgba(hex_colour) == f"{cut},255"
+        assert qgis_rgba(np.divide([byte, 255 - byte, byte // 2], 255)) == f"{digits},255"
+    for name in ("white", "teal", "black"):
+        rounded = ",".join(str(round(v * 255)) for v in to_rgb(name))
+        assert qgis_rgba(name, 0.25) == f"{rounded},64"
+    for colour in color_ramps.sample_colours("resistivity", 7):
+        rounded = ",".join(str(round(v * 255)) for v in colour)
+        assert qgis_rgba(colour) == f"{rounded},255"

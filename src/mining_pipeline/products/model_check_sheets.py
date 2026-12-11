@@ -35,6 +35,7 @@ from mining_pipeline.products.drill_database_package import (
     lithology_column,
     lithology_names,
 )
+from mining_pipeline.products.qgis_project import qgis_rgba
 from mining_pipeline.strict_json import write_json
 
 __all__ = [
@@ -319,11 +320,6 @@ def _model_key(quantity: str, source: str) -> str:
     return _slug(f"{quantity} {source}")
 
 
-def _rgba(colour: str) -> str:
-    red, green, blue = (round(value * 255) for value in color_ramps.hex_to_rgb(colour))
-    return f"{red},{green},{blue},255"
-
-
 def _frame(frame: pd.DataFrame, geometry, epsg: int):
     import geopandas as gpd
 
@@ -394,7 +390,7 @@ def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], ep
         return categorized_qml(
             "verdict",
             [
-                (verdict, verdict.replace("_", " "), line_symbol(_rgba(colour), width))
+                (verdict, verdict.replace("_", " "), line_symbol(qgis_rgba(colour), width))
                 for verdict, colour in colours.items()
             ],
             geometry_type=1,
@@ -471,7 +467,7 @@ def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], ep
             frame=_frame(holes, (Point(*collar_points(r, [0.0])[0]) for r in records), epsg),
             title="Collars",
             group="Holes",
-            style=single_symbol_qml(point_symbol(_rgba(HOLE_COLOUR), 2.4), geometry_type=0),
+            style=single_symbol_qml(point_symbol(qgis_rgba(HOLE_COLOUR), 2.4), geometry_type=0),
         )
     )
     layers.append(
@@ -484,7 +480,7 @@ def _layers(settings, collars: pd.DataFrame, tables: dict[str, pd.DataFrame], ep
             ),
             title="Traces",
             group="Holes",
-            style=single_symbol_qml(line_symbol(_rgba(HOLE_COLOUR), 0.4), geometry_type=1),
+            style=single_symbol_qml(line_symbol(qgis_rgba(HOLE_COLOUR), 0.4), geometry_type=1),
         )
     )
     return layers, views

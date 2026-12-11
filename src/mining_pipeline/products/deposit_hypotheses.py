@@ -436,18 +436,13 @@ def model_style(keys: Sequence[str], labels: Mapping[str, str], barren: str) -> 
     """The QGIS style of a layer of targets by the model its run ranks first (``top_model``),
     each model in its colour (``color_ramps.deposit_colour``), barren ground in grey."""
 
-    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
+    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill, qgis_rgba
 
     categories = []
     for key in keys:
         colour = color_ramps.deposit_colour(key, barren=key == barren)
-        red, green, blue = (int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour))
         categories.append(
-            (
-                key,
-                labels[key],
-                polygon_fill(f"{red},{green},{blue},110", f"{red},{green},{blue},255", 0.4),
-            )
+            (key, labels[key], polygon_fill(qgis_rgba(colour, 110 / 255), qgis_rgba(colour), 0.4))
         )
     return categorized_qml("top_model", categories, geometry_type=2)
 

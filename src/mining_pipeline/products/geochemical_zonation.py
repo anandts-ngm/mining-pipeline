@@ -541,8 +541,8 @@ def _graduated(column: str, scale: color_ramps.ColorScale, *, geometry: str, val
     middles = np.sqrt(edges[:-1] * edges[1:]) if logarithmic else (edges[:-1] + edges[1:]) / 2
     colours = color_ramps.colourize(middles, scale)
     symbols = []
-    for red, green, blue, _alpha in colours:
-        rgba = f"{red},{green},{blue},255"
+    for colour in colours:
+        rgba = qgis_project.qgis_rgba(np.divide(colour[:3], 255))
         if geometry == "fill":
             symbol = qgis_project.polygon_fill(rgba, rgba, 0.0)
             symbol[1]["outline_style"] = "no"
@@ -723,7 +723,7 @@ def _write_layers(path: Path, *, populations, quantities, drilled, hole_summary,
         points = _points_frame(affinity, epsg)
         categories = [
             (name, name, qgis_project.point_symbol(
-                ",".join(str(int(v * 255)) for v in color_ramps.hex_to_rgb(colour)) + ",255", 2.0
+                qgis_project.qgis_rgba(colour), 2.0
             ))
             for name, colour in drawing.AFFINITY_COLOURS.items()
         ]  # fmt: skip

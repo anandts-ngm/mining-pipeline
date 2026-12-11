@@ -381,19 +381,17 @@ def style(layer: GeologyLayer, *, fill: bool = True) -> str:
         categorized_qml,
         polygon_fill,
         polygon_outline,
+        qgis_rgba,
         single_symbol_qml,
     )
 
     if not fill:
-        red, green, blue = (round(255 * value) for value in color_ramps.hex_to_rgb(CONTACT_COLOUR))
         width_mm = round(CONTACT_WIDTH_PT * 25.4 / 72.0, 3)
-        colour = f"{red},{green},{blue},{round(255 * CONTACT_ALPHA)}"
+        colour = qgis_rgba(CONTACT_COLOUR, CONTACT_ALPHA)
         return single_symbol_qml(polygon_outline(colour, width_mm), geometry_type=2)
-    alpha = round(255 * color_ramps.GEOLOGY_UNDERLAY_ALPHA)
     categories = []
     for unit in sorted(layer.colours):
-        red, green, blue = color_ramps.hex_to_rgb(layer.colours[unit])
-        rgba = f"{round(red * 255)},{round(green * 255)},{round(blue * 255)},{alpha}"
+        rgba = qgis_rgba(layer.colours[unit], color_ramps.GEOLOGY_UNDERLAY_ALPHA)
         label = unit
         if layer.descriptions is not None:
             label = f"{unit}: {layer.descriptions.get(unit) or UNDESCRIBED}"
@@ -404,10 +402,9 @@ def style(layer: GeologyLayer, *, fill: bool = True) -> str:
 def overlay_style(overlay: OverlayLayer) -> str:
     """The QGIS style of a map's overlay: each class hatched as the sheets hatch it."""
 
-    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
+    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill, qgis_rgba
 
-    red, green, blue = (round(255 * value) for value in color_ramps.hex_to_rgb(OVERLAY_COLOUR))
-    colour = f"{red},{green},{blue},255"
+    colour = qgis_rgba(OVERLAY_COLOUR)
     categories = []
     for code in sorted(set(overlay.zones[CLASS])):
         label = code

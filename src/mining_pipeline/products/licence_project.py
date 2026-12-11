@@ -478,6 +478,7 @@ def _base_layers(
         QgzLayer,
         gray_style,
         polygon_outline,
+        qgis_rgba,
         single_symbol_qml,
         write_geopackage_styles,
     )
@@ -488,10 +489,7 @@ def _base_layers(
     crs = f"EPSG:{spec.epsg}"
 
     def outline(colour: str, dash: bool) -> str:
-        from matplotlib.colors import to_rgb
-
-        red, green, blue = (round(value * 255) for value in to_rgb(colour))
-        symbol = polygon_outline(f"{red},{green},{blue},255", 0.5, dash=dash)
+        symbol = polygon_outline(qgis_rgba(colour), 0.5, dash=dash)
         return single_symbol_qml(symbol, geometry_type=2)
 
     # (table, title, features, style, label field, label scale), from the top of the group.

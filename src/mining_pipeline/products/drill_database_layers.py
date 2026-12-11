@@ -23,6 +23,7 @@ from matplotlib.text import Text
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.products import color_ramps, map_sheets, package_outputs
 from mining_pipeline.products import drill_model_agreement as agreement
+from mining_pipeline.products.qgis_project import qgis_rgba
 
 if TYPE_CHECKING:
     from mining_pipeline.products.drill_database_package import _Context
@@ -625,15 +626,10 @@ def _assemblage_layer(c: _Context) -> tuple[pd.DataFrame, list[tuple[str, str]]]
     return wide, styles
 
 
-def _rgba(colour: str) -> str:
-    red, green, blue = (round(value * 255) for value in color_ramps.hex_to_rgb(colour))
-    return f"{red},{green},{blue},255"
-
-
 def _line(colour: str, width_mm: float = INTERVAL_WIDTH_MM, *, dash: bool = False):
     from mining_pipeline.products.qgis_project import line_symbol
 
-    return line_symbol(_rgba(colour), width_mm, dash=dash)
+    return line_symbol(qgis_rgba(colour), width_mm, dash=dash)
 
 
 def _point(fill: str, size_mm: float = 1.8, *, outline: str = TRACE_COLOUR, ring_mm=0.35):
@@ -641,14 +637,14 @@ def _point(fill: str, size_mm: float = 1.8, *, outline: str = TRACE_COLOUR, ring
 
     from mining_pipeline.products.qgis_project import point_symbol
 
-    kind, properties = point_symbol(_rgba(fill), size_mm)
-    return kind, {**properties, "outline_color": _rgba(outline), "outline_width": str(ring_mm)}
+    kind, properties = point_symbol(qgis_rgba(fill), size_mm)
+    return kind, {**properties, "outline_color": qgis_rgba(outline), "outline_width": str(ring_mm)}
 
 
 def _outline(colour: str, *, dash: bool) -> str:
     from mining_pipeline.products.qgis_project import polygon_outline, single_symbol_qml
 
-    return single_symbol_qml(polygon_outline(_rgba(colour), 0.5, dash=dash), geometry_type=2)
+    return single_symbol_qml(polygon_outline(qgis_rgba(colour), 0.5, dash=dash), geometry_type=2)
 
 
 def _collar_point(collar: dict[str, Any]):

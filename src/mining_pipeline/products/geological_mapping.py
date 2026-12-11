@@ -103,7 +103,6 @@ def qgis_layers(package, frames, epsg):
         frame = frames.get(key)
         if frame is None or frame.empty:
             continue
-        rgb = ",".join(str(int(colour[i : i + 2], 16)) for i in (1, 3, 5))
         if geometry == "Polygon":
             legend = (
                 LITHOLOGY
@@ -117,16 +116,16 @@ def qgis_layers(package, frames, epsg):
             for code, (label, hex_colour) in legend.items():
                 if code not in frame[column].unique():
                     continue
-                fill = ",".join(str(int(hex_colour[i : i + 2], 16)) for i in (1, 3, 5)) + ",200"
+                fill = qgis_project.qgis_rgba(hex_colour, 200 / 255)
                 categories.append(
                     (str(code), label, ("fill", {"color": fill, "outline_style": "no"}))
                 )
             renderer = qgis_project.categorized_qml(column, categories, geometry_type=2)
         else:
             symbol = (
-                ("line", {"line_color": rgb + ",255", "line_width": "0.35"})
+                ("line", {"line_color": qgis_project.qgis_rgba(colour), "line_width": "0.35"})
                 if geometry == "LineString"
-                else ("marker", {"color": rgb + ",255", "size": "2"})
+                else ("marker", {"color": qgis_project.qgis_rgba(colour), "size": "2"})
             )
             renderer = qgis_project.single_symbol_qml(
                 symbol, geometry_type=1 if geometry == "LineString" else 0

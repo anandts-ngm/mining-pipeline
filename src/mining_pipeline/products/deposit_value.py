@@ -48,7 +48,7 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.economics.information_value import TargetEconomics
 from mining_pipeline.core.economics.mine_economics import BASE_RATES
-from mining_pipeline.products import color_ramps, package_outputs, sheet_package
+from mining_pipeline.products import package_outputs, sheet_package
 from mining_pipeline.products.deposit_hypotheses import factor_text
 
 __all__ = [
@@ -400,15 +400,14 @@ def decision_style(colours: Mapping[str, str] | None = None, *, width_mm: float 
     (``colours``, :func:`decision_colours` by default), ``HATCHED`` drawn as hatching rather
     than a fill."""
 
-    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill
+    from mining_pipeline.products.qgis_project import categorized_qml, polygon_fill, qgis_rgba
 
     categories = []
     for decision, colour in (colours or decision_colours()).items():
-        red, green, blue = (int(round(255 * part)) for part in color_ramps.hex_to_rgb(colour))
         hatched = decision == HATCHED
         fill = polygon_fill(
-            f"{red},{green},{blue},{255 if hatched else 110}",
-            f"{red},{green},{blue},255",
+            qgis_rgba(colour, 1.0 if hatched else 110 / 255),
+            qgis_rgba(colour),
             width_mm,
             style="b_diagonal" if hatched else "solid",
         )

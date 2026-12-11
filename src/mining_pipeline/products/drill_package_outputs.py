@@ -60,6 +60,7 @@ from mining_pipeline.products.drill_package_structure import (
 from mining_pipeline.products.drill_package_value import VALUE_FIELDS
 from mining_pipeline.products.hole_value import rig_time_statement
 from mining_pipeline.products.ip_section_display import DOI_MEDIAN_WORDS
+from mining_pipeline.products.qgis_project import qgis_rgba
 
 __all__ = [
     "SourceSettings",
@@ -551,8 +552,10 @@ def _near_miss_style(S: PackageScene):
         cmap = color_ramps.colormap("persistence")
         symbols = [
             polygon_fill(
-                _rgba(matplotlib.colors.to_hex(cmap(min(1.0, (low + high) / 2))), NEAR_MISS_ALPHA),
-                _rgba("white", 0.0),
+                qgis_rgba(
+                    matplotlib.colors.to_hex(cmap(min(1.0, (low + high) / 2))), NEAR_MISS_ALPHA
+                ),
+                qgis_rgba("white", 0.0),
                 0.0,
             )
             for low, high in classes
@@ -646,24 +649,17 @@ def _euler_kind(index: float) -> str:
 
 
 # ---- styles: each table as the sheets draw it ---------------------------------------------------
-def _rgba(colour: str, alpha: float = 1.0) -> str:
-    from matplotlib.colors import to_rgb
-
-    red, green, blue = (round(value * 255) for value in to_rgb(colour))
-    return f"{red},{green},{blue},{round(alpha * 255)}"
-
-
 def _marker(colour: str, size_pt: float, shape: str = "circle", outline: str = "black"):
     from mining_pipeline.products.qgis_project import point_symbol
 
-    kind, props = point_symbol(_rgba(colour), size_pt * POINT_MM)
-    return kind, {**props, "name": shape, "outline_color": _rgba(outline)}
+    kind, props = point_symbol(qgis_rgba(colour), size_pt * POINT_MM)
+    return kind, {**props, "name": shape, "outline_color": qgis_rgba(outline)}
 
 
 def _line(colour: str, width_pt: float, dash: str = "-", alpha: float = 1.0):
     from mining_pipeline.products.qgis_project import line_symbol
 
-    kind, props = line_symbol(_rgba(colour, alpha), width_pt * POINT_MM)
+    kind, props = line_symbol(qgis_rgba(colour, alpha), width_pt * POINT_MM)
     return kind, {**props, "line_style": DASHES[dash]}
 
 
@@ -731,7 +727,7 @@ def _footprint_style(frame) -> str:
     from mining_pipeline.products.qgis_project import polygon_fill
 
     return _single(
-        polygon_fill(_rgba(REGION_COLOUR, 0.25), _rgba(REGION_COLOUR), 1.2 * POINT_MM), 2
+        polygon_fill(qgis_rgba(REGION_COLOUR, 0.25), qgis_rgba(REGION_COLOUR), 1.2 * POINT_MM), 2
     )
 
 
@@ -746,7 +742,7 @@ def _ip_style(frame) -> str:
 def _coverage_style(frame) -> str:
     from mining_pipeline.products.qgis_project import polygon_fill
 
-    kind, props = polygon_fill(_rgba("teal", 0.07), _rgba("teal"), 1.0 * POINT_MM)
+    kind, props = polygon_fill(qgis_rgba("teal", 0.07), qgis_rgba("teal"), 1.0 * POINT_MM)
     return _single((kind, {**props, "outline_style": DASHES["-."]}), 2)
 
 
@@ -754,7 +750,7 @@ def _outline(colour: str, width_pt: float, dash: str = "-"):
     def style(frame) -> str:
         from mining_pipeline.products.qgis_project import polygon_outline
 
-        kind, props = polygon_outline(_rgba(colour), width_pt * POINT_MM)
+        kind, props = polygon_outline(qgis_rgba(colour), width_pt * POINT_MM)
         return _single((kind, {**props, "outline_style": DASHES[dash]}), 2)
 
     return style

@@ -35,6 +35,7 @@ from mining_pipeline.products import (
     sheet_package,
 )
 from mining_pipeline.products.geology_map import GeologyMap
+from mining_pipeline.products.qgis_project import qgis_rgba
 from mining_pipeline.products.sheet_package import AreaOutline, ProvenanceRegister
 from mining_pipeline.strict_json import write_json
 
@@ -151,19 +152,14 @@ def write_package(
 
 
 # ---- layers -----------------------------------------------------------------------------------
-def _rgba(colour: str, alpha: float = 1.0) -> str:
-    red, green, blue = (round(255 * channel) for channel in color_ramps.hex_to_rgb(colour))
-    return f"{red},{green},{blue},{round(255 * alpha)}"
-
-
 def _categories(column: str, values: dict[str, tuple[str, float, bool]], geometry: str) -> str:
     """A categorised style of ``column``: each value's (colour, width or size in mm, dashed)."""
 
     from mining_pipeline.products.qgis_project import categorized_qml, line_symbol, point_symbol
 
     symbols = [
-        (value, value, line_symbol(_rgba(colour), size, dash=dash) if geometry == "line"
-         else point_symbol(_rgba(colour), size))
+        (value, value, line_symbol(qgis_rgba(colour), size, dash=dash) if geometry == "line"
+         else point_symbol(qgis_rgba(colour), size))
         for value, (colour, size, dash) in values.items()
     ]  # fmt: skip
     return categorized_qml(column, symbols, geometry_type=1 if geometry == "line" else 0)
@@ -216,7 +212,9 @@ def layers(analysis, measurements, lines, *, boundary, areas, geology) -> list:
     crs = boundary.crs
 
     def outline(colour: str, dash: bool) -> str:
-        return single_symbol_qml(polygon_outline(_rgba(colour), 0.5, dash=dash), geometry_type=2)
+        return single_symbol_qml(
+            polygon_outline(qgis_rgba(colour), 0.5, dash=dash), geometry_type=2
+        )
 
     senses = {sense: (colour, 1.2, False) for sense, colour in geology_sheets.BEND_COLOURS.items()}
     crossing = single_symbol_qml(point_symbol("255,255,255,255", 1.2), geometry_type=0)

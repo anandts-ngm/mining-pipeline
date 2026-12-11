@@ -389,11 +389,9 @@ def field_layers(S: PackageScene, field: FieldReading) -> list[package_outputs.L
         ),
     ]
     if squares:
-        from mining_pipeline.products.qgis_project import polygon_outline
+        from mining_pipeline.products.qgis_project import polygon_outline, qgis_rgba
 
-        kind, props = polygon_outline(
-            drill_package_outputs._rgba(color_ramps.PROPOSED_TRENCH_COLOUR), 0.6 * POINT_MM
-        )
+        kind, props = polygon_outline(qgis_rgba(color_ramps.PROPOSED_TRENCH_COLOUR), 0.6 * POINT_MM)
         layers.append(
             package_outputs.Layer(
                 name="trench_ground_columns",

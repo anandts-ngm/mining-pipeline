@@ -183,7 +183,12 @@ def scale_qml(
     ``label_precision`` decimals, or by default as many as the scale's top needs.
     """
 
-    from mining_pipeline.products.qgis_project import graduated_qml, line_symbol, point_symbol
+    from mining_pipeline.products.qgis_project import (
+        graduated_qml,
+        line_symbol,
+        point_symbol,
+        qgis_rgba,
+    )
 
     if geometry not in ("point", "line"):
         raise ValueError(f"a graduated style is drawn on points or lines, not {geometry!r}")
@@ -202,7 +207,7 @@ def scale_qml(
         edges[-1] = max(edges[-1], float(values.max()))
     colours = color_ramps.colourize(middles, scale)
     symbol = point_symbol if geometry == "point" else line_symbol
-    symbols = [symbol(f"{int(r)},{int(g)},{int(b)},255", size_mm) for r, g, b, _ in colours]
+    symbols = [symbol(qgis_rgba(np.divide(colour[:3], 255)), size_mm) for colour in colours]
     if label_precision is None:
         label_precision = 0 if high >= 100 else 2 if high >= 1 else 4
     return graduated_qml(
