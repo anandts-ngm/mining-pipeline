@@ -764,8 +764,10 @@ def _contoured_notes(contoured: Sequence[dict]) -> list[str]:
         "levels, depth-of-investigation threshold, sensitivity cutoff, core depth, inducing "
         f"field and ground): {', '.join(dict.fromkeys(str(item['scope']) for item in contoured))}."
     ]
+    # A scope holds one model, so its name and the level name the shell; the quantity, a word,
+    # would stay in English in a Mongolian page.
     added = [
-        f"{item['scope']} {item['quantity']} at {item['level']:g} {item['unit'] or ''}".rstrip()
+        f"{item['scope']} {item['level']:g} {item['unit'] or ''}".rstrip()
         for item in contoured
         if item["level_of"] == "view"
     ]
