@@ -1,6 +1,7 @@
 """The sealed runs of a licence in one offline 3-D view, coloured as the 2-D packages colour them.
 
-The view computes nothing. Its ground is the packages' terrain raster drawn as grey shaded
+The view computes nothing of its runs but the shells of a magnetics scope whose run kept its
+models and drew none (:func:`model_shells`). Its ground is the packages' terrain raster drawn as grey shaded
 relief, with the satellite natural colour laid on it where a satellite run is given
 (:func:`ground_picture`), a picture of the ground the page lights by the relief. The magnetic and IP shells are drawn as their models' own cells
 at the levels their runs wrote. A 2.5-D IP section hangs below its line as its model's own cells:
@@ -136,6 +137,12 @@ def legend(scale: color_ramps.ColorScale, *, note: str = "") -> dict[str, Any]:
 #: The share of an area's ground a geophysical grid's drawn cells must cover for the grid to be
 #: that area's: more than half of it, so a survey is its area's when it measured most of it.
 AREA_COVER = 0.5
+#: The folder, beside a run's scopes under the view's ``Model_Shells/<run>``, holding the shells
+#: the view contours at the levels it declares that the run does not record.
+VIEW_LEVELS = "view_levels"
+#: The components of the magnetisation vector an MVI model records, east, north and up, which
+#: give each part of an amplitude shell its mean direction as the run's own call gives it.
+VECTOR_FIELDS = ("magnetization_x_si", "magnetization_y_si", "magnetization_z_si")
 
 
 def model_shells(
@@ -148,16 +155,26 @@ def model_shells(
     survey coverage, or an area's own ground: :func:`_scope_footprint`), which also sets the
     sensitivity floor, so a shell carries the same qualification and keeps to the same ground it
     would have had the run drawn it. The cells its fits held at a bound are left out as the run
-    leaves them out, read from the fields the models mark them in (``model_quality.HELD_FIELDS``).
-    The surfaces are display geometry written beside the view; the sealed run is not touched.
+    leaves them out, read from the fields the models mark them in (``model_quality.HELD_FIELDS``),
+    and an MVI model's magnetisation components give each part of its amplitude shells its mean
+    direction (:data:`VECTOR_FIELDS`). The surfaces are display geometry written beside the
+    view; the sealed run is not touched.
+
+    The depth-of-investigation threshold is the one the run records
+    (``model_support.recorded_doi_threshold``), and for a run that records none the magnetic
+    definition every reader of such a record takes (``sensitivity_doi.MAGNETIC_DOI_THRESHOLD``).
 
     Only fixed levels are contoured, since the view lists no percentile shell of a magnetic
-    model (``magnetic_levels``): the metadata's, with any of ``levels_si`` it does not record
-    added, so a level keeps the rank its run gives it."""
+    model (``magnetic_levels``). The levels the metadata records are contoured as the run would
+    have contoured them, into ``output_dir/<scope>``; any of ``levels_si`` the run does not record
+    are contoured apart, into ``output_dir/VIEW_LEVELS/<scope>``, so a run's shells are never
+    ranked or recorded beside levels it never drew. Every shell records that the view contoured
+    it (``contoured_by``) and whose level it is (``level_of``, ``run`` or ``view``)."""
 
     import pyvista as pv
 
     from mining_pipeline.core.body_model_support import body_model_support
+    from mining_pipeline.core.ip.model_support import recorded_doi_threshold
     from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.core.magnetics.model_quality import (
         HELD_FIELDS,
@@ -169,7 +186,7 @@ def model_shells(
     scope = scope_dir.name
     metadata = bodies.scope_metadata(scope_dir)
     quantities, sensitivity, doi, held = {}, {}, {}, {}
-    centres = widths = None
+    centres = widths = vectors = None
     for quantity, stem, field in MODEL_VOLUMES:
         path = scope_dir / f"{scope}_{stem}_v01.vtu"
         if not path.is_file():
@@ -195,8 +212,14 @@ def model_shells(
             if name in mesh.cell_data:
                 doi[quantity] = np.asarray(mesh.cell_data[name], float)[active]
                 break
+        if quantity == "mvi_amplitude" and set(VECTOR_FIELDS) <= set(mesh.cell_data):
+            vectors = np.column_stack(
+                [np.asarray(mesh.cell_data[name], float)[active] for name in VECTOR_FIELDS]
+            )
     if not quantities or centres is None or widths is None:
         return []
+    threshold = recorded_doi_threshold(metadata)
+    threshold = MAGNETIC_DOI_THRESHOLD if threshold is None else threshold
     cutoff = (metadata.get("display_cutoff") or {}).get("min_sensitivity_percentile")
     field = metadata.get("inducing_field") or {}
     inducing = (
@@ -209,39 +232,13 @@ def model_shells(
         else None
     )
     footprint, basis = _scope_footprint(scope_dir, scope)
-    target = Path(output_dir) / scope
-    bodies.write_scope_bodies(
-        centres=centres,
-        widths=widths,
-        quantities=quantities,
-        output_dir=target,
-        scope=scope,
-        cell=float(np.median(widths.min(axis=1))),
-        epsg=epsg,
-        terrain_of=terrain,
-        max_depth_m=metadata.get("depth_core_m"),
-        sensitivity=sensitivity or None,
-        min_sensitivity_percentile=cutoff,
-        levels=(),
-        absolute_levels_si=sorted(
-            {float(level) for level in metadata.get("body_absolute_levels_si") or ()}
-            | {float(level) for level in levels_si}
-        ),
-        doi_index=doi or None,
-        doi_threshold=float(
-            (metadata.get("depth_of_investigation") or {}).get("threshold", MAGNETIC_DOI_THRESHOLD)
-        ),
-        doi_basis={
-            quantity: magnetic_doi_basis(
-                metadata, "scalar" if quantity == "susceptibility" else "mvi"
-            )
-            for quantity in doi
-        },
-        model_support={quantity: body_model_support(metadata, quantity) for quantity in quantities},
-        inducing_field=inducing,
-        footprint_geometry=footprint,
-        footprint_basis=basis,
-        held_at_bound=held,
+    recorded = sorted({float(level) for level in metadata.get("body_absolute_levels_si") or ()})
+    added = sorted(
+        {
+            float(level)
+            for level in levels_si
+            if not any(math.isclose(float(level), run, rel_tol=1e-6) for run in recorded)
+        }
     )
     from mining_pipeline.core.datasets.fingerprints import sha256_file
 
@@ -250,11 +247,49 @@ def model_shells(
         for quantity, stem, _ in MODEL_VOLUMES
         if quantity in quantities
     }
-    shells = bodies.load_bodies(target)
-    for shell in shells:
-        model = models.get(str(shell.get("quantity")))
-        if model is not None and not shell.get("authoritative_vtu"):
-            shell["authoritative_vtu"] = {"path": str(model), "sha256": sha256_file(model)}
+    shells: list[dict] = []
+    for levels, target, level_of in (
+        (recorded, Path(output_dir) / scope, "run"),
+        (added, Path(output_dir) / VIEW_LEVELS / scope, "view"),
+    ):
+        if not levels:
+            continue
+        bodies.write_scope_bodies(
+            centres=centres,
+            widths=widths,
+            quantities=quantities,
+            output_dir=target,
+            scope=scope,
+            cell=float(np.median(widths.min(axis=1))),
+            epsg=epsg,
+            terrain_of=terrain,
+            max_depth_m=metadata.get("depth_core_m"),
+            sensitivity=sensitivity or None,
+            min_sensitivity_percentile=cutoff,
+            levels=(),
+            absolute_levels_si=levels,
+            doi_index=doi or None,
+            doi_threshold=threshold,
+            doi_basis={
+                quantity: magnetic_doi_basis(
+                    metadata, "scalar" if quantity == "susceptibility" else "mvi"
+                )
+                for quantity in doi
+            },
+            model_support={
+                quantity: body_model_support(metadata, quantity) for quantity in quantities
+            },
+            vector_components=vectors,
+            inducing_field=inducing,
+            footprint_geometry=footprint,
+            footprint_basis=basis,
+            held_at_bound=held,
+        )
+        for shell in bodies.load_bodies(target):
+            model = models.get(str(shell.get("quantity")))
+            if model is not None and not shell.get("authoritative_vtu"):
+                shell["authoritative_vtu"] = {"path": str(model), "sha256": sha256_file(model)}
+            shells.append({**shell, "contoured_by": "view", "level_of": level_of})
     return shells
 
 

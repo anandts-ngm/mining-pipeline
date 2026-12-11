@@ -157,8 +157,12 @@ const SceneI18n = (() => {
         'no indicator observes any group': 'аль ч бүлгийг ажиглах үзүүлэлт алга', 'observed, not anomalous': 'ажиглагдсан, аномальгүй',
         'anomalous': 'аномальтай', 'no indicator': 'үзүүлэлт алга',
         'contours': 'контур',
-        // About
+        // About. The first is the status a page written before 11 December 2026 records, which
+        // said nothing of the shells the view contoured itself, for such a page drawn by this
+        // viewer (view_frames.with_viewer).
         'sealed runs drawn; nothing recalculated': 'битүүмжилсэн ажиллагаануудыг зурсан; юуг ч дахин тооцоогүй',
+        'sealed runs drawn': 'битүүмжилсэн ажиллагаануудыг зурсан',
+        'sealed runs drawn; the shells their runs did not draw contoured by the view': 'битүүмжилсэн ажиллагаануудыг зурсан; ажиллагаа нь зураагүй бүрхүүлүүдийг харагдац өөрөө контурласан',
         "Historical holes stand where their area's drilling specification places them, on the nominal straight path its calculation spreads their plausible positions around, collared on the view's terrain; their register analyses are shown in ppm.":
             'Түүхэн цооногуудыг талбайн өрөмдлөгийн тодорхойлолтын байрлуулсан газарт, тооцооны боломжит байрлалуудыг тойруулан тараасан нэрлэсэн шулуун замаар, харагдацын газрын гадарга дээр амсарлан зурсан; бүртгэлийн шинжилгээг нь ppm-ээр харуулна.',
         "Historical trenches are cut into the ground along the centre-lines or end points that place them, as wide and deep as their drawings state, else at the view's default, their walls in the colours of the zones their logs place along them by chainage from the first point.":
@@ -963,6 +967,11 @@ const SceneI18n = (() => {
             "Мэдрэмжийн ансамблийн аль нэг гишүүн {2} урвуу бодлогод {1}-ийн {0}-д буюу түүнээс дээш гаргасан загварын нүднүүд, биет ба бүрхүүлийн тод байдлын {3}-ээр бүдэг зурсан; бүрхүүлийн үнэлсэн судалгааны гүнээс цаашх нь бүр ч бүдэг."],
         ["These shells are not drawn, as their model is not at hand, records no depth of investigation its inversion judged, or holds no cell at their level: {0}.",
             "Эдгээр бүрхүүлийг зураагүй, учир нь загвар нь байхгүй, урвуу бодлого нь үнэлсэн судалгааны гүнээ бүртгээгүй, эсвэл тэдгээрийн түвшинд нэг ч нүдгүй: {0}."],
+        // The inversions whose shells the view contoured itself (interpretation_scene._contoured_notes).
+        ["The runs of these inversions kept their models but drew no shells, so the view contoured them itself with the body code and the settings each run records (its levels, depth-of-investigation threshold, sensitivity cutoff, core depth, inducing field and ground): {0}.",
+            "Эдгээр урвуу бодлогын ажиллагаа загвараа хадгалсан боловч бүрхүүл зураагүй тул харагдац тэдгээрийг биетийн кодоор, ажиллагаа бүрийн бүртгэсэн тохиргоогоор (түвшин, судалгааны гүний босго, мэдрэмжийн хязгаар, цөмийн гүн, өдөөгч орон ба газар) өөрөө контурласан: {0}."],
+        ["The view also contoured these levels it declares, which their runs never drew: {0}.",
+            "Харагдац мөн өөрийн тодорхойлсон, ажиллагаа нь хэзээ ч зураагүй эдгээр түвшнийг контурласан: {0}."],
     ];
     // The compass letters, kept out of the dictionary so that a one-letter data name (a map unit
     // S, a log class N) is never read as a direction.

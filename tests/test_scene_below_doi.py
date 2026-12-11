@@ -22,9 +22,12 @@ def _ground(east, north):
     return np.full(np.shape(east), GROUND_M)
 
 
-def _model(tmp_path: Path):
+def _model(tmp_path: Path, threshold: float = 0.2):
     """A susceptible blob centred at the depth of investigation on 20 m cells, whose index
-    judges the cells centred above 720 m resolved (0.1) and those below not (0.6)."""
+    judges the cells centred above 720 m resolved (0.1) and those below not (0.6), with the
+    record beside it of the level its inversion judged the index at."""
+
+    import json
 
     import pyvista as pv
 
@@ -39,17 +42,30 @@ def _model(tmp_path: Path):
     mesh.cell_data["susceptibility_si"] = 0.001 + 0.05 * blob
     mesh.cell_data["sensitivity_doi_index"] = np.where(centres[:, 2] > DOI_M, 0.1, 0.6)
     mesh.save(scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu")
+    (scope / "block_GROUND_B01_Inversion_Metadata_v01.json").write_text(
+        json.dumps({"depth_of_investigation": {"status": "ESTIMATED", "threshold": threshold}}),
+        encoding="utf-8",
+    )
     return scope, centres, np.asarray(mesh.cell_data["susceptibility_si"])
 
 
-def _magnetic_shells(tmp_path: Path) -> list[dict]:
+def _magnetic_shells(tmp_path: Path, threshold: float = 0.2) -> list[dict]:
     """The 0.01 and 0.02 SI shells of the blob, each about half inside the depth of
     investigation and half beyond."""
 
     from mining_pipeline.products.licence_scene import model_shells
 
-    scope, _, _ = _model(tmp_path)
+    scope, _, _ = _model(tmp_path, threshold)
     return model_shells(scope, tmp_path / "shells", _ground, EPSG, levels_si=(0.01, 0.02))
+
+
+def _unrecorded(tmp_path: Path) -> list[dict]:
+    """The blob's shells, contoured as their run recorded them, whose model then has no record
+    of the level its inversion judged its depth of investigation at."""
+
+    shells = _magnetic_shells(tmp_path)
+    (tmp_path / "block_GROUND_B01" / "block_GROUND_B01_Inversion_Metadata_v01.json").unlink()
+    return shells
 
 
 def _centres(mask: dict) -> np.ndarray:
@@ -88,8 +104,8 @@ def test_a_model_resolved_throughout_marks_no_cell_beyond(tmp_path):
 
     from mining_pipeline.products.scene_solids import shell_cells
 
-    shells = _magnetic_shells(tmp_path)
-    shell_cells(shells, _ground, magnetic=0.7)
+    shells = _magnetic_shells(tmp_path, threshold=0.7)
+    shell_cells(shells, _ground)
     for shell in shells:
         assert "beyond" not in shell["cell_mask"]
         assert shell["inside_doi_fraction"] == 1.0
@@ -101,7 +117,7 @@ def test_a_shell_whose_model_records_no_judged_doi_gains_no_cells(tmp_path):
 
     from mining_pipeline.products.scene_solids import shell_cells
 
-    shells = _magnetic_shells(tmp_path)
+    shells = _unrecorded(tmp_path)
     shell_cells(shells, _ground)
     assert all("cell_mask" not in shell for shell in shells)
 
@@ -113,7 +129,7 @@ def test_a_shell_the_view_cannot_draw_is_named_among_those_not_drawn(tmp_path):
 
     from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec, _opening_shells
 
-    shells = _magnetic_shells(tmp_path)
+    shells = _unrecorded(tmp_path)
     spec = SceneSpec(project="Below", epsg=EPSG, terrain="terrain.tif", boundary="licence.gpkg")
     drawn, _, certain, _, undrawn = _opening_shells(shells, spec, {}, [], _ground)
     assert drawn == [] and certain == []

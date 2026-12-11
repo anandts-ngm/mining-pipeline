@@ -6,7 +6,9 @@ The workflow only orchestrates. It reads the presentation settings and the seale
 trenches cut into the ground), and writes them through the shared scene writer
 (``products.scene_compose``) with the drill logs drawn by ``engine.workflows.drill_logs``, then
 writes what the view draws as an Open Mining Format file (``products.scene_omf``) for Leapfrog
-and other OMF readers. Nothing of any run is recalculated.
+and other OMF readers. The one thing it contours itself is the shells of a magnetics run that
+kept its models but drew no bodies (``licence_scene.model_shells``), with the settings that run
+records; the facts and notes name each such shell.
 """
 
 from __future__ import annotations
@@ -35,6 +37,10 @@ __all__ = ["SceneSpec", "execute", "source_paths"]
 BASE_SCENE = "Scene_Base.json"
 LOG_SPECIFICATION = "Scene_Drill_Logs.json"
 FACTS = "Scene_Facts.json"
+#: What About says of the view's runs, under its title: drawn as sealed, or so with the shells of
+#: the runs that drew none contoured by the view (``licence_scene.model_shells``).
+DRAWN_STATUS = "sealed runs drawn"
+CONTOURED_STATUS = "sealed runs drawn; the shells their runs did not draw contoured by the view"
 #: The note behind About where the view draws core pXRF tracks.
 PXRF_TRACK_NOTE = (
     "Drilled holes are drawn in colours no data is drawn in: the current drilling's in neon "
@@ -312,7 +318,7 @@ def execute(
         "absent_shells": absent,
         "surface_elevation_m": float(np.median(ground)) if ground.size else 0.0,
         "boundary": boundary,
-        "status": "sealed runs drawn; nothing recalculated",
+        "status": models["status"],
         "overlays": overlays,
         "terrain_of": ground_mesh,
         "ground": ground_grid,
@@ -716,8 +722,8 @@ def _magnetics(
     runs: Sequence[Path], output: Path, terrain, spec: SceneSpec, areas
 ) -> tuple[list[dict], dict[str, dict[str, Any]]]:
     """The magnetics runs' shells and each inversion scope with the quantities it modelled. A
-    scope whose run drew no bodies is given shells here at its fixed levels and the view's
-    (``licence_scene.model_shells``)."""
+    scope whose run drew no bodies is given shells here (``licence_scene.model_shells``): at the
+    fixed levels its run records and, apart from them, at the view's levels it does not."""
 
     from mining_pipeline.core.magnetics import bodies
     from mining_pipeline.products import licence_scene
@@ -743,6 +749,32 @@ def _magnetics(
         shells += _shells(written, run_id)
         modelled |= licence_scene.magnetic_models(Path(run), run_id, areas)
     return shells, modelled
+
+
+def _contoured_notes(contoured: Sequence[dict]) -> list[str]:
+    """The notes behind About naming the inversions whose shells the view contoured itself
+    (``licence_scene.model_shells``), and the levels among them their runs never drew; none
+    where the view contoured nothing."""
+
+    if not contoured:
+        return []
+    notes = [
+        "The runs of these inversions kept their models but drew no shells, so the view "
+        "contoured them itself with the body code and the settings each run records (its "
+        "levels, depth-of-investigation threshold, sensitivity cutoff, core depth, inducing "
+        f"field and ground): {', '.join(dict.fromkeys(str(item['scope']) for item in contoured))}."
+    ]
+    added = [
+        f"{item['scope']} {item['quantity']} at {item['level']:g} {item['unit'] or ''}".rstrip()
+        for item in contoured
+        if item["level_of"] == "view"
+    ]
+    if added:
+        notes.append(
+            "The view also contoured these levels it declares, which their runs never drew: "
+            f"{', '.join(added)}."
+        )
+    return notes
 
 
 def _ip_sections(lines: Sequence[Any], terrain, areas) -> list[dict]:
@@ -841,6 +873,11 @@ def _models(
     from mining_pipeline.products.scene_model_cells import MODEL_CELLS_NOTE, model_cells
 
     shells, modelled = _magnetics(magnetics_runs, output, terrain, spec, areas)
+    contoured = [
+        {key: shell.get(key) for key in ("scope", "quantity", "level", "unit", "level_of")}
+        for shell in shells
+        if shell.get("contoured_by") == "view"
+    ]
     shells = _tagged(shells, "magnetics") + _tagged(_ip_volumes(ip_volume_runs), "ip")
     characterised: list = []
     shells, absent, certain, without, undrawn = _opening_shells(
@@ -871,7 +908,9 @@ def _models(
         else ([], None, [])
     )
     unread = read_properties(characterised, magnetic, electrical)
-    notes = [CERTAINTY_NOTE] if certain else []
+    notes = _contoured_notes(contoured)
+    if certain:
+        notes.append(CERTAINTY_NOTE)
     if undrawn:
         notes.append(
             "These shells are not drawn, as their model is not at hand, records no depth of "
@@ -913,11 +952,13 @@ def _models(
         "deposits": deposits,
         "models": cells,
         "notes": notes,
+        "status": CONTOURED_STATUS if contoured else DRAWN_STATUS,
         "facts": {
             "models": [
                 {"key": model["key"], "cells": model["cells"]["count"], "inside": model["inside"]}
                 for model in cells
             ],
+            "shells_contoured_by_view": contoured,
             "shells_not_drawn": undrawn,
             "coincidence": coincidence,
             "certainty": certainty,

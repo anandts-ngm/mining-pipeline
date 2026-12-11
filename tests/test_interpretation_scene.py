@@ -675,9 +675,13 @@ def test_a_models_only_scope_is_contoured_at_its_own_cutoffs(tmp_path):
         levels_si=(0.01,),
     )
     assert {shell["quantity"] for shell in shells} == {"susceptibility"}
-    # Only fixed levels: its own and the view's, which the view lists, in their order.
+    # Only fixed levels: its run's, ranked as its run ranks them, and apart from them the view's
+    # level the run does not record.
     assert {shell["level_kind"] for shell in shells} == {"absolute"}
-    assert [(shell["level"], shell["rank"]) for shell in shells] == [(0.01, 0), (0.02, 1)]
+    assert [(shell["level"], shell["rank"], shell["level_of"]) for shell in shells] == [
+        (0.02, 0, "run"),
+        (0.01, 0, "view"),
+    ]
     assert all(Path(shell["path"]).is_relative_to(tmp_path / "shells") for shell in shells)
     # Each shell carries the qualification the run would have given it, from the scope's own
     # records, not the empty record of a model without metadata.
@@ -1136,6 +1140,10 @@ def test_a_shell_is_drawn_as_its_model_cells_inside_and_beyond_its_doi(tmp_path)
     mesh.cell_data["sensitivity_doi_index"] = np.where(centres[:, 2] > 720.0, 0.1, 0.6)
     model = scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu"
     mesh.save(model)
+    (scope / "block_GROUND_B01_Inversion_Metadata_v01.json").write_text(
+        json.dumps({"depth_of_investigation": {"status": "ESTIMATED", "threshold": 0.2}}),
+        encoding="utf-8",
+    )
     shells = model_shells(
         scope,
         tmp_path / "shells",

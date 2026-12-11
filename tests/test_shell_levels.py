@@ -464,6 +464,166 @@ def test_a_run_and_the_view_leave_the_same_held_cells_out_of_a_fixed_level(tmp_p
     assert _drawn(viewed) == _set(centres[_block(centres, 3, corner=3)])
 
 
+@pytest.mark.parametrize(("definition", "inside"), [(0.2, 1.0), (0.05, 0.0)])
+def test_a_model_whose_run_records_no_doi_threshold_is_judged_by_the_magnetic_definition(
+    tmp_path, monkeypatch, definition, inside
+):
+    """Every cell's index is 0.1. A run that records no threshold is read as every reader reads
+    such a record, by the magnetic definition (``sensitivity_doi.MAGNETIC_DOI_THRESHOLD``, 0.2):
+    inside it; and the view follows that definition, not a number of its own."""
+
+    from mining_pipeline.products import licence_scene
+
+    monkeypatch.setattr(licence_scene, "MAGNETIC_DOI_THRESHOLD", definition)
+    folder, _centres = _scope(
+        tmp_path,
+        lambda centres: np.where(_block(centres, 3), 2 * LEVEL, LEVEL / 10),
+        metadata={"depth_of_investigation": {"status": "ESTIMATED"}},
+    )
+    (shell,) = licence_scene.model_shells(
+        folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,)
+    )
+    assert shell["doi_constrained_fraction"] == pytest.approx(inside)
+
+
+@pytest.mark.parametrize(("threshold", "inside"), [(0.05, 0.0), (0.2, 1.0)])
+def test_the_view_judges_a_model_by_the_doi_threshold_its_run_records(tmp_path, threshold, inside):
+    """Every cell's index is 0.1: inside the depth of investigation at the run's 0.2, beyond it
+    at 0.05, and the shell's constrained share follows the run's record."""
+
+    from mining_pipeline.products.licence_scene import model_shells
+
+    folder, _centres = _scope(
+        tmp_path,
+        lambda centres: np.where(_block(centres, 3), 2 * LEVEL, LEVEL / 10),
+        metadata={"depth_of_investigation": {"status": "ESTIMATED", "threshold": threshold}},
+    )
+    (shell,) = model_shells(folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL,))
+    assert shell["doi_constrained_fraction"] == pytest.approx(inside)
+
+
+def test_the_view_contours_its_own_levels_apart_from_the_runs(tmp_path):
+    """The run records one level; the view declares it and one more. The run's level is
+    contoured as the run would have contoured it, alone and first in its rank, and the view's
+    added level apart from it, each shell naming whose level it is."""
+
+    from mining_pipeline.products.licence_scene import VIEW_LEVELS, model_shells
+
+    folder, _centres = _scope(
+        tmp_path,
+        lambda centres: np.where(_block(centres, 3), 4 * LEVEL, LEVEL / 10),
+        metadata={"body_absolute_levels_si": [LEVEL]},
+    )
+    shells = model_shells(
+        folder, tmp_path / "shells", _ground, EPSG, levels_si=(LEVEL, 2.5 * LEVEL)
+    )
+    by_source = {shell["level_of"]: shell for shell in shells}
+    assert set(by_source) == {"run", "view"} and len(shells) == 2
+    assert {shell["contoured_by"] for shell in shells} == {"view"}
+    run, view = by_source["run"], by_source["view"]
+    assert run["level"] == pytest.approx(LEVEL) and run["rank"] == 0
+    assert view["level"] == pytest.approx(2.5 * LEVEL)
+    assert run["path"].parent == tmp_path / "shells" / SCOPE
+    assert view["path"].parent == tmp_path / "shells" / VIEW_LEVELS / SCOPE
+    manifest = json.loads(
+        (run["path"].parent / f"{SCOPE}_Inversion_Bodies_v01.json").read_text(encoding="utf-8")
+    )
+    assert manifest["levels_absolute_si"] == [LEVEL]
+    # A level the run records is never contoured twice, even declared by the view again.
+    (alone,) = model_shells(folder, tmp_path / "again", _ground, EPSG, levels_si=(LEVEL,))
+    assert alone["level_of"] == "run"
+    np.testing.assert_allclose(read_surface(alone["path"])[0], read_surface(run["path"])[0])
+
+
+def test_the_view_gives_an_mvi_shell_the_runs_magnetisation_direction(tmp_path):
+    """The run gives each part of a magnetisation amplitude shell its mean direction from the
+    model's components; the view, contouring the sealed model again, reads the components the
+    model records and gives each part the same direction, where it once gave none."""
+
+    from types import SimpleNamespace
+
+    import geopandas as gpd
+    import pyvista as pv
+    from shapely.geometry import Point, box
+
+    from mining_pipeline.core.magnetics.contracts import CampaignSettings
+    from mining_pipeline.products.licence_scene import VECTOR_FIELDS, model_shells
+    from mining_pipeline.products.magnetic_inversion import _write_qgis_products
+
+    inclination, declination, field_nt = 60.0, 10.0, 55_000.0
+    direction = np.array(
+        [
+            np.cos(np.radians(inclination)) * np.sin(np.radians(declination)),
+            np.cos(np.radians(inclination)) * np.cos(np.radians(declination)),
+            -np.sin(np.radians(inclination)),
+        ]
+    )
+    centres = _cells()
+    amplitude = np.where(_block(centres, 3), 2 * LEVEL, LEVEL / 10)
+    vector = amplitude[:, None] * direction
+    depth = CELLS * CELL
+    readings = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"terrain_m": [TOP]}, geometry=[Point(WEST, SOUTH)], crs=f"EPSG:{EPSG}"
+    )
+    _write_qgis_products(
+        SimpleNamespace(h_gridded=np.full_like(centres, CELL), cell_centers=centres),
+        np.ones(len(centres), dtype=bool),
+        amplitude,
+        np.ones(len(centres)),
+        vector,
+        np.ones(len(centres)),
+        readings,
+        box(WEST, SOUTH, WEST + depth, SOUTH + depth),
+        tmp_path / "drawn" / SCOPE,
+        SCOPE,
+        depth,
+        CampaignSettings(target_epsg=EPSG, body_absolute_levels_si=(LEVEL,)),
+        None,
+        {},
+        inducing_field=(field_nt, inclination, declination),
+    )
+    (drawn,) = [
+        body
+        for body in bodies.load_bodies(tmp_path / "drawn")
+        if body["quantity"] == "mvi_amplitude" and body["level_kind"] == "absolute"
+    ]
+
+    folder, _centres = _scope(
+        tmp_path,
+        lambda centres: amplitude,
+        metadata={
+            "display_cutoff": {"min_sensitivity_percentile": 25.0},
+            "body_absolute_levels_si": [LEVEL],
+            "depth_core_m": depth,
+            "inducing_field": {
+                "amplitude_nt": field_nt,
+                "inclination_deg": inclination,
+                "declination_deg": declination,
+            },
+        },
+    )
+    grid = pv.read(folder / f"{SCOPE}_Scalar_Susceptibility_Model_v01.vtu")
+    grid.cell_data.clear()
+    grid.cell_data["magnetization_amplitude_si"] = amplitude
+    for axis, name in enumerate(VECTOR_FIELDS):
+        grid.cell_data[name] = vector[:, axis]
+    grid.cell_data["sensitivity"] = np.ones(len(centres))
+    grid.cell_data["sensitivity_doi_index"] = np.full(len(centres), 0.1)
+    grid.save(folder / f"{SCOPE}_MVI_Sparse_Spherical_Model_v01.vtu")
+    (viewed,) = [
+        shell
+        for shell in model_shells(folder, tmp_path / "shells", _ground, EPSG)
+        if shell["quantity"] == "mvi_amplitude"
+    ]
+    assert len(viewed["parts"]) == len(drawn["parts"]) == 1
+    for key in ("mean_inclination_deg", "mean_declination_deg"):
+        assert viewed["parts"][0][key] is not None
+        assert viewed["parts"][0][key] == pytest.approx(drawn["parts"][0][key], abs=1e-6)
+    assert viewed["parts"][0]["mean_inclination_deg"] == pytest.approx(inclination, abs=1e-3)
+    assert viewed["parts"][0]["mean_declination_deg"] == pytest.approx(declination, abs=1e-3)
+    np.testing.assert_allclose(read_surface(viewed["path"])[0], read_surface(drawn["path"])[0])
+
+
 def _two_blobs(centres: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """A weak blob in the upper half of the model, which the data resolve, and a broad one five
     times as strong in the lower half, beyond the depth of investigation, as a smooth fit
