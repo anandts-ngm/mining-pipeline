@@ -493,6 +493,7 @@ def _database_spec(root):
         "collar_basis": "UTM 49N",
         "composite_length_m": 2.0,
         "minimum_coverage": 0.5,
+        # Retired: a specification of record still declares it, and it is accepted and ignored.
         "scene_elements": ["Cu", "Fe"],
         "core_pxrf_scale": SCALE.model_dump(),
         "log_features": {
@@ -592,9 +593,10 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
     report = drill_logs.execute(base, scene, specification=output / "Drill_Log_Specification.json")
     assert report["holes"] == 2 and not report["issues"]
     drawn = read_scene_payload(scene)["drillholes"][0]
-    keys = {channel["key"] for channel in drawn["point_logs"]}
-    assert {"pxrf_vanta_801119_cu", "pxrf_bruker_cu"} <= keys
-    assert drawn["logs"][0]["key"] == "logged_lithology"
+    # The core pXRF is drawn from the run's composites as tracks by interpretation.scene, so the
+    # log specification holds none of it, as readings or as composites.
+    assert not drawn.get("point_logs")
+    assert [channel["key"] for channel in drawn["logs"]] == ["logged_lithology"]
     # The scene has no licence boundary, terrain or model: the page still starts and draws.
     browser = require_browser("starting the drill-log page on a scene without models")
     started = (

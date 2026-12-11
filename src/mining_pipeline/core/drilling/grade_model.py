@@ -857,7 +857,10 @@ def fit_grade_models(
     exclude_holes: Iterable[str] = (),
     seed: int = DEFAULT_SEED,
 ) -> tuple[dict[str, ElementModel], dict[str, Any]]:
-    """One model per declared element from the composites of holes outside ``exclude_holes``.
+    """One model per declared element from the composites of holes outside ``exclude_holes``:
+    :func:`grade_inputs` then :func:`fit_composites` in one call. A drill calculation makes the
+    two calls apart through ``grade_cache``, which keeps a fit for reuse; this is the form the
+    tests fit by.
 
     Returns the fitted models (elements with too few detected composites are absent) and a
     summary per element, including the reason an element was not modelled. Each element's

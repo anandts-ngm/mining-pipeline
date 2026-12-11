@@ -35,7 +35,6 @@ def execute(spec_path: Path, output: Path, *, prefix: str) -> dict[str, Any]:
         output,
         prefix=prefix,
         project=plan.project,
-        scene_elements=plan.scene_elements,
     )
     LogSpecification.model_validate_json((output / LOG_SPECIFICATION).read_text(encoding="utf-8"))
     core = summary["core_pxrf"]

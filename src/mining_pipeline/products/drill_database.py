@@ -141,9 +141,7 @@ def _table(frame: pd.DataFrame, path: Path, layer: str) -> None:
     vector_io.write_attribute_table(layer_frame(frame), path, layer, mode="a")
 
 
-def write_database(
-    database, output: Path, *, prefix: str, project: str, scene_elements: list[str]
-) -> dict[str, Any]:
+def write_database(database, output: Path, *, prefix: str, project: str) -> dict[str, Any]:
     """Write ``database`` (a :class:`~mining_pipeline.core.drilling.hole_database.HoleDatabase`)
     into ``output`` and return its summary."""
 
@@ -264,7 +262,7 @@ def write_database(
 
     summary = finite_or_none(_summary(database, project=project))
     write_json(output / DATABASE_SUMMARY, summary)
-    log_spec = log_specification(database, scene_elements=scene_elements)
+    log_spec = log_specification(database)
     (output / LOG_SPECIFICATION).write_text(
         json.dumps(log_spec, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
         encoding="utf-8",
@@ -383,10 +381,11 @@ def _count(table: pd.DataFrame, hole: str) -> int:
     return int((table.hole_id == hole).sum()) if len(table) else 0
 
 
-def log_specification(database, *, scene_elements: list[str]) -> dict[str, Any]:
-    """The holes and their logs in the form ``interpretation.scene`` draws them in."""
+def log_specification(database) -> dict[str, Any]:
+    """The holes and their logs in the form ``interpretation.scene`` draws them in: each hole's
+    logged lithology and its rock class read from core pXRF. Its core pXRF itself is drawn from
+    the run's composites as tracks (``drill_pxrf_tracks``), not as log channels."""
 
-    core = database.core_pxrf
     holes, logs = [], []
     for collar in database.collars.to_dict("records"):
         hole = collar["hole_id"]
@@ -414,20 +413,7 @@ def log_specification(database, *, scene_elements: list[str]) -> dict[str, Any]:
         )
         channels = _geology_channel(database.geology, hole)
         channels += _rock_class_channel(database.rock_classes, hole)
-        channels += _composite_channels(
-            database.composites,
-            core.reference,
-            hole,
-            scene_elements,
-            length_m=float(collar["length_m"]),
-        )
-        logs.append(
-            {
-                "hole_id": hole,
-                "channels": channels,
-                "point_channels": _point_channels(core.readings, hole, scene_elements),
-            }
-        )
+        logs.append({"hole_id": hole, "channels": channels})
     return {
         "version": 1,
         "coordinate_mode": "projected",
@@ -496,91 +482,3 @@ def _rock_class_channel(rock, hole: str) -> list[dict[str, Any]]:
             "intervals": intervals,
         }
     ]
-
-
-def _composite_channels(
-    composites, reference, hole: str, elements, *, length_m: float
-) -> list[dict[str, Any]]:
-    """Each element's reference-scale composites as an interval channel.
-
-    The last composite of a hole is a fixed-length bin that can reach past the bottom of the
-    hole, so it is drawn only down to the hole's length. A composite whose every reading was
-    below detection is drawn as below detection, not as zero.
-    """
-
-    if reference is None:
-        return []
-    table = composites.get(f"{reference} scale", pd.DataFrame())
-    if table.empty:
-        return []
-    rows = table[table.hole_id == hole]
-    channels = []
-    for element in elements:
-        block = rows[(rows.element == element) & (rows.from_m < length_m)]
-        if block.empty:
-            continue
-        intervals = []
-        for row in block.to_dict("records"):
-            below = float(row["censored"]) >= 1.0
-            intervals.append(
-                {
-                    "from_m": float(row["from_m"]),
-                    "to_m": min(float(row["to_m"]), length_m),
-                    "value": None if below else float(row["value_ppm"]),
-                    "qualifier": "<LOD" if below else "",
-                    "method": f"core pXRF composite on the {reference} scale",
-                    "notes": (
-                        f"read over {row['value_coverage']:.0%} of the composite; "
-                        f"{row['censored']:.0%} below detection; "
-                        f"{row['converted_share']:.0%} converted from another instrument"
-                    ),
-                }
-            )
-        channels.append(
-            {
-                "key": f"pxrf_reference_{_slug(element)}",
-                "label": f"{element}, core pXRF on the {reference} scale (composites)",
-                "unit": "ppm",
-                "type": "numeric",
-                "intervals": intervals,
-            }
-        )
-    return channels
-
-
-def _point_channels(readings: pd.DataFrame, hole: str, elements) -> list[dict[str, Any]]:
-    rows = readings[(readings.hole_id == hole) & readings.element.isin(elements)]
-    channels = []
-    for (instrument, element), block in rows.groupby(["instrument", "element"], sort=True):
-        points = []
-        for row in block.to_dict("records"):
-            censored = bool(row["censored"])
-            points.append(
-                {
-                    "depth_m": float(row["depth_m"]),
-                    "value": None if censored else float(row["value_ppm"]),
-                    "raw_value": str(row["raw_value"]),
-                    "qualifier": "<LOD" if censored else "",
-                    "reported_error": optional_finite(row["error_ppm"]),
-                    "lod": optional_finite(row["detection_limit_ppm"]) if censored else None,
-                    "error_unit": "ppm",
-                    "lod_unit": "ppm",
-                    "reported_unit": str(row["reported_unit"]),
-                    "sample_id": str(row["sample_id"]),
-                    "source": str(row["source_file"]),
-                    "source_locator": f"{row['source_sheet']} row {row['source_record']}",
-                    "method": str(row["mode"]),
-                    "depth_basis": "depth written at the end of the sample id",
-                }
-            )
-        channels.append(
-            {
-                "key": f"pxrf_{_slug(str(instrument))}_{_slug(str(element))}",
-                "label": f"{element}, {instrument} core pXRF (as read)",
-                "unit": "ppm",
-                "unit_basis": "the instrument's own unit, converted to ppm",
-                "instrument": instrument,
-                "points": points,
-            }
-        )
-    return channels

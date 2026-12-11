@@ -303,7 +303,6 @@ def _ip_panel(monkeypatch, sources: int = 2):
         ip_sources=lines,
         fxs=np.arange(float(columns)) * 2.5,
         fzs=np.arange(12.0) * 2.5,
-        fine_extent=(0.0, columns * 2.5, 0.0, 30.0),
         limits=(0.0, columns * 2.5, 0.0, 30.0),
         xs=np.arange(float(columns)) * 2.5,
         ground=np.full(columns, 30.0),
@@ -407,7 +406,7 @@ def test_a_threshold_contour_s_words_lie_wholly_inside_the_panel(monkeypatch):
     }
     sec.fine_pick = np.zeros(len(xs), int)
     sec.fxs, sec.fzs, sec.xs = xs, zs, xs
-    sec.fine_extent = sec.limits = (0.0, float(xs[-1]), 0.0, 120.0)
+    sec.limits = (0.0, float(xs[-1]), 0.0, 120.0)
     sec.ground = sec.fground = np.full(len(xs), 110.0)
     fig = plt.figure(figsize=sections.A4L)
     rect = sections.SECTION_PANELS[0]

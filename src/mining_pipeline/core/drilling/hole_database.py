@@ -158,7 +158,13 @@ class DatabaseSpec(_Contract):
     core_pxrf_scale: ScaleSpec | None = None
     rock_classes: RockClassSpec | None = None
     log_features: LogFeatureSpec | None = None
-    scene_elements: list[str] = Field(min_length=1)
+    # Accepted and ignored since 11 December 2026, as a specification of record declares it: the
+    # database once wrote its core pXRF of these elements as log channels, which no view drew,
+    # since interpretation.scene draws the run's composites as tracks (drill_pxrf_tracks).
+    scene_elements: list[str] = Field(
+        default_factory=list,
+        deprecated="scene_elements is ignored: interpretation.scene draws core pXRF as tracks",
+    )
     holes: list[dict[str, Any]] = Field(min_length=1)
     unlocated_holes: list[UnlocatedHole] = Field(default_factory=list)
 

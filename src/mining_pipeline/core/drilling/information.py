@@ -46,7 +46,6 @@ __all__ = [
     "read_logs",
     "reading_note",
     "realised_information",
-    "unique_patterns",
 ]
 
 #: Sampled outcomes are scored this many at a time. The work arrays hold one row per sampled
@@ -168,17 +167,6 @@ def _grouped(predictions, weights, groups):
     by_group = np.zeros((len(patterns), int(group_index.max()) + 1))
     np.add.at(by_group, (pattern_index, group_index), w)
     return patterns, pattern_index, group_index, w, by_group
-
-
-def unique_patterns(predictions, weights, groups):
-    """Distinct predicted logs with their weight in each interpretation group.
-
-    Returns ``(patterns, by_group, group_weights)``: ``patterns`` is (U, B), ``by_group`` is
-    (U, G) and sums to one, ``group_weights`` is (G,).
-    """
-
-    patterns, _, _, _, by_group = _grouped(predictions, weights, groups)
-    return patterns, by_group, by_group.sum(axis=0)
 
 
 def _one_hot(rows, categories: int) -> np.ndarray:

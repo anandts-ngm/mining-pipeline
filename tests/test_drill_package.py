@@ -2607,7 +2607,6 @@ def test_the_panels_draw_the_interpolated_fields_unsmoothed_ip_and_susceptibilit
         ip_sources=[line],
         fxs=np.arange(16.0),
         fzs=np.arange(12.0),
-        fine_extent=(0.0, 16.0, 0.0, 12.0),
         limits=(0.0, 16.0, 0.0, 12.0),
         xs=np.arange(16.0),
         ground=np.full(16, 12.0),

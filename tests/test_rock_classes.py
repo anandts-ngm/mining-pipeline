@@ -173,7 +173,6 @@ def test_a_code_belongs_to_one_class_and_labels_name_listed_holes():
                 "collar_basis": "x",
                 "composite_length_m": 2.0,
                 "minimum_coverage": 0.5,
-                "scene_elements": ["Cu"],
                 "holes": [{"hole_id": "H1"}],
                 "rock_classes": _spec().model_dump(),
             }
@@ -207,14 +206,10 @@ def test_the_log_scene_draws_the_chemistry_class_beside_the_logged_lithology():
     database = SimpleNamespace(
         collars=collars,
         geology=geology.assign(label=geology.Code, text=geology.Code, source_file="log.xlsx"),
-        composites={},
-        core_pxrf=SimpleNamespace(
-            readings=pd.DataFrame(columns=["hole_id", "element", "instrument"]), reference=None
-        ),
         rock_classes=rock,
         epsg=32649,
     )
-    spec = log_specification(database, scene_elements=["Cu"])
+    spec = log_specification(database)
     LogSpecification.model_validate(spec)
     by_hole = {log["hole_id"]: log["channels"] for log in spec["logs"]}
     assert [channel["key"] for channel in by_hole["H1"]] == ["logged_lithology", "pxrf_rock_class"]

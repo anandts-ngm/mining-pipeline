@@ -22,7 +22,6 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 __all__ = [
-    "ASSEMBLAGE_STATUS",
     "Assemblage",
     "LogFeature",
     "LogFeatureSpec",
@@ -219,11 +218,6 @@ def read_log_features(
     )
 
 
-#: What a logged interval says of an assemblage. ``not_logged``: the minerals that would decide
-#: it are not written in the hole's log, so it can be neither seen nor ruled out.
-ASSEMBLAGE_STATUS = ("present", "absent", "not_logged")
-
-
 def _term(wide: pd.DataFrame, name: str, level: int) -> tuple[np.ndarray, np.ndarray]:
     """Where a feature is known to reach its level in each interval of ``wide``, and where it is
     known to fall short; neither where the log never writes it."""
@@ -235,8 +229,9 @@ def _term(wide: pd.DataFrame, name: str, level: int) -> tuple[np.ndarray, np.nda
 
 
 def read_log_assemblages(features: pd.DataFrame, spec: LogFeatureSpec) -> pd.DataFrame:
-    """What each logged interval of each hole says of each declared assemblage (``status``, one
-    of :data:`ASSEMBLAGE_STATUS`).
+    """What each logged interval of each hole says of each declared assemblage (``status``:
+    ``present``, ``absent``, or ``not_logged`` where the minerals that would decide it are not
+    written in the hole's log, so it can be neither seen nor ruled out).
 
     A feature the hole's log writes reaches its level in an interval or does not; a blank cell
     of a written column does not reach it. A feature the log never writes is unknown. The rule

@@ -542,11 +542,6 @@ class Section:
             self.zs[-1] + dz / 2,
         )
 
-    @property
-    def fine_extent(self):
-        h = DISPLAY_STEP_M / 2
-        return (self.fxs[0] - h, self.fxs[-1] + h, self.fzs[0] - h, self.fzs[-1] + h)
-
 
 def section_for(D: PackageDrawing, d: dict) -> Section:
     """The hole's section, from behind its collar past its end and below its foot, reaching

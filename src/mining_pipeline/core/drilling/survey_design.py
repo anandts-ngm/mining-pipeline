@@ -36,7 +36,6 @@ import numpy as np
 __all__ = [
     "ARRAY_SPAN",
     "EDWARDS_MEDIAN_DEPTH",
-    "KIND_WORDS",
     "SOURCE_OF_KIND",
     "SURVEY_BASES",
     "SURVEY_KINDS",
@@ -56,7 +55,6 @@ __all__ = [
 
 #: The surveys valued, in the order the outputs list them.
 SURVEY_KINDS = ("ip", "magnetics", "soil")
-KIND_WORDS = {"ip": "IP line", "magnetics": "magnetic infill", "soil": "soil infill"}
 #: The run's own source each survey would add readings to.
 SOURCE_OF_KIND = {"ip": "ip", "magnetics": "magnetics", "soil": "surface"}
 

@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.collections import PatchCollection
 
-from mining_pipeline.core.drilling.information import information_words, narrowed
+from mining_pipeline.core.drilling.information import narrowed
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
 from mining_pipeline.core.drilling.package_tiers import expected_target, unsited_note
 from mining_pipeline.products import color_ramps, sheet_labels
@@ -49,7 +49,6 @@ __all__ = [
     "trench_package_name",
     "trench_table",
     "trench_tables",
-    "trench_words",
     "why_lines",
 ]
 
@@ -384,15 +383,6 @@ def _crossed(row: dict) -> str:
     return value if isinstance(value, str) and value else "-"
 
 
-def cost_words(row: dict) -> str:
-    """A trench's cost, or that none is declared."""
-
-    cost = _number(row, "cost_usd")
-    if math.isfinite(cost):
-        return f"USD {cost:,.0f} ({row.get('cost_basis')})"
-    return "no cost declared"
-
-
 def _narrowing(nats) -> str:
     """A trench table's cell for how far a trench's samples narrow the competing
     interpretations, with its expected information gain."""
@@ -401,48 +391,6 @@ def _narrowing(nats) -> str:
     if not math.isfinite(value):
         return "-"
     return f"{narrowed(value) if round(value, 3) > 0 else 'nothing'} ({value:.3f} nats)"
-
-
-def dig_words(t: dict) -> str:
-    """How a trench is dug, what it digs and samples, what it costs and what it would settle."""
-
-    row = t["row"]
-    if not isinstance(row.get("slope_handling"), str):
-        return ""
-    return (
-        f"dug as {row['slope_handling']}; {_number(row, 'volume_m3'):,.0f} m3 to dig "
-        f"({_number(row, 'trench_volume_m3'):,.0f} trench, {_number(row, 'pit_volume_m3'):,.0f} "
-        f"pits); {int(_number(row, 'samples'))} channel samples "
-        f"({int(_number(row, 'trench_samples'))} along the trench, "
-        f"{int(_number(row, 'pit_samples'))} from pits); {cost_words(row)}; its samples are "
-        + information_words(
-            row.get("information_gain_nats"), error=row.get("information_gain_se_nats")
-        )
-    )
-
-
-def trench_words(t: dict) -> str:
-    """A trench in one clause: its length, azimuths and ends, how it is dug, and what it is
-    expected to cross."""
-
-    row = t["row"]
-    dug = dig_words(t)
-    track = _number(row, "track_distance_m")
-    if np.isfinite(track):
-        dug = "; ".join(part for part in (dug, f"{track:,.0f} m from the nearest track") if part)
-    return (
-        f"{float(row['length_m']):.0f} m (along the ground {float(row['ground_length_m']):.0f} m) "
-        f"at azimuth {t['azimuth_grid']:.0f} grid ({t['azimuth_true']:.1f} true, "
-        f"{t['azimuth_magnetic']:.1f} magnetic), {row['orientation']}; from E "
-        f"{float(row['start_easting']):.1f} N {float(row['start_northing']):.1f} to E "
-        f"{float(row['end_easting']):.1f} N {float(row['end_northing']):.1f}; "
-        f"{expected_target(row['expected_target_m'])} (P10/P50/P90 "
-        f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
-        f"{_fmt(row['target_m_p90'], '.0f')} m), {float(row['expected_target_m_per_m']):.2f} m "
-        f"per metre dug; crosses target in {float(row['crossing_fraction']):.0%} of the plausible "
-        f"models; steepest ground {float(row['slope_max_deg']):.0f} degrees; crosses "
-        f"{_crossed(row)}" + (f"; {dug}" if dug else "")
-    )
 
 
 def trench_package_name(S: PackageScene) -> str:

@@ -41,7 +41,6 @@ import pandas as pd
 from mining_pipeline.products import color_ramps
 
 __all__ = [
-    "DUG_TRENCH_GROUP",
     "DUG_TRENCH_NOTE",
     "FLOOR_COLOUR",
     "NO_ZONE",
@@ -57,8 +56,6 @@ __all__ = [
     "trench_layers",
 ]
 
-#: The heading the view's tree lists the dug trenches under, inside Drilling.
-DUG_TRENCH_GROUP = "Dug trenches"
 DUG_TRENCH_NOTE = (
     "Dug trenches are drawn as channels cut into the ground at true scale: a floor at the dug "
     "depth and two walls up to the ground, the trench's width apart, hung from the view's ground "
