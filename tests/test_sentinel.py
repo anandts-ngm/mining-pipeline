@@ -8,7 +8,7 @@ import rasterio
 from shapely.geometry import box
 
 from mining_pipeline.core.remote_sensing import sentinel
-from mining_pipeline.core.spatial import raster_writers
+from tests.helpers.rasters import is_cog
 from tests.helpers.sentinel import _safe_zip
 
 
@@ -51,7 +51,7 @@ def test_safe_archive_produces_complete_cog_set_and_record(tmp_path: Path) -> No
         == result.record
     )
     for path in result.outputs:
-        assert raster_writers.is_cog(path)
+        assert is_cog(path)
 
     with rasterio.open(outputs["NDVI"]) as dataset:
         ndvi = dataset.read(1)

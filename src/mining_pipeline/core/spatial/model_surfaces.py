@@ -95,19 +95,6 @@ def unpack_indices(data: bytes) -> np.ndarray:
     return indices
 
 
-def has_triangles(record) -> bool:
-    """Whether the scene record ``record`` holds a surface with at least one triangle, in any
-    encoding a scene has held. A surface in meshoptimizer's codecs is read by its triangle count:
-    the codecs write a header even for a surface with no triangle, so its encoded text is never
-    empty, where the earlier encodings' text of an empty surface is."""
-
-    if not isinstance(record, dict) or not isinstance(record.get("faces"), str):
-        return False
-    if record.get("geometry_codec") == MESHOPT_GEOMETRY:
-        return int(record.get("triangle_count") or 0) > 0
-    return bool(record["faces"])
-
-
 def decode_surface(record):
     """A scene record's stored positions (float32 coordinates, or 16-bit steps where it is
     ``QUANTIZED_VERTICES``) and its triangles, in meshoptimizer's codecs

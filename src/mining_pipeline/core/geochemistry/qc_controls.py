@@ -6,10 +6,8 @@ certified to be, compare a duplicate against its original, and count whether eno
 were inserted at all. What differs per campaign is only where the labels live, and the readers
 own that.
 
-Certified values arrive as prose. The project's sampling workbook records them the way a
-certificate prints them - ``"Au 0.499 ppm; Cu 0.776 wt.%"`` with a tolerance line
-``"2SD: Au 0.477-0.522; Cu 0.730-0.821"`` and ``IND`` where the certificate declines to state
-one - so the parser here speaks that grammar and normalises everything to ppm.
+Certified values arrive as a table with one row per material and element
+(:func:`certified_value_table`), each normalised to ppm.
 
 Verdict conventions are stamped onto every row they produce, because neither is methodology:
 the two-and-three-sigma CRM windows follow the certificates' own tolerance statements, and the
@@ -21,14 +19,11 @@ the bias limit of a laboratory result or of a field pXRF reading (:class:`BiasLi
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
 from mining_pipeline.core.datasets.ingestion import IngestFailure
-from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
 
 __all__ = [
     "LABORATORY_BIAS_LIMIT",
@@ -43,20 +38,8 @@ __all__ = [
     "crm_assessment",
     "duplicate_rpd",
     "insertion_rate",
-    "read_certified_values",
     "repeat_precision",
 ]
-
-#: ``"Au 0.499 ppm"`` / ``"Au <1 ppb"`` / ``"Cu 0.776 wt.%"`` inside a semicolon-separated list.
-_CERTIFIED_TERM = re.compile(
-    r"(?P<element>[A-Z][a-z]?)\s*(?P<censor><?)\s*(?P<value>\d+(?:\.\d+)?)\s*"
-    r"(?P<unit>wt\.?%|ppm|ppb|%)?"
-)
-
-#: ``"Au 0.477-0.522"`` or ``"Au IND"`` inside the tolerance list, after its ``2SD:`` prefix.
-_TOLERANCE_TERM = re.compile(
-    r"(?P<element>[A-Z][a-z]?)\s+(?:(?P<low>\d+(?:\.\d+)?)\s*-\s*(?P<high>\d+(?:\.\d+)?)|IND)"
-)
 
 
 @dataclass(frozen=True)
@@ -83,55 +66,6 @@ class CertifiedValue:
         if self.low_2sd_ppm is None or self.high_2sd_ppm is None:
             return None
         return (self.high_2sd_ppm - self.low_2sd_ppm) / 4.0
-
-
-def read_certified_values(
-    path: str | Path, *, sheet: str = "03_QAQC_Эталон", header_row: int = 4
-) -> tuple[CertifiedValue, ...]:
-    """Every certified element the project's QA/QC register declares, normalised to ppm.
-
-    Rows without a certified-value string (field duplicates, unfilled templates) contribute
-    nothing rather than raising: the register mixes control declarations with bookkeeping rows,
-    and the caller's question is "what standards exist", not "is every row a standard".
-    """
-
-    import pandas as pd
-
-    frame = pd.read_excel(path, sheet_name=sheet, header=header_row)
-    records: list[CertifiedValue] = []
-    seen: set[tuple[str, str]] = set()
-    for _, row in frame.iterrows():
-        code = row.get("CRM/Blank code")
-        value_text = row.get("Certified value")
-        if not isinstance(code, str) or not isinstance(value_text, str):
-            continue
-        code = code.strip()
-        certificate = row.get("Certificate No.")
-        certificate = certificate.strip() if isinstance(certificate, str) else None
-        tolerance_text = row.get("Tolerance / 2SD")
-        tolerances = _parse_tolerances(tolerance_text if isinstance(tolerance_text, str) else "")
-        for matched in _CERTIFIED_TERM.finditer(value_text):
-            element = matched["element"]
-            if (code, element) in seen:
-                continue  # the register repeats a standard once per insertion; one truth each
-            seen.add((code, element))
-            factor = PPM_PER_UNIT[(matched["unit"] or "ppm").casefold()]
-            quantity = float(matched["value"]) * factor
-            low, high = tolerances.get(element, (None, None))
-            records.append(
-                CertifiedValue(
-                    code=code,
-                    element=element,
-                    value_ppm=None if matched["censor"] else quantity,
-                    upper_limit_ppm=quantity if matched["censor"] else None,
-                    # The tolerance list omits units; the certificate states them in the same
-                    # unit as the value, so the value's factor applies.
-                    low_2sd_ppm=low * factor if low is not None else None,
-                    high_2sd_ppm=high * factor if high is not None else None,
-                    certificate=certificate,
-                )
-            )
-    return tuple(records)
 
 
 def certified_value_table(frame, *, code_prefix: str = "") -> tuple[CertifiedValue, ...]:
@@ -176,16 +110,6 @@ def certified_value_table(frame, *, code_prefix: str = "") -> tuple[CertifiedVal
     if len(keys) != len(set(keys)):
         raise ValueError("duplicate certificate element definitions")
     return tuple(records)
-
-
-def _parse_tolerances(text: str) -> dict[str, tuple[float | None, float | None]]:
-    out: dict[str, tuple[float | None, float | None]] = {}
-    for matched in _TOLERANCE_TERM.finditer(text):
-        if matched["low"] is None:  # IND - the certificate declines to state a window
-            out[matched["element"]] = (None, None)
-        else:
-            out[matched["element"]] = (float(matched["low"]), float(matched["high"]))
-    return out
 
 
 @dataclass(frozen=True)

@@ -9,9 +9,9 @@ from rasterio.transform import from_origin
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.remote_sensing import aster_spectral
-from mining_pipeline.core.spatial.raster_writers import is_cog, write_index_raster
+from mining_pipeline.core.spatial.raster_writers import write_index_raster
 from tests.helpers.aster import spectral_scene as spectral_scene
-from tests.helpers.rasters import write_raster
+from tests.helpers.rasters import is_cog, write_raster
 
 
 def test_process_scene_embeds_radiance_and_reflectance_units_without_double_calibration(

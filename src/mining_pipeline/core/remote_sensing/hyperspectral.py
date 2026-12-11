@@ -65,7 +65,7 @@ def _stage(name, status, basis):
     return SpectralStage(name=name, status=status, basis=basis)
 
 
-def _processing(sensor, product, quantity, source, bands, *, screened, limitations=()):
+def _processing(sensor, product, quantity, bands, *, screened, limitations=()):
     return SpectralProcessing(
         sensor=sensor,
         source_product=product,
@@ -100,7 +100,6 @@ def _processing(sensor, product, quantity, source, bands, *, screened, limitatio
 
 
 def _band(
-    source,
     dataset,
     index,
     *,
@@ -213,7 +212,6 @@ def _publish(
         str(spec["sensor"]).upper(),
         str(spec["product"]),
         quantity,
-        sources[0],
         bands,
         screened=screened,
         limitations=limitations,
@@ -541,7 +539,6 @@ def _h5_product(
     source_hash = spec["_source_hashes"][str(Path(source).resolve())]
     bands = [
         _band(
-            source,
             dataset_name,
             i,
             quantity=quantity,

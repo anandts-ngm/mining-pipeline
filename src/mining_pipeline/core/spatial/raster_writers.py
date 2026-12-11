@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 #: COG internal tile/block size in pixels. A raster smaller than this legitimately
-#: has *no* internal overviews yet is still a valid COG - :func:`is_cog` accounts for that.
+#: has *no* internal overviews yet is still a valid COG.
 COG_BLOCKSIZE = 512
 METADATA_TAG = "mining_pipeline_raster_metadata"
 
@@ -469,23 +469,6 @@ def write_index_raster(
     finally:
         tmp.unlink(missing_ok=True)
     return dst
-
-
-def is_cog(path: Path, *, blocksize: int = COG_BLOCKSIZE) -> bool:
-    """True if ``path`` is a valid COG: COG layout + internal tiling.
-
-    Validity is the COG layout marker; internal overviews are required **only** when the
-    raster is larger than one block (a sub-blocksize image is a valid COG with no overviews,
-    so small clipped rasters and tiny test fixtures don't false-fail).
-    """
-    import rasterio
-
-    with rasterio.open(Path(path)) as ds:
-        if ds.tags(ns="IMAGE_STRUCTURE").get("LAYOUT", "") != "COG":
-            return False
-        if min(ds.width, ds.height) > blocksize and not ds.overviews(1):
-            return False
-    return True
 
 
 def predictor_for(dtype: str | None) -> str | None:

@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 
 from mining_pipeline.core.geology import orientation_statistics as stats
 from mining_pipeline.core.geology.gempy_solve import FaultSurface
@@ -448,33 +447,3 @@ def fault_surface(
         strike_radius_m=float(strike_radius),
         dip_radius_m=float(dip_radius),
     )
-
-
-def fault_table(faults: Sequence[Fault], base, drawn, fields: Sequence[str]) -> pd.DataFrame:
-    """One row per model and fault: the attitude and extent each model took, and how."""
-
-    by_id = {fault.fault_id: fault for fault in faults}
-    rows = []
-    for field_name, attitudes in (("unit_index", base), *zip(fields, drawn, strict=True)):
-        for attitude in attitudes:
-            fault = by_id[attitude.fault_id]
-            centre, half = fault.extent_along_strike()
-            rows.append(
-                {
-                    "field": field_name,
-                    "fault_id": fault.fault_id,
-                    "kind": attitude.kind,
-                    "dip_deg": attitude.dip_deg,
-                    "dip_direction_deg": attitude.dip_direction_deg,
-                    "strike_deg": round(fault.strike_deg, 3),
-                    "aspect_ratio": attitude.aspect_ratio,
-                    "length_m": round(fault.length_m, 1),
-                    "centre_easting": round(float(centre[0]), 2),
-                    "centre_northing": round(float(centre[1]), 2),
-                    "half_extent_m": round(half, 2),
-                    "measurements": ", ".join(fault.measurement_ids),
-                    "pieces": "; ".join(fault.pieces),
-                    "trace_wkt": fault.line.wkt,
-                }
-            )
-    return pd.DataFrame(rows)

@@ -9,6 +9,7 @@ from affine import Affine
 from rasterio.crs import CRS  # ty: ignore[unresolved-import]
 
 from mining_pipeline.core.spatial import raster_writers
+from tests.helpers.rasters import is_cog
 
 
 def _profile(shape):
@@ -32,7 +33,7 @@ def test_float_indices_map_nan_to_nodata_and_uint8_classes_keep_their_own(tmp_pa
         assert dataset.read(1)[1, 1] == pytest.approx(1.5)
         assert dataset.units == ("ratio",)
         assert dataset.descriptions == ("B02/B01",)
-    assert raster_writers.is_cog(index)
+    assert is_cog(index)
     assert not (tmp_path / "idx.tmp.tif").exists()
 
     classes = np.zeros((8, 8), dtype="uint8")

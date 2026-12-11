@@ -77,7 +77,6 @@ __all__ = [
 LAYOUTS = "trench_log_layouts.json"
 #: The kinds of logged interval, in the order a trench's details list them.
 KINDS = ("lithology", "alteration", "mineralisation", "vein", "structure")
-_TABLE_KINDS = (*KINDS, "stretch", "check")
 _NUMBERS = frozenset(
     {"from_m", "to_m", "at_m", "thickness_m", "dip_direction_deg", "dip_deg", "depth_m",
      "width_m", "easting", "northing", "difference_m", "top_m", "base_m"}

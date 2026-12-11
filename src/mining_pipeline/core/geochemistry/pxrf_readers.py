@@ -9,7 +9,7 @@ from hashlib import file_digest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT, ppm_per_unit
+from mining_pipeline.core.geochemistry.units import ppm_per_unit
 
 if TYPE_CHECKING:  # pragma: no cover - import cost only matters at runtime
     from collections.abc import Collection, Mapping
@@ -380,7 +380,7 @@ def _tidy_from_pairs(frame, reading_keys, measured: dict[str, dict[str, str]], u
     import pandas as pd
 
     declared = units.astype("string").str.strip().str.casefold().replace("", "ppm").fillna("ppm")
-    factors = declared.map(PPM_PER_UNIT)
+    factors = declared.map(ppm_per_unit)
     if factors.isna().any():
         unsupported = sorted(declared[factors.isna()].unique())
         raise PXRFError(f"unsupported pXRF concentration unit(s): {', '.join(unsupported)}")

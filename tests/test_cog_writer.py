@@ -9,7 +9,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from mining_pipeline.core.spatial import raster_writers
-from tests.helpers.rasters import write_raster
+from tests.helpers.rasters import is_cog, write_raster
 
 
 def _raster(
@@ -51,7 +51,7 @@ def test_cog_overviews_present_when_larger_than_blocksize(tmp_path):
         predictor="3",
         overview_resampling="AVERAGE",
     )
-    assert raster_writers.is_cog(out)
+    assert is_cog(out)
     with rasterio.open(out) as ds:
         assert ds.overviews(1), "expected internal overviews for a > blocksize raster"
 
@@ -59,7 +59,7 @@ def test_cog_overviews_present_when_larger_than_blocksize(tmp_path):
 def test_small_cog_is_valid_without_overviews(tmp_path):
     src = _raster(tmp_path / "s.tif", epsg=32647, size=16, res=30.0, origin=(300000.0, 5100000.0))
     dst = raster_writers.write_cog(src, tmp_path / "s_cog.tif", compress="DEFLATE", predictor="3")
-    assert raster_writers.is_cog(dst)  # valid COG even with no overviews (< blocksize)
+    assert is_cog(dst)  # valid COG even with no overviews (< blocksize)
 
 
 def test_cog_writes_are_bigtiff_so_campaign_products_do_not_fail_at_4gb(tmp_path, monkeypatch):

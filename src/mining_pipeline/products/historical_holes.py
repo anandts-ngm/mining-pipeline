@@ -21,11 +21,10 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float
+from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
 
 __all__ = ["drilled_history", "historical_holes", "register_holes"]
 
-#: Register units of a historical analysis and the factor to the ppm the database logs use.
-PPM_PER_UNIT = {"ppm": 1.0, "g/t": 1.0, "%": 1.0e4, "ppb": 1.0e-3}
 HISTORICAL_SURVEY = (
     "No downhole survey: the nominal straight path the drilling specification's calculation "
     "spreads its plausible positions around."

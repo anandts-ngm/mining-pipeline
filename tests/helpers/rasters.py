@@ -79,3 +79,24 @@ def write_raster(
         if colorinterp is not None:
             dataset.colorinterp = tuple(colorinterp)
     return path
+
+
+def is_cog(path: str | Path, *, blocksize: int | None = None) -> bool:
+    """True if ``path`` is a valid COG: COG layout + internal tiling.
+
+    Validity is the COG layout marker; internal overviews are required **only** when the
+    raster is larger than one block (a sub-blocksize image is a valid COG with no overviews,
+    so small clipped rasters and tiny test fixtures don't false-fail).
+    """
+
+    import rasterio
+
+    from mining_pipeline.core.spatial.raster_writers import COG_BLOCKSIZE
+
+    block = COG_BLOCKSIZE if blocksize is None else blocksize
+    with rasterio.open(Path(path)) as ds:
+        if ds.tags(ns="IMAGE_STRUCTURE").get("LAYOUT", "") != "COG":
+            return False
+        if min(ds.width, ds.height) > block and not ds.overviews(1):
+            return False
+    return True

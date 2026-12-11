@@ -293,9 +293,6 @@ class GeologicalModel:
         paths.extend(path for _key, path in (*self.surfaces, *self.fault_surfaces))
         return tuple(paths)
 
-    def unit_by_key(self, key: str) -> UnitSpec | None:
-        return next((u for u in self.units if u.key == key), None)
-
 
 # --------------------------------------------------------------------------- classification
 
@@ -455,7 +452,7 @@ def hole_summary(intervals) -> dict[str, Any]:
 # --------------------------------------------------------------------------- inputs
 
 
-def prepare_units(geology, extent, settings: ModelSettings = ModelSettings()):
+def prepare_units(geology, extent):
     """Dissolve the mapped polygons inside the extent into one record per unit, youngest first."""
 
     import geopandas as gpd
@@ -1516,7 +1513,7 @@ def build_geological_model(
     extent_xy = (xmin - m, ymin - m, xmax + m, ymax + m)
     notes: list[str] = []
     try:
-        units, polygons = prepare_units(geology, extent_xy, settings)
+        units, polygons = prepare_units(geology, extent_xy)
     except ValueError as exc:
         notes.append(str(exc))
         return None

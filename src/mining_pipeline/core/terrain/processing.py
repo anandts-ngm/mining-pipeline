@@ -515,7 +515,7 @@ def _compare(comparison, records, output, base):
     }
 
 
-def _lineaments(request, records, output, base):
+def _lineaments(request, records, base):
     """Draft lineament segments from one source's hillshades, each with its declared review
     state; never fails the terrain run for want of the draft, but a declared review that cannot
     be read fails it."""
@@ -757,7 +757,7 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
             )
     lineament_facts = None
     if settings.lineaments is not None:
-        lineament_facts, vectors = _lineaments(settings.lineaments, records, output, base)
+        lineament_facts, vectors = _lineaments(settings.lineaments, records, base)
         products.extend(vectors)
         if lineament_facts["status"] != "completed":
             limitations.append(lineament_facts["reason"])

@@ -42,6 +42,7 @@ import pandas as pd
 from pydantic import Field, model_validator
 
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
+from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
 from mining_pipeline.core.interpretation.deposit_models import Cut
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 
@@ -124,8 +125,9 @@ READING_COLUMNS = (
     "population",
     "reliability",
 )
-#: The assay units the register reports, as a factor to ppm.
-TO_PPM = {"%": 10_000.0, "g/t": 1.0, "ppm": 1.0}
+#: The assay units a historical register reports, each converted to ppm by the one unit table
+#: (``units.PPM_PER_UNIT``).
+HISTORICAL_UNITS = ("%", "g/t", "ppm")
 
 
 class HistoricalPlacement(Contract):
@@ -170,10 +172,10 @@ class HistoricalHoles(Contract):
             raise ValueError(f"a historical hole is placed by one specification only: {twice}")
         read: set[tuple[str, str]] = set()
         for element, rule in self.analyses.get("elements", {}).items():
-            if str(rule.get("unit")) not in TO_PPM:
+            if str(rule.get("unit")) not in HISTORICAL_UNITS:
                 raise ValueError(
                     f"historical {element} is reported in {rule.get('unit')!r}; the check reads "
-                    f"{sorted(TO_PPM)}"
+                    f"{sorted(HISTORICAL_UNITS)}"
                 )
             read |= {(str(column["method"]), str(element)) for column in rule.get("columns", ())}
         for method, elements in self.fences.items():
@@ -595,7 +597,7 @@ def _status(hole: str, status: str, reason: str, placement: str) -> dict[str, An
 
 def _ppm(assays: pd.DataFrame, declared: HistoricalHoles) -> pd.DataFrame:
     units = {element: str(rule["unit"]) for element, rule in declared.analyses["elements"].items()}
-    factor = assays["element"].map(lambda element: TO_PPM[units[str(element)]]).astype(float)
+    factor = assays["element"].map(lambda element: PPM_PER_UNIT[units[str(element)]]).astype(float)
     limit = pd.to_numeric(assays["detection_limit"], errors="coerce") * factor
     return pd.DataFrame(
         {

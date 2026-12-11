@@ -1319,9 +1319,9 @@ def test_inversion_exports_qgis_depth_slices_and_point_z_voxels(tmp_path):
     from discretize import TreeMesh
     from shapely.geometry import box
 
-    from mining_pipeline.core.spatial.raster_writers import is_cog
     from mining_pipeline.products.magnetic_inversion import _write_qgis_products
     from mining_pipeline.products.magnetics import _voxel_qgis_display
+    from tests.helpers.rasters import is_cog
 
     mesh = TreeMesh(
         [[(20.0, 8)], [(20.0, 8)], [(20.0, 8)]],

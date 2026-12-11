@@ -18,59 +18,6 @@ def _register(tmp_path, rows):
     return path
 
 
-def test_certified_values_are_parsed_from_the_certificate_prose(tmp_path):
-    path = _register(
-        tmp_path,
-        [
-            {
-                "CRM/Blank code": "Oreos 502d",
-                "Certified value": "Au 0.499 ppm; Cu 0.776 wt.%; Mo 249 ppm",
-                "Tolerance / 2SD": "2SD: Au 0.477-0.522; Cu 0.730-0.821; Mo IND",
-                "Certificate No.": "COA-1599-OREAS502d-R1",
-            },
-            {  # the register repeats a standard once per insertion; one truth each
-                "CRM/Blank code": "Oreos 502d",
-                "Certified value": "Au 0.499 ppm; Cu 0.776 wt.%; Mo 249 ppm",
-                "Tolerance / 2SD": "2SD: Au 0.477-0.522; Cu 0.730-0.821; Mo IND",
-                "Certificate No.": "COA-1599-OREAS502d-R1",
-            },
-            {
-                "CRM/Blank code": "Oreos 21f",
-                "Certified value": "Au <1 ppb; Cu 4.90 ppm",
-                "Tolerance / 2SD": "2SD: Au IND; Cu 3.89-5.92",
-                "Certificate No.": "COA-1607-OREAS21f-R0",
-            },
-            {  # a field-duplicate bookkeeping row contributes nothing rather than raising
-                "CRM/Blank code": "dub",
-                "Certified value": float("nan"),
-                "Tolerance / 2SD": "Compare with linked original sample",
-                "Certificate No.": float("nan"),
-            },
-        ],
-    )
-    certified = qc_controls.read_certified_values(path)
-    by_key = {(c.code, c.element): c for c in certified}
-    assert len(certified) == 5
-
-    copper = by_key[("Oreos 502d", "Cu")]
-    assert copper.value_ppm == pytest.approx(7760.0)  # 0.776 wt.% in ppm
-    assert copper.low_2sd_ppm == pytest.approx(7300.0)
-    assert copper.sd1_ppm == pytest.approx(227.5)
-
-    gold = by_key[("Oreos 502d", "Au")]
-    assert gold.value_ppm == pytest.approx(0.499)
-    assert gold.certificate == "COA-1599-OREAS502d-R1"
-
-    blank_gold = by_key[("Oreos 21f", "Au")]
-    assert blank_gold.value_ppm is None  # "<1 ppb" is a bound, not a concentration
-    assert blank_gold.upper_limit_ppm == pytest.approx(0.001)
-    assert blank_gold.sd1_ppm is None  # IND
-
-    molybdenum = by_key[("Oreos 502d", "Mo")]
-    assert molybdenum.value_ppm == pytest.approx(249.0)
-    assert molybdenum.sd1_ppm is None
-
-
 def _certified(**overrides) -> qc_controls.CertifiedValue:
     values = {
         "code": "STD-1",

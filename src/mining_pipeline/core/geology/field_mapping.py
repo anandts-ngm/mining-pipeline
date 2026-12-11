@@ -169,26 +169,6 @@ class FieldDataset:
         frame = self.layers.get(kind)
         return 0 if frame is None else len(frame)
 
-    def reconciliation_notes(self) -> list[str]:
-        """One line per kind for each decision about versions of a record a reader must see."""
-
-        notes = [
-            f"{kind}: {len(audits)} record(s) replaced by a later edit of themselves (edit times "
-            "decide); the replaced versions are listed in the source inventory."
-            for kind, audits in sorted(self.superseded_edits.items())
-        ]
-        notes += [
-            f"{kind}: identifier(s) {', '.join(ids)} edited at one place into different versions "
-            "with no later edit time; every version kept and flagged edit_conflict."
-            for kind, ids in sorted(self.edit_conflicts.items())
-        ]
-        notes += [
-            f"{kind}: {len(rows)} record(s) whose two spellings of one field disagree; the first "
-            "value kept, both listed in the source inventory."
-            for kind, rows in sorted(self.alias_conflicts.items())
-        ]
-        return notes
-
 
 #: ``20260610_11AZ`` -> ``AZ``; ``20260613_SH`` -> ``SH``.
 _GEOLOGIST = re.compile(r"([A-Za-z]{2,4})$")
