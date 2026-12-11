@@ -284,16 +284,24 @@ def test_the_boundary_is_its_named_polygon_layer_or_the_first_reprojected(tmp_pa
     gpd.GeoDataFrame({"name": ["licence"]}, geometry=[utm], crs=EPSG).to_file(  # ty: ignore[no-matching-overload]
         path, layer="licence_utm"
     )
-    line = LineString(utm.exterior.coords)
-    gpd.GeoDataFrame({"name": ["outline"]}, geometry=[line], crs=EPSG).to_file(  # ty: ignore[no-matching-overload]
+    ring = LineString(utm.exterior.coords)
+    gpd.GeoDataFrame({"name": ["outline"]}, geometry=[ring], crs=EPSG).to_file(  # ty: ignore[no-matching-overload]
         path, layer="licence_line"
+    )
+    vertices = LineString(list(utm.exterior.coords)[:-1])
+    gpd.GeoDataFrame({"name": ["vertices"]}, geometry=[vertices], crs=EPSG).to_file(  # ty: ignore[no-matching-overload]
+        path, layer="licence_open_line"
     )
     first, record = licence_boundary(path, None, EPSG)
     named, _ = licence_boundary(path, "licence_utm", EPSG)
     assert record["layer"] == "licence_wgs84" and "4326" in str(record["layer_crs"])
     assert first.symmetric_difference(named).area < 1.0
+    # A closed outline encloses the licence, as every boundary reader reads it
+    # (vector_io.read_boundary); an open line encloses nothing and is refused.
+    outlined, _ = licence_boundary(path, "licence_line", EPSG)
+    assert outlined.symmetric_difference(named).area < 1.0
     with pytest.raises(ValueError, match="boundary_layer"):
-        licence_boundary(path, "licence_line", EPSG)
+        licence_boundary(path, "licence_open_line", EPSG)
 
 
 def test_ground_no_inverted_magnetic_model_covers_is_not_observed_by_the_magnetics(tmp_path):
