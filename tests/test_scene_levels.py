@@ -68,7 +68,7 @@ def _levels_view() -> dict:
             **encode_display_surface(*cube((-110.0, -95.0, 95.0), 30.0)),
         }
     ]
-    common = {"unit": "SI", "level_kind": "absolute", "parts": [], "scope_area": "North",
+    common = {"unit": "SI", "level_kind": "absolute", "scope_area": "North",
               "visible_default": True}  # fmt: skip
     magnetic = {**common, "quantity": "susceptibility", "category": "magnetics",
                 "scope": "mag-r1: block_GROUND_A", "scope_method": "ground magnetics"}  # fmt: skip

@@ -75,33 +75,6 @@ type SceneSurface = EvidenceRecord & {
     visible_default?: boolean;
 };
 
-type SceneBodyPart = {
-    part: number;
-    closed?: boolean;
-    volume_m3?: number | null;
-    strike_length_m?: number | null;
-    across_strike_width_m?: number | null;
-    vertical_extent_m?: number | null;
-    depth_to_top_m?: number | null;
-    depth_to_base_m?: number | null;
-    strike_azimuth_deg?: number | null;
-    dip_deg?: number | null;
-    elongation?: number | null;
-    transverse_ratio?: number | null;
-    mean_inclination_deg?: number | null;
-    mean_declination_deg?: number | null;
-    top_easting_m: number;
-    top_northing_m: number;
-    top_elevation_m?: number | null;
-    ground_elevation_m?: number | null;
-    centroid_easting_m: number;
-    centroid_northing_m: number;
-    centroid_elevation_m?: number | null;
-    centroid_basis?: string;
-    orientation_basis?: string;
-    orientation_basis_description?: string;
-};
-
 /** The geometry a layer that opens hidden keeps in a file beside the page until it is shown. */
 type SceneLayerGeometry = {
     vertices?: string;
@@ -167,9 +140,12 @@ type SceneBody = EvidenceRecord & {
     inside_doi_basis?: string;
     doi_constrained_fraction?: number | null;
     doi_basis?: string;
+    /** Counted on the model cells it is drawn as: a shell's the shallowest top, the deepest base
+        and the volume of its pieces (scene_compose), a deposit body's and a coincidence
+        volume's as measured on their own cells; never the surface its run contoured. */
     depth_to_top_m?: number | null;
+    depth_to_base_m?: number | null;
     volume_m3?: number | null;
-    parts?: SceneBodyPart[];
     calibration_state?: string;
     quantity_calibration?: {
         unit?: string | null;
@@ -1215,18 +1191,6 @@ type DrillMesh = {
 type HoleMeshBuilder = (list: HoleSegment[], colour: Colour, radius?: number, minimumPx?: number) => DrillMesh | null;
 type RibbonMeshBuilder = (geometry: MeshGeometry, colour: Colour, hatch: boolean) => DrillMesh | null;
 
-/** One measured part of a body, ranked by size for labelling. Only parts whose top and ground
-    elevations are recorded are listed. */
-type ScenePart = {
-    body: number;
-    name: string;
-    colour: Colour;
-    p: SceneBodyPart & {top_elevation_m: number; ground_elevation_m: number};
-    size: number;
-    major?: boolean;
-    arrowOk?: boolean;
-};
-
 /** One ring of an outline layer, by the layer's place (``ov``) and its own among the layer's
     rings (``ri``): the details name it ``overlay:<ov>:<ri>``. */
 type OverlayFeature = {ov: number; ri: number; feature: OverlayRing};
@@ -1303,7 +1267,6 @@ type InspectionOptions = {
     geoMeshes: {name: string}[];
     holes: SceneHole[];
     overlays: OverlayFeature[];
-    parts: ScenePart[];
     intervals?: DrillPick[];
     /** The dug trenches' channels, by their index among the scene's textured meshes, with
         whether each is shown. */
@@ -1409,7 +1372,7 @@ type SceneSnapshotState = {
     trench), ``logs`` (the drill logs and core pXRF tracks of the holes shown),
     ``crossing:<i>`` (a hole's stretch inside a deposit body), ``geology:<i>`` (a geological
     surface), ``grid`` (the ground grid and its RL post), ``floor`` (the floor and the box's
-    upright edges), ``arrows`` (the MVI directions) and ``blocks`` (every body drawn as its
+    upright edges) and ``blocks`` (every body drawn as its
     cells, not as its surface between their centres). */
 type SceneEngineApi = {
     show(key: string, on: boolean): void;
@@ -1492,10 +1455,10 @@ type ThreeEngineOptions = {
         and its nodes (east, north and RL, row by row from the south) with their normals, read
         when the ground, or a filled layer on it, is drawn; null without terrain. */
     ground: {nx: number; ny: number; supported: Uint8Array; nodes: () => {positions: Float64Array; normals: Float32Array}} | null;
-    /** The lines of the view's frame: the ground grid with its RL post, the floor with the box's
-        upright edges and the MVI arrows, one pair of points each, and how the depth-to-top
-        droppers are drawn, whose points the page gives as the bodies shown change. */
-    lines: {grid: FrameLines | null; floor: FrameLines | null; arrows: FrameLines | null; droppers: FrameLook};
+    /** The lines of the view's frame: the ground grid with its RL post and the floor with the
+        box's upright edges, one pair of points each, and how the depth-to-top droppers are
+        drawn, whose points the page gives as the bodies shown change. */
+    lines: {grid: FrameLines | null; floor: FrameLines | null; droppers: FrameLook};
     /** The relief's share of light on a slope turned away, and its sun (the page's
         GROUND_SHADOW and GROUND_SUN); its colour is the scene style's ``relief``. */
     relief: {shadow: number; sun: Vec3};

@@ -72,7 +72,7 @@ def _marks_view() -> dict:
     its IP line carries its stations."""
 
     scene = colour_bar_view()
-    hidden = {"level_kind": "absolute", "visible_default": False, "parts": []}
+    hidden = {"level_kind": "absolute", "visible_default": False}
     scene["bodies"].insert(
         MVI,
         {**hidden, "name": "MVI amplitude 0.01", "quantity": "mvi_amplitude", "level": 0.01,

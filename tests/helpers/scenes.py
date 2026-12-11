@@ -82,7 +82,6 @@ def _scene():
                 "level": 12.5,
                 "unit": "mV/V",
                 "colour": [0.6, 0.3, 0.9],
-                "parts": [],
                 "vertices": base64.b64encode(vertices.tobytes()).decode(),
                 "faces": base64.b64encode(faces.tobytes()).decode(),
             }

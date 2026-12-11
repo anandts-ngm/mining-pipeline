@@ -276,14 +276,14 @@ assert.ok(committed.subtitle.includes('Committed design'));
 const empty=SceneInspection.drillDetails({kind:'proposed',model_intervals:[],target_intercept_from_m:100,target_intercept_to_m:160},32649);
 assert.ok(!Object.fromEntries(empty.rows)['Target interval'],'an empty updated model must not fall back to the old interval');
 const section=(details,title)=>Object.fromEntries(details.sections.find(s=>s.title===title).rows);
-const body=SceneInspection.bodyDetails({name:'IP',quantity:'chargeability',level:12.125,unit:'mV/V',doi_constrained_fraction:0,parts:[{part:1,volume_m3:NaN,closed:false}]},32649);
+const body=SceneInspection.bodyDetails({name:'IP',quantity:'chargeability',level:12.125,unit:'mV/V',doi_constrained_fraction:0,volume_m3:NaN},32649);
 assert.equal(Object.fromEntries(body.rows)['Threshold'],'12.125 mV/V');
 assert.equal(section(body,'Model and fit')['DOI coverage'],'0 %');
-assert.ok(!Object.hasOwn(section(body,'Part 1'),'Volume'));
+assert.ok(!Object.hasOwn(Object.fromEntries(body.rows),'Volume'));
 assert.equal(section(SceneInspection.bodyDetails({name:'MVI'},32649),'Model and fit')['DOI coverage'],'Unknown');
 assert.deepEqual(SceneInspection.vertexBounds(new Float32Array([-10,40,8,20,-8,100])),[-10,-8,8,20,40,100]);
 assert.equal(SceneInspection.vertexBounds(new Float32Array([NaN,2,3])),null);
-assert.equal(section(SceneInspection.bodyDetails({name:'Model'},32649,null,[-10,-8,8,20,40,100]),'Location').Elevation,'8–100 m');
+assert.equal(section(SceneInspection.bodyDetails({name:'Model'},32649,[-10,-8,8,20,40,100]),'Location').Elevation,'8–100 m');
 const feature=SceneInspection.featureDetails({name:'Assays'},{attributes:{cu_pct:0,description:'<img src=x onerror=alert(1)>',qa_note:'duplicate source note'}},32649);
 assert.equal(Object.fromEntries(feature.rows)['cu pct'],'0');
 assert.equal(Object.fromEntries(feature.rows).description,'<img src=x onerror=alert(1)>');
@@ -590,11 +590,6 @@ assert.equal(rows['source locator'],'sheet:17');assert.equal(rows['source sha256
 assert.ok(rows['Source and scientific metadata'].includes('diagnostic_only'));
 const body=SceneInspection.bodyDetails({name:'MVI',scientific_metadata:{vertical_datum:'unknown'}},32649);
 assert.ok(body.sections.find(item=>item.title==='Source and qualification').rows[0][1].includes('unknown'));
-const geometric=SceneInspection.bodyDetails({name:'MVI'},32649,{part:1,strike_azimuth_deg:45,dip_deg:20,centroid_basis:'surface_vertex_mean',orientation_basis:'horizontal_surface_vertex_pca'});
-const shape=geometric.sections.find(item=>item.title==='Part 1').rows;
-assert.ok(shape.some(([key])=>key==='Geometric long-axis bearing'));
-assert.ok(shape.some(([key,item])=>key==='centroid basis'&&item==='surface_vertex_mean'));
-assert.ok(!shape.some(([key])=>key==='Strike'));
 """
     run_node(
         node,

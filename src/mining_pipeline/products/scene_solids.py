@@ -32,7 +32,14 @@ from mining_pipeline.products.scene_models import (
     shell_values,
 )
 
-__all__ = ["CELL_LEVEL", "PIECE_DIMENSIONS", "cell_pieces", "cell_surface", "shell_cells"]
+__all__ = [
+    "CELL_LEVEL",
+    "PIECE_DIMENSIONS",
+    "cell_pieces",
+    "cell_surface",
+    "pieces_extent",
+    "shell_cells",
+]
 
 #: The dimensions each piece of a shell records, as ``body_dimensions.BodyDimensions`` names them.
 PIECE_DIMENSIONS = (
@@ -214,8 +221,9 @@ def _ensemble_least(shell: dict, mesh, reading: ShellReading):
 def _other_levels(shells: Sequence[tuple[dict, list[np.ndarray]]]) -> None:
     """Give each piece of each of ``shells`` (the shells of one quantity of one model, painted on
     one grid, each with its pieces' cells there) the pieces of each other level it shares cells
-    with (``levels``): how many, the shallowest top and deepest base of them and their volume, or
-    none, so a reader sees how its depth and extent move with the level its run drew it at."""
+    with (``levels``): how many, the shallowest top and deepest base of them and their volume
+    (:func:`pieces_extent`), or none, so a reader sees how its depth and extent move with the
+    level its run drew it at."""
 
     if len(shells) < 2:
         return
@@ -242,20 +250,30 @@ def _other_levels(shells: Sequence[tuple[dict, list[np.ndarray]]]) -> None:
                 inside = spot < len(joined)
                 inside[inside] = joined[spot[inside]] == flats[k][inside]
                 shared = sorted(set(ids[spot[inside]].tolist()))
-                record = other_shell["solid_pieces"]
-                tops = [record["depth_to_top_m"][m] for m in shared]
-                bases = [record["depth_to_base_m"][m] for m in shared]
                 levels.append(
                     {
                         "level": other_shell.get("level"),
-                        "pieces": len(shared),
-                        "depth_to_top_m": min((v for v in tops if v is not None), default=None),
-                        "depth_to_base_m": max((v for v in bases if v is not None), default=None),
-                        "volume_m3": sum(record["cells"][m] for m in shared)
-                        * record["cell_m"] ** 3,
+                        **pieces_extent(other_shell["solid_pieces"], shared),
                     }
                 )
             character["levels"] = sorted(levels, key=lambda item: float(item["level"]))
+
+
+def pieces_extent(pieces: dict, which: Sequence[int] | None = None) -> dict:
+    """How many of a shell's pieces (its ``solid_pieces``) ``which`` names, every one where it
+    names none, and the shallowest top, the deepest base and the volume of them, each counted on
+    their cells as each piece's is (``body_dimensions.of_cells``). A top or base is unknown where
+    any of theirs is, since the piece not measured could lie shallower or deeper."""
+
+    chosen = range(len(pieces["cells"])) if which is None else list(which)
+    tops = [pieces["depth_to_top_m"][k] for k in chosen]
+    bases = [pieces["depth_to_base_m"][k] for k in chosen]
+    return {
+        "pieces": len(chosen),
+        "depth_to_top_m": min(tops) if tops and None not in tops else None,
+        "depth_to_base_m": max(bases) if bases and None not in bases else None,
+        "volume_m3": sum(pieces["cells"][k] for k in chosen) * pieces["cell_m"] ** 3,
+    }
 
 
 def cell_pieces(held: np.ndarray) -> list[np.ndarray]:

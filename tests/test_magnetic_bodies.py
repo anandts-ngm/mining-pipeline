@@ -353,13 +353,11 @@ def test_scope_bodies_scene_and_atlas_pages(tmp_path):
         given["shape"],
         given["cell"],
     )
-    for native, rendered_part in zip(
-        records[0]["parts"], scene_json["bodies"][0]["parts"], strict=True
-    ):
-        for key in ("centroid_elevation_m", "top_elevation_m", "ground_elevation_m"):
-            assert rendered_part[key] == pytest.approx(native[key] - 26)
-        assert rendered_part["depth_to_top_m"] == native["depth_to_top_m"]
-    assert scene_json["bodies"][1]["parts"] == records[1]["parts"]
+    # The page gives none of the parts, volumes or tops its runs measured on their contoured
+    # surfaces; a shell without its pieces' cells gives no size at all.
+    for shell in scene_json["bodies"]:
+        assert "parts" not in shell
+        assert shell["volume_m3"] is shell["depth_to_top_m"] is shell["depth_to_base_m"] is None
     # The ground is plain relief: no field or image is laid on it (the owner's decision of 9
     # December 2026).
     assert "surfaces" not in scene_json and "data-drape" not in html
@@ -607,7 +605,7 @@ def test_part_metrics_measure_each_blob_against_the_ground_above_it():
     assert bodies.part_metrics(None, _terrain) == []
 
 
-def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp_path):
+def test_a_run_writes_its_parts_and_the_scene_a_ground_grid_and_coordinate_labels(tmp_path):
     import geopandas as gpd
     from shapely.geometry import box
 
@@ -684,23 +682,15 @@ def test_scene_carries_part_measurements_a_ground_grid_and_coordinate_labels(tmp
     data = json.loads(payload, parse_constant=_reject_non_finite)
     assert data["core_depth_m"] == 250.0 and data["surface_elevation_m"] == GROUND
     for body in data["bodies"]:
-        assert body["parts"] and "strike_length_m" in body["parts"][0]
-        assert "top_easting_m" in body["parts"][0] and "ground_elevation_m" in body["parts"][0]
+        assert "parts" not in body
         assert body["centroid_basis"] == "surface_vertex_mean"
-        assert body["parts"][0]["orientation_basis"] == "horizontal_surface_vertex_pca"
-    # The page draws a ground grid with coordinate ticks and a dropper per part.
+    # The page draws a ground grid with coordinate ticks and its bodies' depth-to-top droppers.
     assert 'id="labels"' in html and 'id="panel"' in html
-    assert "groundGrid" in html and "droppers" in html and "Table of shell parts" in html
+    assert "groundGrid" in html and "droppers" in html and "Table of shell parts" not in html
     assert "Ground grid and coordinates" in html and "Depth-to-top droppers" in html
-    # The bearing describes surface geometry; geological strike is not established by PCA, so the
-    # table and a part's details give it with that caveat, and no bar along it is drawn in the
-    # view, where it would read as a strike (the owner's decision of 3 December 2026).
+    # No bar along a body's geometric axis is drawn in the view, where it would read as a strike
+    # (the owner's decision of 3 December 2026).
     assert "strikeVerts" not in html and "Geometric long-axis bars" not in html
-    assert "strike_azimuth_deg" in payload and "°" in html
-    assert (
-        "geometric axis bearing describes the extracted surface, not a measured geological strike"
-        in html
-    )
     # The panels open from the action bar, which stays on screen so they can come back, and one
     # button clears the open panel away.
     assert 'id="action-bar"' in html and 'id="dock-close"' in html and "Close the panel" in html
@@ -842,8 +832,7 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     )
     target = records[0]
     stem = target["path"].stem
-    part_number = int(target["parts"][0]["part"])
-    # A planned hole at 60 degrees towards 330, 240 m long, aimed at the body's first part.
+    # A planned hole at 60 degrees towards 330, 240 m long, aimed at the body.
     plan = 240.0 * math.cos(math.radians(60.0))
     holes = [
         {
@@ -861,7 +850,6 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
             "azimuth_deg": 330.0,
             "dip_deg": -60.0,
             "body": stem,
-            "part": part_number,
         }
     ]
 
@@ -898,18 +886,16 @@ def test_scene_groups_bodies_by_block_links_test_holes_and_draws_the_extraction_
     assert {body["scope"] for body in data["bodies"]} == {"block_MAG_B01"}
     assert any(body["stem"] == stem for body in data["bodies"])
     proposed = [hole for hole in data["drillholes"] if hole["kind"] == "proposed"]
-    assert proposed and proposed[0]["body"] == stem and proposed[0]["part"] == part_number
-    # Volumes read in cubic metres, and the depth columns say what they measure from.
-    assert "'Volume m3'" in html and "Mm3" not in html
-    assert "Top m below ground" in html and "Base m below ground" in html
-    assert "Test hole" in html and "Where this survey says to test" in html
+    assert proposed and proposed[0]["body"] == stem
+    assert "Where this survey says to test" in html
     # A level floor at one RL closes the box the ground grid opens, named with its RL.
     assert "floorGrid" in html and "say('Floor')" in html and "floorFrame(FLOOR_RL)" in html
     # The floor is the box's outline and upright edges, not a second grid, and the ground grid
     # leaves unlabelled the lines through the RL post's corner, where they sat on its ticks.
     assert "gridAt(" not in html and "atPost(" in html
-    # Magnetisation arrows are no longer the drill-hole colour.
-    assert "cyan arrow" in html and "purple arrow" not in html
+    # The view draws no magnetisation arrows: they stood on the parts its runs measured on their
+    # contoured surfaces, which the page no longer carries.
+    assert "cyan arrow" not in html and "MVI directions" not in html
     assert "Left-drag: rotate" in html and "R: reset view" in html
     assert "Right-drag / Shift-drag / middle-drag: pan" in html
     # An unterminated template literal once killed the whole page, so every script is checked.

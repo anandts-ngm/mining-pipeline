@@ -385,7 +385,6 @@ def test_see_through_layers_mix_by_their_opacity_and_show_a_section_through_the_
             "level_kind": "absolute",
             "scope": "ip: IP_3D",
             "colour": colour,
-            "parts": [],
             "cell_mask": cell_record(centres, 10.0),
         }
 

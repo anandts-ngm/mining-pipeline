@@ -206,7 +206,6 @@ def _crowded_scene():
                 "level": 5.0,
                 "unit": "mV/V",
                 "colour": [0.85, 0.3, 0.6],
-                "parts": [],
                 "deposit": _deposit(rank, key, label, weight, "Altan Jim"),
                 "area": "Altan Jim",
                 "cell_mask": cube_cells(centre, 15.0),

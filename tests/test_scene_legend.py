@@ -20,7 +20,7 @@ def _legend_view() -> dict:
     scene["bodies"].append(
         {"name": "Chargeability shell", "quantity": "chargeability", "level": 12.5, "unit": "mV/V",
          "level_kind": "absolute", "colour": [0.97, 0.88, 0.15], "category": "ip", "scope": "joint",
-         "scope_area": "East", "scope_method": "3-D IP", "visible_default": True, "parts": [],
+         "scope_area": "East", "scope_method": "3-D IP", "visible_default": True,
          "cell_mask": ball_cells((400.0, 300.0, -150.0), 80.0)}
     )  # fmt: skip
     return scene

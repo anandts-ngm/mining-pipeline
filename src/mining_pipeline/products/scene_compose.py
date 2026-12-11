@@ -314,8 +314,7 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         "unit": unit,
         "percentile": body.get("percentile"),
         "level": body.get("level"),
-        "depth_to_top_m": body.get("depth_to_top_m"),
-        "volume_m3": body.get("volume_m3"),
+        **_cell_size(body),
         # The block's share is an average over its whole inverted volume, padding
         # included; a p97 core sits where the data are and scores far higher. The
         # reader picking a body off this list needs that body's number, not the block's.
@@ -323,25 +322,25 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         "doi_basis": body.get("doi_basis") or None,
         "boundary_closure": body.get("boundary_closure"),
         "display_cell_m": body.get("display_cell_m"),
-        "parts": [
-            {
-                key: value + elevation_shift
-                if key
-                in {
-                    "elevation_top_m",
-                    "elevation_base_m",
-                    "centroid_elevation_m",
-                    "top_elevation_m",
-                    "ground_elevation_m",
-                }
-                and value is not None
-                else value
-                for key, value in part.items()
-            }
-            for part in body.get("parts") or []
-        ],
     }
     return record, points
+
+
+def _cell_size(body: dict) -> dict:
+    """A body's depth to top and volume as the page gives them, each counted on the model cells
+    it is drawn as: a deposit body's and a coincidence volume's as their records hold them,
+    measured on their own cells; a shell's from its pieces (``solid_pieces``,
+    ``scene_solids.pieces_extent``), with its depth to base, and none where it has no pieces,
+    never its run's, which were measured on the surface its run contoured."""
+
+    # scene_solids reads this module's cell masks, so it is read here, when a page is written.
+    from mining_pipeline.products.scene_solids import pieces_extent
+
+    if body.get("deposit") or body.get("coincidence"):
+        return {key: body.get(key) for key in ("depth_to_top_m", "volume_m3")}
+    pieces = body.get("solid_pieces")
+    whole = pieces_extent(pieces) if pieces else {}
+    return {key: whole.get(key) for key in ("depth_to_top_m", "depth_to_base_m", "volume_m3")}
 
 
 #: How faint the page draws what is less certain than a body's cells inside its model's judged

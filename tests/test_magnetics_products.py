@@ -292,8 +292,9 @@ def test_absolute_shells_sensitivity_cutoff_and_vector_direction_reach_the_bodie
     assert "0.02 SI shell" in html and "A/m" in html
     # Every shell opens shown, the diagnostic ones too (the owner's decision of 9 December 2026).
     assert '"visible_default": true' in html and '"visible_default": false' not in html
-    assert "Magnetisation direction" in html and "arrowVerts" in html
-    assert "mean_inclination_deg" in html
+    # The run's parts keep their magnetisation direction; the page, which carries no part its
+    # run measured on a contoured surface, draws no arrow along it.
+    assert "arrowVerts" not in html and '"mean_inclination_deg"' not in html
 
 
 def test_smooth_pair_history_and_constraints_on_the_synthetic_block(tmp_path):

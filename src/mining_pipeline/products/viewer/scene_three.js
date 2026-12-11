@@ -4,8 +4,8 @@
    decided on 4 December 2026: the ground as grey relief, cut open over the trenches shown, the
    shells and the deposit bodies as their model cells with their glow, the sections, sample
    markers and trenches with their rims, the drill holes with their logs, core pXRF tracks and
-   stretches inside the deposit bodies, the geological surfaces, the ground grid, the floor, the
-   MVI arrows and the depth droppers, the outlines and the mapped geology on the ground, the
+   stretches inside the deposit bodies, the geological surfaces, the ground grid, the floor and
+   the depth droppers, the outlines and the mapped geology on the ground, the
    slice, the measured line, the sketched holes and where a line crosses the bodies shown,
    picking, and an outline round the feature whose details are open; the solids lit as the
    colour study of that day proposed, the bodies and shells see-through at the reader's opacity
@@ -1281,8 +1281,8 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             });
         }
         // ------------------------------------------------------------------ the view's frame
-        // The ground grid with its RL post, the floor with the box's upright edges, the MVI arrows
-        // and the bodies' depth-to-top droppers, in the page's colours and opacities (scene_page
+        // The ground grid with its RL post, the floor with the box's upright edges and the bodies'
+        // depth-to-top droppers, in the page's colours and opacities (scene_page
         // FRAME_LINES), as hairlines (SceneLines.WEIGHTS.frame) after the ground and before the
         // see-through ground. Each is given as pairs of points.
         function frameLines(points, lines) {
@@ -1292,7 +1292,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             return lineSet(pairs, { colour: lines.colour, alpha: lines.alpha, weight: SceneLines.WEIGHTS.frame }, "", ORDER.lines);
         }
         const F = o.lines;
-        const framing = { grid: F.grid && frameLines(F.grid.points, F.grid), floor: F.floor && frameLines(F.floor.points, F.floor), arrows: F.arrows && frameLines(F.arrows.points, F.arrows) };
+        const framing = { grid: F.grid && frameLines(F.grid.points, F.grid), floor: F.floor && frameLines(F.floor.points, F.floor) };
         const framingShown = new Set();
         // The droppers the page asks for (``droppers``), made again when they change: which
         // bodies are shown, and which of them the page drops from, changes them.
@@ -1434,7 +1434,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             }
             else if (kind === "geology")
                 set(geologyShown);
-            else if (key === "grid" || key === "floor" || key === "arrows") {
+            else if (key === "grid" || key === "floor") {
                 if (on)
                     framingShown.add(key);
                 else

@@ -258,7 +258,7 @@ def _view(model: Path) -> tuple[dict, list[dict]]:
         "models": models,
         "shell_scales": {name: color_ramps.shell_scale_legend(name) for name in color_ramps.SHELL_SCALES},
     }  # fmt: skip
-    common = {"quantity": "chargeability", "unit": "mV/V", "category": "ip", "parts": [],
+    common = {"quantity": "chargeability", "unit": "mV/V", "category": "ip",
               "scope": "ip-3d: IP_3D", "scope_area": "North", "scope_method": "3-D IP",
               "scale": "chargeability", "visible_default": False, "colour": [0.97, 0.88, 0.15],
               "cell_mask": cell_mask(np.ones((8, 4, 12), bool), (E0 + 200, N0 - 20, 880.0), 10.0)}  # fmt: skip

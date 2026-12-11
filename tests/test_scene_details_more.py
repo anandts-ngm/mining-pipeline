@@ -69,23 +69,18 @@ assert.deepEqual([rows['Depth below ground'],rows.Volume,rows.Length,rows.Size],
 const shellBody={name:'ip',quantity:'chargeability',level:12,unit:'mV/V',scope:'ip-3d: IP_3D',fit_status:'FIT_TARGET_REACHED',
  doi_state:'computed',decision_use:'targeting',decision_basis:'fit reached',render_method:'marching cubes',display_cell_m:25,boundary_closure:'closed',
  planning_excluded:true,exclusion_reason:'diagnostic',
- volume_m3:2e6,depth_to_top_m:12.5,doi_constrained_fraction:0.8,parts:[{part:1,volume_m3:2e6,depth_to_top_m:12.5,strike_length_m:300}]},shell=SceneInspection.bodyDetails(shellBody,32648);
-assert.deepEqual(shell.rows.map(r=>r[0]),['Type','Threshold','Status','Volume','Top depth','Components']);
-assert.deepEqual(shell.sections.map(s=>[s.title,!!s.open]),[['Model and fit',true],['How it is drawn',true],['Location',false],['Part 1',false]]);
+ volume_m3:2e6,depth_to_top_m:12.5,depth_to_base_m:80,doi_constrained_fraction:0.8,solid_pieces:{cell_m:25,cells:[128],depth_to_top_m:[12.5],depth_to_base_m:[80]}},
+ shell=SceneInspection.bodyDetails(shellBody,32648);
+assert.deepEqual(shell.rows.map(r=>r[0]),['Type','Threshold','Status','Volume','Top depth','Base depth','Pieces drawn']);
+assert.deepEqual(shell.sections.map(s=>[s.title,!!s.open]),[['Model and fit',true],['How it is drawn',true],['Location',false]]);
 assert.deepEqual(shell.sections[0].rows.map(r=>r[0]),['Model','Fit','DOI state','DOI coverage','Decision use','Decision basis','Exclusion reason']);
 assert.deepEqual(shell.sections[1].rows.map(r=>r[0]),['Surface','Display cell','Surface limits']);
 // A magnetic shell its model's sensitivity ensemble draws: the share of it all nine inversions
-// agree on at once, how certain it is in full behind More; a part of it keeps the shell's share
-// behind More.
+// agree on at once, how certain it is in full behind More.
 const agreement={members:9,level:0.01,volume_m3:1e6,core_volume_m3:3.4e5,widest_volume_m3:2e6,all_members_share:0.34,mean_agreement:0.7,basis:'model cells'};
 const certainBody={name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',volume_m3:1e6,depth_to_top_m:30,member_agreement:agreement},certain=SceneInspection.bodyDetails(certainBody,32648);
 assert.deepEqual(certain.rows.at(-1),['Certainty','All 9 ensemble inversions agree on 34 % of its volume']);
 assert.equal(certain.sections[0].title,'How certain the body is');
-assert.ok(!SceneInspection.bodyDetails(certainBody,32648,{part:1,volume_m3:5e5,depth_to_top_m:30}).rows.some(r=>r[0]==='Certainty'));
-// A part of it: its volume and top depth at once, its whole shape behind More.
-const part=SceneInspection.bodyDetails({name:'ip',quantity:'chargeability',level:12,unit:'mV/V'},32648,{part:1,volume_m3:2e6,depth_to_top_m:12.5,strike_length_m:300});
-assert.deepEqual(part.rows.map(r=>r[0]),['Type','Threshold','Volume','Top depth']);
-assert.deepEqual(part.sections[0].title,'Part 1');assert.deepEqual(part.sections[0].rows.map(r=>r[0]),['Volume','Length','Top depth']);
 // A coincidence: how much, where and how sure at once; its two bodies, how it is drawn and what
 // its models support behind More.
 const side=(id,unit)=>({id,model:'m',heading:{},level:1,unit,level_basis:'P90',cells:1,volume_m3:1e6});

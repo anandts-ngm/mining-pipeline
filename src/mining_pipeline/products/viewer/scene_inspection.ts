@@ -375,16 +375,6 @@ const SceneInspection = (() => {
             sections:[...crossingSections(hole),...models,...(history?.sections || []),{title:"Collar details",rows:collar},...evidenceSections(hole)]};
     }
 
-    function partRows(part: SceneBodyPart) {
-        const rows: DetailRow[]=[];
-        for(const [key,label,unit] of [["volume_m3","Volume","m³"],["strike_length_m","Length","m"],["across_strike_width_m","Width","m"],
-            ["vertical_extent_m","Height","m"],["depth_to_top_m","Top depth","m"],["depth_to_base_m","Base depth","m"],
-            ["strike_azimuth_deg","Geometric long-axis bearing","°"],["dip_deg","Geometric axis inclination","°"],["mean_inclination_deg","Magnetic inclination","°"],["mean_declination_deg","Magnetic declination","°"]] as const) {
-            if(finite(part[key])) rows.push([label,number(part[key],1,unit)]);
-        }
-        for(const key of ["centroid_basis","orientation_basis","orientation_basis_description"] as const)if(part[key])rows.push([key.replaceAll('_',' '),String(part[key])]);
-        return rows;
-    }
     function vertexBounds(vertices: ArrayLike<number>) {
         if(!vertices.length)return null;
         const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
@@ -566,11 +556,21 @@ const SceneInspection = (() => {
             vertical_extent_m: pieces.vertical_extent_m[k], mean_vertical_thickness_m: pieces.mean_vertical_thickness_m[k], plan_length_m: pieces.plan_length_m[k],
             plan_width_m: pieces.plan_width_m[k], long_axis_bearing_deg: pieces.long_axis_bearing_deg[k]};
     }
-    /** A shell's details; with ``part``, one part of its run's whole shell, from the parts table;
-        with ``piece``, the place of one piece of its cells among its record's solid_pieces,
-        picked: that piece's length, width, thickness and depth below ground first, measured on
-        its cells, then the whole shell's. */
-    function bodyDetails(body: SceneBody,epsg: number | null | undefined,part: SceneBodyPart | null=null,bounds: number[] | null=null,piece: number | null=null): Details {
+    /** The whole of a shell, counted on the model cells it is drawn as (scene_compose: the
+        volume, the shallowest top and the deepest base of its pieces), never on the surface its
+        run contoured. */
+    function wholeRows(body: SceneBody): DetailRow[] {
+        const rows: DetailRow[]=[];
+        if(finite(body.volume_m3))rows.push(["Volume",number(body.volume_m3,0,"m³")]);
+        if(finite(body.depth_to_top_m))rows.push(["Top depth",number(body.depth_to_top_m,1,"m")]);
+        if(finite(body.depth_to_base_m))rows.push(["Base depth",number(body.depth_to_base_m,1,"m")]);
+        if(body.solid_pieces?.cells.length)rows.push(["Pieces drawn",String(body.solid_pieces.cells.length)]);
+        return rows;
+    }
+    /** A shell's details; with ``piece``, the place of one piece of its cells among its record's
+        solid_pieces, picked: that piece's length, width, thickness and depth below ground first,
+        measured on its cells, then the whole shell's (wholeRows). */
+    function bodyDetails(body: SceneBody,epsg: number | null | undefined,bounds: number[] | null=null,piece: number | null=null): Details {
         if(body.deposit)return depositDetails(body,epsg,bounds);
         if(body.coincidence)return coincidenceDetails(body,epsg,bounds);
         const pieces=piece!=null&&piece<(body.solid_pieces?.cells.length??0)?body.solid_pieces!:null,size=pieces?pieceDimensions(pieces,piece!):null;
@@ -582,21 +582,14 @@ const SceneInspection = (() => {
             ["Calibration",format("Pending: stored value × {0} + {1}; raw values retained",value(calibration?.calibration_scale),value(calibration?.calibration_offset))]);
         if(body.certainty) rows.push(["Drawn",say(body.certainty==="core"?"The ground every member of the ensemble puts at or above the level":"The ground any member of the ensemble puts at or above the level")]);
         if(body.planning_excluded) rows.push(["Status",say("Excluded from planning — diagnostic model")]);
-        // A picked part's volume and top depth are among its essentials; its whole shape is in
-        // a section of its own, as each part of a whole shell is.
-        const shape=part?partRows(part):[];
-        if(part)rows.push(...shape.filter(([label])=>label==="Volume"||label==="Top depth"));
-        else if(pieces&&size){
+        if(pieces&&size){
             if(size.cells)rows.push(...sizeEssentials(size),...(character?SceneBodyCharacteristics.essentials(character):[]),["Measured on",format("The piece's {0} model cells of {1} m",size.cells,number(pieces.cell_m,1))]);
             if(body.member_agreement)rows.push(["Certainty",format("All {0} ensemble inversions agree on {1} of the whole shell's volume",body.member_agreement.members,percentOf(body.member_agreement.all_members_share))]);
         }
         else {
-            if(finite(body.volume_m3))rows.push(["Volume",number(body.volume_m3,0,"m³")]);
-            if(finite(body.depth_to_top_m))rows.push(["Top depth",number(body.depth_to_top_m,1,"m")]);
-            if(body.parts?.length)rows.push(["Components",String(body.parts.length)]);
+            rows.push(...wholeRows(body));
             // The share of the shell every inversion of its model's sensitivity ensemble holds, at
-            // once (the owner's decision of 3 December 2026); a part keeps it behind More, as the
-            // share is the whole shell's.
+            // once (the owner's decision of 3 December 2026).
             if(body.member_agreement)rows.push(["Certainty",format("All {0} ensemble inversions agree on {1} of its volume",body.member_agreement.members,percentOf(body.member_agreement.all_members_share))]);
         }
         // The title names the shell in words; the run's own name for it holds its model's identifier.
@@ -610,21 +603,14 @@ const SceneInspection = (() => {
         if(body.display_cell_m) drawn.push(["Display cell",`${number(body.display_cell_m,1)} m`]);
         if(body.boundary_closure) drawn.push(["Surface limits",body.boundary_closure]);
         if(body.drawn_within_basis) drawn.push(["Drawn within",say(body.drawn_within_basis)]);
-        const parts: DetailSection[]=(body.parts || []).map(p=>({title:format("Part {0}",p.part),rows:partRows(p)}));
-        // A piece's own size in full, and the run's whole shell, of which the parts are pieces of
-        // its own surface, not of the solid drawn.
-        const shell: DetailRow[]=[];
-        if(finite(body.volume_m3))shell.push(["Volume",number(body.volume_m3,0,"m³")]);
-        if(finite(body.depth_to_top_m))shell.push(["Top depth",number(body.depth_to_top_m,1,"m")]);
-        if(body.parts?.length)shell.push(["Components",String(body.parts.length)]);
+        // A piece's own size in full, then the whole shell's.
         const measured: DetailSection[]=!size?.cells?[]:character?SceneBodyCharacteristics.sections(character,size,sizeRows(size)):[{title:"Size and depth",open:true,rows:sizeRows(size)}];
-        const whole: DetailSection[]=pieces&&size?[...measured,
-            {title:"Whole shell",open:true,rows:[...shell,["Pieces drawn",String(pieces.cells.length)]]}]:[];
-        const named=part?` · ${format("Part {0}",part.part)}`:pieces?` · ${format("Piece {0} of {1}",piece!+1,pieces.cells.length)}`:"";
+        const whole: DetailSection[]=pieces&&size?[...measured,{title:"Whole shell",open:true,rows:wholeRows(body)}]:[];
+        const named=pieces?` · ${format("Piece {0} of {1}",piece!+1,pieces.cells.length)}`:"";
         return {title:(shellName(body) || say("Model body"))+named,exploration:true,subtitle:"Inversion body",rows,
             sections:[...(body.member_agreement?[{title:"How certain the body is",open:true,rows:agreementRows(body.member_agreement)}]:[]),
-                ...(part?[{title:format("Part {0}",part.part),open:true,rows:shape}]:[]),...whole,{title:"Model and fit",open:true,rows:model},
-                ...(drawn.length?[{title:"How it is drawn",open:true,rows:drawn}]:[]),{title:"Location",rows:locationRows(epsg,bounds)},...(part||pieces?[]:parts),...evidenceSections(body)]};
+                ...whole,{title:"Model and fit",open:true,rows:model},
+                ...(drawn.length?[{title:"How it is drawn",open:true,rows:drawn}]:[]),{title:"Location",rows:locationRows(epsg,bounds)},...evidenceSections(body)]};
     }
     function featureDetails(overlay: SceneOverlay,feature: OverlayRing,epsg: number | null | undefined): Details {
         if(feature.historical_hole)return drillDetails(feature.historical_hole,epsg);
@@ -740,7 +726,7 @@ const SceneInspection = (() => {
         drawnAsBlocks = () => !!state().blocks;
         const keys = new Map<string, Entry>();
         const add = (key: string, shown: () => boolean, details: () => Details) => { keys.set(key, {key, shown, details}); };
-        meshes.forEach((mesh, i) => add(`body:${i}`, () => state().visible[i], () => bodyDetails(scene.bodies[i], scene.epsg, null, mesh.bounds)));
+        meshes.forEach((mesh, i) => add(`body:${i}`, () => state().visible[i], () => bodyDetails(scene.bodies[i], scene.epsg, mesh.bounds)));
         geoMeshes.forEach((mesh, i) => add(`geology:${i}`, () => state().geoVisible[i], () => ({title: mesh.name, rows: [["Type", say("Geological surface")], ["CRS", `EPSG:${scene.epsg}`]]})));
         // A hole, and its logs, can be picked while the drill holes are shown and its area's are.
         const holeShown = (index: number | undefined) => state().showHoles && (index === undefined || (state().holeShown?.(index) ?? true));
@@ -751,7 +737,6 @@ const SceneInspection = (() => {
                 columns:[['sample_id','Sample'],['from_m','From m'],['to_m','To m'],['value',channel.unit?format('Source value ({0})',channel.unit):'Source value'],['qualifier','Qualifier'],['method','Method'],['source','Source'],['source_sha256','Source SHA256'],['source_locator','Source locator'],['notes','Notes']],records:channel.intervals||[]}});
             return details;
         }));
-        options.parts.forEach((part, i) => add(`part:${i}`, () => state().visible[part.body], () => bodyDetails(scene.bodies[part.body], scene.epsg, part.p)));
         for (const trench of options.trenches || []) add(`trench:${trench.index}`, trench.shown, () => {
             const record = scene.textured![trench.index].trench!;
             return record.proposed ? proposedTrenchDetails(record.proposed) : trenchDetails(record, scene.epsg);
@@ -764,7 +749,7 @@ const SceneInspection = (() => {
             const known=keys.get(key),match=/^piece:(\d+):(\d+)$/.exec(key);if(known||!match)return known;
             const i=+match[1],k=+match[2],body=scene.bodies[i];
             if(!body||!(k<(body.solid_pieces?.cells.length??0)))return undefined;
-            if(!pieceEntries.has(key))pieceEntries.set(key,{key,shown:()=>state().visible[i],details:()=>bodyDetails(body,scene.epsg,null,null,k)});
+            if(!pieceEntries.has(key))pieceEntries.set(key,{key,shown:()=>state().visible[i],details:()=>bodyDetails(body,scene.epsg,null,k)});
             return pieceEntries.get(key);
         }
         const staticKeys=new Map(keys);

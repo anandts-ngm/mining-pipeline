@@ -165,9 +165,11 @@ const assert=require('node:assert/strict');
 const pieces={cell_m:10,cells:[640,48,1],depth_to_top_m:[0,20,190],depth_to_base_m:[100,60,200],
  vertical_extent_m:[100,40,10],mean_vertical_thickness_m:[100,40,10],plan_length_m:[80,40,10],plan_width_m:[80,30,10],long_axis_bearing_deg:[null,90,null]};
 const agreement={members:9,level:0.01,volume_m3:1e6,core_volume_m3:3.4e5,widest_volume_m3:2e6,all_members_share:0.34,mean_agreement:0.7,basis:'model cells'};
-const body={name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',level_kind:'absolute',volume_m3:2e6,depth_to_top_m:12.5,scope:'mag-r1: block',
- parts:[{part:1,volume_m3:2e6,depth_to_top_m:12.5}],member_agreement:agreement,solid_pieces:pieces};
-const first=SceneInspection.bodyDetails(body,32649,null,null,0);
+// The whole shell's size as scene_compose writes it from its pieces: their volume, shallowest top
+// and deepest base.
+const body={name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',level_kind:'absolute',volume_m3:689000,depth_to_top_m:0,depth_to_base_m:200,
+ scope:'mag-r1: block',member_agreement:agreement,solid_pieces:pieces};
+const first=SceneInspection.bodyDetails(body,32649,null,0);
 assert.equal(first.title,'Magnetic susceptibility ≥ 0.01 SI (fixed cutoff) · Piece 1 of 3');
 assert.deepEqual(first.rows,[['Type','Magnetic susceptibility'],['Threshold','0.01 SI'],['Length','80 m'],['Width','80 m'],
  ['Thickness','100 m, mean vertical'],['Depth below ground','0–100 m, top to base'],['Height','100 m'],['Volume','640,000 m³'],
@@ -175,15 +177,15 @@ assert.deepEqual(first.rows,[['Type','Magnetic susceptibility'],['Threshold','0.
  ['Certainty',"All 9 ensemble inversions agree on 34 % of the whole shell's volume"]]);
 assert.deepEqual(first.sections.map(s=>s.title),['How certain the body is','Size and depth','Whole shell','Model and fit','Location']);
 const within=(details,title)=>Object.fromEntries(details.sections.find(s=>s.title===title).rows);
-assert.deepEqual(within(first,'Whole shell'),{Volume:'2,000,000 m³','Top depth':'12.5 m',Components:'1','Pieces drawn':'3'});
+assert.deepEqual(within(first,'Whole shell'),{Volume:'689,000 m³','Top depth':'0 m','Base depth':'200 m','Pieces drawn':'3'});
 assert.equal(within(first,'Size and depth')['Long-axis bearing'],'None: nearly round in plan');
-assert.equal(within(SceneInspection.bodyDetails(body,32649,null,null,1),'Size and depth')['Long-axis bearing'],'90 °');
-const single=SceneInspection.bodyDetails(body,32649,null,null,2);
+assert.equal(within(SceneInspection.bodyDetails(body,32649,null,1),'Size and depth')['Long-axis bearing'],'90 °');
+const single=SceneInspection.bodyDetails(body,32649,null,2);
 assert.deepEqual(single.rows.find(([label])=>label==='Measured on'),['Measured on',"The piece's 1 model cells of 10 m"]);
 // The whole shell is as it was, and a piece its record lacks opens the whole shell.
 const whole=SceneInspection.bodyDetails(body,32649);
-assert.deepEqual(whole.rows.map(r=>r[0]),['Type','Threshold','Volume','Top depth','Components','Certainty']);
-assert.deepEqual(SceneInspection.bodyDetails(body,32649,null,null,7).rows,whole.rows);
+assert.deepEqual(whole.rows.map(r=>r[0]),['Type','Threshold','Volume','Top depth','Base depth','Pieces drawn','Certainty']);
+assert.deepEqual(SceneInspection.bodyDetails(body,32649,null,7).rows,whole.rows);
 // A deposit body leads with the same rows, and one of a page written before 2 December 2026,
 // which records no plan dimensions, with its depth and volume.
 const lead={rank:1,model:'greisen',label:'Greisen Sn-W',barren:false,bayes_factor_vs_barren:17.86,factor_text:'18',relative_weight:0.38};
@@ -197,7 +199,7 @@ assert.deepEqual(SceneInspection.depositEssentials(old).slice(4),[['Depth below 
 // In Mongolian: no English but the data names and units.
 SceneI18n.set('mn');
 const english=/[A-Za-z]{3,}/;
-for(const piece of [0,2]){const details=SceneInspection.bodyDetails(body,32649,null,null,piece);
+for(const piece of [0,2]){const details=SceneInspection.bodyDetails(body,32649,null,piece);
  assert.ok(details.title.endsWith(`Тусдаа хэсэг ${piece+1} (3-ээс)`),details.title);
  for(const text of [...details.rows.flatMap(([label,item])=>[SceneI18n.t(label),item]),...details.sections.map(s=>SceneI18n.t(s.title)),
   ...details.sections.find(s=>s.title==='Whole shell').rows.map(([label])=>SceneI18n.t(label))])assert.ok(!english.test(text),`left in English: ${text}`);
@@ -210,6 +212,123 @@ def test_a_piece_s_details_lead_with_its_size_and_depth_in_both_languages(tmp_pa
     node = require_node("a piece's details")
     scripts = viewer_scripts("scene_inspection.js")
     run_node(node, tmp_path, scripts + DETAILS, name="pieces.cjs", timeout=20)
+
+
+def test_a_shells_extent_is_its_pieces_and_unknown_where_one_of_theirs_is():
+    """A shell's whole volume, shallowest top and deepest base are its pieces' (or those named),
+    counted on their cells; where any piece's top or base was not measured, the shell's is not
+    known either, since that piece could lie shallower or deeper."""
+
+    from mining_pipeline.products.scene_solids import pieces_extent
+
+    pieces = {"cell_m": 10.0, "cells": [640, 48, 1], "depth_to_top_m": [20.0, 0.0, 190.0],
+              "depth_to_base_m": [100.0, 60.0, 200.0]}  # fmt: skip
+    assert pieces_extent(pieces) == {
+        "pieces": 3, "depth_to_top_m": 0.0, "depth_to_base_m": 200.0, "volume_m3": 689_000.0,
+    }  # fmt: skip
+    assert pieces_extent(pieces, [0, 2]) == {
+        "pieces": 2, "depth_to_top_m": 20.0, "depth_to_base_m": 200.0, "volume_m3": 641_000.0,
+    }  # fmt: skip
+    assert pieces_extent(pieces, []) == {
+        "pieces": 0, "depth_to_top_m": None, "depth_to_base_m": None, "volume_m3": 0.0,
+    }  # fmt: skip
+    unmeasured = {**pieces, "depth_to_top_m": [20.0, None, 190.0]}
+    assert pieces_extent(unmeasured)["depth_to_top_m"] is None
+    assert pieces_extent(unmeasured, [0, 2])["depth_to_top_m"] == 20.0
+
+
+#: A sentinel a shell's run measured on its contoured surface, which the page must never show.
+SURFACE_VOLUME_M3, SURFACE_DEPTH_M = 4_242_424.2, 424.242
+
+TRACED = r"""
+const assert=require('node:assert/strict');
+// Every size and depth a shell's details give, whole or a piece picked, is one of the numbers
+// counted on its cells; none is the surface its run contoured.
+const SIZE=new Set(['Volume','Top depth','Base depth','Depth below ground','Depth to top','Depth to bottom','Length','Width',
+ 'Thickness','Height','Plan length','Plan width','Mean vertical thickness','Cells','Pieces drawn','Measured on','True thickness',
+ 'Strike length','Down-dip extent','Principal spans']);
+const n=SceneInspection.number;
+for(const [body,cells] of BODIES){
+ const p=body.solid_pieces,whole={Volume:n(cells.volume_m3,0,'m³'),'Top depth':n(cells.depth_to_top_m,1,'m'),
+  'Base depth':n(cells.depth_to_base_m,1,'m'),'Pieces drawn':String(p.cells.length)};
+ const sized=details=>[...details.rows,...details.sections.flatMap(s=>s.rows||[])].filter(([label])=>SIZE.has(label));
+ assert.deepEqual(Object.fromEntries(sized(SceneInspection.bodyDetails(body,EPSG))),whole);
+ for(let k=0;k<p.cells.length;k++){
+  const details=SceneInspection.bodyDetails(body,EPSG,null,k),rows=sized(details);
+  assert.deepEqual(Object.fromEntries(details.sections.find(s=>s.title==='Whole shell').rows),whole);
+  const c=p.characteristics[k],[a,b,s]=c.axes_m;
+  const own=new Set([n(c.true_thickness_m,0,'m'),n(c.strike_length_m,0,'m'),n(c.down_dip_extent_m,0,'m'),
+   SceneI18n.format('{0} × {1} × {2} m, longest first',n(a),n(b),n(s)),n(p.cells[k]*p.cell_m**3,0,'m³'),n(p.depth_to_top_m[k],1,'m'),n(p.depth_to_base_m[k],1,'m'),
+   n(p.vertical_extent_m[k],0,'m'),n(p.mean_vertical_thickness_m[k],0,'m'),n(p.plan_length_m[k],0,'m'),n(p.plan_width_m[k],0,'m'),
+   SceneI18n.format('{0}–{1} m, top to base',n(p.depth_to_top_m[k]),n(p.depth_to_base_m[k])),
+   SceneI18n.format('{0} m, mean vertical',n(p.mean_vertical_thickness_m[k],0)),
+   SceneI18n.format('{0} cells of {1} m',p.cells[k],p.cell_m),
+   SceneI18n.format("The piece's {0} model cells of {1} m",p.cells[k],n(p.cell_m,1)),...Object.values(whole)]);
+  for(const [label,text] of rows)assert.ok(own.has(text),`${label}: ${text} is not counted on the cells`);
+  assert.ok(!/4,242,424|424\.2/.test(JSON.stringify(details)),'a surface measure is shown');}
+}
+"""
+
+
+def test_every_size_and_depth_a_shells_details_give_is_counted_on_its_cells(tmp_path):
+    """The page gives a shell's whole volume, top and base from its pieces' cells (their sum,
+    the shallowest top and the deepest base), and its pieces' sizes as measured on their cells;
+    it carries none of the parts, volume or top its run measured on its contoured surface, so
+    no number the details give, whole or a piece picked, is the surface's (PRS-01 of the
+    presentation review of 11 December 2026)."""
+
+    import json
+
+    import pyvista as pv
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.products import scene_compose
+    from mining_pipeline.products.licence_scene import model_shells
+    from mining_pipeline.products.scene_compose import mask_cells
+    from mining_pipeline.products.scene_solids import shell_cells
+    from tests.test_scene_below_doi import EPSG, SOUTH, WEST, _model
+
+    # The blob of test_scene_below_doi and, apart from it to the north-east, a smaller and deeper
+    # one, so the 0.01 SI shell holds two pieces.
+    scope, centres, _ = _model(tmp_path)
+    path = scope / "block_GROUND_B01_Scalar_Susceptibility_Model_v01.vtu"
+    mesh = pv.read(path)
+    deeper = np.exp(-(((centres - [WEST + 340, SOUTH + 340, 660.0]) / 40.0) ** 2).sum(axis=1))
+    mesh.cell_data["susceptibility_si"] = (
+        np.asarray(mesh.cell_data["susceptibility_si"]) + 0.05 * deeper
+    )
+    mesh.save(path)
+    shells = model_shells(scope, tmp_path / "shells", _ground, EPSG, levels_si=(0.01, 0.02))
+    assert all(shell["parts"] and shell["volume_m3"] for shell in shells)
+    shell_cells(shells, _ground)
+    assert len(shells[0]["solid_pieces"]["cells"]) == 2
+    for shell in shells:
+        shell.update(volume_m3=SURFACE_VOLUME_M3, depth_to_top_m=SURFACE_DEPTH_M)
+        shell["parts"] = [{**part, "volume_m3": SURFACE_VOLUME_M3, "depth_to_top_m": SURFACE_DEPTH_M}
+                          for part in shell["parts"]]  # fmt: skip
+    page = scene_compose.write_scene_html(
+        tmp_path / "view", "TRACED", project_name="Traced", run_id="traced", epsg=EPSG,
+        bodies=shells, surface_elevation_m=GROUND_M, boundary=None, status="TEST",
+    )  # fmt: skip
+    records = read_scene_payload(page)["bodies"]
+    traced = []
+    for record in records:
+        assert "parts" not in record
+        # Counted again here on the cells the page holds, the ground flat at GROUND_M.
+        held, _, origin, cell = mask_cells(record["cell_mask"])
+        k = np.nonzero(held)[0]
+        cells = {
+            "volume_m3": float(held.sum()) * cell**3,
+            "depth_to_top_m": max(0.0, float((GROUND_M - (origin[2] + (k + 1) * cell)).min())),
+            "depth_to_base_m": float((GROUND_M - (origin[2] + k * cell)).max()),
+        }
+        for key, value in cells.items():
+            assert record[key] == pytest.approx(value, abs=0.05), key
+        traced.append([record, cells])
+    script = f"const BODIES={json.dumps(traced)},EPSG={EPSG};" + TRACED
+    node = require_node("a shell's sizes counted on its cells")
+    scripts = viewer_scripts("scene_inspection.js", "scene_body_characteristics.js")
+    run_node(node, tmp_path, scripts + script, name="traced.cjs")
 
 
 def _block(west, south, bottom, east, north, top, cell=10.0) -> list[list[float]]:
@@ -232,7 +351,7 @@ def _pieces_view() -> dict:
 
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
-    common = {"level_kind": "absolute", "parts": [], "scope_area": "North", "visible_default": True}
+    common = {"level_kind": "absolute", "scope_area": "North", "visible_default": True}
     mask = cell_record(_block(-40, -40, -60, 40, 40, 40) + _block(60, -20, -20, 90, 20, 20), 10.0)
     held, _, origin, cell = mask_cells(mask)
     pieces, _ = _pieces(held, (origin, cell), lambda e, n: np.full(np.shape(e), 40.0))

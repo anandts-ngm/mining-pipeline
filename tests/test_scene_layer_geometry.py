@@ -40,7 +40,6 @@ def _shell(name: str, west: float, *, visible: bool) -> dict:
         "level": 12.5,
         "unit": "mV/V",
         "colour": [0.9, 0.7, 0.1],
-        "parts": [],
         "visible_default": visible,
         "cell_mask": cell_mask(held, (west, -10.0, -20.0), 10.0, beyond=beyond),
         "inside_doi_fraction": 0.5,

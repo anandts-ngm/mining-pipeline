@@ -69,7 +69,7 @@ def colour_bar_view() -> dict:
             {"name": f"{quantity} {level}", "quantity": quantity, "level": level, "unit": unit,
              "level_kind": "absolute", "colour": list(shell_colour(quantity, level, unit)),
              "category": "magnetics" if quantity == "susceptibility" else "ip", "scope": f"{area} model",
-             "scope_area": area, "scope_method": "3-D", "visible_default": shown, "parts": [],
+             "scope_area": area, "scope_method": "3-D", "visible_default": shown,
              **shell_scale_place(quantity, level, unit), "cell_mask": ball_cells(centre)}
         )  # fmt: skip
     scene["shell_scales"] = {

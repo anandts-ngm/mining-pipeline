@@ -31,7 +31,7 @@ def _view() -> dict:
         {"name": "licence susceptibility", "quantity": "susceptibility", "level": 0.01, "unit": "SI",
          "level_kind": "absolute", "colour": list(shell_colour("susceptibility", 0.01, "SI")),
          "category": "magnetics", "scope": "Licence model", "scope_method": "3-D", "licence_wide": True,
-         "visible_default": True, "parts": [], **shell_scale_place("susceptibility", 0.01, "SI"),
+         "visible_default": True, **shell_scale_place("susceptibility", 0.01, "SI"),
          "cell_mask": ball_cells((0.0, -300.0, -200.0))}
     )  # fmt: skip
     return scene

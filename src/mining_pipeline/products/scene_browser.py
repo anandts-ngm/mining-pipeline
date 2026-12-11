@@ -620,10 +620,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #panel table{border-collapse:collapse;font-size:var(--fs-note)}
 #panel th,#panel td{padding:3px 6px;text-align:right;border-bottom:1px solid var(--rule)}
 #panel th{color:var(--muted);font-weight:600;position:sticky;top:0;background:var(--surface-solid)}
-#panel td.l,#panel th.l{text-align:left}
 #panel tbody tr:hover td{background:var(--row-hover)}
-#panel tbody tr.tgt td{background:rgba(255,140,90,.16)}
-#panel tr.sel td{background:rgba(255,224,138,.14)}
 #panel .sw{width:9px;height:9px;margin:0 6px 0 0;vertical-align:0}
 #panel a,#panel .link{color:var(--accent)}
 #panel .link{display:block;margin:8px 0}

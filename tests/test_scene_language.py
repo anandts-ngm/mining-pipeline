@@ -93,8 +93,8 @@ CHECKS = r"""
   const channel=document.getElementById('drill-log-channel');
   for(const option of channel?[...channel.options]:[]){channel.value=option.value;channel.dispatchEvent(new Event('change'));
    for(const details of document.querySelectorAll('#drill-log-legend details'))details.open=true;sweep('log '+option.value,document.getElementById('drill-log-controls'));}
-  // The details of every shell, part, hole, log reading, outline and dug trench.
-  const keys=[...S.bodies.map((_,i)=>'body:'+i),...parts.map((_,i)=>'part:'+i),...holes.map((_,i)=>'hole:'+i),
+  // The details of every shell, hole, log reading, outline and dug trench.
+  const keys=[...S.bodies.map((_,i)=>'body:'+i),...holes.map((_,i)=>'hole:'+i),
    ...drillLogs.picks.map(p=>p.key),...overlayFeatures.map(m=>`overlay:${m.ov}:${m.ri}`),
    ...(S.textured||[]).flatMap((t,i)=>t.trench?['trench:'+i]:[])];
   for(const key of new Set(keys)){inspector.inspect(key);const panel=document.getElementById('feature-inspector');
@@ -103,7 +103,7 @@ CHECKS = r"""
   if(S.bodies.length){isolate('body',0);sweep('isolation',document.getElementById('isolation'));sweep('legend isolated',document.getElementById('legend'));
    openMenu(canvas.width/2,canvas.height/2);sweep('menu',document.getElementById('context-menu'));closeMenu();showAll();}
   document.querySelector('#feature-inspector button')?.click();
-  document.getElementById('parts-table')?.click();sweep('parts',document.getElementById('panel'));
+  sweep('overview',document.getElementById('panel'));
   const about=document.getElementById('about');about.showModal();sweep('about',about);about.close();
   document.getElementById('tool-slice').click();const mode=document.getElementById('slice-mode');
   for(const value of ['vertical','horizontal']){mode.value=value;mode.dispatchEvent(new Event('change'));sweep('slice '+value,document.getElementById('slice-panel'));}
@@ -506,13 +506,14 @@ def test_a_shells_details_name_it_in_words_and_keep_its_model(tmp_path):
     checks = r"""
 const assert=require('node:assert/strict');
 const body={name:'ip-3d: IP_3D_Conductors conductivity p90 (>= 10.9 mS/m)',scope:'ip-3d: IP_3D_Conductors',
- quantity:'conductivity',level:10.9,unit:'mS/m',percentile:90,parts:[{part:1}]};
+ quantity:'conductivity',level:10.9,unit:'mS/m',percentile:90,solid_pieces:{cell_m:10,cells:[8],depth_to_top_m:[5],depth_to_base_m:[25],
+ vertical_extent_m:[20],mean_vertical_thickness_m:[20],plan_length_m:[20],plan_width_m:[20],long_axis_bearing_deg:[null]}};
 let details=SceneInspection.bodyDetails(body,32649);
 assert.equal(details.title,'Conductivity ≥ 10.9 mS/m (P90)');
 assert.equal(Object.fromEntries(details.sections.find(s=>s.title==='Model and fit').rows).Model,'ip-3d: IP_3D_Conductors');
 SceneI18n.set('mn');
-details=SceneInspection.bodyDetails(body,32649,body.parts[0]);
-assert.equal(details.title,'Цахилгаан дамжуулах чанар ≥ 10.9 mS/m (P90) · Хэсэг 1');
+details=SceneInspection.bodyDetails(body,32649,null,0);
+assert.equal(details.title,'Цахилгаан дамжуулах чанар ≥ 10.9 mS/m (P90) · Тусдаа хэсэг 1 (1-ээс)');
 assert.equal(Object.fromEntries(details.rows).Type,'Цахилгаан дамжуулах чанар');
 """
     scripts = viewer_scripts("scene_inspection.js")
@@ -561,7 +562,7 @@ for(const sentence of {json.dumps(sentences)}){{const said=SceneI18n.t(sentence)
 const position=SceneI18n.t({json.dumps(position)});
 assert.ok(position.includes('nkh-drill-altan-jim-r1')&&position!=={json.dumps(position)},position);
 const body={{name:'ip-3d: IP_3D chargeability p90',scope:'ip-3d: IP_3D',quantity:'chargeability',level:6.3,unit:'mV/V',
- percentile:90,parts:[{{part:1}}],decision_use:{json.dumps(DECISION_ELIGIBLE)},decision_basis:{json.dumps(eligible)}}};
+ percentile:90,decision_use:{json.dumps(DECISION_ELIGIBLE)},decision_basis:{json.dumps(eligible)}}};
 const details=SceneInspection.bodyDetails(body,32649);
 const rows=[...(details.rows||[]),...(details.sections||[]).flatMap(section=>section.rows||[])];
 const row=label=>(rows.find(([key])=>key===label)||[])[1];

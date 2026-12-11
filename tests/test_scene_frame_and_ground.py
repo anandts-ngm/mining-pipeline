@@ -1,5 +1,5 @@
-"""The 3-D view's frame, geology, tools and ground: the ground grid, the floor, the MVI arrows
-and the depth droppers in their colours, a dropper on every shown body that records its top,
+"""The 3-D view's frame, geology, tools and ground: the ground grid, the floor and the depth
+droppers in their colours, a dropper on every shown body that records its top,
 labelled as the body is named; a geological surface drawn solid, picked, framed by its
 row's zoom and drawn as a ghost while another layer is isolated; the slice, beyond which nothing
 is drawn or picked, and the measured line, drawn through what lies in front of it; a lost
@@ -22,7 +22,6 @@ from tests.test_scene_opening import _licence, _result, _terrain
 FRAME_RGB = {
     "grid": (0.55, 0.72, 0.88),
     "floor": (0.90, 0.72, 0.55),
-    "arrows": (0.10, 0.95, 1.0),
     "droppers": (1.0, 0.88, 0.54),
 }
 
@@ -51,23 +50,18 @@ SURFACE_KEYS = (
 
 def _frame_view() -> dict:
     """A flat terrain with no ground image; two shells 600 m apart, a magnetic one in the west
-    with a measured part (its top 140 m deep, its magnetisation pointing east and 30 degrees
-    down) and an IP one in the east; and a geological surface between them to the north."""
+    whose top lies 140 m deep and an IP one in the east; and a geological surface between them
+    to the north."""
 
     scene = _licence()
     _terrain(scene)
     scene["bounds"].update(zmin=-300, zmax=20)
-    part = {"part": 1, "closed": True, "volume_m3": 1_728_000.0,
-            "strike_length_m": 120.0, "across_strike_width_m": 120.0, "vertical_extent_m": 120.0,
-            "top_easting_m": -300.0, "top_northing_m": 0.0, "top_elevation_m": -140.0, "ground_elevation_m": 0.0,
-            "depth_to_top_m": 140.0, "centroid_easting_m": -300.0, "centroid_northing_m": 0.0,
-            "centroid_elevation_m": -200.0, "mean_inclination_deg": 30.0, "mean_declination_deg": 90.0}  # fmt: skip
     scene["bodies"] = [
         {"name": "West", "quantity": "susceptibility", "level": 0.01, "unit": "SI",
-         "colour": [0.85, 0.15, 0.15], "parts": [part],
+         "colour": [0.85, 0.15, 0.15], "depth_to_top_m": 140.0, "volume_m3": 1_728_000.0,
          "cell_mask": _cells((-300.0, 0.0, -200.0), 60.0, 20.0)},
         {"name": "East", "quantity": "chargeability", "level": 12.5, "unit": "mV/V",
-         "colour": [0.15, 0.3, 0.85], "parts": [],
+         "colour": [0.15, 0.3, 0.85],
          "cell_mask": _cells((300.0, 0.0, -200.0), 60.0, 20.0)},
     ]  # fmt: skip
     scene["geology"] = [
@@ -85,7 +79,7 @@ def _one(tmp_path_factory, scene, script, name) -> dict:
 
 FRAME = r"""
   groundOpacity=0;
-  const off=()=>{showGround=showFloor=showArrows=showDepths=false;};
+  const off=()=>{showGround=showFloor=showDepths=false;};
   off();camera.orient(0.6,0.9);camera.frame([0-O[0],0-O[1],(-150-O[2])*vexag],1800);
   // What a set of lines adds to the picture: the change it makes, summed over every pixel it
   // changes, and the colours there before it was drawn. A line blended over the backdrop moves
@@ -93,7 +87,7 @@ FRAME = r"""
   // summed change points from the backdrop to the line's colour however multisampling spreads
   // the line. A dropper is drawn while its shell is shown; the other lines are measured with the
   // shells, which hide some, hidden.
-  const turn={grid:()=>{showGround=true;},floor:()=>{showFloor=true;},arrows:()=>{showArrows=true;},droppers:()=>{showDepths=true;}};
+  const turn={grid:()=>{showGround=true;},floor:()=>{showFloor=true;},droppers:()=>{showDepths=true;}};
   const change=(a,b)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);
   const near=(data,base,[e,n,z])=>{const p=project(e,n,z);let best=0;
    for(let dx=-2;dx<=2;dx++)for(let dy=-2;dy<=2;dy++)best=Math.max(best,change(rgb(data,p.x+dx,p.y+dy),rgb(base,p.x+dx,p.y+dy)));return best;};
@@ -103,10 +97,8 @@ FRAME = r"""
    for(let i=0;i<data.length;i+=4){const d=change(data.subarray(i,i+3),base.subarray(i,i+3));if(d<=6)continue;
     n++;mass+=d;for(let k=0;k<3;k++){added[k]+=data[i+k]-base[i+k];before[k]+=base[i+k];}}
    result[set]={n,mass,added,before:before.map(v=>n?v/n:0)};
-   // The dropper runs straight up from the part's top to the ground, the arrow from its
-   // centroid east and down: each is drawn where it lies.
-   if(set==='droppers')result.dropperAt=near(data,base,[-300,0,-70]);
-   if(set==='arrows')result.arrowAt=near(data,base,[-200,0,-200-75*100/130]);}
+   // The dropper runs straight up from the shell's top to the ground, where it lies.
+   if(set==='droppers'){const top=bodyTop(0);result.dropperAt=near(data,base,[top[0],top[1],top[2]/2]);}}
   done();
 """
 
@@ -129,11 +121,11 @@ def test_the_frames_lines_are_drawn_in_their_colours_where_they_lie(frame):
         # What the lines add points from the backdrop to their colour.
         towards = np.array(colour) * 255 - drawn["before"]
         assert _cosine(drawn["added"], towards) > 0.97, (name, drawn)
-    assert result["dropperAt"] > 60 and result["arrowAt"] > 60, result
+    assert result["dropperAt"] > 60, result
 
 
 def _dropper_view() -> dict:
-    """Three bodies without measured parts, each the 10 m cells of a ball of radius 60 m whose
+    """Three bodies, each the 10 m cells of a ball of radius 60 m whose
     top lies 240 m below the flat ground, 400 m apart from west to east: a deposit body glowing
     for strong evidence, one too weak to glow, and a body of no deposit run (as a coincidence
     volume is) that records its top; and north of them a deposit body glowing for strong evidence
@@ -150,13 +142,13 @@ def _dropper_view() -> dict:
     plain = {key: value for key, value in strong.items() if key != "deposit"}
     plain.update(name="Coincidence", node_id="coincidence:0", quantity="coincidence")
     scene["bodies"] = [
-        {**body, "depth_to_top_m": 240.0, "parts": [],
+        {**body, "depth_to_top_m": 240.0,
          "cell_mask": _cells((x, 0.0, -300.0), 60.0, 10.0, round_=True)}
         for body, x in ((strong, -400.0), (weak, 0.0), (plain, 400.0))
     ]  # fmt: skip
     scene["bodies"].append(
         {**strong, "name": "At the ground", "node_id": "deposit:at-ground", "depth_to_top_m": 0.0,
-         "parts": [], "cell_mask": _cells((0.0, 300.0, -60.0), 60.0, 10.0, round_=True)}
+         "cell_mask": _cells((0.0, 300.0, -60.0), 60.0, 10.0, round_=True)}
     )  # fmt: skip
     return scene
 
@@ -180,7 +172,7 @@ DROPPERS = r"""
   labelEverything=true;result.everything=depths();labelEverything=false;
   // Hidden, a body takes its dropper with it.
   visible[0]=false;const hidden=pixels();result.hidden=near(hidden,base,middle(0));visible[0]=true;
-  result.table=!!document.getElementById('parts-table');result.atGround=bodyTop(3);
+  result.atGround=bodyTop(3);
   done();
 """
 
@@ -189,14 +181,11 @@ def test_every_shown_body_that_records_its_top_has_a_dropper_labelled_as_it_is_n
     tmp_path_factory,
 ):
     """Depth-to-top droppers, off when the page opens, draw a line from the top of every shown
-    body without measured parts that records its depth to top, deposit bodies and coincidence
-    volumes alike, up to the ground (the owner's request of 9 December 2026). Each is labelled
-    with that depth as the body is named, a deposit body's on its name: a body too weak to glow
-    only while the pointer rests on it, while its details are open or while Label everything is
-    on. A body whose top is at the
-    ground has none, as its dropper would be a point and its label would stand on its name. The
-    bodies are not added to the table of shell parts, which is offered only where a shell has
-    measured parts."""
+    body that records its depth to top, deposit bodies and coincidence volumes alike, up to the
+    ground (the owner's request of 9 December 2026). Each is labelled with that depth as the body
+    is named, a deposit body's on its name: a body too weak to glow only while the pointer rests
+    on it, while its details are open or while Label everything is on. A body whose top is at the
+    ground has none, as its dropper would be a point and its label would stand on its name."""
 
     result = _one(tmp_path_factory, _dropper_view(), DROPPERS, "dropper-result")
     assert result["closed"] == [], result
@@ -209,7 +198,7 @@ def test_every_shown_body_that_records_its_top_has_a_dropper_labelled_as_it_is_n
         assert labels.count("240 m") == 1 and len(labels) == 3, (state, result)
         assert all(label.endswith("top 240 m below ground") for label in labels if label != "240 m")
     assert result["hidden"] <= 6, result
-    assert result["table"] is False and result["atGround"] is None, result
+    assert result["atGround"] is None, result
 
 
 GEOLOGY = r"""

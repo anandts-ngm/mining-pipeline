@@ -8,20 +8,6 @@ from tests.helpers.scenes import _scene
 
 def _overlay_scene():
     scene = _scene()
-    scene["bodies"][0]["parts"] = [
-        {
-            "part": 1,
-            "top_easting_m": 50,
-            "top_northing_m": 20,
-            "top_elevation_m": -10,
-            "ground_elevation_m": 100,
-            "centroid_easting_m": 50,
-            "centroid_northing_m": 20,
-            "centroid_elevation_m": 0,
-            "volume_m3": 1,
-            "closed": True,
-        }
-    ]
     scene["overlays"] = [
         {
             "name": "Visible survey line",
@@ -144,7 +130,6 @@ inspector.setIntervals(drillLogs.picks);inspector.setOverlays(meshList);draw();
 check(inspector.pick(intervalLocation.x,intervalLocation.y)?.key==='interval:0','Interval then overlay update lost intervals');
 inspector.inspect('hole:0');check(details.textContent.includes('DDH-01'),'Static hole key disappeared');
 inspector.inspect('body:0');check(details.textContent.includes('12.5 mV/V'),'Static body key disappeared');
-inspector.inspect('part:0');check(details.dataset.feature==='part:0'&&details.textContent.includes('Part 1'),'Static part key disappeared');
 geoVisible[0]=true;inspector.inspect('geology:0');check(details.textContent.includes('Granodiorite'),'Static geology key disappeared');
 inspector.inspect('overlay:1:0');inspector.setOverlays(meshList.filter(mesh=>mesh.ov!==1));draw();
 check(details.hidden,'Removed pinned overlay stayed visible');

@@ -50,7 +50,6 @@ def _shell(name, level, colour, cells, **extra):
         "level_kind": "absolute",
         "scope": "ip: IP_3D",
         "colour": colour,
-        "parts": [],
         "cell_mask": cells,
         **extra,
     }

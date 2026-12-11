@@ -132,13 +132,6 @@
     // the cell centres, nothing smoothed; this switch, under Display and off when the page opens,
     // draws each as its model's cells as inverted instead (the owner's decision of 10 December 2026).
     let bodiesAsBlocks = false;
-    function shown(p, i) {
-        if (!visible[p.body])
-            return false;
-        if (selected >= 0)
-            return selected === i;
-        return p.major;
-    }
     // The ground is the terrain, drawn in the scene style's relief (color_ramps.RELIEF_COLOUR), a
     // neutral earth grey, lit from the north-west at 45 degrees as a hillshade is (GROUND_SUN), down
     // to GROUND_SHADOW of it on a slope turned away.
@@ -202,7 +195,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     let clip = { mode: 0 };
     // The frame lines' colours and opacities (scene_three draws them).
     const FRAME_LINES = { grid: { colour: [0.55, 0.72, 0.88], alpha: 0.5 }, floor: { colour: [0.90, 0.72, 0.55], alpha: 0.35 },
-        arrows: { colour: [0.10, 0.95, 1.0], alpha: 0.95 }, droppers: { colour: [1.0, 0.88, 0.54], alpha: 0.95 } };
+        droppers: { colour: [1.0, 0.88, 0.54], alpha: 0.95 } };
     // A mesh's world positions, in meshoptimizer's vertex codec, each vertex as it is stored: 16-bit
     // steps within its bounding box and two bytes of zeros (quantized_uint16, each axis's step at
     // most 5 cm, scientific_scene.encode_display_surface), or float32 offsets from a float64 origin
@@ -368,7 +361,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // for a body, to focus on it, or, while focused, to leave.
     function isolationActions(key) {
         const [kind, index] = key.split(':'), i = +index;
-        const target = kind === 'body' || kind === 'piece' ? { kind: 'body', index: ownerOf(i) } : kind === 'part' ? { kind: 'body', index: ownerOf(parts[i].body) } : kind === 'geology' ? { kind: 'geology', index: i } : null;
+        const target = kind === 'body' || kind === 'piece' ? { kind: 'body', index: ownerOf(i) } : kind === 'geology' ? { kind: 'geology', index: i } : null;
         const focus = focused ? [{ label: 'Leave focus', run: leaveFocus }] : target?.kind === 'body' ? [{ label: 'Focus', run: () => focusOn(`body:${target.index}`) }] : [];
         if (target && !(isolated && isolated.kind === target.kind && isolated.index === target.index))
             return [{ label: 'Isolate', run: () => isolate(target.kind, target.index) }, ...(isolated ? [{ label: 'Show all', run: showAll }] : []), ...focus];
@@ -829,8 +822,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         rlTicks.push(z);
     const rlPost = (() => { if (localHole || rlTicks.length < 2)
         return null; const x = GEXT[0], y = GEXT[1], d = STEP * 0.12, arr = [x, y, rlTicks[0], x, y, rlTicks[rlTicks.length - 1]]; rlTicks.forEach(z => arr.push(x, y, z, x + d, y, z)); return arr; })();
-    // A body's cells stop about this far below the ground, so a part whose base lies there was cut
-    // by it, not by geology (``onFloor``).
+    // A magnetic body's cells stop about this far below the ground, its model's core depth.
     const FLOOR_M = (S.core_depth_m != null && isFinite(S.core_depth_m)) ? S.core_depth_m : 0;
     // The floor is a reference, not where bodies stop, so the view says where they do.
     function floorNote() {
@@ -852,49 +844,27 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     const floorGrid = localHole ? null : floorFrame(FLOOR_RL);
     let showFloor = true;
     // A dropper is a vertical line from a body's shallowest point up to the ground, labelled with
-    // its depth to top: one for each measured part of a shell, and one for each other body that
-    // records its top (bodyTop).
-    const parts = [];
-    S.bodies.forEach((bd, bi) => {
-        if (bd.level_kind === 'absolute')
-            return;
-        (bd.parts || []).forEach(pt => {
-            if (pt.top_elevation_m == null || pt.ground_elevation_m == null)
-                return;
-            parts.push({ body: bi, name: bd.name, colour: bd.colour, p: pt,
-                size: (pt.strike_length_m || 0) * (pt.across_strike_width_m || 0) * (pt.vertical_extent_m || 0) });
-        });
-    });
-    // Every part is listed in the table with its depth, but a dropper for each buries the model; rank
-    // by size and mark the biggest few as the ones worth a dropper, any other drawn when its row is
-    // picked.
-    const ranked = parts.map((_p, i) => i).sort((a, b) => parts[b].size - parts[a].size);
-    const LABELLED = 8;
-    ranked.slice(0, LABELLED).forEach(i => { parts[i].major = true; });
-    // A body without measured parts that records its depth to top (a deposit body, a coincidence
-    // volume, a shell measured whole) drops from the middle of the top face of its cell that lies
-    // least far below the ground (SceneCellBodies.top), worked out once its cells are read; none
-    // where no cell lies below the ground. Its label gives the depth its record holds, which the
-    // table of shell parts does not list. A body whose record puts its top at the ground (0 m, as
-    // many of a licence's bodies cut at the terrain are) has none: its dropper would be a point,
-    // and its label would stand on the body's name.
-    const partBodies = new Set(parts.map(p => p.body)), bodyTops = new WeakMap();
+    // its depth to top: a body that records its top (a shell, its pieces' shallowest, a deposit body
+    // or a coincidence volume, each counted on its cells) drops from the middle of the top face of its
+    // cell that lies least far below the ground (SceneCellBodies.top), worked out once its cells are
+    // read; none where no cell lies below the ground. A body whose record puts its top at the ground
+    // (0 m, as many of a licence's bodies cut at the terrain are) has none: its dropper would be a
+    // point, and its label would stand on the body's name.
+    const bodyTops = new WeakMap();
     function bodyTop(i) {
         const depth = S.bodies[i].depth_to_top_m, cells = meshes[i]?.cells;
-        if (partBodies.has(i) || depth == null || !isFinite(depth) || depth <= 0 || !cells)
+        if (depth == null || !isFinite(depth) || depth <= 0 || !cells)
             return null;
         if (!bodyTops.has(cells))
             bodyTops.set(cells, SceneCellBodies.top(cells, GZ));
         return bodyTops.get(cells);
     }
-    // The droppers drawn while Depth-to-top droppers is on: each part shown (shown) and each body
-    // shown, ghosts aside, that records its top, as pairs of points.
+    // The droppers drawn while Depth-to-top droppers is on: each body shown, ghosts aside, that
+    // records its top, as pairs of points.
     function droppers() {
         const points = [];
         if (!showDepths)
             return points;
-        parts.forEach((p, i) => { if (shown(p, i))
-            points.push(p.p.top_easting_m, p.p.top_northing_m, p.p.top_elevation_m, p.p.top_easting_m, p.p.top_northing_m, p.p.ground_elevation_m); });
         S.bodies.forEach((_, i) => { const top = visible[i] && !ghostBody(i) ? bodyTop(i) : null; if (top)
             points.push(...top, top[0], top[1], GZ(top[0], top[1])); });
         return points;
@@ -934,28 +904,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     let drillView = null;
     function rebuildHoles() { drillLogs.refresh(); if (inspector)
         inspector.setIntervals(drillLogs.picks); }
-    const ARROW_M = 150;
-    // Magnetisation direction: one arrow per part of the vector model, from the centroid along the
-    // part's mean magnetisation (inclination down-positive), with a small head; induced bodies point
-    // along the inducing field; remanence may point along or across it.
-    const arrowVerts = [];
-    parts.forEach(p => {
-        const q = p.p;
-        p.arrowOk = q.mean_inclination_deg != null && q.mean_declination_deg != null && q.centroid_elevation_m != null;
-        if (!p.arrowOk)
-            return;
-        const inc = q.mean_inclination_deg * Math.PI / 180, dec = q.mean_declination_deg * Math.PI / 180;
-        const L = ARROW_M;
-        const dx = Math.cos(inc) * Math.sin(dec) * L, dy = Math.cos(inc) * Math.cos(dec) * L, dz = -Math.sin(inc) * L;
-        const cx = q.centroid_easting_m, cy = q.centroid_northing_m, cz = q.centroid_elevation_m;
-        const tx = cx + dx, ty = cy + dy, tz = cz + dz;
-        const hx = cx + dx * 0.8, hy = cy + dy * 0.8, hz = cz + dz * 0.8;
-        const s = L * 0.08;
-        arrowVerts.push(cx, cy, cz, tx, ty, tz, tx, ty, tz, hx + s, hy, hz, tx, ty, tz, hx - s, hy, hz);
-    });
-    const arrows = arrowVerts.length ? arrowVerts : null;
-    let showArrows = false;
-    let selected = -1;
     let currentMvp = null, viewW = 1, viewH = 1;
     function mulVec(m, v) { const o = [0, 0, 0, 0]; for (let i = 0; i < 4; i++) {
         let s = 0;
@@ -1023,7 +971,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         return three ??= SceneThree.create({ canvas, context, scene: S, holes, drillStyle, vertices: surfaceVertices, faces: meshFaces, decoderReady,
             ground: GRID && { nx: GRID.nx, ny: GRID.ny, supported: GRID.supported, nodes: () => groundNodes(GRID) },
             lines: { grid: { points: [...groundGrid, ...rlPost ?? []], ...FRAME_LINES.grid }, floor: floorGrid && { points: floorGrid, ...FRAME_LINES.floor },
-                arrows: arrows && { points: arrows, ...FRAME_LINES.arrows }, droppers: FRAME_LINES.droppers }, relief: { shadow: GROUND_SHADOW, sun: GROUND_SUN }, style: sceneStyle, groundZ: GZ, drape: onGround, glow: glowOf,
+                droppers: FRAME_LINES.droppers }, relief: { shadow: GROUND_SHADOW, sun: GROUND_SUN }, style: sceneStyle, groundZ: GZ, drape: onGround, glow: glowOf,
             halo: { px: HALO_PX, alpha: HALO_ALPHA, glsl: HALO_FADE_GLSL },
             rank: { body: i => GROUND_RANK - BODY_RANK[i], beyond: i => 2 * GROUND_RANK - BODY_RANK[i] },
             installed: (i, bounds, cells) => { Object.assign(meshes[i], { bounds, geometry: 'ready', cells }); }, changed: () => draw(),
@@ -1073,7 +1021,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         engine.show('picture', showPicture);
         engine.show('grid', showGround);
         engine.show('floor', showFloor);
-        engine.show('arrows', showArrows);
         engine.show('blocks', bodiesAsBlocks);
         engine.droppers(droppers());
         engine.clip(clip);
@@ -1210,13 +1157,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         // Without the post the floor is named at its corner under the grid's south-west corner.
         if (floorGrid && showFloor && !(showGround && rlPost))
             put('tick', 'tick floor', `${say('Floor')} ${say('RL')} ${FLOOR_RL.toFixed(0)}`, null, project(GEXT[0], GEXT[1], FLOOR_RL));
-        if (showDepths)
-            parts.forEach((p, i) => {
-                if (!shown(p, i))
-                    return;
-                const mid = (p.p.top_elevation_m + p.p.ground_elevation_m) / 2;
-                put('depth', 'depth', `${fmt(p.p.depth_to_top_m)} m`, null, at(p.p.top_easting_m, p.p.top_northing_m, mid), { key: `part:${i}`, order: i, beside: true });
-            });
         // A body's dropper is labelled as its name is (unnamed); a deposit body's depth is written on
         // its name instead (below), since its name stands at its top, where the depth's own label found
         // no room on a licence-wide view.
@@ -1225,7 +1165,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 const top = visible[i] && !ghostBody(i) && !unnamed(i) && !bd.deposit ? bodyTop(i) : null;
                 if (!top)
                     return;
-                put('depth', 'depth', `${fmt(bd.depth_to_top_m)} m`, null, at(top[0], top[1], (top[2] + GZ(top[0], top[1])) / 2), { key: `body:${i}`, order: parts.length + i, beside: true });
+                put('depth', 'depth', `${fmt(bd.depth_to_top_m)} m`, null, at(top[0], top[1], (top[2] + GZ(top[0], top[1])) / 2), { key: `body:${i}`, order: i, beside: true });
             });
         // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
         // leading deposit model's short name and that model's Bayes factor and band of evidence
@@ -1370,17 +1310,10 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // camera works in displayed ones, so its height takes the vertical exaggeration.
     SceneCamera.install(camera, canvas, document.getElementById('labels'), draw, (x, y) => { if (!currentMvp || contextLost)
         return null; const p = pointAt(x, y); return p && [p[0], p[1], p[2] * vexag]; });
-    // Which proposed hole tests which part, so a surface and a row can say so.
+    // Which proposed hole tests which body, so its row can say so.
     const targets = holes.filter(o => o.kind === 'proposed' && o.h.body);
     const targetsByBody = {};
-    const targetsByPart = {};
-    targets.forEach(o => {
-        (targetsByBody[o.h.body] = targetsByBody[o.h.body] || []).push(o.h.id);
-        targetsByPart[o.h.body + '#' + o.h.part] = o.h.id;
-    });
-    function vol(v) { return v == null || !isFinite(v) ? '-' : Math.round(v).toLocaleString('en-US'); }
-    // A base within one base cell of the extraction floor was cut by it rather than by geology.
-    function onFloor(v) { return FLOOR_M > 0 && v != null && isFinite(v) && v >= FLOOR_M - 30; }
+    targets.forEach(o => { (targetsByBody[o.h.body] = targetsByBody[o.h.body] || []).push(o.h.id); });
     const hud = document.getElementById('hud');
     const panel = document.getElementById('panel');
     // A slider is drawn as Blueprint draws one, its track filled in the pressed blue up to the
@@ -1726,22 +1659,16 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             html += note(format("Each shell and body is drawn as the surface where its model's values as inverted cross its level between the cell centres, nothing smoothed, or as the cells that hold it while Show bodies as blocks is on: solid inside the depth of investigation ({0}, the levels the holes are judged at), ground outside the run's footprint counted as unresolved, and faint, at {1} %, beyond it, since the readings constrain that ground too weakly to draw a body there. The share inside is the share of its cells, and a shell that lies wholly beyond it says so in its list. Each shell's details keep its run's qualification. {2}", judgedBases.join('; '), Math.round(100 * FAINT_BEYOND), floorNote()));
         if (targets.length) {
             html += `<div class="grp">${escapeHTML(format('Where this survey says to test ({0})', targets.length))}</div>`;
-            targets.forEach(o => {
-                const idx = parts.findIndex(p => (S.bodies[p.body].stem || '') === o.h.body && p.p.part === o.h.part);
-                const q = idx >= 0 ? parts[idx].p : null, into = q ? format('into {0}: top {1} m below ground, {2} m3', `${shellName(S.bodies[parts[idx].body])} #${q.part}`, fmt(q.depth_to_top_m), vol(q.volume_m3)) : '';
-                html += `<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m ? ` ${escapeHTML(format('{0} m planned', fmt(o.h.depth_m)))}` : ''}${into ? `, ${escapeHTML(into)}` : ''}.</div>`;
-            });
+            targets.forEach(o => { html += `<div class="grpnote"><b>${escapeHTML(o.h.id)}</b>${o.h.depth_m ? ` ${escapeHTML(format('{0} m planned', fmt(o.h.depth_m)))}` : ''}.</div>`; });
         }
         if (geoMeshes.length)
             html += note(say("The drill runs' modelled fault surfaces, drawn solid, are listed under Geology, Structural geology."));
-        if (parts.length)
-            html += note(format("The table's geometric axis bearing describes the extracted surface, not a measured geological strike. Depth-to-top droppers are drawn for the largest {0} parts, or for the part picked in the table, which lists every part's depth.", LABELLED));
-        if (S.bodies.some((bd, i) => !partBodies.has(i) && (bd.depth_to_top_m ?? 0) > 0))
-            html += note(say("Depth-to-top droppers, under Display and off when the page opens, are drawn too from every deposit body, coincidence volume and other body shown that has no parts in the table: from the corner of its surface that lies least far below the ground up to the ground, labelled with the depth to top its record holds, a deposit body's after its name; a body whose top is at the ground has none. A deposit body too weak to glow is labelled only while the pointer rests on it, while its details are open or while Label everything is on."));
-        if (arrows)
-            html += note(format("Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.", ARROW_M));
+        if (S.bodies.some(bd => (bd.depth_to_top_m ?? 0) > 0))
+            html += note(say(DROPPER_NOTE));
         return html + displayNotes(note);
     }
+    // How the depth-to-top droppers are drawn (bodyTop), in one note.
+    const DROPPER_NOTE = "Depth-to-top droppers, under Display and off when the page opens, are drawn from every shell, deposit body and coincidence volume shown: from the middle of the top face of its cell that lies least far below the ground up to the ground, labelled with its depth to top counted on its cells, a deposit body's after its name; a body whose top is at the ground has none. A deposit body too weak to glow is labelled only while the pointer rests on it, while its details are open or while Label everything is on.";
     // How the lines (SceneLines), the holes and focus are drawn, in one note.
     const LOOK_NOTE = "Presentation only: every line keeps one width on the screen: the licence boundary a thin black line and the sub-areas' outlines a thin dashed black one, neither cased, then, each narrower than the one before and with a dark casing, the survey lines and the tracks and routes; a stretch of a line the ground or a body hides is not drawn; a snapshot draws a line as many times wider as its picture is larger. A drill hole is a line of one width on the screen however near it is. Focus, in a body's details, glides to the body, fades the rest, and opens the ground above it; Esc leaves.";
     // What the page does to show the data that changes no value: each note says so.
@@ -1889,14 +1816,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 return group(`layers-${method}-${areaKey(area)}-level-${k}`, title, rows, 'level-group');
             }).join('');
         };
-        let switches = '';
-        if (parts.length)
-            switches += `<div class="row"><button type="button" id="parts-table" aria-pressed="${tableOn}">${escapeHTML(say('Table of shell parts'))}</button></div>`;
         const sections = (method, area) => { const rows = texturedRows(method, area); return rows && `<div class="grp">${escapeHTML(say('Sections'))}</div>${rows}`; };
         for (const [method, title] of GEOPHYSICS)
             geo += group(`layers-${method}`, title, areaGroups(`layers-${method}`, area => models(method, area) + sections(method, area) + overlayRows(method, area)), 'method-group');
-        if (switches)
-            geo += `<div id="model-layer-controls">${switches}</div>`;
         html += group('layers-geophysics', 'Geophysics', geo);
         // Geology, its groups in the order of a geological map's legend, each by area. The view's
         // geology surfaces, the drill runs' modelled faults (interpretation_scene.modelled_faults, the
@@ -1928,8 +1850,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (floorGrid)
             display += `<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor ? 'checked' : ''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
         display += `<div class="row"><label><input id="dep" type="checkbox" ${showDepths ? 'checked' : ''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
-        if (arrows)
-            display += `<div class="row"><label><input id="arw" type="checkbox" ${showArrows ? 'checked' : ''}><span class="sw" style="background:rgb(26,242,255)"></span> ${escapeHTML(say('MVI directions'))}</label></div>`;
         display += '<div id="transparency-status" class="grpnote" role="status"></div>';
         html += group('layers-display', 'Display', display, 'aids');
         return html;
@@ -1947,13 +1867,10 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         toggleOf('grd', v => { showGround = v; });
         toggleOf('flr', v => { showFloor = v; });
         toggleOf('dep', v => { showDepths = v; });
-        toggleOf('arw', v => { showArrows = v; });
         toggleOf('hol', v => { showHoles = v; });
         toggleOf('hlab', v => { labelHistorical = v; });
         toggleOf('bnd', v => { showBoundary = v; });
         toggleOf('sat', v => { showPicture = v; });
-        on('parts-table', 'click', () => { tableOn = !tableOn; document.getElementById('parts-table').setAttribute('aria-pressed', String(tableOn)); renderPartsTable(); if (tableOn)
-            panels.show('details'); });
         hud.querySelectorAll('input[data-ov]').forEach(cb => cb.addEventListener('change', e => { const oi = +e.target.dataset.ov; overlayVisible[oi] = e.target.checked; if (overlayVisible[oi])
             ensureOverlay(oi);
         else
@@ -1966,8 +1883,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             const tick = e.target;
             visible[+tick.dataset.i] = tick.checked;
             updateLegend();
-            if (tableOn)
-                renderPartsTable();
             draw();
         }));
         on('alp', 'input', e => { groundOpacity = parseFloat(e.target.value); draw(); });
@@ -2510,7 +2425,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         size = (e - w) * (n - s);
     } }); return best; })();
     const VIEWS = { plan: [0, 0], n: [0, 1.5707], s: [Math.PI, 1.5707], e: [Math.PI / 2, 1.5707], w: [-Math.PI / 2, 1.5707], oblique: [0.6, 0.9] };
-    let tableOn = false, inspecting = false;
+    let inspecting = false;
     const toolbar = document.getElementById('toolbar'), actionBar = document.getElementById('action-bar'), dock = document.getElementById('dock');
     const tooltip = document.getElementById('tooltip');
     SceneToolbar.install(toolbar, tooltip);
@@ -3036,39 +2951,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         name: () => `${String(S.project || 'view').replace(/[^A-Za-z0-9]+/g, '_')}_3D_View_${new Date().toISOString().slice(0, 10)}`,
         state: () => ({ title: say(S.title || S.project || ''), facts: `${SceneTools.crsName(S)}${heights() ? ' · ' + heights() : ''} · ${say('VE')} ×${vexag.toFixed(1)} · ${new Date().toISOString().slice(0, 10)}`, north: letter('N'), compass: compassAngle, scale: scaleState }),
         legend: () => { updateLegend(); return document.getElementById('legend-layers'); } });
-    // The shells' parts, listed on request for the shells shown.
-    function renderPartsTable() {
-        const overview = document.getElementById('scene-overview');
-        if (!overview)
-            return;
-        const shown = parts.map((p, i) => [p, i]).filter(([p]) => visible[p.body]);
-        if (!tableOn || !shown.length) {
-            overview.innerHTML = `<div class="note">${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}</div>`;
-            return;
-        }
-        const rows = shown.map(([p, i]) => {
-            const c = p.colour.map(v => Math.round(v * 255)), q = p.p, test = targetsByPart[(S.bodies[p.body].stem || '') + '#' + q.part] || '';
-            return `<tr data-i="${i}"${test ? ' class="tgt"' : ''}${selected === i ? ' class="sel"' : ''}><td class="l"><span class="sw" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${escapeHTML(shellName(S.bodies[p.body]))} #${q.part}</td><td>${escapeHTML(test || '-')}</td>`
-                + `<td>${vol(q.volume_m3)}${q.closed ? '' : '*'}</td><td>${fmt(q.strike_length_m)}</td><td>${fmt(q.across_strike_width_m)}</td><td>${fmt(q.vertical_extent_m)}</td>`
-                + `<td>${fmt(q.depth_to_top_m)}</td><td>${fmt(q.depth_to_base_m)}${onFloor(q.depth_to_base_m) ? ' ' + escapeHTML(say('cut')) : ''}</td><td>${q.strike_azimuth_deg == null ? '-' : fmt(q.strike_azimuth_deg)}</td><td>${fmt(q.elongation, 1)}</td>`
-                + `<td>${q.mean_inclination_deg == null ? '-' : fmt(q.mean_inclination_deg) + '/' + fmt(q.mean_declination_deg)}</td><td>${q.transverse_ratio == null ? '-' : fmt(q.transverse_ratio, 2)}</td>`
-                + `<td>${fmt(q.centroid_easting_m)}</td><td>${fmt(q.centroid_northing_m)}</td></tr>`;
-        }).join('');
-        const head = ['Body / part', 'Test hole', 'Volume m3', 'Length m', 'Width m', 'Height m', 'Top m below ground', 'Base m below ground', 'Geometric axis deg', 'L:W', 'Mag dir', 'Transverse ratio', 'Easting', 'Northing'];
-        overview.innerHTML = `<h2>${escapeHTML(say('Table of shell parts'))} (${shown.length})</h2><table><thead><tr>${head.map((h, k) => `<th${k ? '' : ' class="l"'}>${escapeHTML(say(h))}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>`;
-        if (ipOnly)
-            overview.querySelectorAll('tr').forEach(tr => { [11, 10].forEach(k => tr.children[k].remove()); });
-        overview.querySelectorAll('tbody tr').forEach(tr => tr.addEventListener('click', () => {
-            const i = parseInt(tr.dataset.i, 10);
-            selected = selected === i ? -1 : i;
-            overview.querySelectorAll('tbody tr').forEach(o => o.classList.remove('sel'));
-            if (selected >= 0)
-                tr.classList.add('sel');
-            draw();
-            if (inspector)
-                inspector.inspect(`part:${i}`);
-        }));
-    }
+    // The details panel's overview, while no feature's details are open, in the language chosen.
+    function renderOverview() { const overview = document.getElementById('scene-overview'); if (overview)
+        overview.innerHTML = `<div class="note">${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}</div>`; }
     window.addEventListener('keydown', e => {
         if (e.target.closest?.('input,select,textarea'))
             return;
@@ -3097,11 +2982,11 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 showAll();
         }
     });
-    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); buildShortcuts(); updateLegend(); renderPartsTable(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); search?.relabel(); }
+    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); buildShortcuts(); updateLegend(); renderOverview(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); search?.relabel(); }
     // The action bar's panels (ScenePanels): the layer tree, the legend, the overview map and the
     // details. A feature picked opens its details; Back, Esc or a click on empty ground then returns
-    // to the panel open before it, unless the reader opened the details from the bar or the table of
-    // shell parts is shown there, which they return to instead.
+    // to the panel open before it, unless the reader opened the details from the bar, which they
+    // return to instead.
     // The page draws its first frame once it has started, any state it restores applied, so a panel
     // opened while it starts draws nothing, which would read the layers the page opens with before
     // the restored state replaces them.
@@ -3119,7 +3004,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         panels.show('details');
         picking = false;
     } }
-    function closeDetails() { if (panels.open === 'details' && detailsReturn !== 'details' && !tableOn)
+    function closeDetails() { if (panels.open === 'details' && detailsReturn !== 'details')
         panels.show(detailsReturn); }
     window.addEventListener('resize', freeLeft);
     buildToolbar();
@@ -3141,7 +3026,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         const k = hit?.piece ?? (p ? engine.pieceAt(i, [p[0] + O[0], p[1] + O[1], p[2] + O[2]]) : null);
         return k == null ? null : `piece:${i}:${k}`;
     }
-    inspector = SceneInspection.install({ canvas, scene: S, meshes, geoMeshes, holes, overlays: overlayFeatures, parts, intervals: drillLogs.picks, narrow: pieceUnder, trenches: textured.filter(isTrench).map(m => ({ index: m.index, shown: () => !!texturedVisible[m.toggle] })),
+    inspector = SceneInspection.install({ canvas, scene: S, meshes, geoMeshes, holes, overlays: overlayFeatures, intervals: drillLogs.picks, narrow: pieceUnder, trenches: textured.filter(isTrench).map(m => ({ index: m.index, shown: () => !!texturedVisible[m.toggle] })),
         state: () => ({ visible, geoVisible, showHoles, holeShown: holeAreaShown, overlayVisible, ghost: ghostKey, blocks: bodiesAsBlocks }), sidebar: panel, active: () => !measuring, actions: isolationActions,
         // The open feature is outlined in the view, so opening or closing its details draws it again.
         onOpen: () => { inspecting = true; openDetails(); updateLegend(); draw(); }, onClose: () => { if (inspecting) {
@@ -3354,7 +3239,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         frame();
     }
     const search = localHole ? null : SceneSearch.install({ input: document.getElementById('search'), list: document.getElementById('search-results'), items: searchItems, choose: goToFeature });
-    renderPartsTable();
+    renderOverview();
     // The page opens with the layer tree shown beside the bar, its groups folded.
     panels.show('layers');
     openingView();
@@ -3374,10 +3259,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             else
                 control.value = item.value;
             control.dispatchEvent(new Event(control.type === 'range' ? 'input' : 'change'));
-        }
-        if (Number.isInteger(restoredState.selected) && restoredState.selected >= 0 && restoredState.selected < parts.length) {
-            selected = restoredState.selected;
-            panel.querySelector(`tbody tr[data-i="${selected}"]`)?.classList.add('sel');
         }
         if (restoredState.panel !== undefined)
             panels.show(typeof restoredState.panel === 'string' ? restoredState.panel : null);
@@ -3481,7 +3362,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         // them and the event handlers from the unchanged shared payload.
         const controls = Array.from(hud.querySelectorAll('input,select')).map(control => ({ selector: tickSelector(control), value: control.value, checked: control.checked })).filter(item => item.selector);
         try {
-            sessionStorage.setItem(restoreKey, JSON.stringify({ run_id: S.run_id, project: S.project, controls, cameraActions, selected, panel: panels.open }));
+            sessionStorage.setItem(restoreKey, JSON.stringify({ run_id: S.run_id, project: S.project, controls, cameraActions, panel: panels.open }));
         }
         catch { }
         window.location.reload();

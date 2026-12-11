@@ -103,7 +103,7 @@ const SceneI18n = (() => {
         'Drilling': 'Өрөмдлөг', 'Drill holes': 'Өрмийн цооног', 'recorded': 'бүртгэгдсэн', 'proposed': 'төлөвлөсөн',
         'Label historical holes': 'Түүхэн цооногийн нэрийг харуулах', 'Historical trenches': 'Түүхэн суваг',
         'Geophysics': 'Геофизик', '3-D models': '3D загвар',
-        'within the depth of investigation': 'судалгааны гүнд', 'Table of shell parts': 'Биетийн хэсгүүдийн хүснэгт',
+        'within the depth of investigation': 'судалгааны гүнд',
         'Sections': 'Огтлол', 'Geochemistry': 'Геохими',
         'Ground opacity': 'Газрын тод байдал', 'None': 'Байхгүй',
         // The picture laid on the ground (licence_scene.ground_picture) and its legend.
@@ -119,7 +119,7 @@ const SceneI18n = (() => {
         'Vertical exaggeration': 'Босоо томруулалт', 'Opacity of bodies and shells': 'Биет ба бүрхүүлийн тод байдал',
         'Ground grid and coordinates': 'Газрын тор ба координат', 'Floor': 'Ёроол',
         'Depth-to-top droppers': 'Оройн гүний шугам',
-        'MVI directions': 'MVI чиглэл', 'below ground': 'газраас доош', 'Other': 'Бусад',
+        'below ground': 'газраас доош', 'Other': 'Бусад',
         'Geology': 'Геологи', 'LOCAL metres': 'ДОТООД метр', 'no geospatial alignment': 'газарзүйн уялдаагүй',
         'Relative origin grid (not ground)': 'Харьцангуй эхлэлийн тор (газар биш)',
         'No display trajectory: collar or trajectory coordinates are incomplete. Inspect source records:':
@@ -187,11 +187,7 @@ const SceneI18n = (() => {
         'Depth of investigation': 'Судалгааны гүн',
         'below the depth of investigation': 'судалгааны гүнээс доош',
         'Where this survey says to test ({0})': 'Энэ судалгааны шалгахыг санал болгосон газрууд ({0})',
-        '{0} m planned': 'төлөвлөсөн {0} m', 'into {0}: top {1} m below ground, {2} m3': '{0} руу: орой газраас доош {1} m, {2} m3',
-        "The table's geometric axis bearing describes the extracted surface, not a measured geological strike. Depth-to-top droppers are drawn for the largest {0} parts, or for the part picked in the table, which lists every part's depth.":
-            'Хүснэгтийн геометрийн тэнхлэгийн чиглэл нь гаргаж авсан гадаргыг тодорхойлох бөгөөд хэмжсэн геологийн суналт биш. Оройн гүний шугамыг хамгийн том {0} хэсэгт, эсвэл хүснэгтээс сонгосон хэсэгт зурна; хүснэгтэд хэсэг бүрийн гүн бий.',
-        "Magnetisation direction (MVI): a {0} m cyan arrow from each part centroid along the part's mean magnetisation; a body magnetised by induction alone points along the Earth's field, remanent magnetisation may point along or across that field.":
-            'Соронзлолын чиглэл (MVI): хэсэг бүрийн төвөөс дундаж соронзлолын дагуу {0} m урт цэнхэр сум; зөвхөн индукцээр соронзлогдсон биет Дэлхийн соронзон орны дагуу чиглэх ба үлдэгдэл соронзлол уг орны дагуу эсвэл хөндлөн чиглэж болно.',
+        '{0} m planned': 'төлөвлөсөн {0} m',
         // Status, compass, tools
         'Cursor': 'Курсор', 'RL': 'Өндөр', 'VE': 'Босоо томруулалт', 'north': 'хойд', 'scale at the view centre': 'харагдацын төв дэх масштаб',
         'LOCAL metres | X {0}..{1} Y {2}..{3} Z {4}..{5} | Relative origin, not surveyed RL | vertical x{6}':
@@ -399,10 +395,7 @@ const SceneI18n = (() => {
         'Inversion body': 'Урвуу бодлогын биет', 'Mapped feature': 'Зурагласан объект',
         'Trace width is a display symbol, not the physical borehole diameter.': 'Цооногийн шугамын өргөн нь зөвхөн тэмдэг бөгөөд цооногийн бодит диаметр биш.',
         'Depth': 'Гүн', 'Easting': 'Зүүн координат', 'Northing': 'Хойд координат', 'Azimuth deg': 'Азимут, град', 'Dip deg': 'Налуу, град',
-        'Type': 'Төрөл', 'Source': 'Эх сурвалж', 'Volume m3': 'Эзлэхүүн м3', 'Length m': 'Урт м', 'Width m': 'Өргөн м', 'Height m': 'Өндөр м',
-        'Top m below ground': 'Орой, газраас доош м', 'Base m below ground': 'Ёроол, газраас доош м',
-        'Body / part': 'Биет / хэсэг', 'Test hole': 'Шалгах цооног',
-        'Geometric axis deg': 'Геометрийн тэнхлэг, град', 'L:W': 'У:Ө', 'Mag dir': 'Соронзлолын чиглэл', 'Transverse ratio': 'Хөндлөн харьцаа', 'cut': 'тасалсан',
+        'Type': 'Төрөл', 'Source': 'Эх сурвалж',
         'Unknown': 'Тодорхойгүй', 'Click a hole, body or mapped feature to see its details.': 'Дэлгэрэнгүйг харахын тулд цооног, биет эсвэл зурагласан объект дээр дарна уу.',
         'Assays': 'Шинжилгээ', 'No records': 'Бүртгэл алга', 'Samples': 'Дээж', 'Recorded peaks': 'Бүртгэгдсэн оргил утгууд',
         'Element': 'Элемент', 'Peak': 'Оргил утга', 'No results recorded': 'Үр дүн бүртгэгдээгүй', 'Geology log ({0})': 'Геологийн бүртгэл ({0})',
@@ -446,16 +439,13 @@ const SceneI18n = (() => {
         'Above selected threshold': 'Сонгосон босгоос дээш', 'Drill hole': 'Өрмийн цооног', 'Committed design': 'Батлагдсан төсөл',
         'Retained drill path': 'Хадгалсан өрмийн зам', 'Proposed': 'Төлөвлөсөн', 'Planned drill hole': 'Төлөвлөсөн өрмийн цооног', 'Collar details': 'Амсрын мэдээлэл',
         'Volume': 'Эзлэхүүн', 'Length': 'Урт', 'Width': 'Өргөн', 'Height': 'Өндөр', 'Top depth': 'Оройн гүн', 'Base depth': 'Ёроолын гүн',
-        'Geometric long-axis bearing': 'Геометрийн урт тэнхлэгийн чиглэл', 'Geometric axis inclination': 'Геометрийн тэнхлэгийн налуу',
-        'Magnetic inclination': 'Соронзон налалт', 'Magnetic declination': 'Соронзон хазайлт',
-        'centroid basis': 'Төвийн үндэслэл', 'orientation basis': 'Чиглэлийн үндэслэл', 'orientation basis description': 'Чиглэлийн үндэслэлийн тайлбар',
         'Threshold': 'Босго', 'unit unknown': 'нэгж тодорхойгүй', 'Intended physical unit': 'Зорилтот физик нэгж', 'Calibration': 'Тохируулга',
         'Pending: stored value × {0} + {1}; raw values retained': 'Хүлээгдэж буй: хадгалсан утга × {0} + {1}; анхны утгуудыг хадгалсан',
         'Surface': 'Гадарга', 'Display cell': 'Харуулах нүд', 'Surface limits': 'Гадаргын хязгаар', 'Fit': 'Тохирол', 'DOI state': 'Судалгааны гүний төлөв',
         "The model's own cells": 'Загварын өөрийн нүднүүд',
         'Decision use': 'Шийдвэрт ашиглах', 'Decision basis': 'Шийдвэрийн үндэслэл', 'Status': 'Төлөв',
         'Excluded from planning — diagnostic model': 'Төлөвлөлтөөс хассан — оношилгооны загвар', 'Exclusion reason': 'Хассан шалтгаан', 'Planning': 'Төлөвлөлт',
-        'Components': 'Бүрэлдэхүүн хэсэг', 'DOI coverage': 'Судалгааны гүнд хамрагдсан хувь',
+        'DOI coverage': 'Судалгааны гүнд хамрагдсан хувь',
         // How certain a body is, and where a magnetic and a chargeable body coincide
         'How certain each body is': 'Биет бүр хэр тодорхой вэ',
         // Deposit hypotheses: the bodies a run ranked, the deposit models of the catalogue
@@ -562,8 +552,8 @@ const SceneI18n = (() => {
         'no family observes the cell': 'нүдийг нэг ч нотолгооны бүлэг ажиглаагүй', 'no family': 'бүлэг алга', '1 family': '1 бүлэг',
         // Focus on a body.
         'Focus': 'Төвлөрөх', 'Leave focus': 'Төвлөрлөөс гарах',
-        "Depth-to-top droppers, under Display and off when the page opens, are drawn too from every deposit body, coincidence volume and other body shown that has no parts in the table: from the corner of its surface that lies least far below the ground up to the ground, labelled with the depth to top its record holds, a deposit body's after its name; a body whose top is at the ground has none. A deposit body too weak to glow is labelled only while the pointer rests on it, while its details are open or while Label everything is on.":
-            "Харагдац хэсгийн «Оройн гүний шугам» (хуудас нээгдэхэд унтраалттай) нь хүснэгтэд хэсэггүй, харагдаж буй ордын биет, давхцлын эзлэхүүн болон бусад биет бүрээс мөн зурагдана: гадаргуугийнх нь газраас хамгийн бага гүнд орших оройн цэгээс газар хүртэл, бүртгэлд нь байгаа оройн гүнээр шошголно, ордын биетийнхийг нэрийнх нь ард бичнэ; орой нь газрын гадарга дээр байгаа биетэд шугам зурахгүй. Гэрэлтэхгүй сул ордын биетийг зөвхөн заагч дээр нь байх, дэлгэрэнгүй нь нээлттэй байх эсвэл «Бүгдийг шошголох» асаалттай үед шошголно.",
+        "Depth-to-top droppers, under Display and off when the page opens, are drawn from every shell, deposit body and coincidence volume shown: from the middle of the top face of its cell that lies least far below the ground up to the ground, labelled with its depth to top counted on its cells, a deposit body's after its name; a body whose top is at the ground has none. A deposit body too weak to glow is labelled only while the pointer rests on it, while its details are open or while Label everything is on.":
+            "Харагдац хэсгийн «Оройн гүний шугам» (хуудас нээгдэхэд унтраалттай) нь харагдаж буй бүрхүүл, ордын биет, давхцлын эзлэхүүн бүрээс зурагдана: газраас хамгийн бага гүнд орших нүднийх нь оройн талын голоос газар хүртэл, нүднүүд дээр нь тоолсон оройн гүнээр шошголно, ордын биетийнхийг нэрийнх нь ард бичнэ; орой нь газрын гадарга дээр байгаа биетэд шугам зурахгүй. Гэрэлтэхгүй сул ордын биетийг зөвхөн заагч дээр нь байх, дэлгэрэнгүй нь нээлттэй байх эсвэл «Бүгдийг шошголох» асаалттай үед шошголно.",
         'Isolate': 'Тусгаарлах', 'Show all': 'Бүгдийг харуулах', 'Isolated: {0}': 'Тусгаарласан: {0}',
         'Overview map': 'Тойм зураг',
         'Click a place to look at it': 'Газар дээр дарж тийш харах',
@@ -621,7 +611,7 @@ const SceneI18n = (() => {
             'Соронзон ба цэнэглэгдэх биетийн давхцлын эзлэхүүнүүд (цэнхэр) нь биетийн бүртгэлийн торын 25 m нүднүүдээс соронзон биет ба цэнэглэгдэх биет хоёулаа эзэлсэн нүднүүд юм. Соронзон биет нь биетийн бүртгэлийнх: соронзон мэдрэмжийн загварыг үнэлсэн судалгааны гүн дотор, мэдрэмж нь загварын 25-р перцентилээс дээш газарт авч, тэр газрын 90-р перцентилээр, эсвэл загварын доод хязгаар (ажиллагаанд өгсөн хамгийн бага тогтмол түвшин, 0.01 SI) түүнээс өндөр бол түүгээр огтолсон бөгөөд өрөмдлөгийн тооцоо энэ түвшинг уншдаг. Цэнэглэгдэх биет нь хамтарсан 3D ӨТ загварын цэнэглэгдэх чадвар ажиллагааны бүртгэсэн цэнэглэгдэлтийн босгоос дээш байгаа ижил төрлийн газар юм. 8-аас цөөн нүдтэй хэсгийг орхисон. Тус бүрийг бусад биетийн адил зурсан: хоёр загварын утгыг тус бүрийг өөрийн биетийн түвшинд хуваасны бага нь нүдний төвүүдийн хооронд 1-ийг давах гадаргуугаар, юу ч тэгшитгээгүй, эсвэл Харагдац хэсгийн «Биетүүдийг блокоор харуулах» асаалттай үед нүднүүдээр нь. Тэдгээр нь харагдах байдлаар нээгдэх ба бусад биетийн адил Харагдац хэсгийн «Биет ба бүрхүүлийн тод байдал»-ыг дагана.',
         'No magnetic model of the view covers the ground of a joint 3-D IP model, so no coincidence is drawn.':
             'Харагдацын аль ч соронзон загвар хамтарсан 3D ӨТ загварын газрыг хамардаггүй тул давхцал зураагүй.',
-        'Part {0}': 'Хэсэг {0}', 'Model body': 'Загварын биет', 'Below detection': 'Илрүүлэх хязгаараас доош', 'Class': 'Ангилал',
+        'Model body': 'Загварын биет', 'Below detection': 'Илрүүлэх хязгаараас доош', 'Class': 'Ангилал',
         'More values': 'Бусад утга', 'Location': 'Байрлал', 'Geological surface': 'Геологийн гадарга',
         'Not displayed — collar or trajectory coordinates incomplete': 'Харуулаагүй — амсар эсвэл замналын координат дутуу',
         'source intervals, spatial position unavailable': 'эх интервалууд, орон зайн байрлал алга',

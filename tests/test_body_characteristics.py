@@ -344,7 +344,7 @@ const pipe={...slab,kind:'geophysical anomaly body',shape:'pipe-like',shortest_t
  levels:[{level:0.05,pieces:1,depth_to_top_m:40,depth_to_base_m:120,volume_m3:15625},{level:0.1,pieces:0,depth_to_top_m:null,depth_to_base_m:null,volume_m3:0}]};
 const pieces={cell_m:25,faces:[12],vertices:[8],cells:[540],depth_to_top_m:[0],depth_to_base_m:[300],vertical_extent_m:[300],mean_vertical_thickness_m:[300],
  plan_length_m:[60],plan_width_m:[60],long_axis_bearing_deg:[null],characteristics:[pipe]};
-const shell=SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',level_kind:'absolute',scope:'mag-r4: block',solid_pieces:pieces},32649,null,null,0);
+const shell=SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',level_kind:'absolute',scope:'mag-r4: block',solid_pieces:pieces},32649,null,0);
 const none='None: not flattened, its shortest axis 0.9 of the middle, so it has no plane';
 assert.deepEqual(rows(shell).Orientation,none);assert.equal(rows(shell)['True thickness'],undefined);
 // One row says why it has no plane; no row of the plane's is left to say so again.
@@ -376,7 +376,7 @@ assert.deepEqual(['Centroid coordinates (X, Y, Z)','Depth to top','Depth to bott
   'Хавтан хэлбэртэй','Хоолой хэлбэртэй','Мэшил хэлбэртэй','Жигд бус хэлбэртэй','Геофизикийн гажлын биет','Геологийн тайллын биет',
   'хэвтээ','бага уналтай','налуу','их уналтай','эгц уналтай','босоо']);
 const data=/reference_pair|sensitivity_doi_index|sensitivity|block_GROUND_B01:SCALAR|IP_3D:IP3D|ip-r1|mag-r4|mV\/V|SI|JORC|P90|P10/g;
-for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspection.bodyDetails({deposit:{...deposit,characteristics:lens}},32649),SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',scope:'mag-r4: block',solid_pieces:pieces},32649,null,null,0)]){
+for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspection.bodyDetails({deposit:{...deposit,characteristics:lens}},32649),SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',scope:'mag-r4: block',solid_pieces:pieces},32649,null,0)]){
  const words=[...details.rows.flatMap(([label,item])=>[t(label),String(item)])];
  for(const s of details.sections.filter(s=>['Geometry and orientation','Size','Physical properties','Continuity and uncertainty','What this body is'].includes(s.title))){
   words.push(t(s.title),...(s.rows||[]).flatMap(([label,item])=>[t(label),String(item)]));
