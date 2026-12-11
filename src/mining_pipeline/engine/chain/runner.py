@@ -44,10 +44,14 @@ from mining_pipeline.engine.storage.run_inventory import (
     succeeded,
 )
 from mining_pipeline.engine.storage.run_storage import (
+    ExecutionLockError,
+    ProcessLock,
+    ProcessLockHeld,
     read_execution_lock,
     remove_stale_execution_lock,
+    remove_stale_process_lock,
 )
-from mining_pipeline.strict_json import StrictJSONError, dump_json, load_json, parse_json
+from mining_pipeline.strict_json import StrictJSONError, dump_json, load_json
 
 #: How often a waiting or running step is checked.
 POLL_SECONDS = 60.0
@@ -193,58 +197,49 @@ def materialise(
 
 
 class _ChainLock:
-    """One process at a time runs a chain: its lock names the process."""
+    """One process at a time runs a chain: its lock (``run_storage.ProcessLock``) names the
+    process. A lock whose process has ended is replaced; one just created and not yet written is
+    the other process's for the lock's grace period."""
 
     def __init__(self, chain: Chain) -> None:
         self.path = chain.logs / f"{chain.name}.lock"
         self.chain = chain.name
         self.replaced = ""
-        self._owned = False
+        self._lock = ProcessLock(self.path)
 
     def __enter__(self) -> _ChainLock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = dump_json({"pid": os.getpid(), "acquired_at": _now().isoformat()})
         for _attempt in range(2):
             try:
-                descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                pid, since = _process_of(self.path)
-                if pid is not None and process_running(pid, owner_since=since):
+                self._lock.__enter__()
+            except ProcessLockHeld as held:
+                record = held.record
+                if record is None:
+                    continue
+                if record.running:
+                    owner = (
+                        f"process {record.pid}"
+                        if record.pid is not None
+                        else "a process that has not yet written its lock"
+                    )
                     raise ValueError(
-                        f"chain {self.chain} already runs in process {pid}; its lock is {self.path}"
+                        f"chain {self.chain} already runs in {owner}; its lock is {self.path}"
                     ) from None
+                try:
+                    remove_stale_process_lock(self.path)
+                except ExecutionLockError as exc:
+                    raise ValueError(f"chain {self.chain} cannot take its lock: {exc}") from None
+                owner = f"process {record.pid}" if record.pid is not None else "no process"
                 self.replaced = (
-                    f"the chain's lock {self.path} named process {pid}, which no longer runs; "
-                    "it was replaced"
+                    f"the chain's lock {self.path} named {owner}, which no longer runs; it was "
+                    "replaced"
                 )
-                self.path.unlink(missing_ok=True)
                 continue
-            try:
-                os.write(descriptor, payload.encode("utf-8"))
-            finally:
-                os.close(descriptor)
-            self._owned = True
             return self
         raise ValueError(f"cannot take the chain's lock {self.path}")
 
-    def __exit__(self, *_exc: object) -> None:
-        if self._owned:
-            self.path.unlink(missing_ok=True)
-            self._owned = False
-
-
-def _process_of(path: Path) -> tuple[int | None, datetime | None]:
-    try:
-        data = parse_json(path.read_bytes(), label="lock")
-    except OSError, StrictJSONError:
-        return None, None
-    record = cast(dict[str, Any], data) if isinstance(data, dict) else {}
-    pid, since = record.get("pid"), record.get("acquired_at")
-    try:
-        started = datetime.fromisoformat(since) if isinstance(since, str) else None
-    except ValueError:
-        started = None
-    return (pid if isinstance(pid, int) and not isinstance(pid, bool) else None), started
+    def __exit__(self, *exc: object) -> None:
+        self._lock.__exit__(None, None, None)
 
 
 def _mapping(value: object) -> dict[str, Any]:

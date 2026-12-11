@@ -383,6 +383,26 @@ def test_a_second_chain_process_is_refused(setup, monkeypatch):
     assert not lock.exists()
 
 
+def test_a_chain_lock_another_process_has_just_created_is_not_taken(setup, monkeypatch):
+    """A chain starting while another has created its lock but not yet written its process into
+    it leaves that lock alone; only once the grace period has passed is it taken for stale."""
+
+    chain = setup.chain([setup.step("first")])
+    chain.logs.mkdir(parents=True, exist_ok=True)
+    lock = chain.logs / "test-chain.lock"
+    lock.write_bytes(b"")
+
+    with pytest.raises(ValueError, match="a process that has not yet written its lock"):
+        run_chain(chain, launcher=InProcess(monkeypatch))
+    assert lock.read_bytes() == b""
+
+    old = datetime.now().timestamp() - 300
+    os.utime(lock, (old, old))
+    assert run_chain(chain, launcher=InProcess(monkeypatch))["succeeded"] == 1
+    assert "named no process, which no longer runs; it was replaced" in _status_lines(chain)[0]
+    assert not lock.exists()
+
+
 def test_a_pinned_run_that_is_already_sealed_is_not_run_again(setup, monkeypatch):
     run_under(monkeypatch, setup.config, setup.work_root("first"), setup.spec, "pinned-r9")
     chain = setup.chain(

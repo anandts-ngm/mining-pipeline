@@ -237,7 +237,8 @@ _UNWRITTEN_LOCK_GRACE_SECONDS: Final[float] = 60.0
 
 @dataclass(frozen=True)
 class ExecutionLockRecord:
-    """The execution lock of one runs root as found on disk."""
+    """A lock file (``ProcessLock``) as found on disk: a runs root's execution lock, or a
+    chain's lock, which names no run."""
 
     path: Path
     content: bytes
@@ -259,10 +260,10 @@ class ExecutionLockRecord:
         return f"{owner} ({process}{taken}) {state}"
 
 
-def read_execution_lock(runs_root: Path) -> ExecutionLockRecord | None:
-    """The runs root's execution lock and whether its process still runs; None without one."""
+def read_process_lock(path: Path) -> ExecutionLockRecord | None:
+    """The lock file at ``path`` and whether its process still runs; None without one."""
 
-    path = Path(runs_root) / EXECUTION_LOCK_NAME
+    path = Path(path)
     try:
         content = path.read_bytes()
         modified = path.stat().st_mtime
@@ -290,14 +291,20 @@ def read_execution_lock(runs_root: Path) -> ExecutionLockRecord | None:
     return ExecutionLockRecord(path, content, run_id, pid, acquired, running)
 
 
-def remove_stale_execution_lock(runs_root: Path) -> ExecutionLockRecord | None:
-    """Remove the runs root's lock if its process no longer runs; return what was removed.
+def read_execution_lock(runs_root: Path) -> ExecutionLockRecord | None:
+    """The runs root's execution lock and whether its process still runs; None without one."""
+
+    return read_process_lock(Path(runs_root) / EXECUTION_LOCK_NAME)
+
+
+def remove_stale_process_lock(path: Path) -> ExecutionLockRecord | None:
+    """Remove the lock file at ``path`` if its process no longer runs; return what was removed.
 
     A lock whose process still runs is refused. The file is removed only while it holds the bytes
     that were judged stale, so a lock taken again in the meantime is left alone.
     """
 
-    record = read_execution_lock(runs_root)
+    record = read_process_lock(path)
     if record is None:
         return None
     if record.running:
@@ -312,46 +319,46 @@ def remove_stale_execution_lock(runs_root: Path) -> ExecutionLockRecord | None:
     return record
 
 
-class ProjectExecutionLock(AbstractContextManager["ProjectExecutionLock"]):
-    """Exclusive, fail-closed project execution lock based on atomic file creation."""
+def remove_stale_execution_lock(runs_root: Path) -> ExecutionLockRecord | None:
+    """Remove the runs root's lock if its process no longer runs (``remove_stale_process_lock``)."""
 
-    def __init__(self, runs_root: Path, run_id: str) -> None:
-        self.runs_root = Path(runs_root).absolute()
-        self.run_id = validate_run_id(run_id)
-        self.path = self.runs_root / EXECUTION_LOCK_NAME
+    return remove_stale_process_lock(Path(runs_root) / EXECUTION_LOCK_NAME)
+
+
+class ProcessLockHeld(ExecutionLockError):
+    """A lock file already exists; ``record`` is what it held, None where it could not be read."""
+
+    def __init__(self, path: Path, record: ExecutionLockRecord | None) -> None:
+        super().__init__(f"the lock {path} is taken")
+        self.path, self.record = path, record
+
+
+class ProcessLock(AbstractContextManager["ProcessLock"]):
+    """A lock taken by creating its file atomically, which then names the process holding it.
+
+    An existing lock file is never replaced here: ``read_process_lock`` judges whether its process
+    still holds it, giving a file that names no process yet a grace period for the process that
+    has just created it to write it, and ``remove_stale_process_lock`` removes it only once that
+    process has ended.
+    """
+
+    def __init__(self, path: Path, fields: Mapping[str, object] | None = None) -> None:
+        self.path = Path(path)
+        self.fields = dict(fields or {})
         self._owned = False
 
-    def __enter__(self) -> ProjectExecutionLock:
-        if has_symlink_component(self.runs_root):
-            raise ExecutionLockError(f"runs root must not use a symlink: {self.runs_root}")
-        self.runs_root.mkdir(parents=True, exist_ok=True)
+    def __enter__(self) -> ProcessLock:
         payload = json.dumps(
-            {
-                "run_id": self.run_id,
-                "pid": os.getpid(),
-                "acquired_at": datetime.now(UTC).isoformat(),
-            },
+            {**self.fields, "pid": os.getpid(), "acquired_at": datetime.now(UTC).isoformat()},
             sort_keys=True,
         ).encode("utf-8")
         try:
-            descriptor = os.open(
-                self.path,
-                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-            )
+            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError as exc:
             record = None
             with suppress(OSError):
-                record = read_execution_lock(self.runs_root)
-            if record is not None and not record.running:
-                raise ExecutionLockError(
-                    f"the project execution lock {self.path} was left behind: "
-                    f"{record.describe()}. Remove it with: mining-pipeline runs locks "
-                    f'"{self.runs_root}" --remove-stale'
-                ) from exc
-            owner = record.describe() if record is not None else "its owner could not be read"
-            raise ExecutionLockError(
-                f"another pipeline run owns the project execution lock {self.path}: {owner}"
-            ) from exc
+                record = read_process_lock(self.path)
+            raise ProcessLockHeld(self.path, record) from exc
         try:
             os.write(descriptor, payload)
         finally:
@@ -365,6 +372,35 @@ class ProjectExecutionLock(AbstractContextManager["ProjectExecutionLock"]):
             with suppress(FileNotFoundError):
                 self.path.unlink()
             self._owned = False
+
+
+class ProjectExecutionLock(ProcessLock):
+    """Exclusive, fail-closed project execution lock: a stale one is removed only on request."""
+
+    def __init__(self, runs_root: Path, run_id: str) -> None:
+        self.runs_root = Path(runs_root).absolute()
+        self.run_id = validate_run_id(run_id)
+        super().__init__(self.runs_root / EXECUTION_LOCK_NAME, {"run_id": self.run_id})
+
+    def __enter__(self) -> ProjectExecutionLock:
+        if has_symlink_component(self.runs_root):
+            raise ExecutionLockError(f"runs root must not use a symlink: {self.runs_root}")
+        self.runs_root.mkdir(parents=True, exist_ok=True)
+        try:
+            super().__enter__()
+        except ProcessLockHeld as held:
+            record = held.record
+            if record is not None and not record.running:
+                raise ExecutionLockError(
+                    f"the project execution lock {self.path} was left behind: "
+                    f"{record.describe()}. Remove it with: mining-pipeline runs locks "
+                    f'"{self.runs_root}" --remove-stale'
+                ) from held
+            owner = record.describe() if record is not None else "its owner could not be read"
+            raise ExecutionLockError(
+                f"another pipeline run owns the project execution lock {self.path}: {owner}"
+            ) from held
+        return self
 
 
 def prepare_staging_phase(layout: RunLayout, phase_id: str) -> Path:
