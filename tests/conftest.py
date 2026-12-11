@@ -275,6 +275,7 @@ def _isolate_external_storage_roots(monkeypatch: pytest.MonkeyPatch) -> None:
     """Synthetic tests must never inherit paths to a real project workspace."""
 
     for name in (
+        "MINING_PIPELINE_CONFIG",
         "MINING_PIPELINE_PROJECT_ROOT",
         "MINING_PIPELINE_RAW_ROOT",
         "MINING_PIPELINE_OUTPUT_ROOT",

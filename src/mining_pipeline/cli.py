@@ -14,6 +14,7 @@ import typer
 
 from mining_pipeline.cli_intake import intake_app
 from mining_pipeline.cli_pipeline import pipeline_app, update
+from mining_pipeline.config import CONFIG_ENV
 from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
     require_regular_file_under,
@@ -34,8 +35,25 @@ app = typer.Typer(
     help="Scientific exploration: canonical inputs, sealed runs and their inspection.",
 )
 _CONFIG = typer.Option(
-    Path("config/areas/nergui_undur.json"), "--config", exists=True, dir_okay=False
+    None,
+    "--config",
+    envvar=CONFIG_ENV,
+    exists=True,
+    dir_okay=False,
+    help=f"The licence's configuration (config/areas/<licence>.json), or {CONFIG_ENV}.",
 )
+
+
+def _licence_config(config: Path | None) -> Path:
+    """The configuration a command was given: no licence is assumed where none is named."""
+
+    if config is None:
+        raise typer.BadParameter(
+            f"name the licence's configuration with --config or the {CONFIG_ENV} environment "
+            "variable; no licence is assumed",
+            param_hint="'--config'",
+        )
+    return config
 
 
 def _echo(value: object) -> None:
@@ -70,7 +88,7 @@ def list_workflows() -> None:
 
 
 @app.command("validate")
-def validate(config: Path = _CONFIG) -> None:
+def validate(config: Path | None = _CONFIG) -> None:
     """Resolve the registered raw inputs and report missing data without fabricating products.
 
     An input the raw manifest records as absent from the canonical archive is an acknowledged
@@ -80,7 +98,7 @@ def validate(config: Path = _CONFIG) -> None:
     from mining_pipeline.core.datasets.raw_guard import registered_input_index
 
     try:
-        cfg, register = load_project(config)
+        cfg, register = load_project(_licence_config(config))
         index = registered_input_index(cfg.raw_root, register)
         missing = [record.filename for record in register if record.filename not in index]
         documented: set[str] = set()
@@ -122,7 +140,7 @@ def validate(config: Path = _CONFIG) -> None:
 
 @app.command("run")
 def run(
-    config: Path = _CONFIG,
+    config: Path | None = _CONFIG,
     workflow: str = typer.Option(..., "--workflow", help="Registered domain.operation."),
     spec: Path = typer.Option(..., "--spec", exists=True, dir_okay=False),
     run_id: str | None = typer.Option(None, "--run-id"),
@@ -133,7 +151,7 @@ def run(
 ) -> None:
     """Execute one registered scientific operation through the sealed run lifecycle."""
     try:
-        cfg, register = load_project(config)
+        cfg, register = load_project(_licence_config(config))
         manifest = run_pipeline(
             cfg,
             register,
@@ -172,7 +190,7 @@ def run(
 @app.command("inspect")
 def inspect_run(
     run_id: str | None = typer.Argument(None),
-    config: Path = _CONFIG,
+    config: Path | None = _CONFIG,
     artifact: str | None = typer.Option(
         None, "--artifact", help="Sealed run-relative artifact path."
     ),
@@ -193,7 +211,7 @@ def inspect_run(
             return
         if run_id is None:
             raise ValueError("inspect requires a run ID or --delivery")
-        cfg, _ = load_project(config)
+        cfg, _ = load_project(_licence_config(config))
         if snapshot is not None and (
             has_symlink_component(snapshot)
             or any(

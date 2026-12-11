@@ -81,7 +81,6 @@ def test_public_commands_and_registered_scientific_capabilities():
     assert not retired & operations
 
 
-@pytest.mark.licence_config
 @pytest.mark.parametrize("format_version", ["1.0.0", "1.1.0", "1.2.0"])
 def test_a_delivery_verifies_in_place_after_moving_and_through_inspect(
     scientific_run, tmp_path, format_version

@@ -169,7 +169,6 @@ def test_inspection_snapshot_cannot_edit_source_or_run_storage(project, monkeypa
     load_run_manifest(layout)
 
 
-@pytest.mark.licence_config
 @pytest.mark.parametrize(
     "selectors",
     [[], ["--artifact", "phases/02/planned scene.json"], ["--viewer", "native"]],

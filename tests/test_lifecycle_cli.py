@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
@@ -81,6 +82,32 @@ def test_run_executes_one_registered_operation(project, monkeypatch):
     assert report["selected_phases"] == ["02"]
     assert report["workflow"]["id"] == LITERAL_WORKFLOW
     assert [phase["execution"] for phase in report["phases"]] == ["complete"]
+
+
+@pytest.mark.parametrize("command", ["run", "inspect"])
+def test_a_command_given_no_configuration_assumes_no_licence(project, monkeypatch, command):
+    """Without --config or MINING_PIPELINE_CONFIG a command refuses; it never falls back to a
+    licence of its own choosing."""
+
+    config, _register, work = project
+    spec = literal_operation(monkeypatch, work)
+    arguments = (
+        ["run", "--workflow", LITERAL_WORKFLOW, "--spec", str(spec)]
+        if command == "run"
+        else ["inspect", "no-such-run"]
+    )
+
+    refused = runner.invoke(app, arguments)
+
+    assert refused.exit_code == 2, refused.output
+    assert "Invalid value for '--config'" in refused.output
+    assert "MINING_PIPELINE_CONFIG" in refused.output
+    monkeypatch.setenv("MINING_PIPELINE_CONFIG", _config_path(config))
+    named = runner.invoke(app, arguments)
+    assert "MINING_PIPELINE_CONFIG" not in named.output
+    if command == "run":
+        assert named.exit_code == 0, named.output
+        assert json.loads(named.stdout)["manifest"].startswith(str(config.runs_root))
 
 
 def test_run_requires_an_operation_and_its_invocation(project):

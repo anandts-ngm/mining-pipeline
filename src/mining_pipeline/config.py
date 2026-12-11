@@ -24,6 +24,9 @@ from mining_pipeline.strict_json import load_json
 
 CURRENT_CONFIG_SCHEMA_VERSION = "3.0.0"
 LOCAL_CONFIG_ENV = "MINING_PIPELINE_LOCAL_CONFIG"
+#: Names the licence configuration for a command not given ``--config``. No licence is assumed
+#: where neither names one: one engine serves every licence.
+CONFIG_ENV = "MINING_PIPELINE_CONFIG"
 
 PROJECT_ROOT_ENV = "MINING_PIPELINE_PROJECT_ROOT"
 PIPELINE_WORK_ROOT_ENV = "MINING_PIPELINE_WORK_ROOT"
@@ -1035,7 +1038,7 @@ def standard_settings(
 
 
 def load_config(
-    config_path: Path | str = "config/areas/nergui_undur.json",
+    config_path: Path | str,
     *,
     local_config_path: Path | str | None = None,
 ) -> ProjectConfig:

@@ -513,9 +513,7 @@ def _write_manifest(layout: RunLayout, manifest: RunManifest) -> Path:
     return path
 
 
-def load_project(
-    config_path: Path | str = "config/areas/nergui_undur.json",
-) -> tuple[ProjectConfig, list[InputRecord]]:
+def load_project(config_path: Path | str) -> tuple[ProjectConfig, list[InputRecord]]:
     """Convenience loader returning ``(config, register)``."""
     config = load_config(config_path)
     register = load_register(config.register_path)
