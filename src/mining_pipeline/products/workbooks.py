@@ -1,7 +1,9 @@
-"""Excel QA/QC workbooks: every text kept whole however long, and one house style."""
+"""Excel workbooks: every table and every text kept whole however long, and one house style."""
 
 from __future__ import annotations
 
+import math
+import re
 from pathlib import Path
 
 #: The most characters an Excel cell holds. openpyxl cuts a longer string to this length without
@@ -9,6 +11,11 @@ from pathlib import Path
 EXCEL_CELL_CHARACTERS = 32_767
 #: The sheet holding, in parts, every text too long for its own cell.
 LONG_TEXT_SHEET = "long_text"
+#: The most rows an Excel sheet holds, its header row among them.
+EXCEL_SHEET_ROWS = 1_048_576
+#: The most characters an Excel sheet's name holds, and the characters it may not hold.
+EXCEL_SHEET_NAME_CHARACTERS = 31
+_NOT_IN_SHEET_NAMES = re.compile(r"[\[\]:*?/\\]")
 
 
 def _excel_length(text: str) -> int:
@@ -85,22 +92,100 @@ def spill_long_text(tables):
     return spilled
 
 
+def _sheet_name(wanted, taken: set[str], tail: str = "") -> str:
+    """``wanted`` as a sheet name Excel takes, ending in ``tail``: the characters it may not hold
+    replaced, cut to its length, and numbered, `` (2)``, where it would read as a name already
+    ``taken`` (Excel ignores case), which it then joins."""
+
+    base = _NOT_IN_SHEET_NAMES.sub("-", str(wanted)).strip("'") or "Sheet"
+    count = 1
+    while True:
+        end = tail if count == 1 else f" ({count}){tail}"
+        name = base[: EXCEL_SHEET_NAME_CHARACTERS - len(end)] + end
+        if name.casefold() not in taken:
+            taken.add(name.casefold())
+            return name
+        count += 1
+
+
+def fit_sheets(tables):
+    """``tables`` (sheet name -> DataFrame) as one workbook holds them, nothing left out: each
+    name as Excel takes it (:func:`_sheet_name`), so two names alike in their first 31
+    characters stay two sheets, and a table longer than a sheet holds continued on the sheets
+    after it, each named for its place among them, `` (2 of 3)``. A name Excel already takes,
+    and a table a sheet holds, are kept as they are."""
+
+    rows = EXCEL_SHEET_ROWS - 1
+    fitted, taken = {}, set()
+    for wanted, frame in tables.items():
+        sheets = max(1, math.ceil(len(frame) / rows))
+        for k in range(sheets):
+            tail = "" if sheets == 1 else f" ({k + 1} of {sheets})"
+            part = frame if sheets == 1 else frame.iloc[k * rows : (k + 1) * rows]
+            fitted[_sheet_name(wanted, taken, tail)] = part
+    return fitted
+
+
+def _table_name(sheet_name: str, taken: set[str]) -> str:
+    """The name of the Excel table over ``sheet_name``, from its words, which Excel takes: only
+    letters, digits, underscores and full stops, a letter or underscore first, and none
+    ``taken`` (Excel ignores case), which it then joins."""
+
+    base = "".join(part.title() for part in sheet_name.split("_")) + "Table"
+    base = re.sub(r"[^A-Za-z0-9_.]", "", base)
+    if not (base[:1].isalpha() or base[:1] == "_"):
+        base = "_" + base
+    name, count = base, 1
+    while name.casefold() in taken:
+        count += 1
+        name = f"{base}{count}"
+    taken.add(name.casefold())
+    return name
+
+
 #: Widths of the columns every workbook shares; a workbook adds its own.
 _WIDTHS = {"metric": 46, "value": 70, "check": 46, "passed": 12, "text": 110}
 
 
 def write_workbook(path: Path, tables, **style) -> Path:
-    """Write ``tables`` (sheet name -> DataFrame) to ``path``, long texts spilled whole, styled
-    by :func:`style_workbook` with ``style``."""
+    """Write ``tables`` (sheet name -> DataFrame) to ``path``, every table whole on the sheets it
+    needs (:func:`fit_sheets`), long texts spilled whole, styled by :func:`style_workbook` with
+    ``style``."""
 
     import pandas as pd
 
-    tables = spill_long_text(tables)
+    tables = spill_long_text(fit_sheets(tables))
     with pd.ExcelWriter(path, engine="openpyxl") as workbook:
         for sheet_name, frame in tables.items():
             frame.to_excel(workbook, sheet_name=sheet_name, index=False)
         style_workbook(workbook, tables, **style)
     return path
+
+
+#: The columns of a phase's QA/QC log, as its items give them (``QAQCItem.as_row``), and their
+#: headings and widths.
+QAQC_COLUMNS = {
+    "item": ("QA/QC item", 42),
+    "acceptance": ("Acceptance", 48),
+    "decision": ("Decision", 12),
+    "reviewer": ("Reviewer", 16),
+    "date": ("Date", 12),
+    "note": ("Note", 40),
+}
+
+
+def write_qaqc_log(path: Path, report) -> Path:
+    """A phase's QA/QC log (``core.qaqc.QAQCReport``) as a workbook of one sheet, ``Phase <id>
+    QAQC``: a row for each item, with its acceptance, decision, reviewer, date and note."""
+
+    import pandas as pd
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame([item.as_row() for item in report.items], columns=list(QAQC_COLUMNS))
+    frame.columns = [heading for heading, _ in QAQC_COLUMNS.values()]
+    widths = dict(QAQC_COLUMNS.values())
+    return write_workbook(path, {f"Phase {report.phase_id} QAQC": frame}, widths=widths)
 
 
 def style_workbook(
@@ -135,6 +220,7 @@ def style_workbook(
     open_fill = PatternFill("solid", fgColor="FFFFC7CE")
     open_font = Font(color="FF9C0006")
     preferred_widths = {**_WIDTHS, **(widths or {})}
+    table_names: set[str] = set()
     for sheet_name, frame in tables.items():
         sheet = workbook.sheets[sheet_name]
         sheet.sheet_view.showGridLines = False
@@ -174,9 +260,8 @@ def style_workbook(
                 elif is_float_dtype(frame[column].dtype):
                     cell.number_format = "#,##0.000"
         if len(frame) and len(frame.columns):
-            table_name = "".join(part.title() for part in sheet_name.split("_")) + "Table"
             table = Table(
-                displayName=table_name,
+                displayName=_table_name(sheet_name, table_names),
                 ref=f"A1:{get_column_letter(len(frame.columns))}{len(frame) + 1}",
             )
             table.tableStyleInfo = TableStyleInfo(

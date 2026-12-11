@@ -7,7 +7,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file as sha256_of
 from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import CampaignData
-from mining_pipeline.products import qgis_project
+from mining_pipeline.products import qgis_project, workbooks
 from mining_pipeline.strict_json import dump_json
 
 
@@ -63,12 +63,9 @@ def write_delivery(data: CampaignData, output: Path) -> dict:
     tables["qa_results"] = pd.concat(
         [p.qa.results.assign(population=p.spec.id) for p in data.populations], ignore_index=True
     )
-    with pd.ExcelWriter(output / "pXRF_Field_Screening_Register.xlsx") as book:
-        for name, frame in tables.items():
-            frame.to_csv(output / f"pXRF_{name}.csv", index=False)
-            # XLSX has a hard row limit; the CSV always retains the complete tidy table.
-            if len(frame) < 1_048_576:
-                frame.to_excel(book, sheet_name=name, index=False)
+    for name, frame in tables.items():
+        frame.to_csv(output / f"pXRF_{name}.csv", index=False)
+    workbooks.write_workbook(output / "pXRF_Field_Screening_Register.xlsx", tables)
     points = sample_points(data)
     layers = []
     gpkg = output / "pXRF_Field_Screening.gpkg"

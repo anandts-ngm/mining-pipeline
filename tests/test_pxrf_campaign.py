@@ -164,6 +164,28 @@ def test_products_keep_nondetects_and_all_qa_rows(tmp_path):
     assert not Path(chemistry["path"]).is_absolute()
 
 
+def test_the_register_keeps_a_table_longer_than_a_sheet_holds(tmp_path, monkeypatch):
+    """A table longer than an Excel sheet holds continues on the register's next sheets rather
+    than being left out of it, as it was once the CSV beside it held it alone."""
+
+    import openpyxl
+
+    from mining_pipeline.products import workbooks
+
+    monkeypatch.setattr(workbooks, "EXCEL_SHEET_ROWS", 3)
+    output = tmp_path / "products"
+    write_delivery(process_campaign(spec_for(tmp_path)), output)
+    book = openpyxl.load_workbook(output / "pXRF_Field_Screening_Register.xlsx")
+    readings = pd.read_csv(output / "pXRF_readings.csv")
+    sheets = [name for name in book.sheetnames if name.startswith("readings (")]
+    assert len(readings) > 2 and len(sheets) == -(-len(readings) // 2)
+    rows = [row for name in sheets for row in list(book[name].iter_rows(values_only=True))[1:]]
+    assert len(rows) == len(readings)
+    assert [row[0] for row in rows] == [
+        None if pd.isna(value) else value for value in readings.iloc[:, 0]
+    ]
+
+
 def test_cli_runs_the_campaign_through_its_operation(tmp_path, project):
     spec = spec_for(tmp_path)
     path = tmp_path / "campaign.json"

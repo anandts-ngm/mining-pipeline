@@ -53,6 +53,7 @@ from mining_pipeline.engine.storage.run_storage import (
     validate_execution_roots,
 )
 from mining_pipeline.engine.workflows.operations import OperationPhase, resolve_operation
+from mining_pipeline.products.workbooks import write_qaqc_log
 from mining_pipeline.strict_json import json_facts
 
 
@@ -499,9 +500,7 @@ def run_pipeline(
 
 def _write_phase_qaqc(ctx: RunContext, phase_id: str, report: QAQCReport) -> Path:
     name = f"{ctx.config.register_prefix}_Phase{phase_id}_QAQC_Log.xlsx"
-    path = ctx.phase_dir(phase_id) / name
-    report.write_xlsx(path)
-    return path
+    return write_qaqc_log(ctx.phase_dir(phase_id) / name, report)
 
 
 def _write_manifest(layout: RunLayout, manifest: RunManifest) -> Path:

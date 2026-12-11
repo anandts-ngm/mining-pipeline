@@ -75,6 +75,7 @@ from mining_pipeline.products import (
     drill_package_value,
     package_outputs,
     sheet_package,
+    workbooks,
 )
 from mining_pipeline.products import package_frame as frame
 from mining_pipeline.products.drill_backtest_page import backtest_figure, read_backtest
@@ -1239,14 +1240,13 @@ def write_hole_data(
                 "Magnetic model(s)": ", ".join(models),
             }
         )
-        sheets[f"{name} along hole"[:31]] = readable
-        sheets[f"{name} intervals"[:31]] = intervals
+        sheets[f"{name} along hole"] = readable
+        sheets[f"{name} intervals"] = intervals
     summary_table = pd.DataFrame(summary)
     summary_table.to_csv(folder / "Summary.csv", index=False, encoding="utf-8-sig")
-    with pd.ExcelWriter(folder / f"{S.stem}_Hole_Data.xlsx", engine="openpyxl") as workbook:
-        summary_table.to_excel(workbook, sheet_name="Summary", index=False)
-        for sheet, rows in sheets.items():
-            rows.to_excel(workbook, sheet_name=sheet, index=False)
+    workbooks.write_workbook(
+        folder / f"{S.stem}_Hole_Data.xlsx", {"Summary": summary_table, **sheets}
+    )
     return [str(p.relative_to(folder.parent)) for p in sorted(folder.rglob("*")) if p.is_file()]
 
 

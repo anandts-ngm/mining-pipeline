@@ -1,14 +1,14 @@
 """QA/QC log model and writers.
 
 Invariant #6: every phase writes a QA/QC log with item / acceptance / reviewer /
-date / decision, and ends at a decision gate. The log is written as .xlsx and its recorded decisions accompany the shared report.
+date / decision, and ends at a decision gate. The log is written as .xlsx
+(``products.workbooks.write_qaqc_log``) and its recorded decisions accompany the shared report.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
 
 
 class Decision(StrEnum):
@@ -90,30 +90,3 @@ class QAQCReport:
         ``qaqc_pending`` in the run manifest, and as the gate's ``provisional`` flag).
         """
         return bool(self.items) and not self.has_failures
-
-    # ---- writers --------------------------------------------------------- #
-
-    def write_xlsx(self, path: Path) -> Path:
-        from openpyxl import Workbook
-        from openpyxl.styles import Font
-
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        wb = Workbook()
-        ws = wb.active
-        assert ws is not None  # a fresh Workbook always has an active worksheet
-        ws.title = f"Phase {self.phase_id} QAQC"
-        header = ["QA/QC item", "Acceptance", "Decision", "Reviewer", "Date", "Note"]
-        ws.append(header)
-        for cell in ws[1]:
-            cell.font = Font(bold=True)
-        for it in self.items:
-            r = it.as_row()
-            ws.append(
-                [r["item"], r["acceptance"], r["decision"], r["reviewer"], r["date"], r["note"]]
-            )
-        widths = [42, 48, 12, 16, 12, 40]
-        for idx, w in enumerate(widths, start=1):
-            ws.column_dimensions[chr(64 + idx)].width = w
-        wb.save(path)
-        return path

@@ -378,6 +378,16 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
     assert roles["tables/Test_Area_Design_Along_Hole.csv"] == "table"
     assert roles["Hole_Data/AR-01/AR-01_Values_Along_Hole_2.5m.csv"] == "table"
     assert (package / "Hole_Data" / "AR-01" / "AR-01_Predicted_Logs.csv").is_file()
+    # The area's workbook of hole data holds the summary and each hole's two tables, each on a
+    # sheet of its own (products.workbooks.write_workbook).
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(package / "Hole_Data" / "Test_Area_Hole_Data.xlsx")
+    holes = sorted(path.name for path in (package / "Hole_Data").iterdir() if path.is_dir())
+    assert workbook.sheetnames == [
+        "Summary",
+        *(f"{hole} {table}" for hole in holes for table in ("along hole", "intervals")),
+    ]
     # Every input is recorded with its fingerprint, and nothing is left at the run's root.
     assert any(item["input"] == "hole specification" and item["sha256"] for item in facts["inputs"])
     assert sorted(path.name for path in out.iterdir()) == ["package"]
