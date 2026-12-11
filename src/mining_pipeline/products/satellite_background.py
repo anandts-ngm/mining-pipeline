@@ -11,7 +11,9 @@ kept subordinate to the data: its saturation is cut to ``BACKGROUND_SATURATION``
 at ``BACKGROUND_OPACITY``. The 3-D view's picture keeps the natural colour whole
 (:meth:`Background.picture`), and the page lights it by the relief it is laid on. It is a picture,
 not data (``image_kinds.ImageKind.PICTURE``): moved between coordinate systems, shaded and drawn
-bilinearly on the sheets, in QGIS and in the view. Nothing here computes a scientific quantity.
+bilinearly on the sheets and in QGIS; the 3-D view draws it pixel by pixel, each pixel a block of
+its own colour, as it draws every image (the owner's decision of 11 December 2026). Nothing here
+computes a scientific quantity.
 """
 
 from __future__ import annotations
@@ -344,8 +346,8 @@ class Background:
         """The natural colour over ``frame`` (west, east, south, north) in ``epsg``, neither faded
         nor shaded (:func:`natural_rgba`), on the scene's own cells (moved bilinearly from
         another CRS), with its extent (west, south, east, north); ``None`` where the scene holds
-        no value in the frame. The 3-D view lays it on its terrain, whose page lights it by the
-        relief.
+        no value in the frame. The 3-D view lays it on its terrain, whose page draws each of its
+        pixels as a block of its own colour and lights it by the relief.
 
         Where the cells over the frame number more than ``most_side`` along a side, square
         blocks of them are drawn as one pixel each, the mean of the block's reflectance, clear

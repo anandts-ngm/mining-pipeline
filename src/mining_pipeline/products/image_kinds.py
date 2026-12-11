@@ -19,8 +19,10 @@ A picture is context the data are read against, never read itself: the terrain's
 the satellite natural colour beneath the maps and on the 3-D view's ground (the owner's decision
 of 11 December 2026). Drawn cell for cell its pixels show as blocks that are not in the ground,
 so it is resampled bilinearly in every step (the owner's exception of 18 November 2026): moved
-between coordinate systems, sampled to shade another image, drawn on a sheet and in QGIS and
-magnified in the 3-D view. Nothing a product quotes is read from a picture.
+between coordinate systems, sampled to shade another image, drawn on a sheet and in QGIS. The
+3-D view is the exception to the exception: it draws the satellite picture pixel by pixel, each
+pixel a block of its own colour, as it draws every image (the owner's decision of 11 December
+2026). Nothing a product quotes is read from a picture.
 """
 
 from __future__ import annotations

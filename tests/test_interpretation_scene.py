@@ -153,6 +153,11 @@ ON_PICTURE, ON_CLEAR, BEYOND_PICTURE = (
     (WEST + 320.0, SOUTH + 600.0),
     (WEST + 800.0, SOUTH + 600.0),
 )
+#: Points 4 m and 1 m west and east of the edge between the picture's clear columns and its
+#: first column holding a value, 340 m east of the licence's west edge: a block of its own
+#: colour each side of the edge is the same at 1 m as at 4 m, where a picture blended between
+#: its pixels grades over the 10 m between their centres.
+ACROSS_EDGE = tuple((WEST + 340.0 + offset, SOUTH + 600.0) for offset in (-4.0, -1.0, 1.0, 4.0))
 
 PICTURE_CHECKS = r"""
 window.addEventListener('load',()=>setTimeout(async()=>{
@@ -170,6 +175,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   showGround=showFloor=false;camera.orient(0,0);
   result.on=pixel(__ON__);result.clear=pixel(__CLEAR__);result.beyond=pixel(__BEYOND__);
+  result.edge=[__EDGE__].map(([e,n])=>pixel(e,n));
   // Its tick switched off: the picture is let go and the ground is the grey relief.
   if(tick){tick.click();await settle();}
   result.hiddenState=three.state('picture');result.hidden=pixel(__ON__);result.hiddenLegend=legend().includes('Satellite image (Sentinel-2 natural colour)');
@@ -188,6 +194,7 @@ def _picture_checks() -> str:
         PICTURE_CHECKS.replace("__ON__", place(ON_PICTURE))
         .replace("__CLEAR__", place(ON_CLEAR))
         .replace("__BEYOND__", place(BEYOND_PICTURE))
+        .replace("__EDGE__", ",".join(f"[{place(point)}]" for point in ACROSS_EDGE))
     )
 
 
@@ -212,8 +219,9 @@ def _opened_with_picture(tmp_path: Path, facts: dict) -> dict:
 def test_a_satellite_run_lays_its_natural_colour_on_the_ground_shown_at_opening(tmp_path):
     """Given a satellite run, the view lays the natural colour of its clearest scene on the
     ground as a picture, not data, on the scene's own cells, and opens with it shown under
-    Ground: the ground is the picture's colour on it, grey beyond it and where it holds no value,
-    and grey everywhere once its tick is off (the owner's decision of 11 December 2026)."""
+    Ground: the ground is the picture's colour on it, each pixel a block close up, grey beyond it
+    and where it holds no value, and grey everywhere once its tick is off (the owner's decisions
+    of 11 December 2026)."""
 
     import base64
     import io
@@ -279,6 +287,17 @@ def test_a_satellite_run_lays_its_natural_colour_on_the_ground_shown_at_opening(
         abs(result["on"][0] - result["hidden"][0]) + abs(result["on"][2] - result["hidden"][2]) > 30
     )
     assert result["hiddenState"] == "idle" and result["hiddenLegend"] is False
+    # Close up each of its pixels is a block of its own colour, as every image in the view is
+    # (the owner's decision of 11 December 2026): across the edge of its clear columns the
+    # ground steps from the grey to the picture's colour, the same 1 m from the edge as 4 m.
+    far_grey, near_grey, near_picture, far_picture = (
+        np.asarray(colour, dtype=float) for colour in result["edge"]
+    )
+    step = np.abs(far_picture - far_grey).sum()
+    assert step > 30
+    assert np.abs(near_grey - far_grey).sum() < 0.1 * step
+    assert np.abs(near_picture - far_picture).sum() < 0.1 * step
+    assert near_picture.tolist() == pytest.approx(result["on"], abs=6)
 
 
 def test_the_view_opens_on_grey_relief_where_its_satellite_image_is_set_off(tmp_path):

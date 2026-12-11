@@ -20,7 +20,6 @@ from mining_pipeline.products import (
     licence_scene,
     scene_compose,
 )
-from mining_pipeline.products.image_kinds import ImageKind
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import shell_colour
 from tests.helpers.colour_vision import ciede2000, simulated
@@ -460,16 +459,16 @@ def test_what_the_data_hold_less_firmly_is_faint_by_two_fixed_fractions():
 def test_the_view_draws_cells_and_vectors_raw_and_smooths_nothing():
     """The view draws model cells, measurements and mapped or designed vectors raw (the owner's
     decisions of 9 December 2026): its scene builders contour and smooth nothing; a body is lit
-    face by face, so each cell's faces read flat; every image of values laid on a mesh, a
-    section or a trench's walls, is drawn pixel by pixel close up, never blended between its
+    face by face, so each cell's faces read flat; every image laid on a mesh, a section, a
+    trench's walls or the ground, is drawn pixel by pixel close up, never blended between its
     pixels; and the view reads no run of a field interpolated or derived on the ground (the
     mineral systems, the zonation and the deposit maps), whose outlines it no longer draws.
 
-    The one exception is the satellite natural colour laid on the ground (the owner's decision
-    of 11 December 2026), a picture of the ground and not data, which is blended between its
-    pixels as a picture is everywhere (``ImageKind.PICTURE``, the owner's exception of 18
-    November 2026): the satellite run is read for it alone, and its texture is the only one
-    magnified linearly."""
+    The satellite picture laid on the ground (the owner's decision of 11 December 2026), a
+    picture of the ground and not data, is drawn pixel by pixel like everything else, by the
+    owner's decision of the same day, though the packages and QGIS blend a picture between its
+    pixels; the satellite run is the one run of a field on the ground the view reads, for that
+    picture alone."""
 
     from mining_pipeline.engine.phase_registry import operation_spec
 
@@ -480,13 +479,10 @@ def test_the_view_draws_cells_and_vectors_raw_and_smooths_nothing():
         assert not smoothing.search(builder.read_text(encoding="utf-8")), builder.name
     three = (VIEWER / "scene_three.ts").read_text(encoding="utf-8")
     assert "flatShading: true" in three
-    linear = re.compile(r"magFilter\s*=\s*THREE\.Linear")
     for name in ("scene_three.ts", "scene_section.ts"):
         code = (VIEWER / name).read_text(encoding="utf-8")
-        pictures = 1 if name == "scene_three.ts" else 0
-        assert "magFilter" in code and len(linear.findall(code)) == pictures, name
-    assert re.search(r"function pictureTexture\([^}]*magFilter\s*=\s*THREE\.LinearFilter", three)
-    assert ImageKind.PICTURE.qgis_resampling == "bilinear"
+        assert "magFilter" in code and not re.search(r"magFilter\s*=\s*THREE\.Linear", code), name
+    assert re.search(r"function pictureTexture\([^}]*magFilter\s*=\s*THREE\.NearestFilter", three)
     inputs = operation_spec("interpretation.scene").run_folder_inputs
     assert "satellite_run" in inputs
     for run in ("mineral_systems_run", "zonation_run", "deposit_maps_run"):

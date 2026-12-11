@@ -599,8 +599,9 @@ def ground_picture(run: Path, epsg: int, extent, *, within, shown: bool) -> dict
     its scene holds no value over the extent, and the ground is then the grey relief alone.
 
     It is a picture, not data (``ImageKind.PICTURE``, ``role`` ``optical_context``): the page
-    draws it bilinearly and lights it by the relief, and nothing the view quotes is read from
-    it."""
+    draws it pixel by pixel, each pixel a block of its own colour, as it draws every image (the
+    owner's decision of 11 December 2026), and lights it by the relief; nothing the view quotes is
+    read from it."""
 
     from mining_pipeline.products.image_kinds import ImageKind
     from mining_pipeline.products.satellite_background import (

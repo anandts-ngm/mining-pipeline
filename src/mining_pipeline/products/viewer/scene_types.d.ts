@@ -64,7 +64,8 @@ type SceneSurface = EvidenceRecord & {
     /** Its pixels across and up, and the ground cell each stands for in metres. */
     pixels?: [number, number];
     cell_m?: [number, number];
-    /** ``picture``: magnified linearly between its pixels (image_kinds.ImageKind). */
+    /** ``picture``: a picture of the ground, not data (image_kinds.ImageKind), which the view
+     *  draws pixel by pixel as it draws every image. */
     image_kind?: string;
     /** The run it is of, the scene chosen and why, and the attribution its data licence asks. */
     run_id?: string;

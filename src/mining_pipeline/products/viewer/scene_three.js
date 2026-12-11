@@ -15,21 +15,21 @@
    geometry for itself.
 
    It draws what the view's drawing standard lets it draw (the owner's decisions of 9 December
-   2026): model cells, measurements and mapped or designed vectors as they are, every body on
-   its cells' faces (SceneCellBodies); only the terrain (triangles between the DEM's cell
-   heights), the holes' paths, the relief's shading and the satellite picture laid on the ground
-   (the owner's decision of 11 December 2026), a picture of the ground and not data, are
-   interpolated, and nothing is smoothed. No other image is laid on the ground. It draws with the
+   2026): model cells, measurements and mapped or designed vectors as they are, every body on its
+   cells' faces (SceneCellBodies); only the terrain (triangles between the DEM's cell heights), the
+   holes' paths and the relief's shading are interpolated, and nothing is smoothed. The one image
+   laid on the ground is the satellite picture (the owner's decision of 11 December 2026), a
+   picture of the ground and not data, drawn pixel by pixel as every image is. It draws with the
    GLSL the rest of the view holds: every line, a hole's trace and sleeves, the outlines, the
    boundary, the trenches' lines and rims, the frame and the measured line (SceneLines), a hole's
    tracks (SceneDrillLogs.GLSL), the sample markers' growth far off and the trenches' cut in the
-   ground (ThreeEngineOptions) and the plain light of markers (SceneShading); its fixed colours
-   are the scene style's (color_ramps.scene_style). Positions are scene-relative and in true metres; one group
-   stretches every height by the vertical exaggeration, so the camera's matrices are those the
-   page works out (SceneCamera). The solids are lit in linear light and write sRGB themselves;
-   every other shader works in sRGB, as the legends hold their colours, and three.js writes the
-   result to the canvas unconverted (an output colour space of linear sRGB is three.js's "no
-   conversion"). So a colour drawn unlit is its legend's colour exactly. Every surface is drawn
+   ground (ThreeEngineOptions) and the plain light of markers (SceneShading); its fixed colours are
+   the scene style's (color_ramps.scene_style). Positions are scene-relative and in true metres;
+   one group stretches every height by the vertical exaggeration, so the camera's matrices are
+   those the page works out (SceneCamera). The solids are lit in linear light and write sRGB
+   themselves; every other shader works in sRGB, as the legends hold their colours, and three.js
+   writes the result to the canvas unconverted (an output colour space of linear sRGB is three.js's
+   "no conversion"). So a colour drawn unlit is its legend's colour exactly. Every surface is drawn
    from both sides. Edges are smoothed by the canvas's multisampling. */
 const SceneThree = (() => {
     // The stencil's bits. MARKED where a solid or a see-through body is drawn, which the ground
@@ -304,13 +304,16 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
             box: { value: PICTURE ? [PICTURE.extent[0] - O[0], PICTURE.extent[1] - O[1], PICTURE.extent[2] - O[0], PICTURE.extent[3] - O[1]] : [0, 0, 1, 1] } };
         const noPicture = () => ({ map: { value: null }, hasMap: { value: 0 }, box: { value: [0, 0, 1, 1] } });
         const anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
-        // Magnified linearly between its pixels, as a picture is (image_kinds.ImageKind.PICTURE),
-        // and far off filtered between mipmap levels, anisotropically when seen at a slant.
+        // Drawn as a section's image is (texturedTexture): close up each pixel is a block of its
+        // own colour, never blended with its neighbours, as every image in the view is (the
+        // owner's decision of 11 December 2026), though the packages and QGIS blend a picture
+        // between its pixels (image_kinds.ImageKind.PICTURE); far off it is read between mipmap
+        // levels, anisotropically when seen at a slant, so a licence-wide view does not shimmer.
         function pictureTexture(image) {
             const texture = new THREE.Texture(image);
             texture.flipY = false;
             texture.premultiplyAlpha = true;
-            texture.magFilter = THREE.LinearFilter;
+            texture.magFilter = THREE.NearestFilter;
             texture.minFilter = THREE.LinearMipmapLinearFilter;
             texture.generateMipmaps = true;
             texture.anisotropy = anisotropy;
