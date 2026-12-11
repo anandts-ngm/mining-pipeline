@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 from pathlib import Path
 
 from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.fingerprints import sha256_and_size
 
 _CHUNK = 1 << 20
 
@@ -20,16 +20,6 @@ def os_path(path: Path) -> Path:
     """The path to hand the operating system: past MAX_PATH on Windows, links not followed."""
 
     return paths.accessible_path(path, resolve=False)
-
-
-def sha256_and_size(path: Path) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    size = 0
-    with os_path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(_CHUNK), b""):
-            digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
 
 
 def place(staged: Path, target: Path, *, sha256: str, size: int, mtime: float | None) -> None:
@@ -51,7 +41,7 @@ def place(staged: Path, target: Path, *, sha256: str, size: int, mtime: float | 
             shutil.copyfileobj(reader, writer, _CHUNK)
         if mtime is not None:
             os.utime(os_path(target), (mtime, mtime))
-    if sha256_and_size(target) != (sha256, size):
+    if sha256_and_size(target, resolve=False) != (sha256, size):
         # The file was created by this call a moment ago and holds the wrong bytes; removing it
         # takes nothing the archive held before, whereas keeping it would file corrupt data.
         os_path(target).unlink()

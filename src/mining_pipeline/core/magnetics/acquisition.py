@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.directory_transaction import destination_lock
 from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.paths import as_roots
@@ -586,11 +587,4 @@ def normalize_survey_frame(frame, *, source_name: str):
 
 
 def _atomic_json(path: Path, payload: Mapping[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", suffix=".json", dir=path.parent, delete=False
-    ) as stream:
-        json.dump(payload, stream, indent=2)
-        stream.write("\n")
-        temporary = Path(stream.name)
-    os.replace(temporary, path)
+    atomic_bytes(path, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))

@@ -29,11 +29,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from mining_pipeline.core.datasets.fingerprints import sha256_and_size
 from mining_pipeline.core.intake.add_only import (
     AddOnlyError,
     os_path,
     place,
-    sha256_and_size,
     write_new_text,
 )
 from mining_pipeline.core.intake.mapping import portable
@@ -560,7 +560,7 @@ def file_downloads(
         target = filed_copy(item, archive_root)
         provenance = target.with_name(target.name + ".provenance.json")
         if os_path(target).exists():
-            if sha256_and_size(target) == (got.sha256, got.size):
+            if sha256_and_size(target, resolve=False) == (got.sha256, got.size):
                 work.append((item, got, target, None))
             else:
                 conflicts.append(str(target))
@@ -593,7 +593,7 @@ def file_downloads(
             continue
         text = json.dumps(record.record, ensure_ascii=False)
         write_new_text(target, text)
-        digest, size = sha256_and_size(target)
+        digest, size = sha256_and_size(target, resolve=False)
         write_new_text(
             target.with_name(target.name + ".provenance.json"),
             json.dumps(

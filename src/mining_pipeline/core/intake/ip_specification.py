@@ -20,6 +20,8 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
+
 
 class SpecificationError(ValueError):
     """The specification cannot take a declaration without losing or doubling something."""
@@ -225,6 +227,4 @@ def append_declarations(path: Path, declarations: Sequence[dict]) -> None:
         raise SpecificationError(
             f"{path.name} changed while it was being read; nothing was written"
         )
-    partial = path.with_name(f".{path.name}.{os.getpid()}.part")
-    partial.write_bytes(rendered.encode("utf-8"))
-    os.replace(partial, path)
+    atomic_bytes(path, rendered.encode("utf-8"))

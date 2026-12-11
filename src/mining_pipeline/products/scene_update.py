@@ -101,16 +101,13 @@ def rebase_scene_links(scene: dict, source_parent: Path, output_parent: Path) ->
     return _map_links(scene, relink)
 
 
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _copy_file(source: Path, target: Path) -> str:
     from mining_pipeline.core.datasets.atomic import atomic_bytes
+    from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_file
 
     content = source.read_bytes()
-    digest = hashlib.sha256(content).hexdigest()
-    if not target.is_file() or _digest(target) != digest:
+    digest = sha256_bytes(content)
+    if not target.is_file() or sha256_file(target) != digest:
         atomic_bytes(target, content)
     return digest
 

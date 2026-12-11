@@ -15,6 +15,7 @@ from typing import Annotated, Self
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator, model_validator
 
 from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
@@ -147,10 +148,7 @@ class InputHashCache:
             if row is not None and tuple(row[:4]) == metadata:
                 return str(row[4]), before.st_size
 
-        digest = hashlib.sha256()
-        with candidate.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
+        value = sha256_file(candidate)
         after = candidate.stat()
         if (
             before.st_size,
@@ -164,7 +162,6 @@ class InputHashCache:
             after.st_ino,
         ):
             raise InputSnapshotError(f"input changed while it was being hashed: {candidate}")
-        value = digest.hexdigest()
         if not _SAFE_METADATA_CACHE_REUSE:
             # A row that can never be reused would only add a committed write per verified file.
             return value, before.st_size

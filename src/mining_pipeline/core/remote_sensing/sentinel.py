@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import tempfile
@@ -17,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from mining_pipeline.core.datasets import scientific_contract
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
 )
@@ -269,14 +269,6 @@ class SentinelProcessingResult:
     record: SentinelProcessingRecord
     record_path: Path
     outputs: tuple[Path, ...]
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _tag_name(tag: str) -> str:
@@ -1031,7 +1023,7 @@ def process_safe_archive(
         for path in targets
     ):
         raise SentinelProcessingError("Sentinel outputs must be distinct from the source archive")
-    source_hash = _sha256(raw_path)
+    source_hash = sha256_file(raw_path)
     source_size = raw_path.stat().st_size
     selected = select_products(products, profile="all") or PRODUCT_KEYS
     dependencies = tuple(
@@ -1064,12 +1056,12 @@ def process_safe_archive(
     software = {name: version(name) for name in ("numpy", "rasterio", "pyproj", "shapely")}
     software["GDAL"] = rasterio.__gdal_version__
     code_hashes = {
-        "sentinel.py": _sha256(Path(__file__)),
-        "raster_writers.py": _sha256(Path(raster_writers.__file__)),
-        "scientific_contract.py": _sha256(Path(scientific_contract.__file__)),
-        "spectral_contract.py": _sha256(Path(spectral_contract.__file__)),
-        "area.py": _sha256(Path(__file__).with_name("area.py")),
-        "satellite_common.py": _sha256(Path(__file__).with_name("satellite_common.py")),
+        "sentinel.py": sha256_file(Path(__file__)),
+        "raster_writers.py": sha256_file(Path(raster_writers.__file__)),
+        "scientific_contract.py": sha256_file(Path(scientific_contract.__file__)),
+        "spectral_contract.py": sha256_file(Path(spectral_contract.__file__)),
+        "area.py": sha256_file(Path(__file__).with_name("area.py")),
+        "satellite_common.py": sha256_file(Path(__file__).with_name("satellite_common.py")),
     }
     from mining_pipeline.core.remote_sensing.satellite_common import NoUsableData
 
@@ -1110,7 +1102,7 @@ def process_safe_archive(
             "usable_pixels": usable_pixels,
             "products": list(chosen),
         }
-    if raw_path.stat().st_size != source_size or _sha256(raw_path) != source_hash:
+    if raw_path.stat().st_size != source_size or sha256_file(raw_path) != source_hash:
         raise SentinelProcessingError("Sentinel source archive changed during processing")
     if set(output_paths) != set(made):
         missing = sorted(set(made) - set(output_paths))
@@ -1174,7 +1166,7 @@ def process_safe_archive(
             metadata=metadata,
         )
         written.append(path)
-        output_hash = _sha256(path)
+        output_hash = sha256_file(path)
         contract = _product_contract(
             source,
             source_hash,
@@ -1208,7 +1200,7 @@ def process_safe_archive(
                     scientific_contract_sha256=contract.fingerprint(),
                 )
             )
-    if raw_path.stat().st_size != source_size or _sha256(raw_path) != source_hash:
+    if raw_path.stat().st_size != source_size or sha256_file(raw_path) != source_hash:
         raise SentinelProcessingError("Sentinel source archive changed during output generation")
     record = SentinelProcessingRecord(
         source_run_id=source_run_id,

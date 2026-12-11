@@ -18,7 +18,6 @@ filing only adds files, never replacing one the archive holds.
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import math
@@ -31,7 +30,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from mining_pipeline.core.intake.add_only import AddOnlyError, os_path, place, sha256_and_size
+from mining_pipeline.core.datasets.fingerprints import sha256_and_size, sha256_bytes
+from mining_pipeline.core.intake.add_only import AddOnlyError, os_path, place
 from mining_pipeline.core.intake.mapping import portable
 from mining_pipeline.core.remote_sensing.catalogue import Transport, urllib_transport
 from mining_pipeline.strict_json import load_json
@@ -348,7 +348,7 @@ def _held(root: Path, url: str, window: Window, remote: RemoteFile) -> str | Non
         ):
             continue
         tif = root / record_path.relative_to(found).with_suffix("").with_suffix("")
-        if os_path(tif).is_file() and sha256_and_size(tif) == (
+        if os_path(tif).is_file() and sha256_and_size(tif, resolve=False) == (
             record.get("sha256"),
             record.get("bytes"),
         ):
@@ -456,10 +456,6 @@ class _Retrieved:
     mask: Any
 
 
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 def _read_window(
     layer: PlannedLayer,
     staged: Path,
@@ -517,8 +513,8 @@ def _read_window(
             "units": list(source.units),
             "tags": tags,
             "processing": PROCESSING,
-            "pixel_array_sha256": _sha256(data.tobytes()),
-            "mask_sha256": _sha256(mask.tobytes()),
+            "pixel_array_sha256": sha256_bytes(data.tobytes()),
+            "mask_sha256": sha256_bytes(mask.tobytes()),
         }
     # The order of writing, then scales, offsets and tags, is the one-off scripts' order, which
     # keeps a window read again byte-identical to the files they filed.
@@ -531,7 +527,7 @@ def _read_window(
             written.update_tags(1, **band_tags)
     retrieved = datetime.now(UTC).isoformat()
     meta["retrieved_utc"] = retrieved
-    digest, size = sha256_and_size(staged)
+    digest, size = sha256_and_size(staged, resolve=False)
     record = {
         "role": layer.role,
         "path": str(target),
@@ -726,7 +722,7 @@ def acquire(
         text = _record_text(item.record)
         path = scratch / (item.layer.name + ".retrieval.json")
         path.write_text(text, encoding="utf-8", newline="")
-        record_hashes[role] = _sha256(text.encode("utf-8"))
+        record_hashes[role] = sha256_bytes(text.encode("utf-8"))
         staged += [(item.staged, item.target), (path, folder / path.name)]
     declaration = scratch / (elevation_name + ".terrain-source.json")
     declaration.write_text(
@@ -735,7 +731,7 @@ def acquire(
     staged.append((declaration, folder / declaration.name))
     filed = []
     for source, target in staged:
-        digest, size = sha256_and_size(source)
+        digest, size = sha256_and_size(source, resolve=False)
         try:
             place(source, target, sha256=digest, size=size, mtime=None)
         except AddOnlyError as error:

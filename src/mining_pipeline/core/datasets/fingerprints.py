@@ -51,11 +51,21 @@ def sha256_json(value: object) -> str:
 def sha256_file(path: Path) -> str:
     """Hash a file in 1 MiB chunks without loading it all, past ``MAX_PATH`` on Windows."""
 
+    return sha256_and_size(path)[0]
+
+
+def sha256_and_size(path: Path, *, resolve: bool = True) -> tuple[str, int]:
+    """A file's SHA-256 and its size in bytes, both from one read of it, past ``MAX_PATH`` on
+    Windows. ``resolve=False`` opens the path as spelt, without first following the links in it
+    (``paths.windows_long_path``)."""
+
     digest = hashlib.sha256()
-    with paths.accessible_path(Path(path)).open("rb") as stream:
+    size = 0
+    with paths.accessible_path(Path(path), resolve=resolve).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1 << 20), b""):
             digest.update(chunk)
-    return digest.hexdigest()
+            size += len(chunk)
+    return digest.hexdigest(), size
 
 
 def _canonical_node(value: object, active: set[int]) -> CanonicalNode:

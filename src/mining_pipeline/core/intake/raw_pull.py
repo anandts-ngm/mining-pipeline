@@ -30,10 +30,10 @@ from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.fingerprints import sha256_and_size
 from mining_pipeline.core.intake import file_types
 from mining_pipeline.core.intake.add_only import AddOnlyError, place
 from mining_pipeline.core.intake.add_only import os_path as _os
-from mining_pipeline.core.intake.add_only import sha256_and_size as _sha256
 from mining_pipeline.core.intake.drivefs import DriveIndex, shortcut_targets_folder
 from mining_pipeline.core.intake.mapping import IntakeMapping, as_text, portable
 
@@ -200,7 +200,7 @@ class _Archive:
 
     def sha256(self, path: Path) -> str:
         if path not in self._hashes:
-            self._hashes[path] = _sha256(path)[0]
+            self._hashes[path] = sha256_and_size(path, resolve=False)[0]
         return self._hashes[path]
 
     def holding(self, size: int, sha256: str) -> list[Path]:
@@ -371,7 +371,10 @@ def _same_bytes(target: Path, row: Row) -> bool | None:
 
     if not _os(target).exists():
         return None
-    return _os(target).stat().st_size == row.size and _sha256(target)[0] == row.sha256
+    return (
+        _os(target).stat().st_size == row.size
+        and sha256_and_size(target, resolve=False)[0] == row.sha256
+    )
 
 
 def _collide(row: Row, mapping: IntakeMapping) -> None:
@@ -591,7 +594,10 @@ def _archive_only(
                 for row in candidates:
                     if not row.sha256:
                         source = row.location(plan_root)
-                        row.sha256 = retry(lambda s=source: _sha256(s)[0], f"cannot read {source}")
+                        row.sha256 = retry(
+                            lambda s=source: sha256_and_size(s, resolve=False)[0],
+                            f"cannot read {source}",
+                        )
                 if any(row.sha256 == digest for row in candidates):
                     continue
             found.append(
@@ -676,7 +682,9 @@ def plan_pull(
     for row in rows:
         if row.take or row.archive_copy or row.hash:
             source = row.location(root)
-            digest, size = retry(lambda s=source: _sha256(s), f"cannot read {source}")
+            digest, size = retry(
+                lambda s=source: sha256_and_size(s, resolve=False), f"cannot read {source}"
+            )
             if size != row.size:
                 raise IntakeError(
                     f"{source} changed while it was read ({row.size} -> {size} bytes)"

@@ -11,9 +11,11 @@ from mining_pipeline.core.datasets.fingerprints import (
     CanonicalizationError,
     NaiveDatetimeError,
     canonical_json_bytes,
+    sha256_and_size,
     sha256_file,
     sha256_json,
 )
+from mining_pipeline.core.datasets.paths import accessible_path
 
 
 def test_canonical_values_are_order_stable() -> None:
@@ -60,4 +62,20 @@ def test_file_hash_is_independent_of_chunking(tmp_path: Path) -> None:
     data = bytes(range(256)) * 9000
     path.write_bytes(data)
 
+    assert sha256_file(path) == hashlib.sha256(data).hexdigest()
+
+
+@pytest.mark.parametrize("resolve", [True, False])
+def test_a_file_past_the_windows_path_limit_is_hashed_and_measured_in_one_read(
+    tmp_path: Path, resolve: bool
+) -> None:
+    folder = tmp_path
+    while len(str(folder)) < 280:
+        folder = folder / ("f" * 40)
+    accessible_path(folder, resolve=False).mkdir(parents=True)
+    path = folder / "bytes.bin"
+    data = bytes(range(256)) * 9000
+    accessible_path(path, resolve=False).write_bytes(data)
+
+    assert sha256_and_size(path, resolve=resolve) == (hashlib.sha256(data).hexdigest(), len(data))
     assert sha256_file(path) == hashlib.sha256(data).hexdigest()

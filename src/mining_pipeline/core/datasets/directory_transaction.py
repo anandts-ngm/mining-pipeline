@@ -11,9 +11,10 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from tempfile import NamedTemporaryFile, gettempdir
+from tempfile import gettempdir
 from typing import Any
 
+from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
 
 
@@ -96,15 +97,7 @@ def _journal_path(destination: Path) -> Path:
 
 
 def _write(path: Path, document: dict) -> None:
-    with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf8", delete=False) as stream:
-        temporary = Path(stream.name)
-        json.dump(document, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
-    try:
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_bytes(path, json.dumps(document).encode("utf8"))
 
 
 def _child(root: Path, name: str) -> Path:
