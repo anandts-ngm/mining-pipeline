@@ -671,6 +671,24 @@ def test_each_result_is_judged_against_the_fence_its_run_drew_or_the_fallback():
     assert flags("Zn") == [False, True]
 
 
+def test_a_result_no_fence_of_its_method_judged_stays_unknown_under_a_fence_per_method():
+    """With a fence per method the run's own verdicts are read, and a result the run could not
+    judge (its method has no fence, or its range ceiling lies below the fence) is unknown: read
+    as not anomalous it would count against the element in the suite's share."""
+
+    cuts = CUTS.kind_cuts("geochemistry")
+    flags = pd.array([False, True, pd.NA, pd.NA], dtype="boolean")
+    values = _population("Zn", [10.0, 900.0, 40.0, 10_000.0], flags=flags)
+    fences = _fences(
+        ("Zn", "IC40A", 100.0, ""),
+        ("Zn", "ICP90A", 1000.0, ""),
+        ("Zn", "ME-MS61", np.nan, "only 3 detection(s); too few"),
+    )
+    judged = sources.judged_samples([("assay/rock", values, fences)], cuts)
+    assert judged.fence_rule.unique().tolist() == ["run_per_method"]
+    assert [None if pd.isna(v) else bool(v) for v in judged.anomalous] == [False, True, None, None]
+
+
 def test_a_suite_is_as_strong_as_the_share_of_its_elements_anomalous_in_the_target():
     cuts = CUTS.kind_cuts("geochemistry")
     values = pd.concat(

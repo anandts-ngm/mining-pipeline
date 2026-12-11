@@ -483,8 +483,7 @@ def judged_samples(
             elif rule in ("run", "percentile", "run_per_method"):
                 detected = ~censored & np.isfinite(value)
                 if rule == "run_per_method":
-                    flags = group["anomalous"].astype("boolean").fillna(False).to_numpy(bool)
-                    judged[detected] = flags[detected]
+                    judged[detected] = group["anomalous"].astype("boolean").array[detected]
                 else:
                     judged[detected] = value[detected] > fence
                 below = censored & np.isfinite(limit) & (limit <= fence)

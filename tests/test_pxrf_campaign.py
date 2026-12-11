@@ -366,7 +366,10 @@ def test_a_pxrf_fence_counts_its_samples_below_detection_as_a_laboratory_fence_d
 
     from mining_pipeline.core.geochemistry import geochem
     from mining_pipeline.core.geochemistry.assay_populations import element_fences
-    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import screen_samples
+    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import (
+        sample_values,
+        screen_samples,
+    )
 
     true, samples, laboratory = _censored_population(0.2, limit_recorded=limit_recorded)
     (pxrf,) = screen_samples(samples, ("Cu",), "soil").to_dict("records")
@@ -383,6 +386,10 @@ def test_a_pxrf_fence_counts_its_samples_below_detection_as_a_laboratory_fence_d
     assert pxrf["anomalies"] == int((true > pxrf["threshold_ppm"]).sum()) == 5
     assert samples.Cu_anomalous.sum() == 5
     assert samples.Cu_anomalous[samples.Cu_ppm.isna()].isna().all()
+    # The long table the package and the scoring read keeps the unjudged samples unjudged.
+    long = sample_values(samples.assign(population="soil", easting=0.0, northing=0.0))
+    assert long.anomalous.isna().sum() == samples.Cu_anomalous.isna().sum() == 81
+    assert long.anomalous.eq(True).sum() == 5
     for share in (0.25, 0.5, 0.75):
         _, samples, laboratory = _censored_population(share, limit_recorded=limit_recorded)
         (pxrf,) = screen_samples(samples, ("Cu",), "soil").to_dict("records")

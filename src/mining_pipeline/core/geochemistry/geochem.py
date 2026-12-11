@@ -29,6 +29,7 @@ __all__ = [
     "censored_normal_score",
     "element_thresholds",
     "flag_anomalies",
+    "written_verdicts",
     "median_ratio_conversion",
     "reverse_km_distribution",
     "reverse_km_quantiles",
@@ -341,6 +342,20 @@ def element_thresholds(
             }
         )
     return pd.DataFrame(rows)
+
+
+def written_verdicts(series):
+    """Verdicts against a fence as a run wrote them (``True``, ``False`` or empty, in any case)
+    read back as true, false and missing, a nullable boolean. A missing verdict is a result its
+    fence could not judge, which is not a result at or below its fence, so it stays missing."""
+
+    import pandas as pd
+
+    text = pd.Series(series).astype("string").str.strip().str.casefold()
+    out = pd.Series(pd.NA, index=text.index, dtype="boolean")
+    out[text.eq("true").fillna(False).to_numpy(bool)] = True
+    out[text.eq("false").fillna(False).to_numpy(bool)] = False
+    return out
 
 
 def flag_anomalies(wide, thresholds, *, suffix: str = "_ppm"):

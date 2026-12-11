@@ -99,7 +99,9 @@ class Population:
     """One population as a run wrote it.
 
     ``values`` holds one row per sample and element reported: ``value_ppm`` (empty below
-    detection), ``censored``, ``limit_ppm`` and ``anomalous``. ``fences`` gives each element's
+    detection), ``censored``, ``limit_ppm`` and ``anomalous``, the run's verdict against its
+    fence (``geochem.written_verdicts``: true above it, false not above it, missing where the
+    run could not judge the result). ``fences`` gives each element's
     ``threshold_ppm`` (empty where the run drew none) with its ``reason``. ``controls`` holds the
     reference-material and blank results (``kind``, ``code``, ``element``, ``measured_ppm``,
     ``certified_ppm``, ``bias_pct``, ``verdict``) and ``duplicates`` the paired results
@@ -326,6 +328,8 @@ def _pxrf_records(folder: Path) -> dict[str, dict[str, Any]]:
 def read_assay_run(folder: Path) -> list[Population]:
     """The populations of an ``assays.process`` run's scientific folder."""
 
+    from mining_pipeline.core.geochemistry.geochem import written_verdicts
+
     folder, run_id = sheet_package.run_folder(folder, "assays.process", "Assay_Summary.json")
     summary = json.loads((folder / "Assay_Summary.json").read_text(encoding="utf-8"))
     observations = _csv(folder / "Assay_Observations.csv")
@@ -366,7 +370,7 @@ def read_assay_run(folder: Path) -> list[Population]:
                         ),
                         "censored": censored.astype(bool),
                         "limit_ppm": pd.to_numeric(rows.detection_limit_ppm, errors="coerce"),
-                        "anomalous": _flag(rows.anomalous) & ~censored,
+                        "anomalous": written_verdicts(rows.anomalous),
                     }
                 ).reset_index(drop=True),
                 fences=_fences(fences[fences.population == population]),
@@ -771,7 +775,8 @@ METHODS = (
 
 
 def _wide(population: Population) -> pd.DataFrame:
-    """One row per sample with each element's value, censoring, limit and fence verdict."""
+    """One row per sample with each element's value, censoring, limit and fence verdict, the
+    verdict true, false or missing (written as null) where the run could not judge it."""
 
     values = population.values
     samples = population.samples.reset_index(drop=True)
@@ -841,7 +846,7 @@ def _tables(c: _Context) -> list:
                 "run_id": population.run_id, "samples": len(population.samples),
                 "elements_mapped": len(elements),
                 "elements_fenced": sum(population.fence(e) is not None for e in elements),
-                "anomalous_samples": int(mapped[mapped.anomalous].sample_id.nunique()),
+                "anomalous_samples": _above(mapped),
                 "crm_pass_warn_fail": reference, "blank_pass_fail": blanks,
                 "duplicate_samples": _duplicate_samples(population),
             }
@@ -955,6 +960,12 @@ def _by_material(population: Population, elements: Sequence[str]) -> pd.DataFram
     return pd.DataFrame(rows)
 
 
+def _above(values: pd.DataFrame) -> int:
+    """How many samples have a result their fence judged above it."""
+
+    return int(values[values.anomalous.eq(True).fillna(False).to_numpy(bool)].sample_id.nunique())
+
+
 def _duplicate_samples(population: Population) -> int:
     """How many duplicate samples were paired with their originals, whatever their elements."""
 
@@ -975,7 +986,7 @@ def _summary_sheet(c: _Context):
         elements = c.elements(population)
         fenced = [element for element in elements if population.fence(element) is not None]
         mapped = population.values[population.values.element.isin(elements)]
-        anomalous = mapped[mapped.anomalous].sample_id.nunique()
+        anomalous = _above(mapped)
         reference, blanks = _judged(population, elements)
         duplicates = _duplicate_samples(population)
         rows.append(

@@ -160,6 +160,46 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
     assert "Runs assay_run, pxrf_run" in json.dumps(facts) or "assay_run" in facts["runs"]
 
 
+def test_a_verdict_the_run_could_not_give_stays_unknown_in_the_reader_and_the_samples_layer(
+    tmp_path,
+):
+    """The assay run judges a result true above its fence, false at or below it or below a
+    limit at or under it, and leaves it empty where its fence cannot judge it (no fence, or a
+    limit above the fence). The package reads and writes the three states as they are: an empty
+    verdict read as false would draw an unjudged result as background."""
+
+    from mining_pipeline.engine.workflows.geochemistry_package import execute
+    from mining_pipeline.products.geochemistry_package import _wide, read_assay_run
+
+    spec = _runs(tmp_path)
+    observed = pd.read_csv(
+        tmp_path / "assay_run" / "Assay_Observations.csv", dtype={"sample_id": str}
+    )
+    written = observed.anomalous.astype("string").str.casefold()
+    soil = read_assay_run(tmp_path / "assay_run")[0]
+    read = soil.values.anomalous
+    assert str(read.dtype) == "boolean"
+    assert int(read.isna().sum()) == int(written.isna().sum()) > 0
+    assert int(read.eq(False).sum()) == int(written.eq("false").sum())
+    assert int(read.eq(True).sum()) == int(written.eq("true").sum())
+    # Gold has no fence: every result of it is unjudged, censored or detected.
+    assert soil.values[soil.values.element == "Au"].anomalous.isna().all()
+    # Molybdenum below a limit under its fence is known not to be above it.
+    below = soil.values[(soil.values.element == "Mo") & soil.values.censored]
+    assert len(below) and below.anomalous.eq(False).all()
+
+    wide = _wide(soil)
+    assert wide.Au_anomalous.isna().all()
+    execute(
+        spec, tmp_path / "out", pxrf_run=tmp_path / "pxrf_run", assay_run=tmp_path / "assay_run"
+    )
+    layer = gpd.read_file(
+        tmp_path / "out" / "package" / "Test_Geochemistry_Package.gpkg", layer="samples_assay_soil"
+    )
+    assert layer.Au_anomalous.isna().all()
+    assert layer.Mo_anomalous.notna().any()
+
+
 def test_a_named_satellite_run_lies_faded_beneath_the_maps_and_the_project(tmp_path):
     from mining_pipeline.engine.workflows.geochemistry_package import execute
     from tests.helpers.natural_colour import CLEAR, satellite_run

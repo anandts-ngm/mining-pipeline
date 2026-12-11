@@ -117,7 +117,9 @@ def aggregate_samples(pop: PopulationReadings, elements: tuple[str, ...]):
 def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
     """The wide sample table (:func:`aggregate_samples`, screened) as one row per sample and
     element it reports: ``population``, ``sample_id``, ``easting``, ``northing``, ``element``,
-    ``value_ppm`` (empty below detection), ``censored``, ``limit_ppm`` and ``anomalous``.
+    ``value_ppm`` (empty below detection), ``censored``, ``limit_ppm`` and ``anomalous``, the
+    verdict :func:`screen_samples` wrote: true, false, or missing where the fence could not
+    judge the sample.
 
     An element the sample has no reading of is left out, not written as below detection.
     """
@@ -135,9 +137,8 @@ def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
             samples.get(f"{element}_detection_limit_ppm", pd.Series(np.nan, samples.index)),
             errors="coerce",
         )
-        flag = samples.get(f"{element}_anomalous", pd.Series(False, samples.index))
-        anomalous = (
-            flag.astype("string").str.strip().str.casefold().eq("true").fillna(False).astype(bool)
+        anomalous = geochem.written_verdicts(
+            samples.get(f"{element}_anomalous", pd.Series(pd.NA, samples.index))
         )
         reported = (value.notna() | censored).to_numpy()
         frames.append(
@@ -151,7 +152,7 @@ def sample_values(samples: pd.DataFrame) -> pd.DataFrame:
                     "value_ppm": value.where(~censored),
                     "censored": censored,
                     "limit_ppm": limit,
-                    "anomalous": anomalous & ~censored,
+                    "anomalous": anomalous,
                 }
             )[reported]
         )
