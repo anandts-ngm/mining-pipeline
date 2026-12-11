@@ -22,6 +22,7 @@ from mining_pipeline.core.sensitivity_doi import (
     DEFAULT_MODE,
     DOI_METHODS,
     MAGNETIC_CUTOFF,
+    MAGNETIC_DOI_THRESHOLD,
     validate_sensitivity_doi,
 )
 
@@ -237,7 +238,7 @@ class CampaignSettings:
     doi_reference_susceptibility_si: float | None = None
     #: A cell whose normalised model difference exceeds this is "not constrained by the data".
     #: The sensitivity DOI is placed on the same scale, so the threshold reads the same for both.
-    doi_threshold: float = 0.2
+    doi_threshold: float = MAGNETIC_DOI_THRESHOLD
     #: Which depth of investigation is run. The sensitivity DOI (``core/sensitivity_doi.py``)
     #: costs no inversion and is always written beside the scalar and MVI models.
     #: ``reference_pair`` also runs the Oldenburg & Li pair where ``depth_of_investigation``

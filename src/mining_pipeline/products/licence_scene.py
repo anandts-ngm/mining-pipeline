@@ -30,6 +30,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float, optional_finite
+from mining_pipeline.core.sensitivity_doi import MAGNETIC_DOI_THRESHOLD
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.scene_compose import (
     BEYOND_DOI_OPACITY,
@@ -227,7 +228,9 @@ def model_shells(
             | {float(level) for level in levels_si}
         ),
         doi_index=doi or None,
-        doi_threshold=float((metadata.get("depth_of_investigation") or {}).get("threshold", 0.2)),
+        doi_threshold=float(
+            (metadata.get("depth_of_investigation") or {}).get("threshold", MAGNETIC_DOI_THRESHOLD)
+        ),
         doi_basis={
             quantity: magnetic_doi_basis(
                 metadata, "scalar" if quantity == "susceptibility" else "mvi"

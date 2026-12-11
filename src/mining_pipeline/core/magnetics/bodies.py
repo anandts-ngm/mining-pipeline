@@ -43,7 +43,7 @@ from mining_pipeline.core.magnetics.isosurfaces import (
     extract_isosurface,
 )
 from mining_pipeline.core.model_support import ModelSupport
-from mining_pipeline.core.sensitivity_doi import sensitivity_floor
+from mining_pipeline.core.sensitivity_doi import MAGNETIC_DOI_THRESHOLD, sensitivity_floor
 from mining_pipeline.core.spatial.model_surfaces import (
     read_surface,
     surface_geometry,
@@ -763,7 +763,7 @@ def write_scope_bodies(
     vector_components=None,
     inducing_field: tuple[float, float, float] | None = None,
     doi_index=None,
-    doi_threshold: float = 0.2,
+    doi_threshold: float = MAGNETIC_DOI_THRESHOLD,
     doi_basis: Mapping[str, str | None] | None = None,
     level_unit: str = "SI",
     model_support: Mapping[str, ModelSupport] | None = None,

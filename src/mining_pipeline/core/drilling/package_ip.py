@@ -24,6 +24,7 @@ import pandas as pd
 
 from mining_pipeline.core.drilling.package_models import read_ip_line
 from mining_pipeline.core.drilling.package_volumes import read_joint_model
+from mining_pipeline.core.sensitivity_doi import ELECTRICAL_DOI_THRESHOLD
 
 if TYPE_CHECKING:
     from mining_pipeline.core.drilling.package_scene import PackageScene
@@ -60,7 +61,7 @@ def read_ip_models(S: PackageScene) -> None:
 
     ip = S.spec.get("geophysics", {}).get("ip", {})
     S.lateral = float(ip.get("lateral_support_m", 50.0))
-    S.ip_doi_level = float(ip.get("doi_threshold", 0.4))
+    S.ip_doi_level = float(ip.get("doi_threshold", ELECTRICAL_DOI_THRESHOLD))
     S.ip_member_doi = str(ip.get("member_doi", "member_sensitivity"))
     S.ip_doi_label = DOI_LABELS.get(S.ip_member_doi, S.ip_member_doi)
     S.ip_doi_words = DOI_WORDS.get(S.ip_member_doi, f"{S.ip_member_doi} index is")

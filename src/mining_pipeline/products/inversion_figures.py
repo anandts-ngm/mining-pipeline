@@ -23,7 +23,6 @@ from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.geology.geological_model import CAVEAT as CAVEAT_GEO
 from mining_pipeline.core.interpretation.target_geometry import DEPTH_TO_TOP_MEANING
 from mining_pipeline.core.interpretation.target_table import is_ip3d_target
-from mining_pipeline.core.ip.contracts import DOI_DISPLAY_THRESHOLD
 from mining_pipeline.core.ip.geometry import POLE_POLE_DEPTH_FRACTION
 from mining_pipeline.core.ip.inversion_2d import CAVEAT as CAVEAT_IP
 from mining_pipeline.core.ip.model_support import electrical_model_support
@@ -33,6 +32,7 @@ from mining_pipeline.core.magnetics import sections as section_module
 from mining_pipeline.core.magnetics import units
 from mining_pipeline.core.magnetics.anomalies import grid_axes
 from mining_pipeline.core.magnetics.model_quality import mvi_model_stage
+from mining_pipeline.core.sensitivity_doi import ELECTRICAL_DOI_THRESHOLD, MAGNETIC_DOI_THRESHOLD
 from mining_pipeline.products import color_ramps, data_marks, ip_fit_panels, map_sheets, pdf_map
 from mining_pipeline.products.ip_package_outputs import line_title
 
@@ -779,7 +779,7 @@ def _doi_hatching_note(loaded: dict) -> str:
         doi = loaded.get(section_module.DOI_GRIDS[quantity]) if quantity in loaded else None
         notes.append(
             f"{title} hatching: {_DOI_KIND.get(doi.get('basis'), 'DOI')} above "
-            f"{float(doi.get('threshold', 0.2)):g}."
+            f"{float(doi.get('threshold', MAGNETIC_DOI_THRESHOLD)):g}."
             if doi is not None
             else f"{title} DOI is not estimated."
         )
@@ -892,7 +892,7 @@ def _section_page(
         content.extend(_place(image_name, left, img_y, right - left, img_h))
         doi = loaded.get(section_module.DOI_GRIDS[name])
         if doi is not None:
-            doi_threshold = float(doi.get("threshold", 0.2))
+            doi_threshold = float(doi.get("threshold", MAGNETIC_DOI_THRESHOLD))
             _d, d_elev, d_values = section_module.sample_section(
                 doi["grid"], doi["origin"], doi["cell"], line, step_m=step
             )
@@ -1483,7 +1483,9 @@ def _ip_model_page(
             | (
                 doi_grid
                 > float(
-                    meta.get("depth_of_investigation", {}).get("threshold", DOI_DISPLAY_THRESHOLD)
+                    meta.get("depth_of_investigation", {}).get(
+                        "threshold", ELECTRICAL_DOI_THRESHOLD
+                    )
                 )
             )
         )
@@ -1595,7 +1597,7 @@ def _ip_model_page(
         f"{line_title(line.line_id)}: chainage along the line (m) and elevation (m RL); true scale, no "
         f"vertical exaggeration. Resistivity inverted first, then chargeability with resistivity fixed. "
         f"Smooth L2 model regularization; {meta.get('settings', {}).get('data_loss', 'l2').upper()} data loss.",
-        f"Hatched: the panel's DOI is unavailable or above {meta.get('depth_of_investigation', {}).get('threshold', DOI_DISPLAY_THRESHOLD):g}. "
+        f"Hatched: the panel's DOI is unavailable or above {meta.get('depth_of_investigation', {}).get('threshold', ELECTRICAL_DOI_THRESHOLD):g}. "
         "DC and IP DOI are separate. Yellow dashed: chargeable zone depth envelopes, cells above "
         + (
             f"{cutoff:.1f} mV/V"

@@ -46,7 +46,11 @@ from mining_pipeline.core.magnetics.model_quality import (
     magnetic_doi_basis,
     magnetic_model_support,
 )
-from mining_pipeline.core.sensitivity_doi import model_core, sensitivity_floor
+from mining_pipeline.core.sensitivity_doi import (
+    MAGNETIC_DOI_THRESHOLD,
+    model_core,
+    sensitivity_floor,
+)
 
 __all__ = [
     "BodyCells",
@@ -644,7 +648,7 @@ def _volume_targets_for(deliverables: Path, block: str) -> tuple[list, dict, dic
             depth=depth,
             sensitivity=arrays.get("sensitivity"),
             doi=arrays.get("doi_index") if doi_basis is not None else None,
-            doi_threshold=float((doi_record or {}).get("threshold", 0.2)),
+            doi_threshold=float((doi_record or {}).get("threshold", MAGNETIC_DOI_THRESHOLD)),
             core_depth=core_depth,
             # Models written before 12 November 2026 carry no core and are read whole.
             core_mask=arrays.get("in_core"),

@@ -24,6 +24,7 @@ from mining_pipeline.core.interpretation.section_cells import (
     section_set_aside,
 )
 from mining_pipeline.core.model_support import ModelSupport
+from mining_pipeline.core.sensitivity_doi import ELECTRICAL_DOI_THRESHOLD
 
 __all__ = ["SectionModel", "ip_doi_fields", "section_doi", "section_model"]
 
@@ -114,7 +115,7 @@ def section_model(path: Path) -> SectionModel:
         chargeable_min_mv_v=recorded_chargeable_floor(metadata) or 0.0,
         dois=dois,
         judged=judged,
-        doi_threshold=held if held is not None else 0.4,
+        doi_threshold=held if held is not None else ELECTRICAL_DOI_THRESHOLD,
         members=members,
         support=electrical_model_support(metadata),
         electrode_spacing_m=float(metadata.get("electrode_spacing_m") or float("nan")),

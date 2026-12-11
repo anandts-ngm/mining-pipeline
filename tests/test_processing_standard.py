@@ -5,6 +5,7 @@ change and its reason."""
 from __future__ import annotations
 
 import json
+from dataclasses import fields
 
 import pytest
 
@@ -188,6 +189,28 @@ def test_the_shipped_area_values_each_state_a_basis_and_label_their_judgements()
     assert basis["magnetic_survey.inversion_settings.inversion_blas_threads"].startswith(
         "Measured "
     )
+
+
+def test_each_method_s_doi_level_is_its_one_definition_and_the_standard_holds_it():
+    """A reader of a record that names no DOI level takes its method's one definition, which is
+    the settings' default and the value the processing standard states with its basis."""
+
+    from mining_pipeline.core.ip.contracts import InversionSettings
+    from mining_pipeline.core.magnetics.contracts import CampaignSettings
+    from mining_pipeline.core.sensitivity_doi import (
+        ELECTRICAL_DOI_THRESHOLD,
+        MAGNETIC_DOI_THRESHOLD,
+    )
+
+    area = processing_standard()["area"]
+    magnetic = area["magnetic_survey"]["inversion_settings"]["doi_threshold"]
+    electrical = area["ip_survey"]["inversion_settings"]["doi_threshold"]
+    assert (magnetic, electrical) == (MAGNETIC_DOI_THRESHOLD, ELECTRICAL_DOI_THRESHOLD)
+    assert InversionSettings().doi_threshold == ELECTRICAL_DOI_THRESHOLD
+    assert {field.name: field.default for field in fields(CampaignSettings)}[
+        "doi_threshold"
+    ] == MAGNETIC_DOI_THRESHOLD
+    assert MAGNETIC_DOI_THRESHOLD != ELECTRICAL_DOI_THRESHOLD
 
 
 def test_the_shipped_operation_sections_load():

@@ -34,7 +34,12 @@ from mining_pipeline.core.magnetics.model_quality import (
     magnetic_model_support,
 )
 from mining_pipeline.core.model_support import ModelSupport
-from mining_pipeline.core.sensitivity_doi import model_core, sensitivity_floor
+from mining_pipeline.core.sensitivity_doi import (
+    ELECTRICAL_DOI_THRESHOLD,
+    MAGNETIC_DOI_THRESHOLD,
+    model_core,
+    sensitivity_floor,
+)
 
 __all__ = [
     "DOI_LABELS",
@@ -219,7 +224,7 @@ def magnetic_models(
                 core_depth_m=core_depth,
                 dois=dois,
                 judged=judged,
-                doi_threshold=_doi_threshold(record, 0.2),
+                doi_threshold=_doi_threshold(record, MAGNETIC_DOI_THRESHOLD),
                 members=tuple(
                     sorted(name for name in arrays if name.startswith(f"{field_name}_member_"))
                 ),
@@ -312,7 +317,7 @@ def _ip_volume_model(path: Path, metadata: Mapping, centres, widths, arrays, num
         ),
         dois=dois,
         judged=judged,
-        doi_threshold=threshold if threshold is not None else 0.4,
+        doi_threshold=threshold if threshold is not None else ELECTRICAL_DOI_THRESHOLD,
         members=members,
         support=electrical_model_support(metadata),
         depth_caveat=tg.ELECTRICAL_DEPTH_CAVEAT,

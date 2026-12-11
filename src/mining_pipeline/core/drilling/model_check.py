@@ -60,6 +60,7 @@ from mining_pipeline.core.drilling.package_models import (
     sample_cells,
 )
 from mining_pipeline.core.drilling.validation import grouped_auc_interval
+from mining_pipeline.core.sensitivity_doi import ELECTRICAL_DOI_THRESHOLD, MAGNETIC_DOI_THRESHOLD
 
 __all__ = [
     "AUC_BOOTSTRAP",
@@ -135,11 +136,11 @@ class CheckSettings(_Contract):
 
     step_m: float = Field(2.0, gt=0)
     ip_lateral_support_m: float = Field(50.0, gt=0)
-    ip_doi_threshold: float = Field(0.4, gt=0)
+    ip_doi_threshold: float = Field(ELECTRICAL_DOI_THRESHOLD, gt=0)
     ip_admit_diagnostic: dict[str, Annotated[str, StringConstraints(pattern=r"\S")]] = Field(
         default_factory=dict
     )
-    magnetic_doi_threshold: float = Field(0.2, gt=0)
+    magnetic_doi_threshold: float = Field(MAGNETIC_DOI_THRESHOLD, gt=0)
     minimum_pairs: int = Field(10, ge=3)
     comparisons: tuple[Comparison, ...] = Field(min_length=1)
     basis: str = Field(min_length=1)

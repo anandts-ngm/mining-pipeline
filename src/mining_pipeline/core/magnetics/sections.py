@@ -17,7 +17,11 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.magnetics import bodies
-from mining_pipeline.core.sensitivity_doi import recorded_core, sensitivity_floor
+from mining_pipeline.core.sensitivity_doi import (
+    MAGNETIC_DOI_THRESHOLD,
+    recorded_core,
+    sensitivity_floor,
+)
 
 SECTIONS_SUFFIX = "_Phase11_Magnetic_Model_Sections_v01"
 SECTIONS_LAYER = "model_sections"
@@ -239,7 +243,7 @@ def load_scope_grids(scope_dir: Path, *, epsg: int, terrain_of, cutoff_percentil
             "grid": doi_grid,
             "origin": doi_origin,
             "cell": doi_cell,
-            "threshold": record.get("threshold", 0.2),
+            "threshold": record.get("threshold", MAGNETIC_DOI_THRESHOLD),
             "basis": basis or "reference_pair",
         }
     return result

@@ -42,7 +42,9 @@ __all__ = [
     "DEFAULT_MODE",
     "DOI_METHODS",
     "ELECTRICAL_CUTOFF",
+    "ELECTRICAL_DOI_THRESHOLD",
     "MAGNETIC_CUTOFF",
+    "MAGNETIC_DOI_THRESHOLD",
     "METHOD",
     "SENSITIVITY_DOI_MODES",
     "doi_agreement",
@@ -62,6 +64,16 @@ DOI_METHODS = ("reference_pair", "both", "sensitivity")
 DEFAULT_MODE = "log_percent"
 MAGNETIC_CUTOFF = 37.5
 ELECTRICAL_CUTOFF = 62.5
+#: The index at or under which a cell counts as constrained by the readings, on either index (the
+#: reference pair's or the sensitivity's), each method's own: the default of its inversion
+#: settings (``magnetics.contracts.CampaignSettings``, ``ip.contracts.InversionSettings``), and
+#: what a reader takes for a record made without one. A run records the level it judged by, and
+#: every reader of the run takes that. The basis of each is in the processing standard
+#: (``magnetic_survey.inversion_settings.doi_threshold``,
+#: ``ip_survey.inversion_settings.doi_threshold``): judgements, 0.2 the level the Zuun magnetic
+#: models were judged and drawn at, 0.4 the level the IP sections were first drawn at.
+MAGNETIC_DOI_THRESHOLD = 0.2
+ELECTRICAL_DOI_THRESHOLD = 0.4
 METHOD = (
     "Data-weighted Jacobian sensitivity per unit cell volume, cut relative to the range over "
     "the model's own core (the measure after Christiansen & Auken 2012; their threshold is "

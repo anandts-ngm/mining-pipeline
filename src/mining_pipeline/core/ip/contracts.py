@@ -12,6 +12,7 @@ from mining_pipeline.core.sensitivity_doi import (
     DEFAULT_MODE,
     DOI_METHODS,
     ELECTRICAL_CUTOFF,
+    ELECTRICAL_DOI_THRESHOLD,
     validate_sensitivity_doi,
 )
 
@@ -119,9 +120,6 @@ def recorded_chargeable_floor(metadata: Mapping[str, Any]) -> float | None:
         if value is not None and math.isfinite(float(value)):
             return float(value)
     return None
-
-
-DOI_DISPLAY_THRESHOLD = 0.4
 
 
 def _validate(settings, dimension):
@@ -489,7 +487,7 @@ class InversionSettings:
     #: reference inside the misfit tolerance at the shared trade-off (on ZN-L7 a factor of 2
     #: left it at NRMS 1.54, 1.5 at 0.96).
     doi_ip_reference_factor: float = 1.5
-    doi_threshold: float = DOI_DISPLAY_THRESHOLD
+    doi_threshold: float = ELECTRICAL_DOI_THRESHOLD
     #: Which depth of investigation is run. The sensitivity DOI (``core/sensitivity_doi.py``)
     #: costs no inversion and is always written for DC and IP. ``reference_pair`` also runs the
     #: reference pairs where ``doi`` asks for them, ``both`` runs them whatever ``doi`` says, and

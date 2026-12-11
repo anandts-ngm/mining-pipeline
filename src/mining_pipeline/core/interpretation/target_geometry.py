@@ -39,6 +39,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
 from mining_pipeline.core.model_support import doi_supported_fraction
+from mining_pipeline.core.sensitivity_doi import MAGNETIC_DOI_THRESHOLD
 
 __all__ = [
     "ELONGATED",
@@ -812,7 +813,7 @@ def volume_targets(
     level_basis: str,
     terrain_of: Callable | None = None,
     doi: np.ndarray | None = None,
-    doi_threshold: float = 0.2,
+    doi_threshold: float = MAGNETIC_DOI_THRESHOLD,
     depth_below_surface: np.ndarray | None = None,
     bracket: Sequence[float] = (),
     min_cells: int = 8,
@@ -1143,7 +1144,7 @@ def section_targets(
     source: str,
     level_basis: str,
     terrain_of: Callable | None = None,
-    doi_threshold: float = 0.2,
+    doi_threshold: float = MAGNETIC_DOI_THRESHOLD,
     bracket: Sequence[float] = (),
     min_area_m2: float = 2500.0,
     prefix: str = "S",

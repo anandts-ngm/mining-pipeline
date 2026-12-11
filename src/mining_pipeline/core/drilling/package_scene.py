@@ -73,6 +73,7 @@ from mining_pipeline.core.drilling.package_tiers import (
 from mining_pipeline.core.drilling.package_trenches import read_trench_designs
 from mining_pipeline.core.drilling.package_volumes import JointModel
 from mining_pipeline.core.drilling.trench_tables import endpoint_trenches, trench_id, trench_zones
+from mining_pipeline.core.sensitivity_doi import MAGNETIC_DOI_THRESHOLD
 
 __all__ = ["PackageScene", "PackageSettings", "load_scene"]
 
@@ -609,7 +610,7 @@ def _read_geology(S: PackageScene) -> None:
 
 def _read_magnetics(S: PackageScene) -> None:
     mag = S.spec.get("geophysics", {}).get("magnetics", {})
-    S.mag_doi_level = float(mag.get("doi_threshold", 0.2))
+    S.mag_doi_level = float(mag.get("doi_threshold", MAGNETIC_DOI_THRESHOLD))
     found: dict[str, list[Path]] = {"scalar": [], "mvi": []}
     for m in mag.get("models", []):
         kind = m.get("kind", "scalar")
