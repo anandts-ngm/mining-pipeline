@@ -157,12 +157,24 @@ def _run_converter(converter: Path, source: Path, output: Path, rate_hz: int) ->
         # the export cache's two hash levels under a work root already reach about 230.
         env["TMP"] = env["TEMP"] = working
         staged = Path(temporary) / output.name
+        # The converter splits its arguments at commas and equals signs, so it refuses a path
+        # holding either ("Arguments must be key=value"), and field folders are named that way
+        # ("Area AJ-01-02, AJ-05, BT-2A"). Such a flight is read from a copy, and such an export
+        # written, in the private temp folder; the export's bytes do not depend on the file's
+        # name or folder.
+        readable = source
+        if not _converter_can_name(source):
+            readable = Path(working) / f"flight{source.suffix}"
+            shutil.copyfile(source, readable)
+        written = staged
+        if not _converter_can_name(staged):
+            written = Path(working) / f"export{staged.suffix}"
         command = [
             str(converter),
             "type=MA1",
             "format=csv1",
-            f"input={source}",
-            f"output={staged}",
+            f"input={readable}",
+            f"output={written}",
             f"decimation={rate_hz}",
             "locationsOnly=yes",
             "invalid=yes",
@@ -178,11 +190,17 @@ def _run_converter(converter: Path, source: Path, output: Path, rate_hz: int) ->
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if completed.returncode != 0 or not staged.is_file():
+        if completed.returncode != 0 or not written.is_file():
             detail = (completed.stderr or completed.stdout or "no converter message").strip()
             raise MagneticProcessingError(f"MagArrow export failed for {source.name}: {detail}")
-        _validate_export(staged)
+        _validate_export(written)
+        if written != staged:
+            shutil.copyfile(written, staged)
         os.replace(staged, output)
+
+
+def _converter_can_name(path: Path) -> bool:
+    return not {",", "="} & set(str(path))
 
 
 def _validate_export(path: Path) -> None:

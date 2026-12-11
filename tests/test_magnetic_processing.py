@@ -312,6 +312,37 @@ def test_converter_refresh_replaces_cache_only_after_validation(tmp_path, monkey
     assert output.read_text(encoding="utf-8").startswith("Counter,Latitude,Mag")
 
 
+def test_converter_reads_and_writes_paths_it_cannot_name_through_copies(tmp_path, monkeypatch):
+    converter = tmp_path / "MagArrowConverter.exe"
+    converter.write_bytes(b"executable")
+    folder = tmp_path / "Area AJ-01-02, AJ-05, BT-2A"
+    folder.mkdir()
+    source = folder / "ACQU01.magdata"
+    source.write_bytes(b"native flight")
+    cache = tmp_path / "cache key=1"
+    cache.mkdir()
+    output = cache / "ACQU01_10Hz.csv"
+    seen: dict[str, bytes] = {}
+
+    def converted(command, **_kwargs):
+        values = dict(argument.split("=", 1) for argument in command[1:])
+        # The real converter refuses any argument whose value holds a comma or an equals sign.
+        if any({",", "="} & set(value) for value in values.values()):
+            return SimpleNamespace(returncode=1, stderr='Arguments must be "key=value"', stdout="")
+        seen["input"] = Path(values["input"]).read_bytes()
+        Path(values["output"]).write_text("Counter,Latitude,Mag\n1,49.0,59000\n", encoding="utf-8")
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr("mining_pipeline.core.magnetics.processing.subprocess.run", converted)
+
+    _run_converter(converter, source, output, 10)
+
+    assert seen["input"] == b"native flight"
+    assert source.read_bytes() == b"native flight"
+    assert output.read_text(encoding="utf-8").startswith("Counter,Latitude,Mag")
+    assert sorted(path.name for path in cache.iterdir()) == ["ACQU01_10Hz.csv"]
+
+
 def test_converter_refresh_preserves_cache_on_failure(tmp_path, monkeypatch):
     converter = tmp_path / "MagArrowConverter.exe"
     converter.write_bytes(b"executable")
