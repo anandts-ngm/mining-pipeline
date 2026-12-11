@@ -14,6 +14,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.economics.mine_economics import BASE_RATES
 from mining_pipeline.core.interpretation.area_ranking import PRIOR_FLAG_WORDS
 from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
@@ -121,33 +122,25 @@ def _on_prior(row: Mapping[str, Any]) -> bool:
     return flagged is True or str(flagged).lower() == "true"
 
 
-def _number(value) -> float:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return math.nan
-    return number
-
-
 def _millions(value) -> str:
     """USD in millions; below ten million to two decimals, since a value with the chance of a
     deposit is often a few hundred thousand."""
 
-    number = _number(value)
+    number = as_float(value)
     if not math.isfinite(number):
         return map_sheets.MISSING
     return f"{number / 1e6:,.2f}" if abs(number) < 1e7 else f"{number / 1e6:,.1f}"
 
 
 def _fraction(value, digits: int = 2) -> str:
-    number = _number(value)
+    number = as_float(value)
     return f"{number:.{digits}f}" if math.isfinite(number) else map_sheets.MISSING
 
 
 def _chance(value) -> str:
     """A chance to two significant figures, small ones in scientific notation."""
 
-    number = _number(value)
+    number = as_float(value)
     if not math.isfinite(number):
         return map_sheets.MISSING
     return f"{number:.2f}" if number >= 0.01 or number == 0 else f"{number:.1e}"
@@ -223,7 +216,7 @@ def _lacks_words(text: str) -> Words:
 
 
 def _families_words(row: Mapping[str, Any]) -> Words:
-    count = _number(row.get("families_observed"))
+    count = as_float(row.get("families_observed"))
     if not math.isfinite(count):
         return map_sheets.MISSING, map_sheets.MISSING
     names = [name for name in _text(row.get("families")).split(", ") if name]
@@ -237,7 +230,7 @@ def _families_words(row: Mapping[str, Any]) -> Words:
 def _drill_words(row: Mapping[str, Any]) -> Words:
     if not _text(row.get("drill_run")):
         return NOT_READ
-    volumes = int(_number(row.get("target_volumes")) or 0)
+    volumes = int(as_float(row.get("target_volumes")) or 0)
     english = [
         f"{volumes} target volume{'s' if volumes != 1 else ''}" if volumes else "no target volume"
     ]
@@ -256,7 +249,7 @@ def _drill_words(row: Mapping[str, Any]) -> Words:
             f"зарласан найдвартай байдлаар зорилтод хүрэх боломжгүй: хүрч болох хамгийн их итгэл "
             f"{most}, босго {cutoff}"
         )
-    holes = int(_number(row.get("programme_holes")) or 0)
+    holes = int(as_float(row.get("programme_holes")) or 0)
     if holes:
         english.append(f"{holes} programme hole{'s' if holes != 1 else ''}")
         mongolian.append(f"хөтөлбөрийн {holes} цооног")
@@ -268,7 +261,7 @@ def _drill_words(row: Mapping[str, Any]) -> Words:
 
 
 def _holes_words(row: Mapping[str, Any]) -> Words:
-    drilled = _number(row.get("holes_drilled"))
+    drilled = as_float(row.get("holes_drilled"))
     if not math.isfinite(drilled):
         return NOT_READ
     if not int(drilled):
@@ -285,7 +278,7 @@ def _holes_words(row: Mapping[str, Any]) -> Words:
     if shared:
         english.append(f"also in another area: {shared}")
         mongolian.append(f"өөр талбайд мөн орсон: {shared}")
-    total = _number(row.get("leading_log_bayes_factor_vs_null"))
+    total = as_float(row.get("leading_log_bayes_factor_vs_null"))
     if math.isfinite(total):
         english.append(f"leading model {total:+.1f} log against the null")
         mongolian.append(f"тэргүүлэх загвар тэг таамаглалтай харьцуулахад {total:+.1f} log")
@@ -346,7 +339,7 @@ def _moves_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -
     change, in English and Mongolian. ``weights`` are the area's ``area_weights`` rows."""
 
     def change(item) -> float:
-        return _number(item.get("weight_change"))
+        return as_float(item.get("weight_change"))
 
     barren = [item for item in weights if item.get("barren") is True]
     moved = sorted(
@@ -374,7 +367,7 @@ def _moves_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -
         mongolian.append(f"{MODEL_MONGOLIAN.get(label, label)} {span}")
         hole = _text(item.get("hole_moving_most"))
         if hole:
-            factor = factor_text(_number(item.get("hole_moving_most_bayes_factor")))
+            factor = factor_text(as_float(item.get("hole_moving_most_bayes_factor")))
             # The weight also moves with the surface readings the holes replace, so the hole is
             # named for its own Bayes factor, not as the cause of the whole change.
             english[-1] += f" ({hole} moved its Bayes factor most, x{factor} against barren ground)"
@@ -400,7 +393,7 @@ def _drilled_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]])
     if not _text(row.get("ranked_on")):
         return NOT_READ
     ranked = _ranked_on_words(row)
-    if not math.isfinite(_number(row.get("drilled_value_mean_usd"))):
+    if not math.isfinite(as_float(row.get("drilled_value_mean_usd"))):
         return ranked
     added, replaced = _added_words(row), _replaced_words(row)
     moves = _moves_words(row, weights)
@@ -413,7 +406,7 @@ def _drilled_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]])
 
 
 def _rank_before_words(row: Mapping[str, Any]) -> str:
-    before, change = _number(row.get("rank_before_drilling")), _number(row.get("rank_change"))
+    before, change = as_float(row.get("rank_before_drilling")), as_float(row.get("rank_change"))
     if not math.isfinite(before):
         return "-"
     if not change:
@@ -425,7 +418,7 @@ def _drilled_value_words(row: Mapping[str, Any]) -> str:
     """The value after drilling at each base rate and its decision, on the page; '-' where the
     area is ranked before drilling."""
 
-    if not math.isfinite(_number(row.get("drilled_value_mean_usd"))):
+    if not math.isfinite(as_float(row.get("drilled_value_mean_usd"))):
         return "-"
     values = " / ".join(_millions(row.get(f"drilled_value_mean_usd_{rate}")) for rate in BASE_RATES)
     decisions = " / ".join(_decision_words(row, f"drilled_decision_{rate}") for rate in BASE_RATES)
@@ -433,7 +426,7 @@ def _drilled_value_words(row: Mapping[str, Any]) -> str:
 
 
 def _prior_words(row: Mapping[str, Any]) -> Words:
-    share = _number(row.get("kl_share_of_ceiling"))
+    share = as_float(row.get("kl_share_of_ceiling"))
     if not math.isfinite(share):
         return map_sheets.MISSING, map_sheets.MISSING
     moved = f"{share:.0%} of the most it could move"
@@ -450,9 +443,9 @@ def _next_hole_words(row: Mapping[str, Any]) -> Words:
         return NOT_READ
     if not _text(row.get("best_hole")):
         return "no hole designed", "цооног төлөвлөөгүй"
-    per = _number(row.get("best_information_per_cost"))
+    per = as_float(row.get("best_information_per_cost"))
     value = _millions(row.get("best_value_of_information_usd"))
-    cost = f"{_number(row.get('best_hole_cost_usd')) / 1e3:,.0f}"
+    cost = f"{as_float(row.get('best_hole_cost_usd')) / 1e3:,.0f}"
     head = f"{row['best_hole']} ({row.get('best_hole_class')}): "
     return (
         head + f"USD {value} M for USD {cost} k"
@@ -466,7 +459,7 @@ def _share(value) -> str:
     """A share of draws as a percentage; below one half of one per cent, or above 99.5 % short
     of all, it is said so rather than rounded to none or all."""
 
-    number = _number(value)
+    number = as_float(value)
     if not math.isfinite(number):
         return map_sheets.MISSING
     if 0 < number < 0.005:
@@ -493,7 +486,7 @@ def _stability_words(summary: Mapping[str, Any]) -> Words:
         f"{RATE_WORDS[BASE_RATES[1]][1]} {overall[1]}-д; тусгай зөвшөөрлийнхөө эхний гуравт "
         f"{within[0]} ба {within[1]}-д орсон."
     )
-    kept = _number(summary.get("leading_model_kept"))
+    kept = as_float(summary.get("leading_model_kept"))
     if math.isfinite(kept):
         english += f" Its leading deposit model stays the leading one in {_share(kept)} of draws."
         mongolian += f" Тэргүүлэх ордын загвар нь түүврийн {_share(kept)}-д тэргүүлсээр байна."

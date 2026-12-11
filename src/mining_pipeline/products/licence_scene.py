@@ -33,6 +33,7 @@ import pandas as pd
 from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.core.sensitivity_doi import MAGNETIC_DOI_THRESHOLD
 from mining_pipeline.products import color_ramps
+from mining_pipeline.products.map_sheets import plain_number
 from mining_pipeline.products.scene_compose import (
     BEYOND_DOI_OPACITY,
     png_data_uri,
@@ -1198,10 +1199,10 @@ def model_check_channels(table: pd.DataFrame) -> dict[str, list[dict]]:
                     "to_m": float(row["to_m"]),
                     "value": VERDICT_LABELS.get(verdict, verdict.replace("_", " ")),
                     "source": f"{MODEL_CHECK_TABLE}: {row['source']}",
-                    "method": f"peak {_number(row['peak'])} against {_number(row['threshold'])}; "
+                    "method": f"peak {plain_number(row['peak'], digits=4)} against {plain_number(row['threshold'], digits=4)}; "
                     f"inside the DOI: {row['inside_doi']}"
                     + (
-                        f"; ensemble members reaching it: {_number(row['ensemble_agreement'])}"
+                        f"; ensemble members reaching it: {plain_number(row['ensemble_agreement'], digits=4)}"
                         if pd.notna(row.get("ensemble_agreement"))
                         else ""
                     ),
@@ -1269,14 +1270,6 @@ def layer_area(
     if held is None or held.is_empty:
         return None
     return next((name for name, outline in areas if outline.covers(held)), None)
-
-
-def _number(value) -> str:
-    try:
-        number = float(value)
-    except TypeError, ValueError:
-        return str(value)
-    return f"{number:.4g}" if math.isfinite(number) else "-"
 
 
 def read_table(path: Path) -> pd.DataFrame:

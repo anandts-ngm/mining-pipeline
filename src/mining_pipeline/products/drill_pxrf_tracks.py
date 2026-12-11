@@ -12,12 +12,12 @@ run's own.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pandas as pd
 
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.drilling import core_pxrf
 from mining_pipeline.core.drilling.database_run import DatabaseRun
 from mining_pipeline.core.drilling.drillholes import whole_share
@@ -84,11 +84,6 @@ def scale_record(
     }
 
 
-def _number(value) -> float | None:
-    number = float(value) if value is not None else math.nan
-    return number if math.isfinite(number) else None
-
-
 def _reading(row: Mapping[Any, Any], *, converted: bool, reason: str = "") -> dict[str, Any]:
     """One series' composite as the page lists it: its value, the share of it below detection
     and the limits that share stands for (open where a limit was not stated)."""
@@ -97,7 +92,7 @@ def _reading(row: Mapping[Any, Any], *, converted: bool, reason: str = "") -> di
         "instrument": str(row["series"]),
         "value_ppm": float(row["value_ppm"]),
         "censored_share": float(row["censored"]),
-        "censored_bound_ppm": _number(row.get("censored_bound_ppm")),
+        "censored_bound_ppm": optional_finite(row.get("censored_bound_ppm")),
         "coverage": whole_share(row["value_coverage"]),
         "converted": converted,
         "reason": reason,
@@ -210,7 +205,7 @@ def database_tracks(
                 continue
             value = float(row["value_ppm"])
             censored = float(row["censored"])
-            bound = _number(row.get("censored_bound_ppm"))
+            bound = optional_finite(row.get("censored_bound_ppm"))
             low, high = class_range(scale, value, bound, censored)
             share = float(row["converted_share"])
             intervals.append(

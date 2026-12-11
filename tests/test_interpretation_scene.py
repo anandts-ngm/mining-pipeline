@@ -624,6 +624,10 @@ def test_samples_and_log_channels_follow_the_packages():
     assert section["label"] == "Model check: sulphides (IP 2.5-D)"
     assert section["intervals"][0]["value"] == "explained by the log"
     assert volume["intervals"][0]["value"] == "not explained by the log"
+    # A peak is written as the sheets write a number, never with an exponent.
+    checks.loc[0, ["peak", "threshold"]] = [12345.6, 0.00004]
+    (section, _) = model_check_channels(checks)["H1"]
+    assert section["intervals"][0]["method"].startswith("peak 12,350 against 0.00004;")
     # The database's core pXRF channels give way to the element tracks; its other channels stay.
     assert _core_pxrf_channel("pxrf_bruker_cu") and _core_pxrf_channel("pxrf_reference_s")
     assert not _core_pxrf_channel("pxrf_rock_class") and not _core_pxrf_channel("logged_lithology")

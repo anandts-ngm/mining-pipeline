@@ -47,6 +47,7 @@ from urllib.parse import quote
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.economics.mine_economics import BASE_RATES
 from mining_pipeline.core.interpretation.area_ranking import (
     DIVERGENCE_BASIS,
@@ -83,7 +84,6 @@ from mining_pipeline.products.area_ranking_words import (
     _millions,
     _moves_words,
     _next_hole_words,
-    _number,
     _on_prior,
     _prior_words,
     _rank_before_words,
@@ -320,7 +320,7 @@ def _colours() -> dict[str, str]:
 
 def _label(row: Mapping[str, Any]) -> str:
     rank = row.get("rank")
-    if rank is None or not math.isfinite(_number(rank)):
+    if rank is None or not math.isfinite(as_float(rank)):
         return f"{row['area']} ({NOT_RANKED})"
     return f"{int(rank)}. {row['area']}"
 
@@ -694,7 +694,7 @@ def _stability_section(stability: Stability | None, rows, mongolian: Mapping[str
         )
 
     def rank_text(value) -> str:
-        number = _number(value)
+        number = as_float(value)
         return str(int(number)) if math.isfinite(number) else "-"
 
     body = []
@@ -702,9 +702,9 @@ def _stability_section(stability: Stability | None, rows, mongolian: Mapping[str
         leading = _text(item.get("leading_label"))
         factors = " ".join(
             (
-                f"{factor_text(_number(item.get('leading_bayes_factor_p05')))}-"
-                f"{factor_text(_number(item.get('leading_bayes_factor_p95')))}",
-                f"({factor_text(_number(item.get('leading_bayes_factor_p50')))})",
+                f"{factor_text(as_float(item.get('leading_bayes_factor_p05')))}-"
+                f"{factor_text(as_float(item.get('leading_bayes_factor_p95')))}",
+                f"({factor_text(as_float(item.get('leading_bayes_factor_p50')))})",
             )
         )
         cells = [
@@ -774,7 +774,7 @@ def _page(
         leading = _text(row.get("leading_label"))
         own = models.get((str(row["licence"]), str(row["area"])), [])
         cells = [
-            str(int(rank)) if rank is not None and math.isfinite(_number(rank)) else "-",
+            str(int(rank)) if rank is not None and math.isfinite(as_float(rank)) else "-",
             _rank_before_words(row),
             _named(str(row["licence"]), mongolian),
             _named(str(row["area"]), mongolian),
@@ -788,7 +788,7 @@ def _page(
             f"{_fraction(row.get('p_economic_low'))}-{_fraction(row.get('p_economic_high'))}",
             (
                 f"{_named(leading, mongolian)} ({_fraction(row.get('leading_weight'))}, "
-                f"{factor_text(_number(row.get('leading_bayes_factor')))})"
+                f"{factor_text(as_float(row.get('leading_bayes_factor')))})"
                 if leading
                 else "-"
             ),
@@ -886,7 +886,7 @@ def _drilled_summary(rows, weights) -> list[str]:
         return [*lines, "No ranked licence has a deposit check."]
     for row in drilled:
         head = f"- {row['licence']}, {row['area']}: {_text(row.get('ranked_on'))}"
-        if math.isfinite(_number(row.get("drilled_value_mean_usd"))):
+        if math.isfinite(as_float(row.get("drilled_value_mean_usd"))):
             head += (
                 f"; rank {_text(row.get('rank_before_drilling'))} before drilling, "
                 f"{_text(row.get('rank'))} after; mean value USD "
@@ -927,7 +927,7 @@ def _summary(project, status, rows, licences, stability=None, weights=()) -> str
                         )
                         + ")"
                     )
-                    if rank is not None and math.isfinite(_number(rank))
+                    if rank is not None and math.isfinite(as_float(rank))
                     else "-",
                     _rank_before_words(row),
                     str(row["licence"]),
@@ -947,7 +947,7 @@ def _summary(project, status, rows, licences, stability=None, weights=()) -> str
                         )
                         + ")"
                     )
-                    if math.isfinite(_number(row.get("drilled_value_mean_usd")))
+                    if math.isfinite(as_float(row.get("drilled_value_mean_usd")))
                     else "-",
                     f"{_chance(row.get('p_deposit_low'))}-{_chance(row.get('p_deposit_high'))}",
                     f"{_millions(row.get('conditional_value_mean_usd'))} "
@@ -955,7 +955,7 @@ def _summary(project, status, rows, licences, stability=None, weights=()) -> str
                     f"{_fraction(row.get('p_economic_low'))}-"
                     f"{_fraction(row.get('p_economic_high'))}",
                     f"{leading} ({_fraction(row.get('leading_weight'))}, "
-                    f"{factor_text(_number(row.get('leading_bayes_factor')))})"
+                    f"{factor_text(as_float(row.get('leading_bayes_factor')))})"
                     if leading
                     else "-",
                     _fraction(row.get("barren_weight")),
@@ -1026,9 +1026,9 @@ def _stability_summary(stability: Stability | None, rows) -> list[str]:
                     " / ".join(_share(item[f"top_three_overall_{r}"]) for r in BASE_RATES),
                     ranks,
                     f"{leading} ({_share(item.get('leading_model_kept'))})" if leading else "-",
-                    f"{factor_text(_number(item.get('leading_bayes_factor_p05')))}-"
-                    f"{factor_text(_number(item.get('leading_bayes_factor_p95')))} "
-                    f"({factor_text(_number(item.get('leading_bayes_factor_p50')))})"
+                    f"{factor_text(as_float(item.get('leading_bayes_factor_p05')))}-"
+                    f"{factor_text(as_float(item.get('leading_bayes_factor_p95')))} "
+                    f"({factor_text(as_float(item.get('leading_bayes_factor_p50')))})"
                     if leading
                     else "-",
                     values,
@@ -1088,7 +1088,7 @@ def write_ranking(
             drilled_moves=_moves_words(
                 row, models.get((str(row["licence"]), str(row["area"])), [])
             )[0]
-            if math.isfinite(_number(row.get("drilled_value_mean_usd")))
+            if math.isfinite(as_float(row.get("drilled_value_mean_usd")))
             else None,
         )
         for row in rows
@@ -1233,8 +1233,8 @@ def write_ranking(
             "decision": row.get("decision"),
             "drilled_decision": row.get("drilled_decision"),
             "base_rate": row.get("base_rate"),
-            "value_mean_usd_m": round(_number(row.get("value_mean_usd")) / 1e6, 2)
-            if math.isfinite(_number(row.get("value_mean_usd")))
+            "value_mean_usd_m": round(as_float(row.get("value_mean_usd")) / 1e6, 2)
+            if math.isfinite(as_float(row.get("value_mean_usd")))
             else None,
             **{
                 name: row.get(name)
@@ -1255,8 +1255,8 @@ def write_ranking(
                 )
             },
             **{
-                name: round(_number(row.get(column)) / 1e6, 2)
-                if math.isfinite(_number(row.get(column)))
+                name: round(as_float(row.get(column)) / 1e6, 2)
+                if math.isfinite(as_float(row.get(column)))
                 else None
                 for name, column in (
                     ("value_mean_usd_m_low", "value_mean_usd_low"),
