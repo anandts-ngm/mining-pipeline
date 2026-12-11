@@ -22,7 +22,7 @@ def execute(
     """Draw the run in ``magnetics_run`` (its scientific folder) into ``output/package``;
     ``satellite_run`` adds its natural colour as the maps' faded background."""
 
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
+    from mining_pipeline.core.spatial.vector_io import read_boundary_in, read_layer_in
     from mining_pipeline.engine.workflows.package_layers import background, package_lineage
     from mining_pipeline.products import geology_map
     from mining_pipeline.products.magnetics_package import PackageSpec, write_package
@@ -33,7 +33,7 @@ def execute(
     run = Path(magnetics_run).resolve()
     runs = [run, *([Path(satellite_run)] if satellite_run is not None else [])]
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
-    boundary = read_layer_in(beside(spec.boundary, base), None, spec.epsg)
+    boundary = read_boundary_in(beside(spec.boundary, base), spec.epsg)
     terrain = beside(spec.terrain, base) if spec.terrain else None
     facts = write_package(
         run,

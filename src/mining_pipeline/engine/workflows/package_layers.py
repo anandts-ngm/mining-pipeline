@@ -42,14 +42,14 @@ def presentation_layers(spec, base: Path) -> dict[str, Any]:
     ``terrain`` (a path or ``None``) of a ``sheet_package.PresentationSpec``, in its EPSG, and
     ``geology`` (``geology_map.GeologyLayer``s) where the specification declares a map."""
 
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
+    from mining_pipeline.core.spatial.vector_io import read_boundary_in, read_layer_in
     from mining_pipeline.products import geology_map
 
     geology = geology_map.read_all(getattr(spec, "geology", ()), base, spec.epsg)
     return ({"geology": geology} if geology else {}) | {
         "boundary": None
         if spec.boundary is None
-        else read_layer_in(beside(spec.boundary, base), None, spec.epsg),
+        else read_boundary_in(beside(spec.boundary, base), spec.epsg),
         "areas": [
             (
                 item.name,

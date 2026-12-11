@@ -188,12 +188,15 @@ def clone_input(operation: OperationPhase, source: Path, destination: Path):
 
 
 def read_boundary(operation: OperationPhase):
-    """The ``boundary`` input in the project's target CRS."""
+    """The ``boundary`` input in the project's target CRS: in the CRS its file reports, else the
+    one the configuration declares for it (``boundary.source_epsg``), else, for KML or KMZ, the
+    project's geographic CRS (``vector_io.read_boundary``)."""
 
     from mining_pipeline.core.spatial.vector_io import read_boundary as read
 
     config = operation.config
     return read(
         operation.path("boundary"),
-        assume_epsg=config.boundary.source_epsg or config.crs.source_geographic_epsg,
+        assume_epsg=config.crs.source_geographic_epsg,
+        declared_epsg=config.boundary.source_epsg,
     ).to_crs(epsg=config.target_epsg)

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.spatial.vector_io import read_layer_in
+from mining_pipeline.core.spatial.vector_io import read_boundary_in, read_layer_in
 
 __all__ = ["execute", "source_paths"]
 
@@ -67,7 +67,7 @@ def _execute(spec_path: Path, output: Path, *, ip_runs, ip_volume_runs, kind: st
     base = spec_path.parent
     spec = PackageSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
     lines = read_runs([Path(run) for run in ip_runs], spec.epsg)
-    boundary = read_layer_in(beside(spec.boundary, base), None, spec.epsg)
+    boundary = read_boundary_in(beside(spec.boundary, base), spec.epsg)
     details = [
         (
             area.name,

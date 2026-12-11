@@ -52,14 +52,18 @@ def metadata_archive(source, indexes=None):
     )
 
 
-def read_physical(dataset, indexes=1, **kwargs):
-    """Read masked physical values: stored value * band scale + band offset."""
+def read_physical(dataset, indexes=1, *, calibration=None, **kwargs):
+    """Read masked physical values: stored value * band scale + band offset.
+
+    ``calibration`` is the stored raster whose scale and offset apply where ``dataset`` is a
+    warped view of it, whose values a warp copies without applying them."""
     import numpy as np
 
+    stored = dataset if calibration is None else calibration
     data = dataset.read(indexes, masked=True, **kwargs).astype("float64")
     bands = [indexes] if isinstance(indexes, int) else list(indexes)
-    scales = np.array([dataset.scales[i - 1] for i in bands])
-    offsets = np.array([dataset.offsets[i - 1] for i in bands])
+    scales = np.array([stored.scales[i - 1] for i in bands])
+    offsets = np.array([stored.offsets[i - 1] for i in bands])
     shape = () if isinstance(indexes, int) else (-1, 1, 1)
     return np.ma.masked_invalid(data * scales.reshape(shape) + offsets.reshape(shape))
 
@@ -93,11 +97,20 @@ def elevation_unit_factor(dataset):
     return factors[unit.casefold()]
 
 
-def read_elevation(dataset, **kwargs):
+def read_elevation(dataset, indexes=1, *, calibration=None, **kwargs):
+    """Masked heights in metres: a terrain raster's stored values through its band scale and
+    offset (:func:`read_physical`) in its declared unit converted to metres
+    (:func:`elevation_unit_factor`), after the raster is checked as a terrain source.
+
+    ``calibration`` is the stored raster ``dataset`` is a warped view of; its scale, offset and
+    unit are the ones that apply, and it is the one checked."""
     from mining_pipeline.core.terrain.global_dem import validate_terrain_source
 
-    validate_terrain_source(dataset)
-    return read_physical(dataset, **kwargs) * elevation_unit_factor(dataset)
+    stored = dataset if calibration is None else calibration
+    validate_terrain_source(stored)
+    return read_physical(dataset, indexes, calibration=stored, **kwargs) * elevation_unit_factor(
+        stored
+    )
 
 
 def source_contract(source):

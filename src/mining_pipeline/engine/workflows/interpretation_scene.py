@@ -470,9 +470,9 @@ def _outlines(
     """The licence boundary, the named areas (``(name, outline)``, in the order declared) and
     the extent the view draws: the boundary's bounds widened by ``margin_m``."""
 
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
+    from mining_pipeline.core.spatial.vector_io import read_boundary_in, read_layer_in
 
-    boundary = read_layer_in(beside(spec.boundary, base), None, spec.epsg)
+    boundary = read_boundary_in(beside(spec.boundary, base), spec.epsg)
     areas = [
         (
             area.name,

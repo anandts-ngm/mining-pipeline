@@ -297,3 +297,36 @@ def test_voxel_percentile_classes_follow_the_susceptibility_ramp(tmp_path):
     assert colours == expected
     # The geophysics rainbow: its most magnetic colour is the magenta peak.
     assert colours[-1] == "184,38,161,255"
+
+
+def test_a_terrain_stored_in_feet_or_decimetres_shades_as_the_same_ground_in_metres(tmp_path):
+    """The relief reads heights in metres through the terrain's band scale, offset and declared
+    unit (``raster_writers.read_elevation``); read as stored, a terrain in feet would shade 3.28
+    times steeper than the same ground in metres."""
+
+    heights = 2_000.0 + 30.0 * np.random.default_rng(7).random((40, 40))
+    transform = Affine(20.0, 0.0, 500_000.0, 0.0, -20.0, 5_000_800.0)
+    stored = {
+        "m": (heights, [1.0], "m"),
+        "ft": (heights / 0.3048, [1.0], "ft"),
+        "dm": (heights * 10.0, [0.1], "m"),
+    }
+    paths = {
+        name: _write_test_raster(
+            tmp_path / f"{name}.tif",
+            values.astype("float64"),
+            crs=f"EPSG:{EPSG}",
+            transform=transform,
+            scales=scales,
+            offsets=[0.0],
+            units=unit,
+        )  # fmt: skip
+        for name, (values, scales, unit) in stored.items()
+    }
+    frame = (500_040.0, 500_760.0, 5_000_040.0, 5_000_760.0)
+    reference = map_sheets.terrain_relief(paths["m"], frame, EPSG)
+    assert reference is not None
+    for path in (paths["ft"], paths["dm"]):
+        relief = map_sheets.terrain_relief(path, frame, EPSG)
+        assert relief is not None
+        assert np.allclose(relief.shade, reference.shade, equal_nan=True)

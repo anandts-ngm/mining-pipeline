@@ -200,16 +200,15 @@ def _reading(ctx: Context, targets, model, kind: str, settings):
 def _candidates(ctx: Context, model, focus, search, ground, depth, geophysics, readings):
     """Every candidate over every ground, each kind's refusals counted, ids not yet given."""
 
-    import geopandas as gpd
-
     from mining_pipeline.core.drilling.survey_design import (
         ip_candidates,
         magnetic_candidates,
         soil_candidates,
     )
+    from mining_pipeline.core.spatial.vector_io import read_boundary_in
 
     epsg = int(ctx.spec["epsg"])
-    boundary = gpd.read_file(ctx.path(ctx.spec["boundary"])).to_crs(epsg).geometry.union_all()
+    boundary = read_boundary_in(ctx.path(ctx.spec["boundary"]), epsg).geometry.union_all()
     existing = list((geophysics or {}).get("ip", {}).get("footprints") or [])
     found, refused = [], {kind: {} for kind in readings}
     for f in focus:

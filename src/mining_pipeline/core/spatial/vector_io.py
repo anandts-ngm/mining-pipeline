@@ -335,18 +335,49 @@ def _polygonise_closed_rings(gdf):
     return repaired, True
 
 
-def read_boundary(path: Path, assume_epsg: int = 4326):
-    """Read a KMZ/KML (or any OGR-readable) boundary into a GeoDataFrame.
-
-    KMZ is unzipped to a temp dir and the contained KML is read. KML carries no
-    CRS, so we assume ``assume_epsg`` (WGS84) when none is present. Returns a
-    GeoDataFrame with a defined CRS.
-    """
-    return read_boundary_with_provenance(path, assume_epsg=assume_epsg).gdf
+#: The formats whose coordinates are longitude and latitude on WGS84 by their own definition
+#: (OGC KML 2.2, 07-147r2, section 6.2), so a layer of them that reports no CRS still has one.
+GEOGRAPHIC_FORMATS = frozenset({".kml", ".kmz"})
 
 
-def read_boundary_with_provenance(path: Path, assume_epsg: int = 4326) -> BoundaryReadResult:
-    """Read a boundary and retain how its CRS and KMZ member were selected.
+def read_boundary(
+    path: Path,
+    assume_epsg: int = 4326,
+    *,
+    declared_epsg: int | None = None,
+    layer: str | None = None,
+):
+    """A licence or area boundary as a GeoDataFrame in its own CRS
+    (:func:`read_boundary_with_provenance`)."""
+
+    return read_boundary_with_provenance(
+        path, assume_epsg=assume_epsg, declared_epsg=declared_epsg, layer=layer
+    ).gdf
+
+
+def read_boundary_in(
+    path: Path, epsg: int, *, declared_epsg: int | None = None, layer: str | None = None
+):
+    """A boundary (:func:`read_boundary`) reprojected to ``epsg``."""
+
+    return to_target_crs(read_boundary(path, declared_epsg=declared_epsg, layer=layer), epsg)
+
+
+def read_boundary_with_provenance(
+    path: Path,
+    assume_epsg: int = 4326,
+    *,
+    declared_epsg: int | None = None,
+    layer: str | None = None,
+) -> BoundaryReadResult:
+    """Read a boundary (``layer``, else its file's first layer, or a File Geodatabase's one
+    licence layer) and retain how its CRS and KMZ member were selected.
+
+    A layer that reports its CRS is read in it. One that reports none takes ``declared_epsg``,
+    the CRS its configuration declares for it, and failing that, only where it is KML or KMZ
+    (:data:`GEOGRAPHIC_FORMATS`), ``assume_epsg``, the geographic CRS the format defines. Any
+    other file without a CRS is refused: its numbers could be in any CRS, and stamping one on
+    them would place the licence wherever they happen to fall.
 
     KMZ members are copied by bytes to a fixed temporary filename instead of being
     extracted by their archive path. This keeps archive traversal and ambiguous
@@ -384,15 +415,22 @@ def read_boundary_with_provenance(path: Path, assume_epsg: int = 4326) -> Bounda
                 raise ValueError(f"KMZ contains ambiguous KML members: {path}")
             target = Path(tmp) / "boundary.kml"
             target.write_bytes(zf.read(selected_member))
-            gdf, _ = _read_vector(target)
+            gdf, _ = _read_vector(target, layer)
     else:
-        gdf, selected_layer = _read_vector(path)
+        gdf, selected_layer = _read_vector(path, layer)
         if selected_layer is not None:
             selected_member = selected_layer
 
     crs_evidence: Literal["reader-reported", "configured-assumption"] = "reader-reported"
     if gdf.crs is None:
-        gdf = gdf.set_crs(epsg=assume_epsg)
+        if declared_epsg is not None:
+            gdf = gdf.set_crs(epsg=declared_epsg)
+        elif path.suffix.casefold() in GEOGRAPHIC_FORMATS:
+            gdf = gdf.set_crs(epsg=assume_epsg)
+        else:
+            raise ValueError(
+                f"{path} ({layer or 'first layer'}) declares no CRS and none is declared for it"
+            )
         crs_evidence = "configured-assumption"
     gdf, polygonised = _polygonise_closed_rings(gdf)
     source_epsg = gdf.crs.to_epsg() if gdf.crs is not None else None
@@ -406,9 +444,8 @@ def read_boundary_with_provenance(path: Path, assume_epsg: int = 4326) -> Bounda
     )
 
 
-def _read_vector(path: Path):
-    layer: str | None = None
-    if path.is_dir() and path.suffix.casefold() == ".gdb":
+def _read_vector(path: Path, layer: str | None = None):
+    if layer is None and path.is_dir() and path.suffix.casefold() == ".gdb":
         layers = tuple(layer_names(path))
         candidates = tuple(
             name

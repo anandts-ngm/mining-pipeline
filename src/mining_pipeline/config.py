@@ -244,8 +244,8 @@ class BoundaryConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     input_no: int = 8
-    #: Native CRS of the registered boundary when it is already projected. ``None`` falls back to
-    #: the project's general source-geographic CRS for legacy KMZ/KML boundaries.
+    #: The CRS of the registered boundary where its file reports none. ``None`` leaves a KML or
+    #: KMZ boundary in the project's source-geographic CRS and refuses any other without a CRS.
     source_epsg: int | None = None
 
 

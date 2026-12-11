@@ -574,10 +574,10 @@ def licence_boundary(path: Path, layer: str | None, epsg: int):
 
     from shapely import force_2d
 
-    from mining_pipeline.core.spatial.vector_io import layer_info, layer_names, read_layer_in
+    from mining_pipeline.core.spatial.vector_io import layer_info, layer_names, read_boundary_in
 
     read = layer or layer_names(path)[0]
-    frame = read_layer_in(path, read, epsg)
+    frame = read_boundary_in(path, epsg, layer=read)
     shape = force_2d(frame.geometry.union_all())
     if shape.is_empty or shape.geom_type not in ("Polygon", "MultiPolygon"):
         raise ValueError(

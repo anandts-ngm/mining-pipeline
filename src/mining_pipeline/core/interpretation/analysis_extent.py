@@ -188,17 +188,16 @@ def declared_extent(spec: dict[str, Any], *, resolve: Callable[[Any], Path]):
     record of each footprint (``None`` for a vector file) and the boundary it was clipped to.
     """
 
-    import geopandas as gpd
     import shapely
 
-    from mining_pipeline.core.spatial.vector_io import read_layer_in
+    from mining_pipeline.core.spatial.vector_io import read_boundary_in, read_layer_in
 
     epsg = int(spec["epsg"])
     declared = spec["grid"]["extent"]
     if not isinstance(declared, dict):
         return read_layer_in(resolve(declared), None, epsg).geometry.union_all(), None, None
     boundary = (
-        gpd.read_file(resolve(spec["boundary"])).to_crs(epsg).geometry.union_all()
+        read_boundary_in(resolve(spec["boundary"]), epsg).geometry.union_all()
         if declared.get("clip_to_boundary", True)
         else None
     )

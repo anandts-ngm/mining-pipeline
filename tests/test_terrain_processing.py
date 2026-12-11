@@ -438,3 +438,30 @@ def test_the_licence_polygon_is_widened_by_its_buffer(tmp_path):
     # side, less the rounded corners.
     assert 90 <= valid[0.0] <= 100
     assert valid[60.0] >= valid[0.0] + 60
+
+
+def test_a_warped_view_of_a_terrain_reads_heights_through_the_stored_rasters_calibration(
+    tmp_path,
+):
+    """The comparison of two terrains reads each through a warped view onto a shared grid; the
+    view's values are the stored ones, and the stored raster's scale, offset and unit turn them
+    into metres (``read_elevation(view, calibration=stored)``)."""
+
+    from rasterio.vrt import WarpedVRT
+
+    heights = np.full((10, 10), 1_234.5)
+    path = write_raster(
+        tmp_path / "feet.tif",
+        (heights / 0.3048 * 10.0).astype("float64"),
+        crs="EPSG:32649",
+        transform=from_origin(600000, 5100000, 30, 30),
+        scales=[0.1],
+        offsets=[0.0],
+        units="ft",
+    )
+    with (
+        rasterio.open(path) as stored,
+        WarpedVRT(stored, crs=stored.crs, dtype="float64", nodata=np.nan) as view,
+    ):
+        assert np.allclose(read_elevation(stored), heights)
+        assert np.allclose(read_elevation(view, calibration=stored), heights)

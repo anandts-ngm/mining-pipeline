@@ -385,9 +385,9 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
     if spec.get("area_id_column") is not None and not spec.get("boundary"):
         raise ValueError("area_id_column requires a licence boundary")
     if spec.get("boundary"):
-        import geopandas as gpd
+        from mining_pipeline.core.spatial.vector_io import read_boundary
 
-        aoi = gpd.read_file(resolve_path(spec["boundary"], base=base))
+        aoi = read_boundary(resolve_path(spec["boundary"], base=base))
         if aoi.crs is None or aoi.empty or not aoi.geometry.is_valid.all():
             raise ValueError("satellite boundary must contain valid geometry in a declared CRS")
         identity_column = spec.get("area_id_column")

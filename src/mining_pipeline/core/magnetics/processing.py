@@ -77,10 +77,11 @@ def resolve_registered_support(config, register) -> tuple[Any, Path | None]:
     """Resolve the registered boundary and terrain exactly as pipeline inputs bind them."""
 
     boundary_path, dem_path = resolve_registered_support_paths(config, register)
-    boundary_source_epsg = config.boundary.source_epsg or config.crs.source_geographic_epsg
-    boundary = vector_io.read_boundary(boundary_path, assume_epsg=boundary_source_epsg).to_crs(
-        epsg=config.target_epsg
-    )
+    boundary = vector_io.read_boundary(
+        boundary_path,
+        assume_epsg=config.crs.source_geographic_epsg,
+        declared_epsg=config.boundary.source_epsg,
+    ).to_crs(epsg=config.target_epsg)
     return boundary, dem_path
 
 

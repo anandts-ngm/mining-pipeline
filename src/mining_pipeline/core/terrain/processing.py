@@ -435,12 +435,8 @@ def _compare(comparison, records, output, base):
                 vertical_offset_m=shift,
             )
             for _, window in destination.block_windows(1):
-                first_values = (
-                    a.read(1, masked=True, window=window) * first.scales[0] + first.offsets[0]
-                )
-                second_values = (
-                    b.read(1, masked=True, window=window) * second.scales[0] + second.offsets[0]
-                )
+                first_values = raster_writers.read_elevation(a, window=window, calibration=first)
+                second_values = raster_writers.read_elevation(b, window=window, calibration=second)
                 difference = np.ma.masked_invalid(second_values + shift - first_values)
                 raster_writers.write_masked(
                     destination, difference.astype("float32"), window=window
@@ -650,12 +646,11 @@ def process(spec: dict, output_dir: Path, *, base: Path) -> dict:
     source_files = source_paths(spec, base=base)
     boundary, boundary_files = None, ()
     if settings.boundary is not None:
-        import geopandas as gpd
-
         from mining_pipeline.core.spatial.sidecars import find_sidecars
+        from mining_pipeline.core.spatial.vector_io import read_boundary
 
         boundary_path = _resolve(settings.boundary, base)
-        frame = gpd.read_file(boundary_path)
+        frame = read_boundary(boundary_path)
         if frame.crs is None or frame.empty or not frame.geometry.is_valid.all():
             raise ScientificPrerequisiteError(
                 "terrain boundary needs valid geometry and a declared CRS"

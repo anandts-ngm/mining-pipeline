@@ -290,12 +290,13 @@ def terrain_relief(terrain: Path, frame, epsg: int) -> Relief | None:
 
     import rasterio
 
+    from mining_pipeline.core.spatial.raster_writers import read_elevation
+
     with rasterio.open(terrain) as dataset:
         window = _frame_window(dataset, frame, epsg, margin=2)
         if window is None:
             return None
-        elevation = dataset.read(1, window=window, masked=True).astype(float).filled(np.nan)
-        elevation = elevation * dataset.scales[0] + dataset.offsets[0]
+        elevation = read_elevation(dataset, window=window).filled(np.nan)
         transform = dataset.window_transform(window)
         crs = dataset.crs
     if not np.isfinite(elevation).any():

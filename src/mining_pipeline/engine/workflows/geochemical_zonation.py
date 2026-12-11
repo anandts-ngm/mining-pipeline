@@ -912,8 +912,6 @@ def execute(
     ``holes.database`` reads; the two go together.
     """
 
-    import geopandas as gpd
-
     from mining_pipeline.core.geochemistry.zonation_sources import (
         crm_calibration,
         data_counts,
@@ -921,6 +919,7 @@ def execute(
         surface_population,
     )
     from mining_pipeline.core.magnetics.bodies import terrain_sampler
+    from mining_pipeline.core.spatial.vector_io import read_boundary_in
     from mining_pipeline.products import geochemical_zonation as products
 
     spec_path, output = Path(spec_path).resolve(), Path(output).resolve()
@@ -935,7 +934,7 @@ def execute(
         )  # fmt: skip
     output.mkdir(parents=True, exist_ok=True)
     notes: list[str] = []
-    boundary = gpd.read_file(beside(spec.boundary, base)).to_crs(spec.epsg)
+    boundary = read_boundary_in(beside(spec.boundary, base), spec.epsg)
     terrain = terrain_sampler(
         beside(spec.terrain, base) if spec.terrain else None,
         epsg=spec.epsg,

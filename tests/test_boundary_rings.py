@@ -109,3 +109,67 @@ def test_a_polygonised_boundary_carries_no_third_ordinate(tmp_path):
     for x, y in geometry.exterior.coords:
         assert isinstance(x, float) and isinstance(y, float)
     assert geometry.area > 0.0
+
+
+def _bare(tmp_path, name):
+    """A boundary file whose layer reports no CRS."""
+
+    path = tmp_path / name
+    gpd.GeoDataFrame({"Name": ["XV-022905"]}, geometry=[Polygon(RING)]).to_file(path)  # ty: ignore[no-matching-overload]
+    return path
+
+
+@pytest.mark.parametrize("name", ["bare.gpkg", "bare.shp"])
+def test_a_boundary_without_a_crs_is_refused_unless_one_is_declared(tmp_path, name):
+    """Projected numbers stamped with the geographic default would put the licence nowhere: a
+    file that reports no CRS takes the one its configuration declares, and only KML, whose
+    coordinates are longitude and latitude by definition, falls back to the geographic CRS."""
+
+    path = _bare(tmp_path, name)
+    with pytest.raises(ValueError, match="declares no CRS"):
+        vector_io.read_boundary(path)
+    with pytest.raises(ValueError, match="declares no CRS"):
+        vector_io.read_boundary_in(path, EPSG)
+
+    result = vector_io.read_boundary_with_provenance(path, declared_epsg=EPSG)
+    assert result.gdf.crs.to_epsg() == EPSG
+    assert result.crs_evidence == "configured-assumption"
+    assert result.gdf.geometry.iloc[0].bounds == pytest.approx(
+        (444_931.0, 5_094_215.0, 462_143.0, 5_108_896.0)
+    )
+
+
+def test_a_declared_crs_never_overrides_the_one_a_file_reports(tmp_path):
+    path = _write(tmp_path, Polygon(RING))
+    result = vector_io.read_boundary_with_provenance(path, declared_epsg=4326)
+
+    assert result.gdf.crs.to_epsg() == EPSG
+    assert result.crs_evidence == "reader-reported"
+
+
+def test_a_kml_boundary_is_read_on_wgs84(tmp_path):
+    path = tmp_path / "licence.kml"
+    lonlat = Polygon([(97.10, 45.90), (97.30, 45.90), (97.30, 46.00), (97.10, 46.00)])
+    gpd.GeoDataFrame({"Name": ["XV-022905"]}, geometry=[lonlat], crs="EPSG:4326").to_file(  # ty: ignore[no-matching-overload]
+        path, driver="KML"
+    )
+
+    frame = vector_io.read_boundary(path)
+    assert frame.crs.to_epsg() == 4326
+    assert frame.geometry.iloc[0].bounds == pytest.approx((97.10, 45.90, 97.30, 46.00))
+    projected = vector_io.read_boundary_in(path, EPSG)
+    assert projected.crs.to_epsg() == EPSG
+
+
+def test_a_named_boundary_layer_is_read_rather_than_the_first(tmp_path):
+    path = tmp_path / "areas.gpkg"
+    shifted = Polygon([(x + 50_000.0, y) for x, y in RING])
+    gpd.GeoDataFrame({"Name": ["other"]}, geometry=[shifted], crs=f"EPSG:{EPSG}").to_file(  # ty: ignore[no-matching-overload]
+        path, layer="first", driver="GPKG"
+    )
+    gpd.GeoDataFrame({"Name": ["licence"]}, geometry=[Polygon(RING)], crs=f"EPSG:{EPSG}").to_file(  # ty: ignore[no-matching-overload]
+        path, layer="licence", driver="GPKG"
+    )
+
+    assert vector_io.read_boundary(path)["Name"].iloc[0] == "other"
+    assert vector_io.read_boundary(path, layer="licence")["Name"].iloc[0] == "licence"

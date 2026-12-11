@@ -532,9 +532,9 @@ def collar_surface(spec: dict[str, Any], *, resolve, base):
 def licence_area(spec: dict[str, Any], resolve):
     """The licence the specification's ``boundary`` outlines, in its EPSG, as one geometry."""
 
-    import geopandas as gpd
+    from mining_pipeline.core.spatial.vector_io import read_boundary_in
 
-    return gpd.read_file(resolve(spec["boundary"])).to_crs(int(spec["epsg"])).geometry.union_all()
+    return read_boundary_in(resolve(spec["boundary"]), int(spec["epsg"])).geometry.union_all()
 
 
 def site_paths(spec: dict[str, Any], resolve) -> list[Path]:
