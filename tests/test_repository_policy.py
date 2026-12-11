@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from tests.repository_policy import (
-    APPROVED_SYNTHETIC_FIXTURES,
+    APPROVED_EXACT_FILES,
     artifact_violations,
     node_toolchain_violations,
     repository_policy_violations,
@@ -74,8 +74,10 @@ def test_gitignore_keeps_private_files_local_and_project_files_trackable(tmp_pat
         *LOCAL_CONFIGURATION_PATHS,
         "node_modules/typescript/package.json",
         "nested/.npmrc",
+        "docs/images/another.png",
     }
     allowed = {
+        "docs/images/mining-engine-logo.png",
         ".env.example",
         "nested/.env.example",
         "config/methodology/execution_policy.json",
@@ -610,13 +612,16 @@ def test_control_runtime_and_private_roots_are_forbidden(path: str) -> None:
     assert artifact_violations(REPOSITORY_ROOT, (PurePosixPath(path),)) == (path,)
 
 
-def test_fixture_exceptions_are_exact_not_directory_wide() -> None:
-    assert not APPROVED_SYNTHETIC_FIXTURES
-    path = PurePosixPath("tests/fixtures/synthetic/arbitrary.gpkg")
-    assert artifact_violations(REPOSITORY_ROOT, (path,)) == (str(path),)
+def test_exact_file_exceptions_are_exact_not_directory_wide() -> None:
+    assert set(APPROVED_EXACT_FILES) == {PurePosixPath("docs/images/mining-engine-logo.png")}
+    for path in (
+        PurePosixPath("tests/fixtures/synthetic/arbitrary.gpkg"),
+        PurePosixPath("docs/images/another.png"),
+    ):
+        assert artifact_violations(REPOSITORY_ROOT, (path,)) == (str(path),)
 
 
-def test_fixture_hash_exceptions_reject_changed_bytes_and_symlinks(tmp_path, monkeypatch):
+def test_exact_file_exceptions_reject_changed_bytes_and_symlinks(tmp_path, monkeypatch):
     import hashlib
 
     from tests import repository_policy
@@ -628,7 +633,7 @@ def test_fixture_hash_exceptions_reject_changed_bytes_and_symlinks(tmp_path, mon
     candidate.write_bytes(original)
     monkeypatch.setattr(
         repository_policy,
-        "APPROVED_SYNTHETIC_FIXTURES",
+        "APPROVED_EXACT_FILES",
         {relative: hashlib.sha256(original).hexdigest()},
     )
     assert artifact_violations(tmp_path, (relative,)) == ()

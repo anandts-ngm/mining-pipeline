@@ -1,3 +1,5 @@
+<img src="docs/images/mining-engine-logo.png" width="128" alt="mining-pipeline">
+
 # mining-pipeline
 
 The exploration data pipeline for the company's mineral licences. It takes field and survey

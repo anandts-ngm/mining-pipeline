@@ -218,3 +218,6 @@ Thumbs.db
 
 # Scratch renders and headless QGIS validation scripts written during visual QA.
 tmp/
+
+# The README's icon, the one image tracked (tests/repository_policy.py names its exact bytes).
+!/docs/images/mining-engine-logo.png

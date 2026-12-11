@@ -165,8 +165,16 @@ FORBIDDEN_SUFFIXES = frozenset(
     }
 )
 
-# Synthetic fixture exceptions must identify one file and its exact bytes.
-APPROVED_SYNTHETIC_FIXTURES: Mapping[PurePosixPath, str] = MappingProxyType({})
+# A file of a forbidden kind is tracked only when it is named here with the SHA-256 of its exact
+# bytes, so an exception never reaches a folder, a suffix or a changed copy: the README's icon (the
+# mining-engine GitLab project's avatar).
+APPROVED_EXACT_FILES: Mapping[PurePosixPath, str] = MappingProxyType(
+    {
+        PurePosixPath(
+            "docs/images/mining-engine-logo.png"
+        ): "8c8247e7071adfe3fb78de836b2489bd6e0c6bb0b50c607c155fa07d6dcf46c9",
+    }
+)
 
 SECRET_PATTERNS: Mapping[str, re.Pattern[str]] = MappingProxyType(
     {
@@ -248,13 +256,13 @@ def artifact_violations(
 ) -> tuple[str, ...]:
     violations: list[str] = []
     for path in paths:
-        if is_exact_approved_fixture(repository_root, path):
+        if is_exact_approved_file(repository_root, path):
             continue
         # The root .npmrc is the repository's own npm configuration, whose one setting
         # node_toolchain_violations checks; any other .npmrc may hold a registry token.
         if path == PurePosixPath(NPM_CONFIGURATION):
             continue
-        if path in APPROVED_SYNTHETIC_FIXTURES:
+        if path in APPROVED_EXACT_FILES:
             violations.append(str(path))
             continue
         parts = {part.casefold() for part in path.parts}
@@ -297,8 +305,8 @@ def artifact_violations(
     return tuple(violations)
 
 
-def is_exact_approved_fixture(repository_root: Path, path: PurePosixPath) -> bool:
-    expected = APPROVED_SYNTHETIC_FIXTURES.get(path)
+def is_exact_approved_file(repository_root: Path, path: PurePosixPath) -> bool:
+    expected = APPROVED_EXACT_FILES.get(path)
     if expected is None:
         return False
     return _is_safe_exact_file(repository_root, path, expected)
