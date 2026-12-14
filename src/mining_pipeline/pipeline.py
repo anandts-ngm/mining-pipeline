@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +20,7 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.code_identity import CODE_IDENTITY_ALGORITHM, scoped_code_digest
 from mining_pipeline.core.datasets.environment_identity import execution_environment
 from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_json
+from mining_pipeline.core.datasets.paths import remove_tree
 from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
 from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
 from mining_pipeline.core.execution_policy import ExecutionPolicyBinding, resolve_execution_policy
@@ -174,7 +174,7 @@ def _discard_partial_stage(layout: RunLayout, phase_id: str) -> None:
         stage.resolve().relative_to(layout.staging_root.resolve())
     except ValueError as exc:
         raise ResumeError(f"partial phase staging escapes the run: {stage}") from exc
-    shutil.rmtree(stage)
+    remove_tree(stage)
 
 
 def _discard_unrecorded_finalized_phase(layout: RunLayout, phase_id: str) -> None:
@@ -189,7 +189,7 @@ def _discard_unrecorded_finalized_phase(layout: RunLayout, phase_id: str) -> Non
         phase_dir.resolve().relative_to(layout.phases_root.resolve())
     except ValueError as exc:
         raise ResumeError(f"unrecorded finalized phase escapes the run: {phase_dir}") from exc
-    shutil.rmtree(phase_dir)
+    remove_tree(phase_dir)
 
 
 def _discard_unrecordable_new_run(layout: RunLayout) -> None:
@@ -210,7 +210,7 @@ def _discard_unrecordable_new_run(layout: RunLayout) -> None:
             return
         if path.is_dir() and path not in allowed_directories:
             return
-    shutil.rmtree(root)
+    remove_tree(root)
 
 
 # --------------------------------------------------------------------------- #
@@ -452,7 +452,7 @@ def run_pipeline(
                     if entry.status in {InputStatus.MISSING, InputStatus.FAILED}
                 )
                 return manifest
-            record_consumer(layout, operation.sealed_run_inputs)
+            record_consumer(layout, operation.sealed_run_inputs, snapshot)
             outcome = PhaseOutcome(
                 operation.id,
                 operation.name,

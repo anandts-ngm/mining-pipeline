@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
@@ -94,6 +95,90 @@ def iter_file_paths(root: Path) -> Iterator[Path]:
     for item in iter_tree_paths(root):
         if accessible_path(item).is_file():
             yield item
+
+
+#: The bit of a Windows reparse tag that marks a name surrogate: a link to another name, as a
+#: symbolic link and a junction are.
+_NAME_SURROGATE = 0x20000000
+
+
+def is_link(status: os.stat_result) -> bool:
+    """Whether an entry, by its own status (not followed), is a link rather than what it names.
+
+    A symbolic link is one, and so is any folder that is a Windows reparse point (a junction, a
+    mount point or a placeholder), and any file whose reparse point names another file.
+    ``os.path.islink`` is false for a junction, and ``os.walk`` enters one even when told not to
+    follow links.
+    """
+
+    if stat.S_ISLNK(status.st_mode):
+        return True
+    attributes = getattr(status, "st_file_attributes", 0)
+    if not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    tag = getattr(status, "st_reparse_tag", 0)
+    return bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY or tag & _NAME_SURROGATE)
+
+
+def _is_folder(status: os.stat_result) -> bool:
+    attributes = getattr(status, "st_file_attributes", 0)
+    return stat.S_ISDIR(status.st_mode) or bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+
+
+def tree_entries(root: Path) -> Iterator[tuple[Path, os.stat_result]]:
+    """Every file, folder and link below ``root`` with its own status, never entering a link.
+
+    A link (``is_link``) is given as itself and not entered, so nothing it points at is listed.
+    Each folder comes before everything in it. Folders are read through the extended-length
+    spelling, and the paths are given as ``root`` spells them.
+    """
+
+    pending = [Path(os.path.abspath(root))]
+    while pending:
+        folder = pending.pop()
+        with os.scandir(windows_long_path(folder, resolve=False)) as listing:
+            entries = sorted(listing, key=lambda entry: entry.name)
+        for entry in entries:
+            path = folder / entry.name
+            status = entry.stat(follow_symlinks=False)
+            yield path, status
+            if _is_folder(status) and not is_link(status):
+                pending.append(path)
+
+
+def remove_tree(root: Path) -> None:
+    """Delete the folder ``root`` and everything in it without following any link.
+
+    Each link inside (``is_link``) is removed itself and what it points at is left as it was; a
+    ``root`` that is itself a link is refused. A read-only file is made writable and removed.
+    On 14 December 2026 a cleanup that walked folders with ``os.walk`` followed junctions a
+    preview folder had made into a sealed run and deleted 35 of that run's files.
+    """
+
+    top = Path(os.path.abspath(root))
+    status = os.lstat(windows_long_path(top, resolve=False))
+    if is_link(status) or not _is_folder(status):
+        raise OSError(f"{top} is a link or a file, not a folder; it is not removed")
+    for path, entry in reversed(list(tree_entries(top))):
+        # A folder link (a junction or a symbolic link to a folder) is removed as an empty
+        # folder: Windows removes the link and leaves its target.
+        remove = os.rmdir if _is_folder(entry) else os.unlink
+        _remove_writable(remove, path, link=is_link(entry))
+    _remove_writable(os.rmdir, top, link=False)
+
+
+def _remove_writable(remove, path: Path, *, link: bool) -> None:
+    """Remove ``path``; a read-only file or folder is made writable first. A link is never made
+    writable, since that would change what it points at."""
+
+    access = windows_long_path(path, resolve=False)
+    try:
+        remove(access)
+    except PermissionError:
+        if link:
+            raise
+        os.chmod(access, stat.S_IWRITE)
+        remove(access)
 
 
 def as_roots(source) -> tuple[Path, ...]:

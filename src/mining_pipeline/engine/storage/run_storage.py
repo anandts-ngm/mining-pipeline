@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import time
 import uuid
 from collections.abc import Iterable, Mapping
@@ -504,54 +505,147 @@ def _content_sha256(path: Path, cache: InputHashCache | None) -> str:
         raise RunStorageError(str(exc)) from exc
 
 
+@dataclass(frozen=True)
+class SealCheck:
+    """How a run's sealed phases stand against their seal: complete when every list is empty.
+
+    ``missing`` are sealed files no longer there, ``changed`` those of another size or, where
+    ``hashed``, other bytes, ``unsealed`` files in a sealed phase that the seal does not list, and
+    ``links`` links (symbolic links, junctions) in a sealed phase, which are never followed.
+    """
+
+    sealed: int
+    hashed: bool
+    missing: tuple[str, ...] = ()
+    changed: tuple[str, ...] = ()
+    unsealed: tuple[str, ...] = ()
+    links: tuple[str, ...] = ()
+
+    @property
+    def complete(self) -> bool:
+        return not (self.missing or self.changed or self.unsealed or self.links)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "complete": self.complete,
+            "checked_by": "SHA-256" if self.hashed else "presence and size",
+            "sealed_files": self.sealed,
+            "missing": list(self.missing),
+            "changed": list(self.changed),
+            "unsealed": list(self.unsealed),
+            "links": list(self.links),
+        }
+
+    def describe(self) -> str:
+        def some(items: tuple[str, ...]) -> str:
+            shown = ", ".join(items[:5])
+            return shown + (f" and {len(items) - 5} more" if len(items) > 5 else "")
+
+        parts: list[str] = []
+        if self.missing:
+            parts.append(
+                f"sealed run is incomplete: {len(self.missing)} of {self.sealed} sealed files are "
+                f"missing ({some(self.missing)})"
+            )
+        if self.changed:
+            parts.append(f"sealed run artifact changed: {some(self.changed)}")
+        if self.unsealed:
+            parts.append(
+                f"sealed phase file inventory changed: {len(self.unsealed)} files the seal does "
+                f"not list ({some(self.unsealed)})"
+            )
+        if self.links:
+            parts.append(f"sealed phase contains a symlink or junction: {some(self.links)}")
+        return "; ".join(parts) or "the seal holds"
+
+
+def check_sealed_artifacts(
+    layout: RunLayout,
+    artifacts: Iterable[RunOutputArtifact],
+    *,
+    hashes: bool = True,
+    cache: InputHashCache | None = None,
+) -> SealCheck:
+    """Compare a run's sealed phases with their seal without changing anything.
+
+    Every file the seal lists is looked for, and every file in a sealed phase is matched to the
+    seal, without following links. ``hashes`` compares each present file's bytes by SHA-256;
+    without it only presence and size are compared. A seal that is itself malformed (a path
+    named twice or outside the run's phases) is refused.
+    """
+
+    expected: dict[str, RunOutputArtifact] = {}
+    for artifact in artifacts:
+        if artifact.path in expected:
+            raise RunStorageError(f"sealed artifact path is duplicated: {artifact.path}")
+        parts = Path(artifact.path).parts
+        if len(parts) < 3 or parts[0] != "phases":
+            raise RunStorageError(f"sealed artifact path is not run-local: {artifact.path}")
+        _validate_phase_id(parts[1])
+        expected[artifact.path] = artifact
+    run_dir = Path(os.path.abspath(layout.run_dir))
+    observed: dict[str, int] = {}
+    links: list[str] = []
+    for phase_id in sorted({Path(path).parts[1] for path in expected}):
+        root = run_dir / "phases" / phase_id
+        try:
+            above = [
+                os.lstat(paths.windows_long_path(item, resolve=False))
+                for item in (root.parent, root)
+            ]
+        except FileNotFoundError:
+            continue
+        if any(paths.is_link(status) for status in above):
+            links.append(root.relative_to(run_dir).as_posix())
+            continue
+        for path, status in paths.tree_entries(root):
+            relative = path.relative_to(run_dir).as_posix()
+            if paths.is_link(status):
+                links.append(relative)
+            elif stat.S_ISREG(status.st_mode):
+                observed[relative] = status.st_size
+    missing: list[str] = []
+    changed: list[str] = []
+    for relative, artifact in expected.items():
+        if relative not in observed:
+            missing.append(relative)
+            continue
+        if observed[relative] != artifact.size_bytes:
+            changed.append(relative)
+            continue
+        if not hashes:
+            continue
+        try:
+            path = require_regular_file_under(
+                layout.run_dir, layout.run_dir / Path(relative), description="sealed run artifact"
+            )
+        except ArtifactSealError as exc:
+            raise RunStorageError(str(exc)) from exc
+        if _content_sha256(path, cache) != artifact.sha256:
+            changed.append(relative)
+    return SealCheck(
+        sealed=len(expected),
+        hashed=hashes,
+        missing=tuple(missing),
+        changed=tuple(changed),
+        unsealed=tuple(sorted(set(observed) - set(expected))),
+        links=tuple(sorted(links)),
+    )
+
+
 def verify_sealed_artifacts(
     layout: RunLayout,
     artifacts: Iterable[RunOutputArtifact],
     *,
     cache: InputHashCache | None = None,
 ) -> None:
-    """Fail if any run-sealed artifact is missing, unsafe, or byte-mutated.
+    """Fail if any run-sealed artifact is missing, unsafe, or byte-mutated, saying which.
 
     ``cache`` reuses a content hash only while the file's size, timestamps and identity are
     unchanged, and only where the platform makes those a trustworthy change signal, so repeated
     checks within one execution still detect every rewrite.
     """
 
-    seen: set[str] = set()
-    phases: dict[str, set[str]] = {}
-    for artifact in artifacts:
-        if artifact.path in seen:
-            raise RunStorageError(f"sealed artifact path is duplicated: {artifact.path}")
-        seen.add(artifact.path)
-        parts = Path(artifact.path).parts
-        if len(parts) < 3 or parts[0] != "phases":
-            raise RunStorageError(f"sealed artifact path is not run-local: {artifact.path}")
-        _validate_phase_id(parts[1])
-        phases.setdefault(parts[1], set()).add(artifact.path)
-        try:
-            path = require_regular_file_under(
-                layout.run_dir,
-                layout.run_dir / Path(artifact.path),
-                description="sealed run artifact",
-            )
-        except ArtifactSealError as exc:
-            raise RunStorageError(str(exc)) from exc
-        if (
-            paths.accessible_path(path).stat().st_size != artifact.size_bytes
-            or _content_sha256(path, cache) != artifact.sha256
-        ):
-            raise RunStorageError(f"sealed run artifact changed: {artifact.path}")
-    for phase_id, expected in phases.items():
-        root = layout.sealed_phase(phase_id)
-        observed: set[str] = set()
-        for path in paths.iter_tree_paths(root):
-            access_path = paths.accessible_path(path)
-            if access_path.is_symlink():
-                raise RunStorageError(f"sealed phase contains a symlink: {path}")
-            if access_path.is_file():
-                observed.add(path.relative_to(layout.run_dir).as_posix())
-        if observed != expected:
-            raise RunStorageError(
-                f"sealed Phase {phase_id} file inventory changed "
-                f"(added={sorted(observed - expected)}, missing={sorted(expected - observed)})"
-            )
+    check = check_sealed_artifacts(layout, artifacts, cache=cache)
+    if not check.complete:
+        raise RunStorageError(f"{layout.run_dir}: {check.describe()}")

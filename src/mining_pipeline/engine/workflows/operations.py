@@ -94,31 +94,6 @@ def _result_facts(operation: ScientificOperation, result, output):
     )
 
 
-def _own_runs_root(path: Path) -> Path | None:
-    """The runs root of the run folder ``path`` lies in, when that is not the configured one.
-
-    A run of another work root is laid out like one of this project's: ``<runs root>/<run
-    id>/run_manifest.json`` beside ``phases/``. Only the run folder itself or a path under its
-    ``phases`` counts, so a copied delivery that happens to carry a manifest is not taken for a
-    run.
-    """
-
-    from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
-
-    for folder in (path, *path.parents):
-        if not (folder / "run_manifest.json").is_file():
-            continue
-        inside = path.relative_to(folder).parts
-        try:
-            validate_run_id(folder.name)
-        except ValueError, RunStorageError:
-            return None
-        if not (folder / "phases").is_dir() or (inside and inside[0] != "phases"):
-            return None
-        return folder.parent
-    return None
-
-
 def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict | None]:
     """Resolve a delivery input to a verified sealed phase.
 
@@ -128,6 +103,7 @@ def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict
     """
 
     from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
+    from mining_pipeline.engine.storage.run_inventory import run_holding
     from mining_pipeline.engine.storage.run_manifest import load_run_manifest
     from mining_pipeline.engine.storage.run_storage import RunLayout
 
@@ -142,10 +118,10 @@ def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict
             path = (runs_root / run_id).resolve()
     root = runs_root.resolve()
     if not path.is_relative_to(root):
-        own = _own_runs_root(path)
+        own = run_holding(path)
         if own is None:
             return path, None
-        runs_root, root = own, own.resolve()
+        runs_root, root = own.runs_root, own.runs_root.resolve()
     parts = path.relative_to(root).parts
     if not parts:
         raise ValueError("a run-folder input must name one run, not the runs root")

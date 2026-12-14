@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import os
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any, cast
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_json
-from mining_pipeline.core.datasets.paths import logical_path
+from mining_pipeline.core.datasets.paths import comparison_key, logical_path
 from mining_pipeline.core.datasets.run_artifacts import (
     ArtifactSealError,
     RunOutputArtifact,
@@ -33,7 +34,11 @@ from mining_pipeline.core.execution_policy import (
     legacy_execution_mode,
     validate_execution_policy_binding,
 )
-from mining_pipeline.engine.input_snapshot import InputHashCache, InputSnapshot
+from mining_pipeline.engine.input_snapshot import (
+    InputHashCache,
+    InputSnapshot,
+    InputSnapshotEntry,
+)
 from mining_pipeline.engine.storage.run_storage import (
     POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS,
     RUN_LAYOUT_VERSION,
@@ -596,20 +601,27 @@ def bound_run_folders(phases: object) -> Iterator[tuple[object, object]]:
             yield record.get("run_id"), record.get("runs_root")
 
 
-def record_consumer(consumer: RunLayout, sealed_run_inputs: Mapping[str, object]) -> None:
-    """Leave a note in each run that ``consumer`` binds, naming ``consumer``.
+def record_consumer(
+    consumer: RunLayout,
+    sealed_run_inputs: Mapping[str, object],
+    snapshot: InputSnapshot | None = None,
+) -> None:
+    """Leave a note in each run that ``consumer`` binds or reads a file of, naming ``consumer``.
 
     ``run_consumers`` reads the manifests of one runs root only, so without the note a run bound
-    from another work root could not know it is bound. The consumer writes its notes before it
-    executes and then checks that each bound manifest still has the bytes it bound: a bound run in
-    another work root is resumed under that root's lock, not the consumer's, and could have been
-    rewritten between the binding and the note.
+    from another work root could not know it is bound. That holds for a run folder the operation
+    binds and equally for a file in another run that a configuration or native specification
+    names by its path alone, which the input ``snapshot`` lists: `runs prune` of one work root
+    would otherwise delete a run another work root reads. The consumer writes its notes before
+    it executes and then checks that each bound manifest still has the bytes it bound: a bound run
+    in another work root is resumed under that root's lock, not the consumer's, and could have
+    been rewritten between the binding and the note.
     """
 
     identity = {"run_id": consumer.run_id, "runs_root": consumer.runs_root.resolve().as_posix()}
     note, name = dump_json(identity).encode("utf-8"), f"{sha256_json(identity)}.json"
-    for record in _run_folder_records(dict(sealed_run_inputs)):
-        bound = RunLayout(Path(str(record["runs_root"])), str(record["run_id"]))
+
+    def leave_note(bound: RunLayout) -> None:
         folder = bound.consumers_dir
         if has_symlink_component(folder):
             raise RunStorageError(f"run consumer notes must not use a symlink: {folder}")
@@ -619,8 +631,54 @@ def record_consumer(consumer: RunLayout, sealed_run_inputs: Mapping[str, object]
             raise RunStorageError(
                 f"cannot note in bound run {bound.run_dir} that run {consumer.run_id} binds it"
             ) from exc
+
+    for record in _run_folder_records(dict(sealed_run_inputs)):
+        bound = RunLayout(Path(str(record["runs_root"])), str(record["run_id"]))
+        leave_note(bound)
         if sha256_file(bound.manifest_path) != record["manifest_sha256"]:
             raise RunStorageError(f"bound run {bound.run_dir} changed after it was bound")
+    for bound in runs_read_by_path(snapshot.entries if snapshot is not None else ()):
+        if logical_path(bound.run_dir) != logical_path(consumer.run_dir):
+            leave_note(bound)
+
+
+def runs_read_by_path(entries: Iterable[InputSnapshotEntry]) -> list[RunLayout]:
+    """The runs, in any runs root, holding a file an input snapshot lists (``run_holding``).
+
+    Only a folder that is a runs root (``is_runs_root``) holds runs, so a delivery's copied run
+    records, laid out like runs, are not taken for runs.
+    """
+
+    from mining_pipeline.engine.storage.run_inventory import is_runs_root, run_holding
+
+    by_folder: dict[str, RunLayout | None] = {}
+    found: dict[str, RunLayout] = {}
+    for entry in entries:
+        text = entry.resolved_path or entry.configured_path
+        if not text or comparison_key(text) is None:
+            continue
+        folder = os.path.dirname(os.path.abspath(text))
+        key = cast(str, comparison_key(folder))
+        if key not in by_folder:
+            run = run_holding(Path(text))
+            by_folder[key] = run.layout if run is not None and is_runs_root(run.runs_root) else None
+        bound = by_folder[key]
+        if bound is not None:
+            found.setdefault(cast(str, comparison_key(str(bound.run_dir))), bound)
+    return list(found.values())
+
+
+def _reads_by_path(manifest: dict[str, Any], run_dir: Path) -> bool:
+    """Whether a run's recorded input snapshots list a file in the sealed phases of ``run_dir``."""
+
+    prefix = cast(str, comparison_key(str(Path(os.path.abspath(run_dir)) / "phases"))) + os.sep
+    for snapshot in manifest.get("input_snapshots") or ():
+        for entry in snapshot.get("entries") or () if isinstance(snapshot, dict) else ():
+            for text in (entry.get("resolved_path"), entry.get("configured_path")):
+                key = comparison_key(text) if isinstance(text, str) else None
+                if key is not None and key.startswith(prefix):
+                    return True
+    return False
 
 
 def _noted_consumer(note: Path, run_id: str, resolved_root: str) -> str | None:
@@ -651,7 +709,10 @@ def _noted_consumer(note: Path, run_id: str, resolved_root: str) -> str | None:
         return name
     if not isinstance(manifest, dict) or not manifest.get("finished_at"):
         return name
-    bound = (run_id, resolved_root) in set(bound_run_folders(manifest.get("phases")))
+    data = cast(dict[str, Any], manifest)
+    bound = (run_id, resolved_root) in set(bound_run_folders(data.get("phases"))) or (
+        _reads_by_path(data, Path(resolved_root) / run_id)
+    )
     return name if bound else None
 
 

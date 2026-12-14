@@ -366,15 +366,17 @@ def runs_prune(
         None, "--log", dir_okay=False, help="The deletion log; beside the first root by default."
     ),
 ) -> None:
-    """List each run under the roots with its size and why it is kept or deleted; delete with
-    --delete. Kept are the runs named, the latest of each chain step, those the configurations
-    name, those running, and every run any of them read."""
+    """List each run under the roots with its size, its seal's state and why it is kept or
+    deleted; delete with --delete. Kept are the runs named, the latest of each chain step, those
+    the configurations, registers and graphs name, those running, and every run any of them
+    read. Nothing is deleted while a record the plan reads is missing, unreadable, too large or
+    stale, or when anything it rests on changed after it was listed."""
 
     from mining_pipeline.engine.chain.chain_file import load_chain
     from mining_pipeline.engine.storage.run_pruning import execute_prune, plan_prune
 
     try:
-        configuration = Path("config")
+        configuration = Path("config").absolute()
         sources = [*(specs or ()), *([configuration] if configuration.is_dir() else [])]
         plan = plan_prune(
             roots,

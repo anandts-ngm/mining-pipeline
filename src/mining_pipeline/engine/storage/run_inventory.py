@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,6 +54,29 @@ def is_run_folder(path: Path) -> bool:
     return (access / MANIFEST_NAME).is_file() and (access / "phases").is_dir()
 
 
+def run_holding(path: Path) -> RunFolder | None:
+    """The run whose folder holds ``path``: the run folder itself or a path under its ``phases``.
+
+    A run of any work root is laid out the same way, ``<runs root>/<run id>/run_manifest.json``
+    beside ``phases/``, so the run is found from the path alone. A path elsewhere in a folder that
+    carries a manifest (a copied delivery, say) names no run.
+    """
+
+    path = Path(os.path.abspath(path))
+    for folder in (path, *path.parents):
+        if not (folder / MANIFEST_NAME).is_file():
+            continue
+        inside = path.relative_to(folder).parts
+        try:
+            validate_run_id(folder.name)
+        except ValueError, RunStorageError:
+            return None
+        if not (folder / "phases").is_dir() or (inside and inside[0] != "phases"):
+            return None
+        return RunFolder(folder.parent, folder.name)
+    return None
+
+
 def _child_folders(folder: Path) -> list[Path]:
     """The folders directly in ``folder``, without following links or junctions."""
 
@@ -75,18 +99,23 @@ def is_runs_root(folder: Path) -> bool:
     return folder.name == "runs" and any(is_run_folder(child) for child in _child_folders(folder))
 
 
-def find_runs_roots(root: Path) -> list[Path]:
-    """Every runs root at or below ``root``. Run folders are not entered and links not followed."""
+def folders_under(root: Path) -> Iterator[tuple[Path, bool]]:
+    """Each folder at or below ``root`` and whether it is a runs root; a runs root is not entered,
+    nor is any link."""
 
-    found: list[Path] = []
     pending = [Path(os.path.abspath(root))]
     while pending:
         folder = pending.pop()
-        if is_runs_root(folder):
-            found.append(folder)
-            continue
-        pending.extend(_child_folders(folder))
-    return sorted(found)
+        runs_root = is_runs_root(folder)
+        yield folder, runs_root
+        if not runs_root:
+            pending.extend(_child_folders(folder))
+
+
+def find_runs_roots(root: Path) -> list[Path]:
+    """Every runs root at or below ``root``. Run folders are not entered and links not followed."""
+
+    return sorted(folder for folder, runs_root in folders_under(root) if runs_root)
 
 
 def runs_in(runs_root: Path) -> list[RunFolder]:
