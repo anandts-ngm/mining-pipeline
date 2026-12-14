@@ -256,12 +256,71 @@ def test_steep_ground_is_dug_stepped_then_pitted_then_left_never_refused_outrigh
     inside[8:28] = True
     plan = dig_plan(ends, inside, 1.0, search)
     assert plan["dug"][8:28].all() and not plan["dug"][:8].any() and not plan["dug"][28:].any()
-    # A few metres of steeper ground between two dug stretches are dug through, stepped.
-    gap = np.array([5.0] * 15 + [40.0] * 3 + [5.0] * 15)
+    # A few metres of ground too steep for a trench, within the pit limit, between two dug
+    # stretches are dug through, stepped.
+    gap = np.array([5.0] * 15 + [32.0] * 3 + [5.0] * 15)
     plan = dig_plan(gap, np.ones(len(gap), bool), 1.0, search)
     assert plan["dug"].all() and set(plan["kind"][15:18]) == {STEPPED} and plan["pits"] == []
     # Ground everywhere steeper than the pit limit cannot be dug at all.
     assert dig_plan(np.full(20, 45.0), np.ones(20, bool), 1.0, search) is None
+
+
+@pytest.mark.parametrize("spacing", [0.5, 1.0, 2.0])
+def test_ground_steeper_than_the_pit_limit_is_never_dug_however_short_the_gap(spacing):
+    """TRN-01: a short gap between two dug stretches is bridged as a stepped trench only where
+    none of it is steeper than the pit limit, the slope above which ground is left undug."""
+
+    search = _search()
+    limit = search.pit_slope_deg
+    side, short = int(round(15 / spacing)), max(1, int(round(3 / spacing)))
+    for steep, bridged in ((limit, True), (float(np.nextafter(limit, 90.0)), False), (60.0, False)):
+        slopes = np.array([5.0] * side + [steep] * short + [5.0] * side)
+        plan = dig_plan(slopes, np.ones(len(slopes), bool), spacing, search)
+        assert plan["dug"][side : side + short].all() == bridged
+        assert plan["dug"][:side].all() and plan["dug"][side + short :].all()
+        assert not (plan["dug"] & (slopes > limit)).any()
+        assert plan["pits"] == []
+    # One sample above the limit among pit-steep ones keeps the whole gap undug; the rest of it
+    # is pitted, the steep sample neither dug nor pitted.
+    slopes = np.array([5.0] * side + [32.0] * short + [50.0] + [32.0] * short + [5.0] * side)
+    plan = dig_plan(slopes, np.ones(len(slopes), bool), spacing, search)
+    steep = int(np.flatnonzero(slopes > limit)[0])
+    assert not plan["dug"][side : side + 2 * short + 1].any()
+    assert steep not in plan["pits"] and plan["pits"]
+    # With no terrain between two valid stretches of the line (its samples off the ground model),
+    # nothing is assumed diggable there either.
+    slopes = np.array([5.0] * side + [np.nan] * short + [5.0] * side)
+    plan = dig_plan(slopes, np.ones(len(slopes), bool), spacing, search)
+    assert not plan["dug"][side : side + short].any()
+
+
+def test_a_steep_notch_between_dug_stretches_adds_no_metres_volume_samples_or_cost(monkeypatch):
+    """TRN-01: the metres, volume, samples and cost of a trench count only what it digs; a
+    notch steeper than the pit limit splits it rather than being dug through."""
+
+    from mining_pipeline.core.drilling import trench_design
+
+    def notched(x, y):
+        x = np.asarray(x, float)
+        return np.where((x >= 296.0) & (x < 300.0), 60.0, 2.0) + 0.0 * np.asarray(y, float)
+
+    monkeypatch.setattr(trench_design, "collar_slopes", lambda terrain, x, y: notched(x, y))
+    model, depth = _model(_target(STRIP))
+    costs = {"per_m_usd": 10.0, "per_sample_usd": 30.0, "basis": "contractor quote"}
+    table, _ = _trench(model, depth, costs=costs, strike_tolerance_deg=None)
+    across = table[
+        (table[["start_easting", "end_easting"]].min(axis=1) < 290.0)
+        & (table[["start_easting", "end_easting"]].max(axis=1) > 305.0)
+        & (table.azimuth_deg % 180.0 == 90.0)
+    ]
+    assert len(across)
+    for _index, row in across.iterrows():
+        pieces = json.loads(row.pieces)
+        assert len(pieces) == 2
+        assert row.trench_m == pytest.approx(row.length_m - 4.0)
+        assert row.stepped_m == 0.0 and row.undug_m == pytest.approx(4.0)
+        assert row.trench_volume_m3 == pytest.approx(row.trench_m * 12.0)
+        assert row.cost_usd == pytest.approx(row.trench_m * 10.0 + row.samples * 30.0)
 
 
 def test_a_line_over_steep_ground_is_stepped_pitted_or_shortened_and_costed_as_dug():

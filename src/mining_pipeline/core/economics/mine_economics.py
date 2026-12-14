@@ -32,9 +32,9 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 from pydantic import Field, field_validator, model_validator
@@ -572,6 +572,24 @@ class MineEconomics(Contract):
 
         return [name for name, item in self.values().items() if item.review != "confirmed"]
 
+    def review(self) -> dict[str, Any]:
+        """The review state of the declared inputs as a valuation records it: counted from each
+        input's own ``review`` flag, its status from those counts (:func:`review_status`), and
+        the configuration's ``status`` narrative kept apart as what it declared
+        (``declared_note``), since that prose is written by hand and can fall behind the flags
+        (REL-06: it said none was confirmed while all 171 inputs were)."""
+
+        unconfirmed = self.unconfirmed()
+        total = len(self.values())
+        return {
+            "status": review_status(unconfirmed),
+            "inputs": total,
+            "confirmed": total - len(unconfirmed),
+            "unconfirmed": unconfirmed,
+            "means": CONFIRMATION_MEANS,
+            "declared_note": self.status,
+        }
+
     def require(self, model: str, commodities: Mapping[str, str]) -> None:
         """Refuse a deposit model the valuation cannot price: no economics declared for it, a
         commodity its grade-tonnage models report without a recovery, or a recovered commodity
@@ -678,6 +696,21 @@ class MineEconomics(Contract):
 
     def construction_years(self) -> int:
         return int(self.finance.construction_years.value)
+
+
+#: What an input's ``confirmed`` review says, and what it does not.
+CONFIRMATION_MEANS = (
+    "an input the owner confirmed is one the owner accepted as the valuation's basis; it is not "
+    "a calibration or validation against the licence's own data"
+)
+
+
+def review_status(unconfirmed: Sequence[str]) -> str:
+    """A valuation's leading status from the inputs not yet confirmed (``unconfirmed``)."""
+
+    if unconfirmed:
+        return f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
+    return "Every economic input is confirmed by the owner"
 
 
 def load_economics(path: Path) -> MineEconomics:

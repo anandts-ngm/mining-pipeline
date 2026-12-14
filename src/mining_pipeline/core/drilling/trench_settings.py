@@ -41,8 +41,12 @@ def _standard(key: str) -> Any:
     return operation_standard("drilling.calculate")["designs?"]["trenches"][key]
 
 
-#: Below this depth (1.52 m, 5 ft) a trench a person enters needs no protective system (US OSHA
-#: 29 CFR 1926.652(a)(1)); a deeper one is costed with sloped walls.
+#: The depth (1.52 m, 5 ft) past which a trench is costed with sloped walls and below which the 3-D
+#: view draws its walls upright. It is taken from US OSHA 29 CFR 1926.652(a)(1), under which a
+#: trench shallower than this may go without a protective system only where a competent person's
+#: examination of the ground shows no sign of a possible cave-in; nothing here examines the ground,
+#: and whether that rule or a local one applies where a trench is dug has not been assessed. So it
+#: is a convention for the volumes and the drawing, not a safety threshold.
 PROTECTIVE_DEPTH_M = 1.52
 
 #: The surface evidence whose agreement makes a shared anomaly, by default: each family names the
@@ -269,8 +273,9 @@ class TrenchSearch:
         return float(self.offset_step_m) if self.offset_step_m is not None else cell / 2.0
 
     def section_m2(self) -> float:
-        """The trench's cross-section: its width over its reach, with walls sloped at
-        ``wall_slope_h_per_v`` on each side where the reach needs a protective system."""
+        """The cross-section a trench's volume is costed with: its width over its reach, with
+        walls sloped at ``wall_slope_h_per_v`` on each side over the whole depth where the reach
+        is deeper than :data:`PROTECTIVE_DEPTH_M`."""
 
         depth = self.reach_m
         slope = self.wall_slope_h_per_v if depth > PROTECTIVE_DEPTH_M else 0.0
@@ -300,9 +305,8 @@ TRENCH_BASES = {
         "A cell is in reach where it is the uppermost ground cell of its column, which stands "
         "for the ground from the surface down because the surface sources enter the model "
         "there and the model holds nothing above it (target_sources.surface_source), or where "
-        "its top lies within this depth of the ground. Trenching and its safety: Marjoribanks "
-        "2010, Geological Methods in Mineral Exploration and Mining, 2nd ed., Springer, chapter "
-        "4."
+        "its top lies within this depth of the ground. Trenching practice: Marjoribanks 2010, "
+        "Geological Methods in Mineral Exploration and Mining, 2nd ed., Springer, chapter 4."
     ),
     "background_margin_m": (
         "Judgement: how far each end runs past the outer edge of the footprint's outermost cell "
@@ -328,17 +332,21 @@ TRENCH_BASES = {
     ),
     "pit_slope_deg": (
         "Judgement: steeper than the stepped limit and up to 34 degrees, the stretch is sampled "
-        "by hand-dug pits; 34 degrees is the steepest slope US OSHA allows for the walls of an "
-        "excavation in the least stable soil (Type C, 1.5 horizontal to 1 vertical; 29 CFR 1926 "
-        "Subpart P, Appendix B), near the angle of repose of loose ground, and steeper ground "
-        "is left undug."
+        "by hand-dug pits, and steeper ground is left undug. 34 degrees is borrowed from the "
+        "steepest wall US OSHA allows an excavation in its least stable soil (Type C, 1.5 "
+        "horizontal to 1 vertical; 29 CFR 1926 Subpart P, Appendix B), near the angle of repose "
+        "of loose ground. That rule is about the walls of an excavation, not about whether "
+        "people can travel or work on ground that steep, so the limit is a judgement, not "
+        "measured on the licence's ground or assessed for working on it."
     ),
     "pit_spacing_m": (
         "Judgement: one pit every 10 m along a stretch too steep for a trench, at least two in "
         "every 25 m cell it crosses; a dug stretch shorter than this between steeper ground is "
         "pitted too, since a few metres of trench between steep stretches cannot be reached by "
         "the machine, and steeper ground shorter than this between two dug stretches is dug "
-        "through as a stepped trench, which the machine benches across."
+        "through as a stepped trench, which the machine benches across, where none of it is "
+        "steeper than pit_slope_deg: ground steeper than that is left undug however short, and "
+        "the trench is split there (audit finding TRN-01, 14 December 2026)."
     ),
     "maximum_length_m": (
         "Judgement: the longest line designed, 300 m, the longest scout hole the drill "
@@ -479,19 +487,23 @@ TRENCH_BASES = {
         "its log records none."
     ),
     "wall_slope_h_per_v": (
-        "Judgement: below the 1.52 m at which a trench a person enters needs a protective "
-        "system (US OSHA 29 CFR 1926.652(a)(1)), its walls are costed sloped at 1 horizontal to "
-        "1 vertical (45 degrees), the slope OSHA allows in Type B soil (29 CFR 1926 Subpart P, "
-        "Appendix B); a trench cut entirely in stable rock needs none, so the volume is an "
-        "upper bound. At the 3 m reach the section is 3 x (1 + 3) = 12 m2."
+        "Judgement, a costing convention: a trench deeper than PROTECTIVE_DEPTH_M (1.52 m) is "
+        "costed with its walls sloped at 1 horizontal to 1 vertical (45 degrees) over its whole "
+        "depth, the slope US OSHA allows in Type B soil (29 CFR 1926 Subpart P, Appendix B). At "
+        "the 3 m reach the section is 3 x (1 + 3) = 12 m2. It is neither a bound nor a design: "
+        "ground of OSHA's Type C would need walls of 1.5 to 1 and a wider section, a support "
+        "system or stable rock a narrower one, and nothing here assesses the ground or the "
+        "rules that apply where a trench is dug."
     ),
     "pit_width_m": (
         "Judgement: a hand-dug pit 1.0 m square, room for one person to dig and sample it."
     ),
     "pit_depth_m": (
-        "Judgement: pits are dug to 1.5 m, short of the 1.52 m at which a protective system "
-        "is needed (US OSHA 29 CFR 1926.652(a)(1)); at a 25 m grid a pit reads the same "
-        "uppermost ground cell a trench does."
+        "Judgement: pits are dug to 1.5 m, short of PROTECTIVE_DEPTH_M (1.52 m), and costed "
+        "with upright walls; that does not find that a pit may go without a protective "
+        "system, which depends on a competent person's examination of the ground (US OSHA 29 "
+        "CFR 1926.652(a)(1)). At a "
+        "25 m grid a pit reads the same uppermost ground cell a trench does."
     ),
     "sample_in_ground_m": (
         "Judgement: channel samples 1 m long where the trench crosses the ground it tests (its "

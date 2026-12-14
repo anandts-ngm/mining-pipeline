@@ -1,15 +1,18 @@
 """After an update's chain has run: point the licence's deliverables and run graph at its runs.
 
 Only the deliverables naming a run the update superseded are repointed (its record lists each
-superseded run and the step or run that supersedes it), and each to the new run. Where two
-entries come to name one run, the one that offers documents is kept. Nothing is written unless
+superseded run and the step or run that supersedes it), and each to the new run; an entry marked
+historical stays on its run. Where two entries come to name one run, the one that offers documents
+is kept. Nothing is written unless
 every run recorded verifies: each step's run against its whole seal (every sealed file present
 and of its SHA-256), as a successful run of the step's operation within the step's work root; a
 run that replaces another's series against its seal too; the chain state as the one this chain
 wrote, from the chain file as it ran; and each graph step the update advances still at the run it
 held when the update was planned (or already at its new run), so an old update cannot undo a
-newer one. Every deliverable's folder must exist before anything is written, and the deliverables
-and the graph are each copied into the chain's logs folder first.
+newer one. Every deliverable's folder must exist, and the current set the deliverables would then
+hold, with every other register's beside them, must stand on one run of each design step
+(``release_set``), before anything is written; the deliverables and the graph are each copied
+into the chain's logs folder first.
 
 The deliverables and the graph are replaced together: both new files are prepared and checked
 first, then a recording file beside the chain's state (``<chain>.recording.json``) records both
@@ -35,6 +38,7 @@ from mining_pipeline.core.datasets.fingerprints import sha256_bytes
 from mining_pipeline.core.datasets.paths import comparison_key
 from mining_pipeline.core.datasets.run_records import RunStorageError
 from mining_pipeline.engine.chain.chain_file import Chain, load_chain, pending_recordings
+from mining_pipeline.engine.chain.release_set import check_release, registered_products
 from mining_pipeline.engine.chain.run_graph import (
     CapturedChain,
     GraphStep,
@@ -185,17 +189,29 @@ def _folder_key(text: object) -> str:
 
 
 def repoint(entries: list[dict[str, Any]], replacement: dict[str, RunFolder]) -> dict[str, Any]:
-    """``entries`` with each one naming a superseded run moved to its new run, and the moves."""
+    """``entries`` with each one naming a superseded run moved to its new run, and the moves.
+
+    An entry marked historical is kept on purpose beside the current set and stays on its run.
+    A moved entry keeps its ``what``, words written for the run it named, so it records that run
+    as ``what_written_for`` (the first one, through later moves) until the words are written
+    again for the run it names and the mark is removed; ``descriptions_to_review`` lists every
+    entry so marked (REL-03)."""
 
     kept: list[dict[str, Any]] = []
     where: dict[str, int] = {}
     moved: list[dict[str, str]] = []
     merged: list[dict[str, str]] = []
     for entry in entries:
-        new = replacement.get(_folder_key(entry.get("run", "")))
+        new = None if "historical" in entry else replacement.get(_folder_key(entry.get("run", "")))
         if new is not None:
             moved.append({"from": str(entry.get("run_id")), "to": new.run_id})
-            entry = {**entry, "run_id": new.run_id, "run": new.path.as_posix()}
+            written_for = str(entry.get("what_written_for") or entry.get("run_id"))
+            entry = {
+                **entry,
+                "run_id": new.run_id,
+                "run": new.path.as_posix(),
+                "what_written_for": written_for,
+            }
         key = _folder_key(entry.get("run", ""))
         if key not in where:
             where[key] = len(kept)
@@ -212,7 +228,12 @@ def repoint(entries: list[dict[str, Any]], replacement: dict[str, RunFolder]) ->
                 "dropped": str(entry.get("what", "")),
             }
         )
-    return {"entries": kept, "repointed": moved, "merged": merged}
+    review = [
+        {"run_id": str(entry.get("run_id")), "what_written_for": str(entry["what_written_for"])}
+        for entry in kept
+        if entry.get("what_written_for") not in (None, entry.get("run_id"))
+    ]
+    return {"entries": kept, "repointed": moved, "merged": merged, "descriptions_to_review": review}
 
 
 def _replacements(
@@ -297,6 +318,8 @@ def record_update(
                 f"{deliverables} would name run folders that do not exist, so it is left as it "
                 "is: " + ", ".join(missing)
             )
+        own, others = registered_products(deliverables, result["entries"])
+        check_release(own, others, refusal=f"so {deliverables} is left as it is")
         graph = load_graph(graph_path)
         _check_not_stale(graph, record, runs)
         advanced = _advanced(graph, chain, record, runs)
@@ -317,6 +340,7 @@ def record_update(
             "backups": backups,
             "repointed": result["repointed"],
             "merged": result["merged"],
+            "descriptions_to_review": result["descriptions_to_review"],
             "runs": {name: run.path.as_posix() for name, run in runs.items()},
             "left": sorted(left),
             "next": next_steps(graph, chain, runs),

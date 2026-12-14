@@ -15,6 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
+from mining_pipeline.engine.chain import release_set
 from mining_pipeline.engine.publication import web_site
 from mining_pipeline.engine.publication.site_documents import (
     GROUPS,
@@ -504,6 +505,37 @@ def test_the_documents_page_lists_every_file_in_english_and_mongolian(licence_ru
     )
 
 
+def test_documents_of_a_set_on_two_runs_of_one_step_are_not_published(
+    licence_runs, monkeypatch, tmp_path
+):
+    """REL-07: the documents of a current set standing on two runs of one design step are
+    refused; an entry marked historical leaves the set and offers no document."""
+
+    path, package, plain, licence = licence_runs
+    monkeypatch.setattr(release_set, "RELEASE_OPERATIONS", frozenset({LITERAL_WORKFLOW}))
+    server = FakeServer()
+    monkeypatch.setattr(web_site, "SshServer", lambda target: server)
+    runner = CliRunner()
+    site = ["--servers", str(_inventory(tmp_path))]
+    _shown_view(tmp_path, server, _target())
+
+    refused = runner.invoke(app, ["site", "documents", str(path), *site, "--dry-run"])
+
+    assert refused.exit_code == 2
+    assert "different runs of one design step" in refused.output
+    assert f"{package.name} (bound by {package.name})" in refused.output
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for entry in document["deliverables"][:2]:
+        entry["historical"] = "kept to compare"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    result = runner.invoke(app, ["site", "documents", str(path), *site])
+    assert result.exit_code == 0, result.output
+    published = json.loads(result.stdout)
+    assert {item["file"].split("/")[0] for item in published["documents"]} == {licence.name}
+    assert published["runs_historical"] == [package.name, plain.name]
+    assert published["runs_without_documents"] == []
+
+
 def test_the_site_command_publishes_rolls_back_and_reports_documents(
     licence_runs, monkeypatch, tmp_path
 ):
@@ -536,3 +568,25 @@ def test_the_site_command_publishes_rolls_back_and_reports_documents(
     back = runner.invoke(app, ["site", "rollback", "--documents", *site])
     assert back.exit_code == 0, back.output
     assert server.documents.current[LICENCE] == earlier
+
+
+def test_a_description_written_for_an_earlier_run_says_so_on_the_site(tmp_path):
+    """REL-03: an entry an update moved to a later run keeps words written for the earlier one;
+    the documents page and manifest say which run they were written for, until the words are
+    written again for the run the entry names."""
+
+    path = tmp_path / "test_licence.json"
+    entries = [
+        {"run_id": "hyp-72-r1", "what": "Catalogue 1.4.0: 21 bodies", "run": "a",
+         "what_written_for": "hyp-21-r1"},
+        {"run_id": "hyp-80-r1", "what": "Catalogue 1.6.0: 80 bodies", "run": "b",
+         "what_written_for": "hyp-80-r1"},
+        {"run_id": "hyp-90-r1", "what": "Catalogue 1.6.0: 90 bodies", "run": "c"},
+    ]  # fmt: skip
+    path.write_text(json.dumps({"licence": "Test", "deliverables": entries}), encoding="utf-8")
+    moved, current, plain = load_deliverables(path, "test-licence").entries
+    assert moved.described == (
+        "Written for run hyp-21-r1, not yet for this run: Catalogue 1.4.0: 21 bodies"
+    )
+    assert current.described == "Catalogue 1.6.0: 80 bodies"
+    assert plain.described == "Catalogue 1.6.0: 90 bodies"

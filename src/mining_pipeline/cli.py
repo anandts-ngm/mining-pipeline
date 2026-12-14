@@ -637,23 +637,42 @@ def site_publish(
         "--skip-check",
         help="Publish without first opening the view in a headless browser (see site check).",
     ),
+    historical: str | None = typer.Option(
+        None,
+        "--historical-comparison",
+        help="Publish a view made from other runs of a design step than the current set the "
+        "deliverables hold, as a comparison; says why, and its release records it.",
+    ),
 ) -> None:
     """Copy the run's 3-D view to its licence's path on the site, check it and show it.
 
-    The run must be finished with its seals intact. The view is first opened in a headless
-    browser as the site will serve it, and a view that raises an error, has no WebGL or draws
-    nothing is refused (``--skip-check`` publishes without that). The licence's previous
-    releases stay for rollback; the site's manifest and front page are written again. A run
-    with no 3-D view whose page is marked for a shelf of its own (an area ranking's) is
-    published on that shelf, at /ranking/<name>/, checked for errors alone.
+    The run must be finished with its seals intact, and it may not stand, alone or beside the
+    current set the deliverables registers hold, on two runs of one design step (release_set;
+    ``--historical-comparison`` publishes it as a comparison, naming why). The view is first
+    opened in a headless browser as the site will serve it, and a view that raises an error, has
+    no WebGL or draws nothing is refused (``--skip-check`` publishes without that). The
+    licence's previous releases stay for rollback; the site's manifest and front page are
+    written again. A run with no 3-D view whose page is marked for a shelf of its own (an area
+    ranking's) is published on that shelf, at /ranking/<name>/, checked for errors alone.
     """
+    from mining_pipeline.engine.chain.release_set import check_publication
     from mining_pipeline.engine.publication.web_site import publish, sealed_release
 
     try:
         view, shelf = sealed_release(run, artifact)
+        if historical is None:
+            check_publication(run, refusal="so it is not published")
         target, server = _site(servers, site)
         checked = None if skip_check else _check(view, licence, shelf)
-        report = publish(view, target, server, licence=licence, dry_run=dry_run, shelf=shelf)
+        report = publish(
+            view,
+            target,
+            server,
+            licence=licence,
+            dry_run=dry_run,
+            shelf=shelf,
+            historical=historical,
+        )
         if checked is not None:
             report["check"] = checked
         _echo(report)
@@ -748,10 +767,13 @@ def site_documents(
     """Copy a licence's documents to /documents/<licence>/ on the site, check them, show them.
 
     The documents are the licence QGIS project (zipped) and the package PDFs of the runs the
-    licence's deliverables list, each checked against its run's seal. The licence's 3-D view must
-    be shown already; its view lists them under its Documents button. Earlier documents releases
-    stay for rollback (site rollback --documents).
+    licence's deliverables list, each checked against its run's seal; an entry marked historical
+    offers none. The current set they list, beside every other register's, must stand on one run
+    of each design step (release_set). The licence's 3-D view must be shown already; its view
+    lists them under its Documents button. Earlier documents releases stay for rollback (site
+    rollback --documents).
     """
+    from mining_pipeline.engine.chain.release_set import check_release, registered_products
     from mining_pipeline.engine.publication.site_documents import (
         deliverables_file,
         load_deliverables,
@@ -760,7 +782,10 @@ def site_documents(
     )
 
     try:
-        listed = load_deliverables(deliverables_file(deliverables), licence)
+        path = deliverables_file(deliverables)
+        own, others = registered_products(path)
+        check_release(own, others, refusal="so its documents are not published")
+        listed = load_deliverables(path, licence)
         target, server = _site(servers, site)
         with tempfile.TemporaryDirectory(prefix="site-documents-") as workspace:
             documents = sealed_documents(listed, Path(workspace))

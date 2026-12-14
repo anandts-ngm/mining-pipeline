@@ -38,6 +38,7 @@ on with failed models.
 from __future__ import annotations
 
 import dataclasses
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -59,6 +60,7 @@ __all__ = [
     "Rejuvenation",
     "TypeValuation",
     "held_in_regions",
+    "lineage",
     "linked_types",
     "realisation_deposits",
     "rejuvenation",
@@ -236,6 +238,7 @@ class LinkedTypes:
             },
             "base_rate": self.base_rate,
             "basis": self.block.basis,
+            **lineage(self.block, hypotheses_run=self.hypotheses_run, value_run=self.value_run),
         }
 
     def ranked(self) -> list[str]:
@@ -354,6 +357,34 @@ def type_prior(
         raise ValueError("the linked target gives no deposit type any relative weight")
     total = sum(found.values())
     return {key: weight / total for key, weight in found.items()}
+
+
+#: A run id as the runs are named (``<words>-r<n>``), to find the runs a hand-written basis names.
+_NAMED_RUN = re.compile(r"\b[a-z0-9]+(?:[._-][a-z0-9]+)*-r\d+\b")
+
+
+def lineage(block: DepositTypeLink, *, hypotheses_run: str, value_run: str | None) -> dict:
+    """What the link read, in words made from the runs it bound (``lineage``), and the runs the
+    hand-written ``basis`` of the link and of its sources name that are neither of them
+    (``basis_names_other_runs``). A basis is declared prose: a rebound specification keeps the
+    run names it was written with, so it can name runs the calculation did not read (REL-04:
+    every BT-1 and Nudengiin Khar link of December 2026 named an earlier hypotheses run). The
+    prose is kept as declared; the lineage and the list say which runs it stands on."""
+
+    target = f"{block.target.kind} {block.target.name}"
+    words = (
+        f"The prior over deposit types is the relative weights of {target} in deposit-"
+        f"hypotheses run {hypotheses_run}"
+    )
+    words += (
+        f"; each deposit is a draw of deposit-value run {value_run}'s values."
+        if value_run is not None and block.economics == "on"
+        else "; no deposit-value run is read (economics off)."
+    )
+    texts = [block.basis, *(source.basis for source in block.sources.values())]
+    named = {match for text in texts for match in _NAMED_RUN.findall(text)}
+    bound = {hypotheses_run, value_run} - {None}
+    return {"lineage": words, "basis_names_other_runs": sorted(named - bound)}
 
 
 def linked_types(

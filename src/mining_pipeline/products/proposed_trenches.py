@@ -141,7 +141,7 @@ def _trench_record(designs: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8")).get("trenches") or {}
 
 
-def _settings(record: dict[str, Any]) -> tuple[dict[str, float], str]:
+def recorded_settings(record: dict[str, Any]) -> tuple[dict[str, float], str]:
     """The trench search's dimensions the run recorded (its trench ``record``'s ``settings``)
     and where they came from; the standard's defaults (``TrenchSearch``) where it recorded
     none."""
@@ -171,12 +171,15 @@ def dimensions(row: dict, settings: dict[str, float], source: str) -> dict[str, 
     The walls are upright for the lowest 1.52 m (``PROTECTIVE_DEPTH_M``), so a trench no deeper
     than that is a rectangle in section and a deeper one is sloped above it: 3.96 m wide at the
     ground at the 3 m reach, 1 m floor and walls 1 to 1. That is this function's reading of the
-    owner's request of 8 December 2026, walls vertical up to 1.52 m deep and sloped where deeper:
-    a sloped excavation with a vertically sided lower portion (US OSHA 29 CFR 1926 Subpart P,
-    Appendix B). It is read here alone, so another reading changes only this function. The
-    section drawn (5.19 m2 a metre at those dimensions) is smaller than the one the design's
-    volume is taken with (``TrenchSearch.section_m2``, sloped over the whole depth: 12 m2), which
-    stays its upper bound."""
+    owner's request of 8 December 2026, walls vertical up to 1.52 m deep and sloped where deeper,
+    and it is read here alone, so another reading changes only this function. It is a picture,
+    not an excavation design: the shape resembles a sloped excavation with a vertically sided
+    lower portion (US OSHA 29 CFR 1926 Subpart P, Appendix B), which that appendix allows in
+    Type B ground only shielded or supported to 18 inches above the vertical side, and nothing
+    here assesses the ground. The section drawn (:func:`drawn_section_m2`, 5.19 m2 a metre at
+    those dimensions) differs from the one the design's volume is costed with
+    (``TrenchSearch.section_m2``, sloped over the whole depth: 12 m2); neither bounds the
+    other's ground."""
 
     from mining_pipeline.core.drilling.trench_settings import PROTECTIVE_DEPTH_M
 
@@ -194,6 +197,14 @@ def dimensions(row: dict, settings: dict[str, float], source: str) -> dict[str, 
         "pit_depth_m": settings["pit_depth_m"],
         "source": source,
     }
+
+
+def drawn_section_m2(shape: dict[str, Any]) -> float:
+    """The cross-section, in m2 a metre, of the channel :func:`dimensions` draws: its floor width
+    over its depth, and the two sloped walls above the upright ones."""
+
+    sloped = shape["depth_m"] - shape["vertical_wall_m"]
+    return shape["floor_width_m"] * shape["depth_m"] + shape["wall_slope_h_per_v"] * sloped**2
 
 
 def _plain(value):
@@ -311,7 +322,7 @@ def proposed_trenches(
         programme = _programme(folder / "06_designs")
         grounds = _grounds(folder / "06_designs")
         record = _trench_record(folder / "06_designs")
-        settings, source = _settings(record)
+        settings, source = recorded_settings(record)
         area = programme_area(folder)
         runs.append(
             {"run": run_id, "drawn": programme["trench_id"].tolist() if len(programme) else []}

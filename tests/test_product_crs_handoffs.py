@@ -322,3 +322,99 @@ def test_qgz_canvas_unit_does_not_invent_metres_or_feet(tmp_path, epsg, unit):
         path, epsg=epsg, title="Units", layers=[], initial_extent=qgis_project.QgzExtent(1, 1, 2, 2)
     )
     assert _xml(path).findtext("mapcanvas/units") == unit
+
+
+def _grid(path, crs, transform):
+    import numpy as np
+    import rasterio
+
+    with rasterio.open(
+        path, "w", driver="GTiff", width=4, height=4, count=1, dtype="float32",
+        crs=crs, transform=transform,
+    ) as dataset:  # fmt: skip
+        dataset.write(np.arange(16, dtype="float32").reshape(1, 4, 4))
+
+
+def _raster_srs(project):
+    """Each raster layer's saved CRS: its authid, WKT and geographic flag, by layer name."""
+
+    document = _xml(project)
+    return {
+        layer.findtext("layername"): (
+            layer.findtext("srs/spatialrefsys/authid"),
+            layer.findtext("srs/spatialrefsys/wkt"),
+            layer.findtext("srs/spatialrefsys/geographicflag"),
+        )
+        for layer in document.findall("projectlayers/maplayer")
+        if layer.findtext("provider") == "gdal"
+    }
+
+
+def test_a_raster_layer_keeps_its_own_crs_in_a_project_of_another(tmp_path):
+    """GIS-01: a GDAL raster given no CRS by its caller is saved with the CRS its file holds,
+    never the project's, so a geographic DEM in a UTM project is not read as metres."""
+
+    from rasterio.transform import from_origin
+
+    _grid(tmp_path / "geographic.tif", "EPSG:4326", from_origin(96.0, 45.2, 0.01, 0.01))
+    _grid(tmp_path / "projected.tif", "EPSG:32647", from_origin(266000, 5006000, 30, 30))
+    custom = CRS.from_proj4("+proj=tmerc +lat_0=0 +lon_0=97.3 +k=1 +x_0=0 +y_0=0 +ellps=GRS80")
+    _grid(tmp_path / "custom.tif", custom.to_wkt(), from_origin(0, 0, 30, 30))
+    layers = [
+        qgis_project.QgzLayer(name, f"{name}.tif", "Raster", provider="gdal")
+        for name in ("geographic", "projected", "custom")
+    ]
+    project = tmp_path / "project.qgz"
+    qgis_project.write_layered_qgz(project, epsg=32647, title="Mixed", layers=layers)
+    saved = _raster_srs(project)
+    assert saved["geographic"][0] == "EPSG:4326" and saved["geographic"][2] == "true"
+    assert saved["projected"][0] == "EPSG:32647" and saved["projected"][2] == "false"
+    assert CRS.from_wkt(saved["custom"][1]).equals(custom)
+    # A raster in the project's own CRS is written exactly as before: by the project's EPSG.
+    reference = tmp_path / "reference.qgz"
+    qgis_project.write_layered_qgz(
+        reference, epsg=32647, title="Mixed",
+        layers=[qgis_project.QgzLayer("projected", "projected.tif", "Raster", provider="gdal",
+                                      epsg=32647)],
+    )  # fmt: skip
+    assert _raster_srs(reference)["projected"] == saved["projected"]
+    # A CRS the caller declares still wins over the file's.
+    declared = tmp_path / "declared.qgz"
+    qgis_project.write_layered_qgz(
+        declared, epsg=32647, title="Declared",
+        layers=[qgis_project.QgzLayer("geographic", "geographic.tif", "Raster", provider="gdal",
+                                      epsg=32647)],
+    )  # fmt: skip
+    assert _raster_srs(declared)["geographic"][0] == "EPSG:32647"
+
+
+def test_the_magnetic_project_names_a_geographic_dem_in_its_own_crs(tmp_path):
+    """GIS-01: the magnetic interpretation project's terrain layer, a DEM in latitude and
+    longitude under a UTM project, keeps EPSG:4326."""
+
+    import geopandas as gpd
+    from rasterio.transform import from_origin
+    from shapely.geometry import box
+
+    from mining_pipeline.core.magnetics.contracts import CampaignStatus
+    from mining_pipeline.products import magnetics
+
+    dem = tmp_path / "dem.tif"
+    _grid(dem, "EPSG:4326", from_origin(96.0, 45.2, 0.01, 0.01))
+    deliverables = tmp_path / "deliverables"
+    deliverables.mkdir()
+    gpkg = deliverables / "X_Phase11_Magnetic_Campaign_Data_v01.gpkg"
+    vector_io.write_layer(
+        gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"block_id": ["B01"]},
+            geometry=[box(266_500.0, 5_005_400.0, 267_000.0, 5_005_800.0)],
+            crs="EPSG:32647",
+        ),
+        gpkg,
+        "survey_coverage",
+    )
+    project = magnetics.write_qgis(
+        deliverables, "Test", "X", 32647, gpkg, (), (),
+        CampaignStatus.PROVISIONAL_NON_SCORING, None, dem_path=dem,
+    )  # fmt: skip
+    assert _raster_srs(project)["Terrain DEM"][0] == "EPSG:4326"

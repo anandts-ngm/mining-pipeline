@@ -137,6 +137,7 @@ def update(
 
     from mining_pipeline.engine.chain.chain_file import load_chain, pending_recordings
     from mining_pipeline.engine.chain.code import resolve_commit
+    from mining_pipeline.engine.chain.release_set import DELIVERABLES
     from mining_pipeline.engine.chain.run_graph import graph_file, load_graph
     from mining_pipeline.engine.chain.runner import plan_chain, start_chain
     from mining_pipeline.engine.chain.update import (
@@ -154,7 +155,7 @@ def update(
         if record_deliverables:
             if changed or run:
                 raise ValueError("record the deliverables alone, once the chain has run")
-            target = deliverables or Path("config/deliverables") / f"{graph.licence}.json"
+            target = deliverables or DELIVERABLES / f"{graph.licence}.json"
             _echo(record_update(update_record_path(written), path, target, left=reuse or ()))
             return
         if interrupted := pending_recordings(graph.logs):

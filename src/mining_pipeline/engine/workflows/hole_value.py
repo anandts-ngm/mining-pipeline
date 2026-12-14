@@ -865,13 +865,10 @@ def _common_facts(
     the hole's limits (``_site_footnotes``)."""
 
     from mining_pipeline.core.drilling.no_hole import attainability
+    from mining_pipeline.core.economics.mine_economics import review_status
     from mining_pipeline.products.drill_model_test import facts, read_target_test
 
-    status = (
-        f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
-        if unconfirmed
-        else "Every economic input is confirmed by the owner"
-    )
+    status = review_status(unconfirmed)
     return {
         "project": spec.project,
         "epsg": spec.epsg,
@@ -1482,7 +1479,8 @@ CLASS_RULES_REALISED = (
     "is no resource hole, and the value of what it would learn drilled first and alone exceeds "
     "its cost, or it is the first hole of the calculation's economic contingent plan, which "
     "drills it where the plan is worth more than nothing.",
-    "neither; listed here only, never in a drill package.",
+    "neither. A drill package whose economics filters its holes (economics_filter on) leaves "
+    "it out; one that does not (the default) draws it with its value and cost and no class.",
 )
 CLASS_RULES = (
     "tests a target whose deposit-value decision is go: its predicted target interval lies in "
@@ -1491,6 +1489,7 @@ CLASS_RULES = (
     "of their interval); a hole aimed at an undecided volume, or a deposit-body hole, aimed at "
     "no target volume, is at most an exploration hole.",
     "tests no go target, and the value of what it would learn exceeds its cost.",
-    "tests no go target, and the value of what it would learn does not exceed its cost; listed "
-    "here only, never in a drill package.",
+    "tests no go target, and the value of what it would learn does not exceed its cost. A drill "
+    "package whose economics filters its holes (economics_filter on) leaves it out; one that "
+    "does not (the default) draws it with its value and cost and no class.",
 )

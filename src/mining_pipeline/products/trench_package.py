@@ -43,6 +43,7 @@ from mining_pipeline.products import (
     drill_package_outputs,
     drill_package_trenches,
     package_outputs,
+    proposed_trenches,
     sheet_package,
     trench_field_pages,
 )
@@ -619,8 +620,9 @@ def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list
 def trench_caveats(S: PackageScene) -> list[str]:
     """What the programme's designs do not show, in the run's own numbers, for the summary and
     the Methods sheet: that ground reaching the surface in a model of cells far taller than the
-    trench is deep does not put anomalous material within the trench's depth, and that the
-    trench shapes are for the volumes, not for the safety of the excavation."""
+    trench is deep does not put anomalous material within the trench's depth, and which shape
+    the volumes are costed with and which one the 3-D view draws, neither of them an excavation
+    design."""
 
     programme = [t for t in S.trench_designs if t["programme"]]
     settings = S.trench_record.get("settings") or {}
@@ -640,16 +642,26 @@ def trench_caveats(S: PackageScene) -> list[str]:
     shape = [f"dug {reach:g} m deep"]
     wall = finite_float(settings.get("wall_slope_h_per_v"))
     if np.isfinite(wall) and reach > PROTECTIVE_DEPTH_M:
-        shape.append(
-            f"walls sloped {wall:g} horizontal to 1 vertical below {PROTECTIVE_DEPTH_M:g} m"
-        )
+        shape.append(f"walls sloped {wall:g} horizontal to 1 vertical over the whole depth")
     steps = finite_float(settings.get("stepped_slope_deg"))
     flat = finite_float(settings.get("maximum_slope_deg"))
     if np.isfinite(steps) and np.isfinite(flat):
         shape.append(f"stepped on ground steeper than {flat:g} degrees")
+    section = finite_float(settings.get("section_m2"))
+    costed = f"a section of {section:g} m2 a metre, " if np.isfinite(section) else ""
+    drawn = proposed_trenches.dimensions({}, *proposed_trenches.recorded_settings(S.trench_record))
+    picture = (
+        f"with upright walls for its lowest {PROTECTIVE_DEPTH_M:g} m "
+        f"({proposed_trenches.drawn_section_m2(drawn):.2f} m2 a metre)"
+        if drawn["wall_slope_h_per_v"] > 0
+        else "with the same upright walls"
+    )
     out.append(
-        f"The trench shapes ({', '.join(shape)}) serve the volume estimates only; they are not "
-        "an excavation-safety assessment."
+        f"The trench volumes are costed on {costed}{', '.join(shape)}, and the 3-D view draws "
+        f"each trench {picture}. Both are planning conventions for the volume estimates and the "
+        "picture: neither is an excavation design or rests on an examination of the ground, "
+        "and a trench dug needs its own assessment of the ground by a competent person under "
+        "the rules that apply where it is dug."
     )
     return out
 
@@ -812,10 +824,11 @@ def methods(
             "where steeper; an end in background that cannot be dug is cut short. Volume: the "
             f"trench {settings['width_m']:g} m wide at its floor and dug to its reach of "
             f"{settings['reach_m']:g} m, its walls sloped {settings['wall_slope_h_per_v']:g} "
-            f"horizontal to 1 vertical below {PROTECTIVE_DEPTH_M:g} m ({settings['section_m2']:g} "
-            "m2 a metre, on "
-            f"its ground length), each pit {settings['pit_width_m']:g} m square and "
-            f"{settings['pit_depth_m']:g} m deep; an upper bound. Channel samples "
+            "horizontal to 1 vertical over the whole depth where it is deeper than "
+            f"{PROTECTIVE_DEPTH_M:g} m ({settings['section_m2']:g} m2 a metre, on its ground "
+            f"length), each pit {settings['pit_width_m']:g} m square and "
+            f"{settings['pit_depth_m']:g} m deep; a costing convention, not an excavation "
+            "design. Channel samples "
             f"{settings['sample_in_ground_m']:g} m long across the ground tested and "
             f"{settings['sample_background_m']:g} m in background, one per pit. Costs: "
             + (

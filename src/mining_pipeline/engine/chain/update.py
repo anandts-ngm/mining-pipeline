@@ -88,7 +88,7 @@ def step_producer(step: GraphStep) -> Producer:
     return _producer(step.run.runs_root, step.workflow, str(step.spec))
 
 
-class _Runs:
+class RunReader:
     """Run folders found from the paths that name them, with their manifests."""
 
     def __init__(self) -> None:
@@ -197,8 +197,8 @@ def _bound_files(manifest: RunManifest) -> Iterator[str]:
         yield text
 
 
-def _runs_read(
-    run: RunFolder, manifest: RunManifest, runs: _Runs
+def runs_read(
+    run: RunFolder, manifest: RunManifest, runs: RunReader
 ) -> dict[RunFolder, Producer | None]:
     """The other run folders ``run`` read, each with the producer of its series."""
 
@@ -210,7 +210,7 @@ def _runs_read(
     return reads
 
 
-def _read_step(graph_step: GraphStep, runs: _Runs) -> _Step:
+def _read_step(graph_step: GraphStep, runs: RunReader) -> _Step:
     run = graph_step.run.folder
     manifest = runs.manifest(run)
     if manifest is None or not succeeded(manifest):
@@ -224,7 +224,7 @@ def _read_step(graph_step: GraphStep, runs: _Runs) -> _Step:
             "not sealed. Capture the pipeline again from a chain whose runs are sealed."
         )
     files = tuple(cast(str, comparison_key(text)) for text in _bound_files(manifest))
-    return _Step(graph_step, step_producer(graph_step), files, _runs_read(run, manifest, runs))
+    return _Step(graph_step, step_producer(graph_step), files, runs_read(run, manifest, runs))
 
 
 @dataclass
@@ -282,7 +282,7 @@ def _run_folder(path: Path) -> RunFolder:
     return RunFolder(Path(os.path.abspath(path)).parent, path.name)
 
 
-def _sealed_producer(run: RunFolder, runs: _Runs, role: str) -> Producer:
+def _sealed_producer(run: RunFolder, runs: RunReader, role: str) -> Producer:
     manifest = runs.manifest(run)
     if manifest is None or not succeeded(manifest):
         raise ValueError(f"the {role} run {run.run_id} in {run.runs_root} is not sealed")
@@ -295,7 +295,7 @@ def _sealed_producer(run: RunFolder, runs: _Runs, role: str) -> Producer:
     return producer
 
 
-def _paired_runs(pairing: str, runs: _Runs) -> tuple[Producer, RunFolder]:
+def _paired_runs(pairing: str, runs: RunReader) -> tuple[Producer, RunFolder]:
     """The series ``<new run>=<earlier run>`` names and its new run: a run made from another
     invocation (a copy run elsewhere, say) taking the place of the earlier run's series."""
 
@@ -313,7 +313,7 @@ def _paired_runs(pairing: str, runs: _Runs) -> tuple[Producer, RunFolder]:
     return replaced, run
 
 
-def _resolve_changes(named: Sequence[str], steps: dict[str, _Step], runs: _Runs) -> _Changes:
+def _resolve_changes(named: Sequence[str], steps: dict[str, _Step], runs: RunReader) -> _Changes:
     changes = _Changes()
     for change in named:
         if change in steps:
@@ -472,7 +472,7 @@ class _Binding:
     affected: set[str]
     replaced: dict[str, RunFolder]
     external: dict[Producer, RunFolder]
-    runs: _Runs
+    runs: RunReader
     repository: Path
     problems: list[str] = field(default_factory=list)
 
@@ -573,7 +573,7 @@ class _Binding:
         run = self.replaced.get(name)
         if run is None:
             return self.steps[name].reads
-        return _runs_read(run, cast(RunManifest, self.runs.manifest(run)), self.runs)
+        return runs_read(run, cast(RunManifest, self.runs.manifest(run)), self.runs)
 
     def sharing(self, step: _Step, native_file: str | None) -> list[str]:
         """The steps ``step`` reads that share its native specification and whose runs this
@@ -745,7 +745,7 @@ class _Binding:
         manifest = self.runs.manifest(run)
         if manifest is None:
             return None
-        for read, producer in _runs_read(run, manifest, self.runs).items():
+        for read, producer in runs_read(run, manifest, self.runs).items():
             if read in seen:
                 continue
             if self.superseded(read, producer):
@@ -770,7 +770,7 @@ class _Binding:
                 self.problems.append(f"step {step.name}: its input {text} is missing")
 
 
-def _ordered_owners(steps: dict[str, _Step], runs: _Runs) -> dict[Producer, str]:
+def _ordered_owners(steps: dict[str, _Step], runs: RunReader) -> dict[Producer, str]:
     owners: dict[Producer, str] = {}
     for name, step in steps.items():
         if step.producer in owners:
@@ -803,7 +803,7 @@ def plan_update(
 
     if not changed:
         raise ValueError("name at least one changed step, run, chain or input with --changed")
-    runs = _Runs()
+    runs = RunReader()
     steps = {step.name: _read_step(step, runs) for step in graph.steps}
     for name in reuse:
         if name not in steps:

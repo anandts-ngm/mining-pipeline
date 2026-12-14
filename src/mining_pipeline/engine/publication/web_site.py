@@ -807,12 +807,15 @@ def publish(
     now: datetime | None = None,
     dry_run: bool = False,
     shelf: Shelf = VIEWS,
+    historical: str | None = None,
 ) -> dict[str, Any]:
     """Copy ``view`` into a new release of ``licence`` on ``shelf``, check it against the seal
     and show it.
 
     The licence's path (a ranking page's name on the site, on ``RANKINGS``) is given, or else
-    made from the view's own name in English.
+    made from the view's own name in English. ``historical`` says why a view made from other
+    runs than the current set is published as a comparison; the report and the release's record
+    carry it as ``historical_comparison``.
     """
 
     moment = (now or datetime.now(UTC)).astimezone(UTC)
@@ -837,6 +840,8 @@ def publish(
         "removes": remove,
         "dry_run": dry_run,
     }
+    compared = {} if historical is None else {"historical_comparison": historical}
+    report |= compared
     if dry_run:
         return report
     expected = upload_release(target, server, licence, release, view.files, shelf)
@@ -853,6 +858,7 @@ def publish(
         "page": view.page,
         "qaqc_pending": view.qaqc_pending,
         "files": expected,
+        **compared,
     }
     front = front_with(target, state, licence, release, record, shelf)
     server.activate(licence, release, record, remove, front, shelf)

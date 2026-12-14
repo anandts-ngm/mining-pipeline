@@ -13,7 +13,7 @@ Each finding is verified against current main and resolved in its own worktree, 
 | Group | Findings | Status |
 |---|---|---|
 | Retention and run safety (REP) | 17 | 8 merged (af8f61cb: retention fails closed, record checks, no deletion through links); 8 in progress; 1 waits on the owner (REP-17) |
-| Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | in progress |
+| Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | merged: 14 corrected (the release check refuses a set mixing designs), TRN-02 needs surveyed ground |
 | Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | in progress |
 | Geophysics (IP, MAG, RAD) | 26 | next, once the first three are merged |
 | Satellite and structure (SAT, STR) | 29 | next |
@@ -27,8 +27,8 @@ When every group is merged and the full suite passes, the code is committed, pus
 
 *In progress; nothing of BT-1 goes to the field meanwhile.* BACKLOG: Open items, BT-1 is held from field use.
 
-- A check that refuses to record or publish a set whose products come from different designs.
-- Hole and trench names that stay unique across designs, with a crosswalk to the withdrawn ones.
+- A check that refuses to record or publish a set whose products come from different designs: built on the release group's branch, merging with the group.
+- Hole and trench names that stay unique across designs, with a crosswalk to the withdrawn ones: the crosswalk is made and two ways of naming are proposed; the choice is the owner's.
 - Then the owner's decision on recording BT-1's products of 14 December 2026.
 
 ### 3. Recording and publishing the rebuilds of 14 December 2026
