@@ -129,25 +129,94 @@ def test_each_map_is_a_filled_lithology_layer_in_its_unit_colours_with_its_descr
     )
 
     (record,) = overlays
-    assert record["name"] == record["title"] == "Licence map" and record["area"] == "North"
+    assert record["name"] == record["title"] == "Rock units · Licence map"
+    assert record["area"] == "North" and record["role"] == "interpretation"
+    assert "interpretation of field mapping" in record["scientific_metadata"]["what"]
     assert record["category"] == "geology" and record["geology_group"] == "Lithology"
     assert record["fill"] is True and record["label_role"] == "feature"
     # Geology opens hidden, one tick away (the owner's decision of 10 December 2026).
     assert record["visible_default"] is False
     colours = geology_map.read_all([item], tmp_path, EPSG)[0].colours
     assert {entry["key"]: entry["label"] for entry in record["classes"]} == {
-        "G1": "G1: Granite", "Q": "Q: Gravel", "S1": "S1: Schist"
+        "G1": "G1 · Granite", "Q": "Q · Gravel", "S1": "S1 · Schist"
     }  # fmt: skip
     for entry in record["classes"]:
         assert entry["colour"] == pytest.approx(list(color_ramps.hex_to_rgb(colours[entry["key"]])))
     schist = next(ring for ring in record["rings"] if ring["cls"] == "S1")
-    assert schist["attributes"] == {"unit": "S1", "description": "Schist"}
+    assert schist["attributes"] == {"unit": "S1", "description": "Schist", "map": "Licence map"}
     assert max(x for x, _ in schist["pts"]) == X + 700
     assert schist["pts"][0] == schist["pts"][-1]
     assert facts["layers"]["Lithology"] == {"Licence map": 3}
     assert facts["geology_run"] is None and facts["lacking"]["Structural controls"]
     assert notes == list(scene_geology.GEOLOGY_NOTES)
     assert geology_overlays([], [], None, base=tmp_path, epsg=EPSG)[0] == []
+
+
+def test_a_units_class_reads_its_code_name_age_and_rocks_and_its_colour_is_the_packages(tmp_path):
+    """Each class of a map's layer is its code, name, age and rocks as the packages' legends give
+    them, a unit whose polygons describe it differently says so and each polygon's details give
+    its own words, map and scale, the English the source writes beside its words is recorded for
+    the page, and with the geology package's run the units take the colours the package drew
+    them in, which the view's maps alone would not give."""
+
+    from mining_pipeline.core.spatial.vector_io import write_layer
+    from mining_pipeline.products import package_outputs
+
+    path = tmp_path / "area.gpkg"
+    _frame(
+        [{"code": "G1", "name": "Bayanbulag", "age": "C₂", "rocks": "гранит", "en": "granite"},
+         {"code": "G1", "name": "Bayanbulag", "age": "C₂", "rocks": "диорит", "en": "diorite"},
+         {"code": "S1", "name": "Ulgii", "age": "D₁", "rocks": None, "en": None}],
+        [box(X, Y, X + 100, Y + 100), box(X + 100, Y, X + 200, Y + 100),
+         box(X + 200, Y, X + 300, Y + 100)],
+    ).to_file(path, layer="units")  # fmt: skip
+    item = geology_map.GeologyMap(
+        title="Area map", path=path.name, layer="units", unit="code", name="name", age="age",
+        description="rocks", description_en="en", scale="1:5,000",
+    )  # fmt: skip
+    run = _package(tmp_path)
+    # The package drew the licence map beside the area's, so its colours are over both maps'
+    # codes; the view drawing the area's map alone would colour G1 and S1 over theirs.
+    package = geology_map.read_all([_map(tmp_path), item], tmp_path, EPSG)
+    gpkg = run / "package" / "Test_Geology.gpkg"
+    for written in package_outputs.geology_layers(package):
+        write_layer(written.frame, gpkg, written.name, mode="a")
+
+    overlays, facts, _ = geology_overlays([item], [], run, base=tmp_path, epsg=EPSG)
+
+    (record,) = [ov for ov in overlays if ov["name"] == "Rock units · Area map"]
+    labels = {entry["key"]: entry["label"] for entry in record["classes"]}
+    assert labels == {
+        "G1": "G1 · Bayanbulag · C₂ · description differs between its polygons: гранит (1); "
+        "диорит (1)",
+        "S1": "S1 · Ulgii · D₁ · not described on the source map",
+    }  # fmt: skip
+    colours = {entry["key"]: entry["colour"] for entry in record["classes"]}
+    assert colours == {
+        code: pytest.approx(list(color_ramps.hex_to_rgb(package[1].colours[code])))
+        for code in ("G1", "S1")
+    }  # fmt: skip
+    alone = geology_map.read_all([item], tmp_path, EPSG)[0].colours
+    assert alone["S1"] != package[1].colours["S1"]
+    assert facts["unit_colours"] == "the geology package geo-run"
+    first, second, third = record["rings"]
+    assert first["attributes"] == {
+        "unit": "G1", "name": "Bayanbulag", "age": "C₂", "description": "гранит",
+        "description_in_English": "granite", "map": "Area map", "map_scale": "1:5,000",
+    }  # fmt: skip
+    assert second["attributes"]["description"] == "диорит"
+    assert third["attributes"]["description"] == geology_map.UNDESCRIBED
+    assert facts["differing_words"] == {
+        "Area map": {
+            "description": {"G1": [["гранит", 1], ["диорит", 1]]},
+            "description_en": {"G1": [["granite", 1], ["diorite", 1]]},
+        }
+    }
+    assert facts["source_english"] == {"гранит": "granite", "диорит": "diorite"}
+    with pytest.raises(ValueError, match="no colour for"):
+        geology_overlays(
+            [item.model_copy(update={"unit": "rocks"})], [], run, base=tmp_path, epsg=EPSG
+        )
 
 
 def test_the_packages_mapped_structures_are_a_layer_per_type_in_its_line_styles(tmp_path):
@@ -157,14 +226,15 @@ def test_the_packages_mapped_structures_are_a_layer_per_type_in_its_line_styles(
     (faults,) = _named(overlays, "Fault")
     assert faults["geology_group"] == "Structural geology" and "fill" not in faults
     assert faults["classes"] == [
-        {"key": "Sheet faults", "label": "Sheet faults", "count": 2,
+        {"key": "Sheet faults", "label": "Mapped fault · Sheet faults", "count": 2,
          "colour": pytest.approx(list(color_ramps.hex_to_rgb(LINE_STYLES["mapped fault"][0])))}
     ]  # fmt: skip
     assert faults["rings"][0]["attributes"] == {"kind": "Fault", "source": "Sheet faults"}
     assert faults["scientific_metadata"]["geology_run"] == "geo-run"
     (fractures,) = _named(overlays, "Fracture")
     assert (
-        fractures["line_style"] == "dashed" and fractures["classes"][0]["label"] == "Field joints"
+        fractures["line_style"] == "dashed"
+        and fractures["classes"][0]["label"] == "Mapped fracture · Field joints"
     )
     assert [len(_named(overlays, name)) for name in ("Vein", "Geological contact")] == [1, 1]
     assert facts["layers"]["Structural geology"]["Fault"] == 2

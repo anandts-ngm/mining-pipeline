@@ -1974,7 +1974,7 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     assert trenches == {"K-1": "North", "K-9": "South", "K-20": None}
     assert {record["category"] for record in page["textured"] if "trench" in record} == {"drilling"}
     assert [overlay.get("area") for overlay in page["overlays"][:2]] == [None, None]
-    assert facts["layers"]["overlays"] == ["Sub-areas", "IP lines", "South map"]
+    assert facts["layers"]["overlays"] == ["Sub-areas", "IP lines", "Rock units · South map"]
     assert set(facts["historical"]["trenches"]) == set(trenches)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

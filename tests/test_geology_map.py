@@ -11,6 +11,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import box
 
+from mining_pipeline.core.geology.geology_maps import DESCRIPTION
 from mining_pipeline.products import color_ramps, geology_map, map_sheets, package_outputs
 from mining_pipeline.products.sheet_labels import ClearLegend
 
@@ -67,7 +68,9 @@ def test_a_legend_sets_an_index_below_the_line_and_names_each_unit_as_the_source
     """Nergui Undur's master map writes the Holocene's index after an underscore ('Q_IV') beside
     codes set with subscript digits ('D₂'), describes most units and leaves a lamprophyre whose
     index is partly illegible ('δπJ [?]') undescribed. Its aeolian sands carry their genetic
-    index in Cyrillic after the code ('Q_IV э'), which the sheets printed as recorded."""
+    index in Cyrillic after the code ('Q_IV э'), which the sheets printed as recorded. A unit
+    whose polygons describe it differently ('D₂') is said to, each wording with the polygons
+    giving it, never given the wordings joined as one description."""
 
     path = tmp_path / "geology.gpkg"
     west, south = 271_000.0, 5_010_000.0
@@ -84,14 +87,23 @@ def test_a_legend_sets_an_index_below_the_line_and_names_each_unit_as_the_source
 
     layer = geology_map.read(item, path, EPSG)
 
-    assert layer.descriptions == {"Q_IV э": "Eolian sand", "D₂": "Middle Devonian; Givetian"}
+    described = layer.words[DESCRIPTION]
+    assert described.agreed == {"Q_IV э": "Eolian sand"}
+    assert described.differing == {"D₂": (("Middle Devonian", 2), ("Givetian", 1))}
+    # Each polygon keeps its own words, the blank one none.
+    assert layer.units["description"].tolist()[:4] == [
+        "Eolian sand", "Middle Devonian", "Middle Devonian", "Givetian"
+    ]  # fmt: skip
+    assert layer.units["description"].isna().tolist() == [False] * 4 + [True]
     # A sheet writes the codes as a geological map does: the aeolian index before the age in
     # its Latin letter, and the uncertain reading as a query mark; the data keep them as recorded.
     assert geology_map.unit_label("Q_IV э") == r"vQ$_{\mathregular{IV}}$"
     assert geology_map.readable_code("δπJ [?]") == "δπJ?"
     assert geology_map.readable_code("Q_IV  ю") == "Q_IV ю"
     assert geology_map.unit_label("D₂") == geology_map.unit_label("D₂") == "D₂"
-    assert geology_map.legend_label(layer, "D₂") == "D₂: Middle Devonian; Givetian"
+    assert geology_map.legend_label(layer, "D₂", width=None) == (
+        "D₂: description differs between its polygons: Middle Devonian (2); Givetian (1)"
+    )
     assert geology_map.legend_label(layer, "δπJ [?]") == "δπJ? (not described on the source map)"
     # Wrapped by the width the code is drawn at, not its mathtext's, and never inside the code.
     assert geology_map.legend_label(layer, "Q_IV э", width=12).split("\n") == [
@@ -102,11 +114,11 @@ def test_a_legend_sets_an_index_below_the_line_and_names_each_unit_as_the_source
         r"vQ$_{\mathregular{IV}}$: Eolian sand"
     ]
     plain = geology_map.read(item.model_copy(update={"description": None}), path, EPSG)
-    assert plain.descriptions is None
+    assert DESCRIPTION not in plain.words
     assert geology_map.legend_label(plain, "δπJ [?]") == "δπJ?"
     qml = geology_map.style(layer)
-    assert "D₂: Middle Devonian; Givetian" in qml
-    assert "δπJ [?]: not described on the source map" in qml
+    assert "D₂: description differs between its polygons: Middle Devonian (2); Givetian (1)" in qml
+    assert "δπJ [?] (not described on the source map)" in qml
 
     figure = map_sheets.new_sheet()
     frame = (west, west + 500, south - 200, south + 300)
@@ -148,7 +160,8 @@ def test_an_overlay_is_hatched_over_the_units_it_lies_on(tmp_path):
     assert list(layer.colours) == ["D₁ul", "γ₂C₂b"]
     assert layer.overlay is not None
     assert list(layer.overlay.zones[geology_map.CLASS]) == ["A01", "A03", "A02"]
-    assert layer.overlay.descriptions == {
+    assert layer.overlay.descriptions is not None
+    assert layer.overlay.descriptions.agreed == {
         "A01": "strong limonite", "A02": "silica", "A03": "moderate limonite"
     }  # fmt: skip
     qml = geology_map.overlay_style(layer.overlay)
@@ -170,6 +183,123 @@ def test_an_overlay_is_hatched_over_the_units_it_lies_on(tmp_path):
     written = package_outputs.geology_layers((layer,))
     assert [item.name for item in written] == ["geology_1_overlay", "geology_1"]
     assert "with alteration (3 classes) hatched" in geology_map.statement((layer,))[0]
+
+
+def _altan_jim(path: Path) -> Path:
+    """Altan Jim's 2026 map as delivered: each polygon carries the licence map's unit it lies in
+    (``legend_index``), the legacy rock name its digitiser gave it (``legend_name_mn``,
+    ``legend_name_en``) and the map's own class of its rock (``map_legend_code``), the 1:30,000
+    map's name and age of each licence unit, and one polygon whose name was left blank."""
+
+    west, south = 271_000.0, 5_010_000.0
+    rows = [
+        ("D₁ul", "базальт", "basalt", "LITH_06", "Өлгий формац", "Доод девон"),
+        ("D₁ul", "базальт", "basalt", "LITH_06", "Өлгий формац", "Доод девон"),
+        ("D₁ul", "гранит", "granite", "LITH_04", "Өлгий формац", "Доод девон"),
+        ("γ₂C₂b", "гранит", "granite", "LITH_04", "Баянбулаг бүрдэл", "Дунд карбон"),
+        ("γ₂C₂b", "гранит", "granite", "LITH_03", None, "Дунд карбон"),
+    ]
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "legend_index": [row[0] for row in rows],
+            "legend_name_mn": [row[1] for row in rows],
+            "legend_name_en": [row[2] for row in rows],
+            "map_legend_code": [row[3] for row in rows],
+            "unit_name": [row[4] for row in rows],
+            "age_unit_mn": [row[5] for row in rows],
+        },
+        geometry=[box(west + 100 * k, south, west + 100 * (k + 1), south + 100) for k in range(5)],
+        crs=EPSG,
+    ).to_file(path, layer="Geo_Pol_lithology")  # fmt: skip
+    return path
+
+
+def test_a_unit_is_named_by_its_code_name_age_and_rocks_and_never_by_joined_wordings(tmp_path):
+    """Altan Jim's map classed by the licence's units gave its basalts' unit the words of the
+    granite its polygons also hold, joined as one description (the owner's review of 14 December
+    2026). A unit is named by the words its map declares, its name, its age and its rocks; where
+    its polygons give one of them differently, its entry says so with each wording and the
+    polygons giving it, and each polygon keeps its own words for its details. Classed by the
+    map's own rock classes, each class reads one rock, the licence unit given beside it."""
+
+    path = _altan_jim(tmp_path / "altan_jim.gpkg")
+    item = geology_map.GeologyMap(
+        title="Altan Jim", path=path.name, layer="Geo_Pol_lithology", unit="legend_index",
+        name="unit_name", age="age_unit_mn", description="legend_name_mn",
+        description_en="legend_name_en", scale="1:5,000",
+    )  # fmt: skip
+
+    layer = geology_map.read(item, path, EPSG)
+
+    assert geology_map.unit_words(layer, "D₁ul") == (
+        "Өлгий формац", "Доод девон", "description differs between its polygons: базальт (2); гранит (1)"
+    )  # fmt: skip
+    # A blank name is left out, never guessed; the name the other polygon gives is the unit's.
+    assert geology_map.unit_words(layer, "γ₂C₂b") == ("Баянбулаг бүрдэл", "Дунд карбон", "гранит")
+    assert geology_map.legend_label(layer, "γ₂C₂b", width=None) == (
+        "γ₂C₂b: Баянбулаг бүрдэл · Дунд карбон · гранит"
+    )
+    assert "базальт; гранит" not in geology_map.style(layer)
+    assert list(layer.units.columns) == [
+        "unit", "name", "age", "description", "description_en", "geometry"
+    ]  # fmt: skip
+    assert list(layer.units["description"]) == ["базальт", "базальт", "гранит", "гранит", "гранит"]
+    assert layer.scale == "1:5,000"
+    # The English and the licence unit are a polygon's details, not the legend's words.
+    assert not any("granite" in words for words in geology_map.unit_words(layer, "γ₂C₂b") or ())
+
+    by_rock = geology_map.read(
+        item.model_copy(
+            update={"unit": "map_legend_code", "name": None, "age": None,
+                    "licence_unit": "legend_index"}
+        ),
+        path,
+        EPSG,
+    )  # fmt: skip
+    assert not by_rock.words[DESCRIPTION].differing
+    assert {code: geology_map.unit_words(by_rock, code) for code in by_rock.colours} == {
+        "LITH_03": ("гранит",), "LITH_04": ("гранит",), "LITH_06": ("базальт",)
+    }  # fmt: skip
+    assert list(by_rock.units["licence_unit"]) == ["D₁ul", "D₁ul", "D₁ul", "γ₂C₂b", "γ₂C₂b"]
+    # A map declaring none of the legend's words is named by its codes alone, as before.
+    plain = geology_map.read(item.model_copy(update={"name": None, "age": None,
+                                                     "description": None}), path, EPSG)  # fmt: skip
+    assert geology_map.unit_words(plain, "D₁ul") is None
+    assert geology_map.legend_label(plain, "D₁ul") == "D₁ul"
+
+
+def test_the_view_takes_each_units_colour_from_the_package_that_drew_it(tmp_path):
+    """A specification colours its units over the codes of the maps it declares, so the 3-D view
+    declaring Tsagaan Del's map by its rock and alteration classes coloured the basalt's unit
+    green where the geology package, declaring it by the licence's units, drew it light blue.
+    Coloured from the package's GeoPackage, a unit takes the package's colour, and a map holding
+    a unit the package never coloured is refused."""
+
+    from mining_pipeline.core.spatial.vector_io import write_layer
+
+    path = _altan_jim(tmp_path / "altan_jim.gpkg")
+    licence = _map(tmp_path / "licence.gpkg")
+    by_unit = geology_map.GeologyMap(
+        title="Altan Jim", path=path.name, layer="Geo_Pol_lithology", unit="legend_index"
+    )
+    sheet = geology_map.GeologyMap(
+        title="Licence", path=licence.name, layer="geology_lithology", unit="unit_code"
+    )
+    drawn = geology_map.read_all([sheet, by_unit], tmp_path, EPSG)
+    package = tmp_path / "Test_Geology.gpkg"
+    for written in package_outputs.geology_layers(drawn):
+        write_layer(written.frame, package, written.name, mode="a" if package.exists() else "w")
+
+    colours = geology_map.package_colours(package)
+
+    assert colours == {code: hue for layer in drawn for code, hue in layer.colours.items()}
+    viewed = geology_map.read_all([by_unit], tmp_path, EPSG, colours=colours)
+    assert viewed[0].colours == drawn[1].colours
+    # Alone, the view's one map would have coloured its units over its own codes.
+    assert geology_map.read_all([by_unit], tmp_path, EPSG)[0].colours != drawn[1].colours
+    by_rock = by_unit.model_copy(update={"unit": "map_legend_code"})
+    with pytest.raises(ValueError, match="the package has no colour for: .'LITH_03'"):
+        geology_map.read_all([by_rock], tmp_path, EPSG, colours=colours, colours_of="the package")
 
 
 def test_the_units_legend_is_as_small_as_its_entries_and_stands_where_it_covers_least(tmp_path):

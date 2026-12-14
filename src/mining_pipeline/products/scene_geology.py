@@ -3,13 +3,19 @@ ground as the sources deliver them (the owner's layers of 9 December 2026).
 
 The group has five headings (:data:`GEOLOGY_GROUPS`):
 
-* Lithology: each geological map the view declares (``geology_map.GeologyMap``), its units as
-  filled polygons in the colour standard's geology colours, read and coloured together as every
-  package reads them (``geology_map.read_all``), with each unit's description where the map
-  declares a description field.
+* Lithology: each geological map the view declares (``geology_map.GeologyMap``), a layer named
+  Rock units and the map's title (:data:`ROCK_UNITS`), its units as filled polygons, read as every
+  package reads them (``geology_map.read_all``) and each named by its code, name, age and
+  description as the packages' legends name it (``geology_map.unit_words``), each polygon's
+  details giving its own words, its map and the map's scale. The units take the colours the
+  licence's geology package drew them in where the view is given its run
+  (``geology_map.package_colours``), so a unit has one colour in the package and the view; else
+  the colour standard's geology colours over the view's maps. A map is a geologist's
+  interpretation of field mapping, and its layer is recorded as one.
 * Structural geology: the mapped structures and the measured attitudes the licence's geology
   package read (its sealed run's GeoPackage, ``geology_package.layers``), each mapped type as a
-  layer of its own (:data:`TRACE_LAYERS`), the attitudes as the package's strike line and dip tick
+  layer of its own (:data:`TRACE_LAYERS`), each set of traces named by what it is and the map it
+  was traced on (:data:`MAPPED`, ``Mapped fault · Tsagaan Del 1:5,000 map lines``), the attitudes as the package's strike line and dip tick
   (``measurement_symbols``), and the terrain run's lineament draft, named as the unreviewed machine
   draft it is. A magnetic run's tilt-derivative zero lines (``magnetic edge``) are left out: they
   are drawn from an interpolated grid, which the view no longer outlines. Zones and fold axes the
@@ -46,6 +52,13 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from mining_pipeline.core.geology.geology_maps import (
+    AGE,
+    DESCRIPTION,
+    DESCRIPTION_EN,
+    LICENCE_UNIT,
+    NAME,
+)
 from mining_pipeline.core.geology.structures import SourceLayer, ValueTypes
 from mining_pipeline.products import color_ramps
 
@@ -65,11 +78,13 @@ __all__ = [
     "LINEAMENT",
     "LINEAMENT_CLASS",
     "LITHOLOGY",
+    "MAPPED",
     "MEASURED",
     "MEASURED_CLASSES",
     "MINERALIZATION",
     "POINT_RADIUS_M",
     "REPORTING",
+    "ROCK_UNITS",
     "STRUCTURAL",
     "TRACE_LAYERS",
     "GeologyKind",
@@ -123,6 +138,12 @@ TRACE_LAYERS = {
     "foliation": "Foliation",
     "undifferentiated": "Undifferentiated structure",
 }
+#: What a trace of each mapped type is, before the title of the map it was traced on in its
+#: class's name: a structure a geologist drew on a map, not a measurement.
+MAPPED = {name: f"Mapped {name.lower()}" for name in TRACE_LAYERS.values()}
+#: The name of a geological map's layer, before the map's title: each of its colours is one rock
+#: unit of that map.
+ROCK_UNITS = "Rock units"
 #: The class each type of measured attitude is listed as in Measured structures.
 MEASURED_CLASSES = {
     "bedding": "Bedding",
@@ -318,12 +339,30 @@ def geology_overlays(
     sources lack, listed again under ``lacking``), the geology run, each declared source's rows
     read, features drawn and values no kind names, and each rule with its numbers."""
 
-    from mining_pipeline.products.geology_map import read_all
+    from mining_pipeline.products.geology_map import package_colours, read_all
 
     gathered: _Gathered = {}
     facts: dict[str, Any] = {"geology_run": None, "rules": {}, "sources": []}
-    maps_read = read_all(maps, base, epsg) if maps else ()
-    lithology = [(layer.title, _lithology(layer, extent)) for layer in maps_read]
+    # The units take the colours the licence's geology package drew them in: each specification
+    # colours its units over the codes of the maps it declares, so the view's own maps would
+    # colour a unit unlike the package does wherever the two declare different maps or classes.
+    colours, colours_of = None, "the colour standard's geology colours over the view's maps"
+    if geology_run is not None and maps:
+        path, _, run_id = _package(Path(geology_run))
+        colours, colours_of = package_colours(path), f"the geology package {run_id}"
+    maps_read = read_all(maps, base, epsg, colours=colours, colours_of=colours_of) if maps else ()
+    lithology = [(layer.title, _lithology(layer, extent, colours_of)) for layer in maps_read]
+    facts["unit_colours"] = colours_of if maps_read else None
+    facts["differing_words"] = {
+        layer.title: {
+            name: {unit: [list(given) for given in found] for unit, found in held.differing.items()}
+            for name, held in layer.words.items()
+            if held.differing
+        }
+        for layer in maps_read
+        if any(held.differing for held in layer.words.values())
+    }
+    facts["source_english"] = _source_english(maps_read)
     replaced = {title for item in layers for title in item.instead_of}
     if geology_run is not None:
         _package_layers(Path(geology_run), epsg, extent, replaced, gathered, facts)
@@ -471,29 +510,70 @@ def _record(
 
 
 # ---- lithology ----------------------------------------------------------------------------------
-def _lithology(layer, extent) -> tuple[dict[str, Any] | None, int]:
-    """A geological map's units as filled polygons in their colours, each with its code and, where
-    the map declares descriptions, the source map's description of it; and the polygons drawn."""
+#: The words of a polygon its details give, by the column the map reader puts them in, under the
+#: names the details show them by.
+_POLYGON_WORDS = (
+    (NAME, "name"), (AGE, "age"), (DESCRIPTION, "description"),
+    (DESCRIPTION_EN, "description_in_English"), (LICENCE_UNIT, "licence_unit"),
+)  # fmt: skip
 
-    from mining_pipeline.products.geology_map import UNDESCRIBED, UNIT, readable_code
+
+def _lithology(layer, extent, colours_of: str) -> tuple[dict[str, Any] | None, int]:
+    """A geological map's units as filled polygons in their colours, each class its code and the
+    words the packages' legends give it (``geology_map.unit_words``), each polygon's details its
+    own words, its map and the map's scale; and the polygons drawn."""
+
+    from mining_pipeline.products.geology_map import (
+        UNDESCRIBED,
+        UNIT,
+        readable_code,
+        unit_words,
+    )
 
     gathered: _Gathered = {}
-    labels = {}
-    for unit in sorted(layer.colours):
-        words = layer.descriptions.get(unit) if layer.descriptions is not None else None
-        code = readable_code(unit)
-        labels[unit] = (f"{code}: {words}" if words else code, layer.colours[unit])
-    source = {"source": f"geological map {layer.title}, drawn as delivered"}
-    for unit, geometry in zip(layer.units[UNIT], layer.units.geometry, strict=True):
+    labels = {
+        unit: (" · ".join((readable_code(unit), *(unit_words(layer, unit) or ()))), colour)
+        for unit, colour in sorted(layer.colours.items())
+    }
+    name = f"{ROCK_UNITS} · {layer.title}"
+    scale = f" ({layer.scale})" if layer.scale else ""
+    source = {
+        "source": f"geological map {layer.title}{scale}, drawn as delivered",
+        "what": "a geologist's interpretation of field mapping: each colour one rock unit of the map",
+        "colours": colours_of,
+    }
+    shown = [(column, key) for column, key in _POLYGON_WORDS if column in layer.words]
+    for row in layer.units.to_dict("records"):
+        unit = row[UNIT]
         attributes = {"unit": readable_code(unit)}
-        if layer.descriptions is not None:
-            attributes["description"] = layer.descriptions.get(unit) or UNDESCRIBED
-        filled, _ = _rings(geometry, extent, cls=unit, attributes=attributes)
-        _gather(gathered, layer.title, (filled, []), labels, source, area=layer.area)
-    found = gathered.get(layer.title, {}).get((layer.area, True))
+        for column, key in shown:
+            if isinstance(row[column], str):
+                attributes[key] = row[column]
+            elif column == DESCRIPTION:
+                attributes[key] = UNDESCRIBED
+        attributes["map"] = layer.title
+        if layer.scale:
+            attributes["map_scale"] = layer.scale
+        filled, _ = _rings(row["geometry"], extent, cls=unit, attributes=attributes)
+        _gather(gathered, name, (filled, []), labels, source, area=layer.area)
+    found = gathered.get(name, {}).get((layer.area, True))
     if found is None:
         return None, 0
-    return _record(layer.title, LITHOLOGY, found, fill=True, area=layer.area), found.features
+    return _record(name, LITHOLOGY, found, fill=True, area=layer.area), found.features
+
+
+def _source_english(layers) -> dict[str, str]:
+    """The English the maps' sources give beside their own descriptions, by the words they give
+    them for: a description its polygons give two Englishes for is left out."""
+
+    pairs: dict[str, set[str]] = {}
+    for layer in layers:
+        if DESCRIPTION not in layer.words or DESCRIPTION_EN not in layer.words:
+            continue
+        for own, english in zip(layer.units[DESCRIPTION], layer.units[DESCRIPTION_EN], strict=True):
+            if isinstance(own, str) and isinstance(english, str) and own != english:
+                pairs.setdefault(own, set()).add(english)
+    return {own: next(iter(found)) for own, found in sorted(pairs.items()) if len(found) == 1}
 
 
 # ---- the geology package's results --------------------------------------------------------------
@@ -557,7 +637,8 @@ def _package_layers(
         for title, geometry in zip(chosen["title"], chosen.geometry, strict=True):
             title = _text(title) or name
             rings = _rings(geometry, extent, cls=title, attributes={"kind": name, "source": title})
-            _gather(gathered, name, rings, {title: (title, colour)}, source, dashed=bool(dashes))
+            label = f"{MAPPED[name]} · {title}"
+            _gather(gathered, name, rings, {title: (label, colour)}, source, dashed=bool(dashes))
     lineaments = read("lineaments")
     if lineaments is not None:
         words = LINE_WORDS[TERRAIN_LINEAMENT]

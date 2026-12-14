@@ -815,6 +815,15 @@ const SceneI18n = (() => {
         'Mineral occurrence': 'Эрдэсжилтийн илрэл',
         'Dilation zone': 'Тэлэлтийн бүс',
         'Favourable contact': 'Таатай хил зааг',
+        // A geological map's layer and its units' details (scene_geology.ROCK_UNITS, MAPPED;
+        // geology_map.UNDESCRIBED), and the classes of the traces the geology package read.
+        'Rock units': 'Чулуулгийн нэгжүүд', 'not described on the source map': 'эх зураг дээр тайлбарлаагүй',
+        'unit': 'нэгж', 'name': 'нэр', 'age': 'нас', 'description': 'тайлбар', 'description in English': 'англи тайлбар',
+        'licence unit': 'тусгай зөвшөөрлийн зургийн нэгж', 'map': 'зураг', 'map scale': 'зургийн масштаб',
+        'Mapped fault': 'Зурагласан хагарал', 'Mapped fracture': 'Зурагласан ан цав',
+        'Mapped geological contact': 'Зурагласан геологийн хил зааг', 'Mapped vein': 'Зурагласан судал',
+        'Mapped dyke': 'Зурагласан дайк', 'Mapped bedding': 'Зурагласан үелэл', 'Mapped foliation': 'Зурагласан сланцлаг',
+        'Mapped undifferentiated structure': 'Зурагласан ялгаагүй структур',
         "Geology draws the licence's mapped geology on the ground as its sources deliver it, nothing interpolated or smoothed: each declared geological map's units as polygons in the colour standard's geology colours (Lithology); the structures the geology package read, a layer for each type, and the attitudes measured, each a strike line with a tick towards its dip (Structural geology); the alteration and mineralization the source maps record (Hydrothermal alteration, Mineralization); and the structural controls derived from mapped structures by stated rules (Structural controls). A point is drawn as a small filled circle.": "Геологи нь тусгай зөвшөөрлийн зураглагдсан геологийг эх сурвалжийнх нь өгсөн хэвээр газар дээр зурна, юу ч интерполяцлаагүй, тэгшитгээгүй: тодорхойлсон геологийн зураг бүрийн нэгжүүдийг өнгөний стандартын геологийн өнгөөр олон өнцөгтөөр (Чулуулгийн төрөл); геологийн багцын уншсан структуруудыг төрөл бүрээр тусдаа давхаргаар, хэмжсэн байрлал бүрийг уналын зүг рүү зурвастай суналын шугамаар (Структур геологи); эх зургуудын бүртгэсэн хувирал ба хүдэржилтийг (Гидротермаль хувирал, Хүдэржилт); мөн зураглагдсан структуруудаас тодорхой дүрмээр гаргасан структурын хяналтуудыг (Хүдэржилтийг хянагч структур). Цэгийг жижиг дүүргэсэн дугуйгаар зурна.",
         "Lineaments (unreviewed draft) are the terrain run's machine draft from the hillshades, which no geologist has reviewed: context, never a structural control. Lines drawn from a magnetic grid's tilt derivative are left out, being derived from an interpolated grid.": "Шугаман структур (хянагдаагүй ноорог) нь рельефийн ажиллагааны сүүдэрлэлтээс машинаар гаргасан, ямар ч геологич хянаагүй ноорог: орчны мэдээлэл, хэзээ ч структурын хяналт биш. Соронзон торын налалтын уламжлалаас зурсан шугамуудыг интерполяцлагдсан тороос гаргасан тул оруулаагүй.",
         "Structural controls come from mapped structures alone, never from lineaments: a fault intersection is where two mapped faults cross at the geology package's minimum angle or more; a dilation zone is a piece of a mapped fault turned from the fault's own trend by the package's bend threshold or more, a candidate site that would open under the sense of slip named, which the map does not record; a favourable contact is an intrusive contact a source map records, or where a declared intrusive unit meets another bedrock unit of the same map. Each rule's numbers are in its layer's details.": "Хүдэржилтийг хянагч структурыг зөвхөн зураглагдсан структураас гаргана, шугаман структураас хэзээ ч гаргахгүй: хагарлын огтлолцол нь зураглагдсан хоёр хагарал геологийн багцын хамгийн бага өнцгөөс багагүй өнцгөөр огтлолцох газар; тэлэлтийн бүс нь зураглагдсан хагарлын өөрийн чиглэлээсээ багцын тахирлын босгоос багагүй эргэсэн хэсэг бөгөөд нэрлэсэн шилжилтийн чиглэлд нээгдэж болох, зураг дээр бүртгэгдээгүй боломжит байршил; таатай хил зааг нь эх зургийн бүртгэсэн интрузив хил зааг, эсвэл тодорхойлсон интрузив нэгж тухайн зургийн өөр үндсэн чулуулгийн нэгжтэй нийлэх газар. Дүрэм бүрийн тоонууд давхаргынх нь дэлгэрэнгүйд бий.",
@@ -836,6 +845,11 @@ const SceneI18n = (() => {
         ["the design's collar in drill calculation {0}", 'өрөмдлөгийн тооцоо {0}-ийн төслийн амсар'],
         ['Surface samples: {0}', 'Гадаргын дээж: {0}'],
         ['Geology: {0}', 'Геологи: {0}'],
+        // A unit whose polygons give its words differently (geology_map.DIFFERS): each wording
+        // with the polygons giving it.
+        ['name differs between its polygons: {0}', 'нэр нь олон өнцөгтүүддээ ялгаатай: {0}'],
+        ['age differs between its polygons: {0}', 'нас нь олон өнцөгтүүддээ ялгаатай: {0}'],
+        ['description differs between its polygons: {0}', 'тайлбар нь олон өнцөгтүүддээ ялгаатай: {0}'],
         ['{0} designed no hole; no proposed hole of it is drawn.', '{0} цооног зураг төсөлдөөгүй; түүний санал болгосон цооног зураагүй.'],
         ['{0} designed no hole; no proposed hole of it is drawn, only its programme trenches ({1}).', '{0} цооног зураг төсөлдөөгүй; түүний санал болгосон цооног зураагүй, зөвхөн хөтөлбөрийн сувгуудыг нь ({1}) зурсан.'],
         ['{0}: no designed hole is a resource or exploration hole by {1}; no proposed hole of it is drawn.', '{0}: {1}-ийн дүнгээр зураг төсөлдсөн цооногуудын аль нь ч нөөцийн эсвэл хайгуулын цооног биш; түүний санал болгосон цооног зураагүй.'],
@@ -1020,8 +1034,10 @@ const SceneI18n = (() => {
         }
         return undefined;
     }
+    // A licence's translations may give English too (``en``), for the words its sources record
+    // only in Mongolian, such as a geological map's unit names and descriptions.
     function t(text) {
-        if (language === 'en' || text == null)
+        if (text == null || (language === 'en' && !project.en))
             return text;
         const value = String(text), whole = lookup(value);
         if (whole !== undefined)

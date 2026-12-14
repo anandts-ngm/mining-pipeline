@@ -97,7 +97,10 @@ class SceneSpec(MapsOverDeclaredAreas):
     or, while the reader asks for blocks, as the cells themselves, those whose DOI index is at
     most the level its own inversion judged its depth of investigation at
     (``scene_models.recorded_doi_level``) at full opacity and the rest faint. ``translations``
-    maps a language the page offers (``mn``) to the project's own names in it. ``trench_logs`` are the dug
+    maps a language the page offers (``mn``) to the project's own names in it, and may give
+    English (``en``) for words its sources record only in Mongolian; the English a geological
+    map's source gives beside its own descriptions (``GeologyMap.description_en``) is added where
+    the licence gives none. ``trench_logs`` are the dug
     trenches drawn as channels in the ground (``products.dug_trenches``), each at its log's depth
     and width, else at ``trench_dimensions``. The processing standard (``interpretation.scene``)
     sets the elements, the margin, the terrain cells, the magnetic shells and the trench
@@ -334,7 +337,7 @@ def execute(
         "title": title,
         "focus_areas": focus_areas,
         "initial_focus": _focus(spec.focus_area, focus_areas),
-        "translations": spec.translations,
+        "translations": _translations(spec.translations, geology_facts["source_english"]),
     }
     holes, channels, pxrf = 0, 0, None
     crossings_of = _crossings_of(deposit_hypotheses_run, models["deposits"])
@@ -706,6 +709,17 @@ def _picture_notes(picture: dict | None) -> list[str]:
         "colour), under Ground, shows and hides it.",
         f"{picture['attribution']}.",
     ]
+
+
+def _translations(
+    declared: dict[str, dict[str, str]], english: dict[str, str]
+) -> dict[str, dict[str, str]]:
+    """The licence's ``declared`` translations, with the English its geological maps' sources
+    give beside their own words (``english``) where the licence gives none of its own."""
+
+    if not english:
+        return declared
+    return {**declared, "en": {**english, **declared.get("en", {})}}
 
 
 def _picture_facts(picture: dict | None) -> dict[str, Any] | None:

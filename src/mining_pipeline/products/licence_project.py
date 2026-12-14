@@ -505,7 +505,7 @@ def _base_layers(
     for number, layer in enumerate(geology, start=1):
         drawn.append(
             (
-                f"geology_{number}",
+                geology_map.layer_name(number),
                 f"Geology: {layer.title}",
                 layer.units,
                 geology_map.style(layer),
@@ -532,7 +532,7 @@ def _base_layers(
     contacts = [
         QgzLayer(
             name=f"Geological contacts: {layer.title}",
-            source=f"data/base/{gpkg.name}|layername=geology_{number}",
+            source=f"data/base/{gpkg.name}|layername={geology_map.layer_name(number)}",
             geometry="MultiPolygon",
             group=(CONTEXT, geology_map.GROUP),
             read_only=True,

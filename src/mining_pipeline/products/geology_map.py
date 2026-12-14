@@ -7,10 +7,17 @@ not an area's own; an area's map is drawn on that area's sheets instead (:func:`
 a specification whose map names none of its areas is refused (:func:`check_areas`). The units
 take the colour standard's geology colours (``color_ramps.geology_unit_colours``) over the
 sorted union of the unit codes of every map a specification declares (:func:`read_all`), so a
-code has one colour on every map, sheet, project and view of the licence. A package's QGIS
-project fills them beneath its points and lines, or draws their contacts above its grids
+code has one colour on every map and sheet of a package; the 3-D view takes the colours the
+licence's geology package drew its units in (:func:`package_colours`). A package's QGIS project
+fills them beneath its points and lines, or draws their contacts above its grids
 (``package_outputs.geology_layers``). Nothing here computes from the map; it is drawn as
 delivered.
+
+A unit's legend entry is its code and the words the map declares for it, its name, its age and
+its description (:func:`unit_words`), the same on the sheets, in the QGIS project and in the 3-D
+view. A unit whose polygons give one of these differently is never given their wordings joined as
+one: its entry says the word differs between its polygons and lists each wording with the
+polygons giving it (:data:`DIFFERS`), and each polygon keeps its own words.
 
 A map may declare an overlay (:class:`MapOverlay`): polygons of classes that are not rock units
 but lie over them, such as the alteration zones Tsagaan Del's 2026 map cuts out of the units they
@@ -22,19 +29,23 @@ from __future__ import annotations
 
 import re
 import textwrap
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from mining_pipeline.core.geology.geology_maps import (
+    AGE,
     CLASS,
+    DESCRIPTION,
+    NAME,
     UNIT,
     GeologyMap,
     MapOverlay,
     MapsOverDeclaredAreas,
     MapUnits,
     OverlayLayer,
+    Wordings,
     check_areas,
     read_map,
     read_maps,
@@ -43,6 +54,7 @@ from mining_pipeline.products import color_ramps
 
 __all__ = [
     "CONTACTS",
+    "DIFFERS",
     "FILLED",
     "GROUP",
     "HATCHES",
@@ -56,14 +68,17 @@ __all__ = [
     "draw",
     "draw_sheet_maps",
     "for_sheet",
+    "layer_name",
     "legend",
     "legend_label",
+    "package_colours",
     "read",
     "read_all",
     "readable_code",
     "statement",
     "style",
     "unit_label",
+    "unit_words",
 ]
 
 #: The QGIS group a package's geology layers stand in, and the 3-D view's group of its drapes.
@@ -93,17 +108,17 @@ OVERLAY_COLOUR = "#7a1f1f"
 
 @dataclass(frozen=True)
 class GeologyLayer:
-    """A map as read: its title and area, its polygons with their ``unit`` in the package's CRS,
-    each unit's colour and, where the map declares a description field, each unit's
-    description as the source map gives it (``None`` where it declares none, so a unit missing
-    from ``descriptions`` is one the source map leaves undescribed)."""
+    """A map as read (``geology_maps.MapUnits``) with each unit's colour: its title and area, its
+    polygons with their ``unit`` and words in the package's CRS, the words by unit for each field
+    the map declares, its overlay and the source map's scale."""
 
     title: str
     area: str | None
     units: Any
     colours: dict[str, str]
-    descriptions: dict[str, str] | None = None
+    words: dict[str, Wordings] = field(default_factory=dict)
     overlay: OverlayLayer | None = None
+    scale: str | None = None
 
 
 #: The index of a unit code written after an underscore (``Q_IV``, the Holocene of the
@@ -151,31 +166,78 @@ def unit_label(code: str) -> str:
 
 #: What a legend says of a code the source map leaves undescribed, where it describes the others.
 UNDESCRIBED = "not described on the source map"
+#: What a legend says of a unit whose polygons give its name, age or description differently,
+#: before each wording with the polygons giving it.
+DIFFERS = {
+    NAME: "name differs between its polygons",
+    AGE: "age differs between its polygons",
+    DESCRIPTION: "description differs between its polygons",
+}
 #: The characters a legend entry's description is wrapped at.
 DESCRIPTION_WIDTH = 46
 #: The size of a units' legend's title, in points.
 LEGEND_TITLE_SIZE = 5.5
 
 
+def _wordings(layer: GeologyLayer | OverlayLayer) -> dict[str, Wordings]:
+    """The words a map gives its units (an overlay its classes, by its description alone)."""
+
+    if isinstance(layer, OverlayLayer):
+        return {} if layer.descriptions is None else {DESCRIPTION: layer.descriptions}
+    return layer.words
+
+
+def unit_words(layer: GeologyLayer | OverlayLayer, unit: str) -> tuple[str, ...] | None:
+    """What a legend says of ``unit`` after its code: its name, its age and its description, each
+    where the map declares a field for it and as the source map gives it; :data:`UNDESCRIBED`
+    for a description the source leaves blank, nothing for a blank name or age; and, where its
+    polygons give one of them differently, :data:`DIFFERS` with each wording and the polygons
+    giving it, most first. ``None`` where the map declares none of the three fields. Nothing is
+    guessed for words the source does not give."""
+
+    held = _wordings(layer)
+    if not any(name in held for name in DIFFERS):
+        return None
+    words: list[str] = []
+    for name in DIFFERS:
+        if name not in held:
+            continue
+        differing = held[name].differing.get(unit)
+        if differing:
+            given = "; ".join(f"{text} ({count})" for text, count in differing)
+            words.append(f"{DIFFERS[name]}: {given}")
+        elif agreed := held[name].get(unit):
+            words.append(agreed)
+        elif name == DESCRIPTION:
+            words.append(UNDESCRIBED)
+    return tuple(words)
+
+
+def _entry(code: str, words: tuple[str, ...] | None) -> str:
+    """A legend entry on a sheet or in the QGIS project: the code and its words."""
+
+    if words is None:
+        return code
+    if words == (UNDESCRIBED,):
+        return f"{code} ({UNDESCRIBED})"
+    return f"{code}: {' · '.join(words)}" if words else code
+
+
 def legend_label(
     layer: GeologyLayer | OverlayLayer, unit: str, *, width: int | None = DESCRIPTION_WIDTH
 ) -> str:
-    """A unit's or an overlay class's legend entry on a sheet: its code (:func:`unit_label`)
-    and, where the map declares descriptions, the source map's description of it, wrapped at
-    ``width`` characters (unwrapped where ``None``), or :data:`UNDESCRIBED`. Nothing is guessed
-    for a code the source leaves undescribed."""
+    """A unit's or an overlay class's legend entry on a sheet: its code (:func:`unit_label`) and
+    its words (:func:`unit_words`), wrapped at ``width`` characters (unwrapped where ``None``)."""
 
     label = unit_label(unit)
-    if layer.descriptions is None:
-        return label
-    words = layer.descriptions.get(unit)
+    words = unit_words(layer, unit)
     if width is None:
-        return f"{label}: {words}" if words else f"{label} ({UNDESCRIBED})"
+        return _entry(label, words)
     # Wrapped with the code as written (:func:`readable_code`), about as wide as it is drawn (its
     # mathtext source is many times longer), and its spaces made unbreakable so that the code
     # stays on one line and can be set as drawn afterwards.
     code = readable_code(unit).replace(" ", "\xa0")
-    text = f"{code}: {words}" if words else f"{code} ({UNDESCRIBED})"
+    text = _entry(code, words)
     wrapped = "\n".join(textwrap.wrap(text, width, break_long_words=False)) or text
     return wrapped.replace(code, label, 1)
 
@@ -191,8 +253,9 @@ def colour(read: MapUnits, colours: dict[str, str] | None = None) -> GeologyLaye
         read.area,
         read.units,
         {unit: shared[unit] for unit in own},
-        read.descriptions,
+        read.words,
         read.overlay,
+        read.scale,
     )
 
 
@@ -203,14 +266,58 @@ def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
     return colour(read_map(item, path, epsg))
 
 
-def read_all(items: Sequence[GeologyMap], base: Path, epsg: int) -> tuple[GeologyLayer, ...]:
+def read_all(
+    items: Sequence[GeologyMap],
+    base: Path,
+    epsg: int,
+    *,
+    colours: Mapping[str, str] | None = None,
+    colours_of: str = "",
+) -> tuple[GeologyLayer, ...]:
     """Every map ``items`` declare, their paths resolved beside ``base``, coloured together: the
     colours are assigned once over the sorted union of every map's unit codes, so a code two
-    maps share takes one colour on both."""
+    maps share takes one colour on both. Where ``colours`` are given (another product's, named
+    ``colours_of``: :func:`package_colours`), each unit takes its colour there instead, and a map
+    holding a unit they lack is refused, as it would be drawn in a colour that product never
+    gave it."""
 
     maps = read_maps(items, base, epsg)
-    shared = color_ramps.geology_unit_colours(unit for read in maps for unit in read.units[UNIT])
-    return tuple(colour(read, shared) for read in maps)
+    codes = {str(unit) for read in maps for unit in read.units[UNIT]}
+    if colours is None:
+        colours = color_ramps.geology_unit_colours(codes)
+    elif missing := sorted(codes - set(colours)):
+        raise ValueError(
+            f"the geological maps hold units {colours_of or 'the colours given'} has no colour "
+            f"for: {missing}. Declare the maps by the unit fields it reads, or remake it with "
+            "these maps."
+        )
+    return tuple(colour(read, dict(colours)) for read in maps)
+
+
+def layer_name(number: int) -> str:
+    """The layer a package's GeoPackage holds its ``number``-th map's units in (from 1)."""
+
+    return f"geology_{number}"
+
+
+#: The layers of a package's GeoPackage holding its maps' units (:func:`layer_name`).
+_LAYER = re.compile(r"geology_\d+")
+
+
+def package_colours(path: Path) -> dict[str, str]:
+    """The colour each unit takes in the package whose GeoPackage is ``path``: the colour
+    standard's geology colours over the sorted union of the units its maps' layers
+    (:func:`layer_name`) hold, as :func:`read_all` coloured them when the package was made."""
+
+    from mining_pipeline.core.spatial.vector_io import layer_names, read_attributes
+
+    codes = {
+        str(unit)
+        for name in layer_names(path)
+        if _LAYER.fullmatch(name)
+        for unit in read_attributes(path, name, columns=[UNIT])[UNIT].dropna()
+    }
+    return color_ramps.geology_unit_colours(codes)
 
 
 def for_sheet(layers: Sequence[GeologyLayer], area: str | None = None) -> tuple[GeologyLayer, ...]:
@@ -394,9 +501,7 @@ def style(layer: GeologyLayer, *, fill: bool = True) -> str:
     categories = []
     for unit in sorted(layer.colours):
         rgba = qgis_rgba(layer.colours[unit], color_ramps.GEOLOGY_UNDERLAY_ALPHA)
-        label = unit
-        if layer.descriptions is not None:
-            label = f"{unit}: {layer.descriptions.get(unit) or UNDESCRIBED}"
+        label = _entry(unit, unit_words(layer, unit))
         categories.append((unit, label, polygon_fill(rgba, "110,110,110,255", 0.1)))
     return categorized_qml(UNIT, categories, geometry_type=2)
 
@@ -409,9 +514,7 @@ def overlay_style(overlay: OverlayLayer) -> str:
     colour = qgis_rgba(OVERLAY_COLOUR)
     categories = []
     for code in sorted(set(overlay.zones[CLASS])):
-        label = code
-        if overlay.descriptions is not None:
-            label = f"{code}: {overlay.descriptions.get(code) or UNDESCRIBED}"
+        label = _entry(code, unit_words(overlay, code))
         style = _hatch(code, overlay.zones[CLASS])[1]
         categories.append((code, label, polygon_fill(colour, colour, 0.1, style=style)))
     return categorized_qml(CLASS, categories, geometry_type=2)

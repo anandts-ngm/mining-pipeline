@@ -280,7 +280,7 @@ def geology_layers(layers, *, fill: bool = True) -> list[Layer]:
         if fill and layer.overlay is not None:
             found.append(
                 Layer(
-                    name=f"geology_{number}_overlay",
+                    name=f"{geology_map.layer_name(number)}_overlay",
                     frame=layer.overlay.zones,
                     title=f"{layer.overlay.title}: {layer.title}",
                     group=geology_map.GROUP,
@@ -290,7 +290,7 @@ def geology_layers(layers, *, fill: bool = True) -> list[Layer]:
             )
         found.append(
             Layer(
-                name=f"geology_{number}",
+                name=geology_map.layer_name(number),
                 frame=layer.units,
                 title=f"{'Geology' if fill else 'Geological contacts'}: {layer.title}",
                 group=geology_map.GROUP,

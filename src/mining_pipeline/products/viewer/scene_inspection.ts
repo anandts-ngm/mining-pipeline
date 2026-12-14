@@ -651,7 +651,7 @@ const SceneInspection = (() => {
                 continue;
             }
             if(item==null||item===""||/qa_|note|source|file|path|ocr|checked|geometry|wkt/i.test(key))continue;
-            rows.push([key.replaceAll("_"," "),typeof item==="object"?JSON.stringify(item):String(item)]);
+            rows.push([key.replaceAll("_"," "),typeof item==="object"?JSON.stringify(item):say(String(item))]);
         }
         if(!rows.length)rows.push(["Class",say(overlay.classes?.find(c=>c.key===feature.cls)?.label || value(feature.cls))]);
         const location: DetailRow[]=[["CRS",`EPSG:${epsg}`]];
