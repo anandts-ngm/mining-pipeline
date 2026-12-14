@@ -292,6 +292,143 @@ def test_ground_keeps_measurements_quality_and_rejected_source_lines(tmp_path):
     assert frame.attrs["malformed_rows"] == 1
 
 
+def _ground(tmp_path, *, malformed: bool = True):
+    from mining_pipeline.core.magnetics.ground_normalization import normalize_ground
+    from tests.helpers.magnetics import GSM19W_V9_HEADER, GSM_MALFORMED_ROWS
+
+    source = tmp_path / "ground.txt"
+    source.write_text(
+        GSM19W_V9_HEADER.format(zone="47T")
+        + "560100 4945500 1700 58394.45 99 0 10 1 120000.0 0 0\n"
+        + (GSM_MALFORMED_ROWS[0] + "\n" if malformed else "")
+    )
+    return source, normalize_ground(source, cache_root=tmp_path / "cache")
+
+
+def _edit_manifest(directory, change) -> None:
+    path = directory / "dataset.json"
+    manifest = json.loads(path.read_text(encoding="utf8"))
+    change(manifest)
+    path.write_text(json.dumps(manifest), encoding="utf8")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda m: m["tables"].pop("rejected_records"), id="table-dropped"),
+        pytest.param(
+            lambda m: m["tables"]["observations"]["attrs"].update(malformed_rows=99),
+            id="attrs-changed",
+        ),
+        pytest.param(
+            lambda m: m["tables"].update(
+                observations=m["tables"]["rejected_records"],
+                rejected_records=m["tables"]["observations"],
+            ),
+            id="tables-swapped",
+        ),
+    ],
+)
+def test_a_dataset_whose_manifest_lost_or_changed_a_table_is_not_reused(tmp_path, change):
+    """A manifest that lost the rejected records read as a hit and reported 99 malformed rows
+    for a source with two (REP-06); every table now asserts the whole inventory."""
+
+    from mining_pipeline.core.magnetics.ground_normalization import normalize_ground
+
+    source, data = _ground(tmp_path)
+    _edit_manifest(data.directory, change)
+
+    with pytest.raises(ValueError):
+        load_dataset(data.directory)
+    again = normalize_ground(source, cache_root=tmp_path / "cache")
+
+    assert not again.cache_reused
+    assert len(again.tables["rejected_records"]) == 1
+    assert again.tables["observations"].attrs["malformed_rows"] == 1
+
+
+def _as_version_1(directory):
+    """The dataset as version 1 wrote it: no inventory in its table files."""
+
+    import hashlib
+
+    import pyarrow.parquet as pq
+
+    path = directory / "dataset.json"
+    manifest = json.loads(path.read_text(encoding="utf8"))
+    manifest["version"] = 1
+    contract = {k: manifest[k] for k in ("version", "family", "dependency", "metadata")}
+    for name, item in manifest["tables"].items():
+        table = pq.read_table(directory / item["file"])
+        metadata = dict(table.schema.metadata or {})
+        metadata[b"mining_pipeline.normalized_data"] = json.dumps(
+            dict(contract, table=name), ensure_ascii=False, sort_keys=True, allow_nan=False
+        ).encode("utf8")
+        written = directory / "version1.parquet"
+        pq.write_table(table.replace_schema_metadata(metadata), written)
+        digest = hashlib.sha256(written.read_bytes()).hexdigest()
+        (directory / item["file"]).unlink()
+        written.rename(directory / f"{digest}.parquet")
+        item["file"], item["sha256"] = f"{digest}.parquet", digest
+    path.write_text(json.dumps(manifest), encoding="utf8")
+
+
+def test_a_version_1_package_is_still_read_and_a_version_1_cache_is_made_again(tmp_path):
+    from mining_pipeline.core.magnetics.ground_normalization import normalize_ground
+
+    source, data = _ground(tmp_path)
+    portable = tmp_path / "portable"
+    shutil.copytree(data.directory, portable)
+    _as_version_1(portable)
+    _as_version_1(data.directory)
+
+    handed_over = load_dataset(portable)
+    again = normalize_ground(source, cache_root=tmp_path / "cache")
+
+    assert handed_over.manifest["version"] == 1
+    assert len(handed_over.tables["rejected_records"]) == 1
+    assert not again.cache_reused and again.manifest["version"] == 2
+
+
+def test_a_dataset_that_rejected_nothing_is_reused_with_its_empty_table(tmp_path):
+    from mining_pipeline.core.magnetics.ground import _parse_gsm_walking_file
+    from mining_pipeline.core.magnetics.ground_normalization import normalize_ground
+
+    source, data = _ground(tmp_path, malformed=False)
+    again = normalize_ground(source, cache_root=tmp_path / "cache")
+
+    assert again.cache_reused and len(again.tables["rejected_records"]) == 0
+    assert _parse_gsm_walking_file(data.directory).attrs["malformed_rows"] == 0
+
+
+def test_two_readers_of_one_source_at_once_normalize_it_once(tmp_path, monkeypatch):
+    from threading import Barrier, Lock
+
+    from mining_pipeline.core.ip import iris_binary as readers
+
+    source = tmp_path / "receiver.bin"
+    _receiver(source)
+    original, calls, lock = readers._read_elrec_bin, [], Lock()
+
+    def counted(path):
+        with lock:
+            calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(readers, "_read_elrec_bin", counted)
+    start = Barrier(2)
+
+    def read(_):
+        start.wait(timeout=10)
+        return normalize_ip(source, cache_root=tmp_path / "cache")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        datasets = list(executor.map(read, range(2)))
+
+    assert len(calls) == 1
+    assert sorted(data.cache_reused for data in datasets) == [False, True]
+
+
 def test_identical_headerless_base_bytes_on_different_days_are_distinct_acquisitions(tmp_path):
     from mining_pipeline.core.magnetics.corrections import parse_base_files
     from mining_pipeline.core.magnetics.ground_normalization import normalize_base

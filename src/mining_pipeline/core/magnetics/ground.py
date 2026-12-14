@@ -696,6 +696,8 @@ def _parse_gsm_walking_file(path: Path, *, epsg: int | None = None, cache_root: 
     frame.attrs["normalized_dataset"] = str(data.directory)
     frame.attrs["normalized_source_id"] = data.manifest["dependency"]["source_id"]
     frame.attrs["geographic_positions"] = int(geographic.sum())
+    # Counted from the verified rejected records, not taken from a recorded attribute.
+    frame.attrs["malformed_rows"] = len(data.tables["rejected_records"])
     return frame
 
 

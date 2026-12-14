@@ -44,6 +44,22 @@ def _validate(data: NormalizedData) -> None:
         raise ValueError("invalid normalized ground measurement identity/validity")
     if str(frame.timestamp_utc.dt.tz) != "UTC":
         raise ValueError("ground acquisition timestamps must be UTC")
+    _rejections_agree(data)
+
+
+def _rejections_agree(data: NormalizedData) -> None:
+    """The rejected records are a table every magnetic dataset holds, empty where nothing was
+    rejected, and the count the observations record is the number of its rows (REP-06)."""
+
+    rejected = data.tables.get("rejected_records")
+    if rejected is None:
+        raise ValueError("normalized magnetic dataset lacks its rejected_records table")
+    recorded = data.tables["observations"].attrs.get("malformed_rows")
+    if recorded is not None and int(recorded) != len(rejected):
+        raise ValueError(
+            f"normalized magnetic dataset records {recorded} malformed rows but holds "
+            f"{len(rejected)} rejected records"
+        )
 
 
 def normalize_ground(source: Path, *, cache_root: Path | None = None) -> NormalizedData:
@@ -133,6 +149,7 @@ def normalize_base(
             frame.timestamp_utc.notna() & np.isfinite(frame.mag_nt)
         ).all():
             raise ValueError("invalid normalized base measurement validity")
+        _rejections_agree(data)
 
     return normalize(
         source,
