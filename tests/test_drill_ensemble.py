@@ -360,3 +360,49 @@ def test_a_hole_whose_log_pinned_the_cover_is_not_an_independent_score(tmp_path,
     assert summary["conditioned_holes"] == ["A"]
     assert summary["cover_pinning_holes"] == ["A"]
     assert geology["conditioning_holes"] == ["A"]
+
+
+@pytest.mark.parametrize(
+    "intervals",
+    [
+        [(0.0, 6.0, 1)],
+        [(0.0, 3.0, 1), (3.0, 6.0, 1)],
+        [(0.0, 2.0, 1), (2.0, 4.0, 1), (4.0, 6.0, 1)],
+        # A second version of the same log repeats its rows: one rock is counted once.
+        [(0.0, 6.0, 1), (0.0, 3.0, 1), (3.0, 6.0, 1)],
+    ],
+)
+def test_logged_metres_do_not_depend_on_where_the_log_splits_its_intervals(intervals):
+    """STR-05: sampling restarted half a step inside every interval and gave each sample the
+    whole step, so 6 m of one rock logged once, as 3 + 3 or as 2 + 2 + 2 counted 5, 10 or 0 m
+    at a 5 m step. One partition per hole from the collar counts 6 m every way, and a constant
+    forecast scores the same."""
+
+    from mining_pipeline.core.geology.drill_ensemble import partition_log
+    from mining_pipeline.core.geology.scenario_weighting import LoggedClasses, drill_log_likelihood
+
+    depths, classes, lengths = partition_log(intervals, 5.0)
+    assert depths == pytest.approx([2.5, 5.5]) and classes == [1, 1]
+    assert lengths == pytest.approx([5.0, 1.0])
+    logged = LoggedClasses(np.array(["H"] * 2), np.array(classes), np.array(lengths))
+    constant = np.full((1, 1, 2), 0)
+    score = drill_log_likelihood(
+        constant, logged, categories=2, error_by_hole=0.1, correlation_length_m=10.0
+    )
+    assert score[0, 0] == pytest.approx(0.6 * np.log(0.1))
+
+
+def test_a_logged_gap_and_a_thin_contact_keep_their_own_metres():
+    from mining_pipeline.core.geology.drill_ensemble import partition_log
+
+    depths, classes, lengths = partition_log([(0.0, 2.0, 0), (4.0, 6.0, 0)], 5.0)
+    assert sum(lengths) == pytest.approx(4.0)  # the unlogged 2-4 m is not counted
+    # Each logged stretch keeps its own middle: no sample stands in the gap.
+    assert classes == [0, 0, 0] and depths == pytest.approx([1.0, 4.5, 5.5])
+    depths, classes, lengths = partition_log([(0.0, 4.9, 0), (4.9, 5.1, 1), (5.1, 10.0, 0)], 5.0)
+    assert sum(lengths) == pytest.approx(10.0)
+    by_class = {c: sum(n for k, n in zip(classes, lengths, strict=True) if k == c) for c in (0, 1)}
+    assert by_class == pytest.approx({0: 9.8, 1: 0.2})
+    # A hole logged from 12.5 m keeps its first bin's partial support at the right depth.
+    depths, classes, lengths = partition_log([(12.5, 20.0, 2)], 5.0)
+    assert depths == pytest.approx([13.75, 17.5]) and lengths == pytest.approx([2.5, 5.0])

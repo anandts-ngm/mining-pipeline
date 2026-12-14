@@ -10,6 +10,7 @@ and a set of models that beats it under neither weighting is reported as such.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
@@ -307,8 +308,10 @@ def model_drill_logs(
             "easting": table.easting,
             "northing": table.northing,
             "elevation_m": np.asarray(terrain(table.easting, table.northing)),
-            "azimuth_deg": [positions[h].azimuth_deg for h in table.hole_id],
-            "dip_deg": [positions[h].dip_deg for h in table.hole_id],
+            "azimuth_deg": [
+                getattr(positions.get(h), "azimuth_deg", math.nan) for h in table.hole_id
+            ],
+            "dip_deg": [getattr(positions.get(h), "dip_deg", math.nan) for h in table.hole_id],
         },
         geometry=gpd.points_from_xy(table.easting, table.northing),
         crs=f"EPSG:{epsg}",
@@ -419,6 +422,41 @@ class VoxelUnits:
     scenarios: int
     cell_m: float
     bounds: tuple[float, float, float, float, float, float]
+
+
+def partition_log(intervals, step: float) -> tuple[list[float], list[int], list[float]]:
+    """One hole's logged classes as samples on one partition of the hole: bins ``step`` metres
+    long from the collar, each holding one sample per class and stretch logged in it, at the
+    stretch's middle and weighing its length (stretches of one class that touch are one).
+
+    A log's interval boundaries carry no information about the rock, so they must not change
+    how many metres count: 6 m of one rock logged once, as 3 + 3 or as 2 + 2 + 2 is 6 m, a
+    stretch logged twice (two versions of one log) counts once, and an unlogged gap counts
+    nothing. ``intervals`` are ``(from_m, to_m, class_index)``. Returns depths, classes and
+    lengths, ordered by bin and then class."""
+
+    pieces: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for start, end, index in intervals:
+        start, end = float(start), float(end)
+        if not end > start:
+            continue
+        for k in range(math.floor(start / step), math.ceil(end / step)):
+            low, high = max(start, k * step), min(end, (k + 1) * step)
+            if high > low:
+                pieces.setdefault((k, int(index)), []).append((low, high))
+    depths, classes, lengths = [], [], []
+    for (_k, index), spans in sorted(pieces.items()):
+        merged: list[list[float]] = []
+        for low, high in sorted(spans):
+            if merged and low <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], high)
+            else:
+                merged.append([low, high])
+        for low, high in merged:
+            depths.append((low + high) / 2)
+            classes.append(index)
+            lengths.append(high - low)
+    return depths, classes, lengths
 
 
 def supported_rock(voxels) -> np.ndarray:
@@ -827,20 +865,19 @@ def geology_ensemble(
     step = float(lik["sample_step_m"])
     draws = int(lik["position_draws"])
     positions = {r["position"].hole_id: r for r in holes.records}
-    sample_holes, sample_classes, sampled = [], [], []
+    sample_holes, sample_classes, sample_lengths, sampled = [], [], [], []
     for hole_id, block in logs[logs.class_index >= 0].groupby("hole_id"):
         record = positions.get(hole_id)
         if record is None:
             continue
-        depths, classes = [], []
-        for start, end, index in block[["from_m", "to_m", "class_index"]].to_numpy(float):
-            for depth in np.arange(start + step / 2, end, step):
-                depths.append(depth)
-                classes.append(int(index))
+        depths, classes, lengths = partition_log(
+            block[["from_m", "to_m", "class_index"]].to_numpy(float), step
+        )
         if not depths:
             continue
         sample_holes += [hole_id] * len(depths)
         sample_classes += classes
+        sample_lengths += lengths
         sampled.append((record["position"], depths))
     # Where no hole is logged (an area never drilled) nothing weighs the models: the
     # likelihood has no column and every model counts the same.
@@ -851,7 +888,7 @@ def geology_ensemble(
     logged = LoggedClasses(
         hole=np.asarray(sample_holes),
         observed=np.asarray(sample_classes),
-        length_m=np.full(len(sample_holes), step),
+        length_m=np.asarray(sample_lengths, dtype=float),
     )
     flat = lookup(points.reshape(-1, 3))
     predicted = np.stack(
