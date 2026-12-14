@@ -63,7 +63,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
  try{
   panels.show(null);camera.orient(0,0);draw();
   // The status bar's reading of the point under the pointer at (east, north) on the ground.
-  const status=async(east,north)=>{draw();const at=project(east,north,0);cursorAt=[at.x,at.y];readCursor();
+  const status=async(east,north)=>{draw();const at=project(east,north,0);readUnder(at.x,at.y);
    await ready(()=>!/reading|уншиж/.test(document.querySelector('#coords .value')?.textContent||''));
    const value=document.querySelector('#coords .value');return value?value.textContent:null;};
   await ready(()=>three?.pending()===0);
@@ -73,7 +73,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.cursor=document.querySelector('#coords .here').textContent;
   groundOpacity=0;draw();result.shell=await status(0,0);groundOpacity=1;
   // Over nothing the bar says nothing more than the point.
-  cursorAt=[2,innerHeight-40];readCursor();result.empty=[document.querySelector('#coords .value'),document.querySelector('#coords .here'),document.getElementById('coords').textContent.includes('Cursor: —')];
+  readUnder(2,innerHeight-40);result.empty=[document.querySelector('#coords .value'),document.querySelector('#coords .here'),document.getElementById('coords').textContent.includes('Cursor: —')];
   // In Mongolian.
   SceneI18n.set('mn');result.mongolian=[await status(125,125)];
   groundOpacity=0;draw();result.mongolian.push(await status(0,0));
@@ -108,7 +108,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
  try{
   panels.show(null);camera.orient(0,0);draw();await ready(()=>three?.pending()===0);
   // The point under the pointer at (east, north, height) and the depth the bar gives it.
-  const depth=(east,north,height)=>{draw();const at=project(east,north,height);cursorAt=[at.x,at.y];readCursor();
+  const depth=(east,north,height)=>{draw();const at=project(east,north,height);readUnder(at.x,at.y);
    const span=document.querySelector('#coords .depth');return [cursor?Math.round(cursor[2]+O[2]):null,span?span.textContent:null];};
   // On the sloping ground: at the ground.
   result.ground=[depth(50,0,25),depth(-50,0,-25)];
@@ -168,7 +168,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
  try{
   // Looking north at the section hung along the line at north 0, the ground not drawn.
   panels.show(null);groundOpacity=0;camera.orient(0,1.5707);draw();await ready(()=>three?.pending()===0);
-  const status=async(east,height)=>{draw();const at=project(east,0,height);cursorAt=[at.x,at.y];readCursor();
+  const status=async(east,height)=>{draw();const at=project(east,0,height);readUnder(at.x,at.y);
    await ready(()=>!/reading|уншиж/.test(document.querySelector('#coords .value')?.textContent||''));
    const value=document.querySelector('#coords .value');return [cursorLayer,value?value.textContent:null];};
   result.readings=[await status(-40,-30),await status(40,-90)];

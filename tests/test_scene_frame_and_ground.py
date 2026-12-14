@@ -165,9 +165,9 @@ DROPPERS = r"""
   const depths=()=>{draw();return [...document.querySelectorAll('#labels .depth, #labels .deposit')].map(l=>l.textContent).filter(t=>t.includes('240 m'));};
   const base=pixels();result.closed=depths();
   showDepths=true;const data=pixels();result.drawn=[0,1,2].map(i=>near(data,base,middle(i)));result.labels=depths();
-  // The weak body's dropper is labelled while the pointer rests on it, while its details are open
+  // The weak body's dropper is labelled while the pointer is over it, while its details are open
   // and while Label everything is on, as its name is.
-  hoverBody('body:1');result.hovered=depths();hoverBody(null);
+  highlightUnder('body:1');result.hovered=depths();highlightUnder(null);
   inspector.inspect('body:1');result.inspected=depths();window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
   labelEverything=true;result.everything=depths();labelEverything=false;
   // Hidden, a body takes its dropper with it.

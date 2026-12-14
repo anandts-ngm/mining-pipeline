@@ -671,11 +671,11 @@ window.addEventListener('load',()=>setTimeout(()=>{
   shellTick.click();result.shellOff=[visible[shell],visible[top]];
   const depositLabels=()=>[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title,l.className]);
   result.labels=depositLabels();
-  // The barren-first body, too weak to glow, is named only while the pointer rests on it, while
+  // The barren-first body, too weak to glow, is named only while the pointer is over it, while
   // its details are open or while Label everything (under Display, off at opening) is on.
   const named=()=>{draw();return [...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent.slice(0,2)).sort();};
   const everything=document.getElementById('label-all');result.labelAllOff=!!everything&&!everything.checked;
-  hoverBody('body:'+other);result.namedHover=named();hoverBody(null);result.namedAway=named();
+  highlightUnder('body:'+other);result.namedHover=named();highlightUnder(null);result.namedAway=named();
   inspector.inspect('body:'+other);result.namedOpen=named();window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));result.namedClosed=named();
   everything.checked=true;everything.dispatchEvent(new Event('change'));draw();result.labelsAll=depositLabels();
   result.labelStyles=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent.slice(0,2),parseFloat(getComputedStyle(l).fontSize),parseFloat(getComputedStyle(l).opacity)]);
@@ -741,7 +741,7 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     style whatever its run ranks first and whether it glows or not (the owner's decision of 4
     December 2026; the consistency audit of 7 December 2026, F02), and written always where it
     glows (the owner's request of 7 December 2026); one too weak to glow is named only while the
-    pointer rests on it, while its details are open or while Label everything, under Display, is
+    pointer is over it, while its details are open or while Label everything, under Display, is
     on (the owner's request of 9 December 2026). Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
     the bodies barren ground leads; a body's details give its rank, its band of evidence, how it
@@ -792,7 +792,7 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert not any(row[0].startswith("Holds") for row in [*lower["rows"], *whole["rows"]])
     # At opening the body a deposit model leads, which glows, is named, and the barren-first one,
     # too weak to glow, is not (the owner's request of 9 December 2026): it is named while the
-    # pointer rests on it and while its details are open, and with Label everything on.
+    # pointer is over it and while its details are open, and with Label everything on.
     assert [label[0][:2] for label in result["labels"]] == ["#1"], result["labels"]
     assert result["labelAllOff"], result
     assert result["namedHover"] == result["namedOpen"] == ["#1", "#2"], result

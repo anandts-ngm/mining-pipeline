@@ -91,7 +91,7 @@ def test_the_view_says_what_it_did_lists_its_keys_and_marks_the_layers_loading(t
     # ? lists the keys by where they work, each a key cap beside what it does; a ? typed in a
     # box is the box's.
     is_open, title, groups, first, count = result["shortcuts"]
-    assert [is_open, title, count] == [True, "Keyboard shortcuts", 18]
+    assert [is_open, title, count] == [True, "Keyboard shortcuts", 19]
     assert groups == [
         "Anywhere in the view",
         "The strip of panels",

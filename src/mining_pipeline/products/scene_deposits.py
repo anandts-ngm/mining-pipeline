@@ -142,7 +142,7 @@ DEPOSIT_NOTE = (
     "(strong) and the brightest above 150 (very strong). A body the run ranks barren ground first "
     "for, barren ground likelier than every deposit model, is drawn as the rest are and glows "
     "by the same rule; its details say barren ground is first. A body that glows is labelled "
-    "always, and one too weak to glow only while the pointer rests on it, while its details are "
+    "always, and one too weak to glow only while the pointer is over it, while its details are "
     "open or while Label everything, under Display, is on; where the labels crowd, the label of a "
     "body whose run ranks barren ground first gives way to the others, and the card the pointer "
     "shows over a body names it. The glow is "

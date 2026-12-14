@@ -798,9 +798,11 @@ const SceneInspection = (() => {
         // keeps to the features whose key it accepts (a shell, say), so a nearer hole or outline
         // does not win the pick.
         function pick(x: number, y: number, accept?: (key: string) => boolean): Entry | null {
-            const ghost = state().ghost, key = options.pick(x, y, key => keys.has(key) && !ghost?.(key) && (!accept || accept(key)));
+            const key = options.pick(x, y, key => accepts(key) && (!accept || accept(key)));
             return key ? keys.get(key) ?? null : null;
         }
+        // Whether a key drawn in the view is a feature with details that is no ghost.
+        function accepts(key: string) { return keys.has(key) && !state().ghost?.(key); }
 
         const sidebar = options.sidebar || document.getElementById("panel")!, overview = document.createElement("section");
         overview.id = "scene-overview"; overview.append(...Array.from(sidebar.childNodes));
@@ -897,7 +899,7 @@ const SceneInspection = (() => {
             if (options.active && !options.active()) return;
             const label = fromLabel(event); if (event.target !== canvas && !label) return;
             if (moved) { moved = false; return; }
-            let entry = label || pick(event.clientX, event.clientY);
+            let entry = label || entryOf(options.chosen?.(event.clientX, event.clientY) ?? "") || pick(event.clientX, event.clientY);
             // A shell drawn in pieces opens the piece under the pointer, where the page finds it.
             if (entry && !label && options.narrow) entry = entryOf(options.narrow(entry.key, event.clientX, event.clientY) ?? "") ?? entry;
             if (entry?.shown()) show(entry); else clear();
@@ -909,6 +911,7 @@ const SceneInspection = (() => {
         // reader with them, whether or not a feature is shown in it.
         if (typeof SceneI18n !== "undefined") SceneI18n.onChange(() => { panel.setAttribute("aria-label", say("Feature details")); if (pinned) { displayed = null; show(pinned, false); } });
         return {inspect: (key: string) => { const entry = entryOf(key); if (entry?.shown()) show(entry); }, changed: () => { if (pinned && !pinned.shown()) clear(); }, pick, setIntervals, setOverlays,
+            accepts, entry: entryOf,
             // The open details again, after what they offer to do has changed.
             refresh: () => { if (pinned) { displayed = null; show(pinned, false); } }};
     }

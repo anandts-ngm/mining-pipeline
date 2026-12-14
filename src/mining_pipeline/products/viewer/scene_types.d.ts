@@ -1337,6 +1337,9 @@ type InspectionOptions = {
     /** The key of the part of a clicked feature under the pointer (a piece of a shell's drawn
         solid, ``piece:<shell>:<piece>``), where the page can find one; null opens the feature. */
     narrow?: (key: string, clientX: number, clientY: number) => string | null;
+    /** The key of the feature the reader chose among those stacked under a click's point (the
+        hover card's), where it is not the nearest; null opens the nearest. */
+    chosen?: (clientX: number, clientY: number) => string | null;
 };
 
 /** An embedded image as a data URI, vector rings, a layer's geometry or a 3-D model's cells. */
@@ -1360,6 +1363,14 @@ declare var SceneAssets: {
     are found by their distance on the screen) and the point, east, north and RL in true metres
     from the scene's origin; for a body drawn as its surface, the piece the triangle is of. */
 type ScenePick = {key: string; triangle: number; point: Vec3; piece?: number};
+
+/** Everything drawn under a point on the screen, gathered once (SceneEngineApi.under). ``first``
+    is what ``pick`` finds there for ``accept`` (within the features gathered); ``all`` lists each
+    feature ``accept`` takes once, ``first``'s first and the rest nearest the eye first. */
+type SceneUnder = {
+    first(accept?: (key: string) => boolean): ScenePick | null;
+    all(accept?: (key: string) => boolean): ScenePick[];
+};
 
 /** Whether a layer's geometry is on the graphics card (ready), still in its file beside the page
     (idle), on its way (loading), or could not be loaded or verified (error). */
@@ -1438,6 +1449,12 @@ type SceneEngineApi = {
         deposit model's while the reader colours the bodies by deposit model). */
     colour(key: string, colour: Colour): void;
     pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
+    /** Everything drawn under (x, y) among the features ``accept`` takes; null off the canvas or
+        before the first frame. */
+    under(x: number, y: number, accept?: (key: string) => boolean): SceneUnder | null;
+    /** Whether the camera has moved within the last 150 ms, while nothing under the pointer is
+        read. */
+    moving(): boolean;
     setCamera(frame: SceneCameraFrame): void;
     /** Draws the frame: at the screen's own pixels while the camera rests, and at one pixel of
         the canvas a pixel of the page while it moves. */
@@ -1451,6 +1468,9 @@ type SceneEngineApi = {
     tileRow(row: number, k: number, copy: (column: number) => void): void;
     /** The feature whose details are open, outlined on the screen; null for none. */
     outline(key: string | null): void;
+    /** The body under the pointer (``body:<i>``), outlined in the same two tones at a lighter
+        weight; null for none. */
+    hover(key: string | null): void;
     /** Where a layer's geometry or image is (``body:<i>``, ``textured:<i>``): a
     state(key: string): GeometryState;
     /** The slice (SceneTools: a vertical slab, or everything above an elevation cut away), which
@@ -1552,6 +1572,9 @@ type ThreeEngineOptions = {
         and the holes' stretches inside the deposit bodies, by their place in ``crossing:<i>``. */
     logs: () => {meshes: (DrillMesh | null)[]; picks: DrillPick[]};
     crossings: (DrillMesh | null)[];
-    /** Geometry or an image arrived after it was asked for: the page draws again. */
+    /** Geometry or an image arrived after it was asked for, or the camera came to rest: the
+        page draws again. */
     changed: () => void;
+    /** The camera has rested 150 ms since it last moved (after ``changed``). */
+    rested?: () => void;
 };

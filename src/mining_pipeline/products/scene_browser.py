@@ -438,6 +438,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #hover-card{position:fixed;left:0;top:0;z-index:8;max-width:300px;padding:6px 10px;border:1px solid var(--popover-edge);border-radius:var(--radius);background:var(--popover);color:var(--text);font:var(--fs-note)/1.4 var(--font-ui);box-shadow:var(--shadow-popover);pointer-events:none}
 #hover-card b{display:block;font-size:var(--fs-body);font-weight:600;overflow-wrap:anywhere}#hover-card small{display:block;color:var(--muted)}
 #hover-card dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1px 8px;margin:4px 0 0}#hover-card dt{color:var(--muted)}#hover-card dd{margin:0;overflow-wrap:anywhere}
+#hover-card ol.under{margin:6px 0 0;padding:4px 0 0 18px;border-top:1px solid var(--popover-edge);color:var(--muted)}#hover-card ol.under li{overflow-wrap:anywhere}#hover-card ol.under li[aria-current]{color:var(--text);font-weight:600}#hover-card small.hint{margin-top:2px}
 #tooltip kbd{flex:none;min-width:8px;padding:0 4px;border-radius:var(--radius);background:var(--bp-white);color:var(--bp-gray-1);font:600 var(--fs-note)/16px var(--font-ui);text-align:center;box-shadow:0 0 0 1px rgba(17,20,24,.1),0 1px 3px rgba(17,20,24,.1)}
 #licence-menu,#snapshot-menu,#documents-panel,#context-menu{background:var(--popover);border:1px solid var(--popover-edge);box-shadow:var(--shadow-popover)}
 #licence-menu{position:fixed;top:var(--toolbar-h);left:12px;min-width:200px;padding:4px;border-radius:0 0 var(--radius) var(--radius);z-index:7}

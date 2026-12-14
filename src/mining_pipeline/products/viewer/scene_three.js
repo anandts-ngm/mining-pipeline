@@ -37,8 +37,9 @@ const SceneThree = (() => {
     // eye unhidden by any solid in front of it; GLOWING where the glowing body itself is drawn,
     // solid or see-through, which its halo leaves alone. HOLE where a drill hole is drawn, which
     // the ground leaves to it, so a hole shows whole through the ground. SELECTED where the
-    // feature whose details are open lies on the screen, which its outline goes round.
-    const MARKED = 1, HALO = 2, GLOWING = 4, HOLE = 8, SELECTED = 16;
+    // feature whose details are open lies on the screen, which its outline goes round; HOVERED
+    // where the body under the pointer does, which its lighter outline goes round.
+    const MARKED = 1, HALO = 2, GLOWING = 4, HOLE = 8, SELECTED = 16, HOVERED = 32;
     // A frame is drawn in renderings, each drawing the objects of its layer (redraw). ``first``:
     // the backdrop, the solids, the marks the see-through bodies leave in the stencil and the
     // halos' marks. Then the see-through bodies, drawn apart, are laid over them. ``last``: the
@@ -55,9 +56,10 @@ const SceneThree = (() => {
     // before the ground, so only a solid hides a halo; the ground over the solids, the halos and
     // the lines are blended after the opaque ground, the lines after them so nothing fades them;
     // below full opacity the ground is laid over the lines and the halos after it; the mark
-    // round the feature whose details are open last of all, its rim over its line.
+    // round the body under the pointer, then the one round the feature whose details are open
+    // last of all, each its rim over its line.
     const ORDER = { backdrop: -10, solid: 0, mark: 1, haloMask: 2, holes: 4, ground: 5, groundOver: 6, haloGlow: 7, lines: 8,
-        groundDepth: 9, groundSee: 10, haloSee: 11, selectedMask: 12, selectedLine: 13, selectedRim: 14 };
+        groundDepth: 9, groundSee: 10, haloSee: 11, hoveredMask: 11.5, hoveredLine: 11.6, hoveredRim: 11.7, selectedMask: 12, selectedLine: 13, selectedRim: 14 };
     // The light of the solids (the colour study of 4 December 2026): matte, as three.js's Lambert
     // material is (no highlight), lit in linear light by a key light of LIGHT.key carried with
     // the camera from the viewer's upper right (SceneShading.KEY_LIGHT) and a neutral hemisphere
@@ -81,8 +83,10 @@ const SceneThree = (() => {
     // pyritic silicified replacement's blue and 7 to 13 from some shell colours, where the dark
     // rim stands out; the light line reads on the dark backdrop, where the rim would not. Both
     // are drawn opaque: an outline added to the picture (three.js's OutlinePass) whitens wherever
-    // it crosses a bright body, and white says glow.
-    const OUTLINE_PX = 3, OUTLINE_RIM_PX = 1.5;
+    // it crosses a bright body, and white says glow. The body under the pointer is marked in the
+    // same two tones at half the line's width and two thirds of the rim's, HOVER_PX and
+    // HOVER_RIM_PX, so the feature whose details are open stays the plainest mark.
+    const OUTLINE_PX = 3, OUTLINE_RIM_PX = 1.5, HOVER_PX = 1.5, HOVER_RIM_PX = 1;
     const PLAIN_VERTEX = "void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}";
     // A surface pushed out along its normals by ``inflate`` pixels: a glowing body's halo and the
     // outline round the feature whose details are open.
@@ -584,9 +588,8 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                     dropBody(built);
                     installBody(i, built.cells);
                 }
-            const open = outlined;
-            outline(null);
-            outline(open);
+            selection.again();
+            hovering.again();
         }
         // Whether a see-through body is shown this frame.
         let seeing = false;
@@ -1514,27 +1517,51 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     for (const mesh of [made.mesh, made.see])
                         mesh.material.color.setRGB(toLinear(rgb[0]), toLinear(rgb[1]), toLinear(rgb[2]));
         }
-        // ------------------------------------------------------------------ the outline
-        // The feature whose details are open is outlined by its own surface three times more: once
-        // to mark its silhouette in the stencil, untested for depth, then pushed out by the rim's
-        // and the line's pixels together, in the line's colour, and last by the rim's alone, in
-        // the rim's, both drawn only outside that silhouette. So the mark goes round the whole
-        // feature wherever the ground or another body hides part of it.
-        const selectedMask = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false, depthTest: false, depthWrite: false, transparent: true }), SELECTED, SELECTED);
-        const lineInflate = { value: OUTLINE_RIM_PX + OUTLINE_PX }, rimInflate = { value: OUTLINE_RIM_PX };
-        const outside = (colour, inflate) => stencil(material(INFLATED_VERTEX, "uniform vec3 colour;void main(){gl_FragColor=vec4(colour,1.);}", { colour: { value: colour }, inflate }, { depthTest: false, depthWrite: false, transparent: true }), SELECTED, 0, THREE.NotEqualStencilFunc, SELECTED);
-        const selectedLine = outside(o.style.selection_line, lineInflate), selectedRim = outside(o.style.selection_rim, rimInflate);
-        // ``shown``: whether what is outlined is drawn this frame, solid or see-through.
-        let outlined = null, outlineMeshes = [];
-        function outlineBy(shown, shape, own) {
-            const index = shape.index;
-            // Pushed out of a closed surface, whichever way its faces turn.
-            const out = index ? SceneShading.outwardSign(shape.attributes.position.array, index.array) : 1;
-            lineInflate.value = (OUTLINE_RIM_PX + OUTLINE_PX) * out;
-            rimInflate.value = OUTLINE_RIM_PX * out;
-            outlineMeshes.push({ shown, own: own ? shape : null,
-                twins: [keyed(new THREE.Mesh(shape, selectedMask), "", ORDER.selectedMask, LAYER.last), keyed(new THREE.Mesh(shape, selectedLine), "", ORDER.selectedLine, LAYER.last),
-                    keyed(new THREE.Mesh(shape, selectedRim), "", ORDER.selectedRim, LAYER.last)] });
+        function outliner(bit, linePx, rimPx, orders) {
+            const mask = stencil(material(PLAIN_VERTEX, "void main(){gl_FragColor=vec4(0.);}", {}, { colorWrite: false, depthTest: false, depthWrite: false, transparent: true }), bit, bit);
+            const lineInflate = { value: rimPx + linePx }, rimInflate = { value: rimPx };
+            const outside = (colour, inflate) => stencil(material(INFLATED_VERTEX, "uniform vec3 colour;void main(){gl_FragColor=vec4(colour,1.);}", { colour: { value: colour }, inflate }, { depthTest: false, depthWrite: false, transparent: true }), bit, 0, THREE.NotEqualStencilFunc, bit);
+            const line = outside(o.style.selection_line, lineInflate), rim = outside(o.style.selection_rim, rimInflate);
+            // ``shown``: whether what is outlined is drawn this frame, solid or see-through.
+            let outlined = null, meshes = [];
+            function by(shown, shape, own) {
+                const index = shape.index;
+                // Pushed out of a closed surface, whichever way its faces turn.
+                const out = index ? SceneShading.outwardSign(shape.attributes.position.array, index.array) : 1;
+                lineInflate.value = (rimPx + linePx) * out;
+                rimInflate.value = rimPx * out;
+                meshes.push({ shown, own: own ? shape : null,
+                    twins: [keyed(new THREE.Mesh(shape, mask), "", orders[0], LAYER.last), keyed(new THREE.Mesh(shape, line), "", orders[1], LAYER.last),
+                        keyed(new THREE.Mesh(shape, rim), "", orders[2], LAYER.last)] });
+            }
+            function outline(key) {
+                if (key === outlined)
+                    return;
+                for (const { twins, own } of meshes) {
+                    for (const twin of twins)
+                        root.remove(twin);
+                    own?.dispose();
+                }
+                meshes = [];
+                outlined = key;
+                if (!key)
+                    return;
+                if (key.startsWith("piece:")) {
+                    const piece = pieceShape(key);
+                    if (piece)
+                        by(piece.shown, piece.shape, true);
+                    return;
+                }
+                const match = /^body:(\d+)$/.exec(key), built = match ? bodies.get(+match[1]) : undefined;
+                if (typeof built !== "object")
+                    return;
+                for (const made of [built.body, built.beyond])
+                    if (made)
+                        by(drawnNow(made), made.mesh.geometry, false);
+            }
+            return { outline, outlined: () => outlined, meshes: () => meshes,
+                // Made again of a body's new drawing.
+                again: () => { const open = outlined; outline(null); outline(open); } };
         }
         const drawnNow = (made) => () => !!made && (made.mesh.visible || made.see.visible);
         // One piece of a body (piece:<body>:<piece>) as the body is drawn: the triangles of its
@@ -1584,31 +1611,8 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             }
             return faces.length ? geometry(new Float32Array(positions), normals, faces) : null;
         }
-        function outline(key) {
-            if (key === outlined)
-                return;
-            for (const { twins, own } of outlineMeshes) {
-                for (const twin of twins)
-                    root.remove(twin);
-                own?.dispose();
-            }
-            outlineMeshes = [];
-            outlined = key;
-            if (!key)
-                return;
-            if (key.startsWith("piece:")) {
-                const piece = pieceShape(key);
-                if (piece)
-                    outlineBy(piece.shown, piece.shape, true);
-                return;
-            }
-            const match = /^body:(\d+)$/.exec(key), built = match ? bodies.get(+match[1]) : undefined;
-            if (typeof built !== "object")
-                return;
-            for (const made of [built.body, built.beyond])
-                if (made)
-                    outlineBy(drawnNow(made), made.mesh.geometry, false);
-        }
+        const selection = outliner(SELECTED, OUTLINE_PX, OUTLINE_RIM_PX, [ORDER.selectedMask, ORDER.selectedLine, ORDER.selectedRim]);
+        const hovering = outliner(HOVERED, HOVER_PX, HOVER_RIM_PX, [ORDER.hoveredMask, ORDER.hoveredLine, ORDER.hoveredRim]);
         // ------------------------------------------------------------------ the camera and drawing
         const mvp = new THREE.Matrix4(), size = new THREE.Vector2(), buffer = new THREE.Vector2();
         function setCamera(next) {
@@ -1727,7 +1731,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 for (const mesh of piece.meshes)
                     mesh.visible = holeShown.has(i); });
             showLines(boundary, boundaryShown);
-            for (const { shown, twins } of outlineMeshes) {
+            for (const { shown, twins } of [...selection.meshes(), ...hovering.meshes()]) {
                 const on = shown();
                 for (const twin of twins)
                     twin.visible = on;
@@ -1776,7 +1780,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             if (cameraMoved(frame)) {
                 movedAt = performance.now();
                 clearTimeout(restTimer);
-                restTimer = setTimeout(o.changed, REST_MS);
+                restTimer = setTimeout(() => { o.changed(); o.rested?.(); }, REST_MS);
             }
             paint(prepare(1, moving() ? Math.min(MOVING_RATIO, fullRatio()) : fullRatio()));
             if (!moving())
@@ -1840,20 +1844,15 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             };
             return Math.min(edge(a, b), edge(b, c), edge(c, a));
         }
-        // The hole trace, drill log, core pXRF track, point log, trench or outline the pointer
-        // reaches, and the point on it: the one whose drawn edge lies nearest the pointer, within
-        // 4 pixels of it, and of those under the pointer the one drawn nearest the eye.
-        function nearestTrace(px, py, width, height, accept) {
-            const f = frame;
-            let best = null, gap = Infinity, near = Infinity;
+        function traces(px, py, width, height, accept) {
+            const f = frame, reached = new Map();
             // ``apart`` the pixels from the pointer to the drawn edge, ``depth`` how far in front
             // of the eye the drawn surface lies there.
             const offer = (key, apart, depth, point) => {
-                if (apart > PICK_PX || apart > gap || (apart === gap && depth >= near) || !kept(point))
+                const best = reached.get(key);
+                if (apart > PICK_PX || best && (apart > best.gap || (apart === best.gap && depth >= best.depth)) || !kept(point))
                     return;
-                best = { key, triangle: -1, point };
-                gap = apart;
-                near = depth;
+                reached.set(key, { pick: { key, triangle: -1, point }, gap: apart, depth });
             };
             const consider = (key, path, half) => {
                 if (accept && !accept(key))
@@ -1933,11 +1932,20 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 ringPaths.forEach((path, key) => { if (key.startsWith(`overlay:${oi}:`))
                     consider(key, path, () => reach); });
             });
+            return [...reached.values()];
+        }
+        // The trace a pick finds among those reached that ``accept`` takes: the nearest the
+        // pointer, then the nearest the eye, the first reached on a tie.
+        function nearestOf(reached, accept) {
+            let best = null;
+            for (const item of reached)
+                if ((!accept || accept(item.pick.key)) && (!best || item.gap < best.gap || (item.gap === best.gap && item.depth < best.depth)))
+                    best = item;
             return best;
         }
         // The surfaces shown that a ray picks, by their bounding volume hierarchies; a sample
         // marker, which its vertex shader grows far off, is picked where it is drawn
-        // (nearestMarker).
+        // (markers).
         function surfaces(accept) {
             const found = [];
             root.updateMatrixWorld();
@@ -1959,12 +1967,10 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             const vexag = frame?.vexag ?? 1;
             return raycaster.intersectObjects(candidates, false).find(hit => kept([hit.point.x, hit.point.y, hit.point.z / vexag]) && !!keyOfHit(hit) && (!accept || accept(keyOfHit(hit)))) ?? null;
         }
-        // The sample marker drawn under a point on the screen nearest the eye, placed as its
-        // vertex shader places it (the CPU twin of MARKER_GLSL), and its distance from the eye.
-        function nearestMarker(px, py, width, height, accept) {
-            const f = frame, eye = f.eye;
-            let best = null;
+        function markers(px, py, width, height, accept) {
+            const f = frame, eye = f.eye, found = [];
             texturedLayers.forEach((built, i) => {
+                let best = null;
                 if (typeof built !== "object" || !built.marker || !built.meshes[0].visible || (accept && !accept(`textured:${i}`)))
                     return;
                 const position = built.shape.attributes.position.array, offset = built.shape.attributes.normal.array, index = built.shape.index.array;
@@ -1988,19 +1994,28 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     if (!best || distance < best.distance)
                         best = { pick: { key: `textured:${i}`, triangle: k / 3, point: [centre[0], centre[1], centre[2] / f.vexag] }, distance };
                 }
+                if (best)
+                    found.push(best);
             });
-            return best;
+            return found;
         }
-        // What is drawn under a point on the screen, nearest the eye: a hole's trace, a log, a
-        // trench or an outline within reach of it first (a trench at the point of its channel under the pointer, where one is), then the
-        // surfaces and sample markers.
-        function pick(x, y, accept) {
+        // Everything drawn under a point on the screen that ``accept`` takes, gathered once: each
+        // hole's trace, log, trench or outline within reach of it (a trench at the point of its
+        // channel under the pointer, where one is), each surface the ray meets where the slice
+        // keeps it and each layer of sample markers drawn there. ``first`` is what is drawn
+        // there nearest the eye among those a narrower ``accept`` takes, a trace within reach
+        // before any surface or marker: each feature is found as it would be alone, so it is
+        // what a pick for that ``accept`` alone finds (pick). ``all`` gives every feature
+        // ``accept`` takes once, at its point nearest the eye, ``first``'s first and the rest
+        // nearest the eye first. The page reads the cursor's point and what lies under the
+        // pointer from one gathering a frame.
+        function under(x, y, accept) {
             if (!frame)
                 return null;
             const rect = canvas.getBoundingClientRect();
             if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom)
                 return null;
-            const px = x - rect.left, py = y - rect.top, f = frame;
+            const px = x - rect.left, py = y - rect.top, f = frame, eye = f.eye;
             pointer.set(px / rect.width * 2 - 1, 1 - py / rect.height * 2);
             raycaster.setFromCamera(pointer, camera);
             // A body drawn as its surface knows the piece of each corner (surfaceShape).
@@ -2008,21 +2023,61 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 const pieces = hit.object.geometry.userData.pieces, piece = pieces && hit.face ? pieces[hit.face.a] : -1;
                 return { key, triangle: hit.faceIndex ?? -1, point: [hit.point.x, hit.point.y, hit.point.z / f.vexag], ...(piece >= 0 ? { piece } : {}) };
             };
-            const trace = nearestTrace(px, py, rect.width, rect.height, accept);
-            if (trace) {
-                const channel = /^trench:(\d+)$/.exec(trace.key), built = channel ? texturedLayers.get(+channel[1]) : undefined, inside = typeof built === "object" && built.meshes[0].visible ? cast(built.meshes) : null;
-                return inside ? found(inside, trace.key) : trace;
+            const reached = traces(px, py, rect.width, rect.height, accept).map(item => {
+                const channel = /^trench:(\d+)$/.exec(item.pick.key), built = channel ? texturedLayers.get(+channel[1]) : undefined, inside = typeof built === "object" && built.meshes[0].visible ? cast(built.meshes) : null;
+                return inside ? { ...item, pick: found(inside, item.pick.key) } : item;
+            });
+            // Each surface's nearest meeting, every meeting where the slice is on (cast); a fill
+            // is taken by the ring met.
+            const shown = surfaces(accept);
+            for (const mesh of shown)
+                if (!mesh.geometry.boundsTree)
+                    mesh.geometry.computeBoundsTree();
+            raycaster.firstHitOnly = !slice.mode;
+            const hits = raycaster.intersectObjects(shown, false).filter(hit => kept([hit.point.x, hit.point.y, hit.point.z / f.vexag]) && !!keyOfHit(hit) && (!accept || accept(keyOfHit(hit))));
+            const marked = markers(px, py, rect.width, rect.height, accept);
+            const taking = (narrower) => (key) => !narrower || narrower(key);
+            function first(narrower) {
+                const take = taking(narrower), trace = nearestOf(reached, take);
+                if (trace)
+                    return trace.pick;
+                const hit = hits.find(item => take(keyOfHit(item)));
+                let marker = null;
+                for (const item of marked)
+                    if (take(item.pick.key) && (!marker || item.distance < marker.distance))
+                        marker = item;
+                if (marker && (!hit || marker.distance < hit.distance))
+                    return marker.pick;
+                return hit ? found(hit) : null;
             }
-            const hit = cast(surfaces(accept), accept), marker = nearestMarker(px, py, rect.width, rect.height, accept);
-            if (marker && (!hit || marker.distance < hit.distance))
-                return marker.pick;
-            return hit ? found(hit) : null;
+            function all(narrower) {
+                const take = taking(narrower), lead = first(narrower);
+                if (!lead)
+                    return [];
+                const seen = new Set([lead.key]), rest = [];
+                const add = (pick, distance) => { if (seen.has(pick.key) || !take(pick.key))
+                    return; seen.add(pick.key); rest.push({ pick, distance }); };
+                const drawn = (q) => Math.hypot(q[0] - eye[0], q[1] - eye[1], q[2] * f.vexag - eye[2]);
+                for (const item of reached)
+                    add(item.pick, drawn(item.pick.point));
+                for (const hit of hits)
+                    add(found(hit), hit.distance);
+                for (const item of marked)
+                    add(item.pick, item.distance);
+                return [lead, ...rest.sort((a, b) => a.distance - b.distance).map(item => item.pick)];
+            }
+            return { first, all };
+        }
+        // What is drawn under a point on the screen nearest the eye among the features
+        // ``accept`` takes (under's first).
+        function pick(x, y, accept) {
+            return under(x, y, accept)?.first() ?? null;
         }
         // Each shown surface's bounding volume hierarchy, which a pick reads, is built in the
         // browser's idle time, as many surfaces as each idle period holds and at least one, once a
         // frame has been drawn with the camera still and nothing loading: after the page opens,
         // after a switch between surfaces and blocks, and whenever a layer shown arrives. A pick
-        // that comes first builds what it needs itself (cast) by the same call, so a pick finds
+        // that comes first builds what it needs itself (under) by the same call, so a pick finds
         // the same either way; building them here only takes the wait off the reader's first
         // pointer move, which froze Nudengiin Khar's view for 0.25 to 0.5 s and Nergui Undur's
         // (328 surfaces at its opening view) for 0.7 to 1.0 s (10 December 2026). None is built
@@ -2053,7 +2108,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             });
         }
         return {
-            show, opacity, colour, pick, setCamera, redraw, tileRow, outline, state, clip, measure,
+            show, opacity, colour, pick, under, moving, setCamera, redraw, tileRow, outline: selection.outline, hover: hovering.outline, state, clip, measure,
             cross, sketch,
             /** Loads still in flight: images, geometry and rings in files beside the page, and the
                 surface decoder while it compiles (the layers written into the page wait for it). */
@@ -2067,7 +2122,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
                 programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES),
                 bounds: ((shown) => [shown.filter(mesh => mesh.geometry.boundsTree).length, shown.length])(surfaces()) }),
-            outlined: () => outlined,
+            outlined: selection.outlined,
             rest: () => { movedAt = -Infinity; clearTimeout(restTimer); },
             /** The piece of body ``body`` at or nearest ``point`` (absolute, in true metres), by
                 its cells (SceneCellBodies.pieces); null where its cells have not arrived or none

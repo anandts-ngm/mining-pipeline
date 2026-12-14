@@ -123,7 +123,7 @@
     // This switch, under Display and on when the page opens (the owner's request of 9 December
     // 2026), fills it in that model's colour instead.
     let colourByModel = true;
-    // A deposit body too weak to glow is named only while the pointer rests on it or its details are
+    // A deposit body too weak to glow is named only while the pointer is over it or its details are
     // open (the owner's request of 9 December 2026), so the names the view opens with are those of
     // the bodies worth a look; this switch, under Display and off when the page opens, names every
     // body.
@@ -971,7 +971,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 droppers: FRAME_LINES.droppers }, relief: { shadow: GROUND_SHADOW, sun: GROUND_SUN }, style: sceneStyle, groundZ: GZ, drape: onGround, glow: glowOf,
             halo: { px: HALO_PX, alpha: HALO_ALPHA, glsl: HALO_FADE_GLSL },
             rank: { body: i => GROUND_RANK - BODY_RANK[i], beyond: i => 2 * GROUND_RANK - BODY_RANK[i] },
-            installed: (i, bounds, cells) => { Object.assign(meshes[i], { bounds, geometry: 'ready', cells }); }, changed: () => draw(),
+            installed: (i, bounds, cells) => { Object.assign(meshes[i], { bounds, geometry: 'ready', cells }); }, changed: () => draw(), rested: () => hover.again(),
             textured: { uvs: record => b64f(record.uv), markerOffsets, markerGlsl: MARKER_GLSL, markerPx: MARKER_PX, stretched: () => sectionStretch },
             trenches: { glsl: TRENCH_CUT_GLSL, cut: trenchCutOf },
             logs: () => ({ meshes: [...drillLogs.meshes, ...drillLogs.trackMeshes], picks: drillLogs.picks }), crossings: crossings.map(x => x.mesh) });
@@ -980,15 +980,19 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     function openFeature() { const open = document.getElementById('feature-inspector'); return open && !open.hidden ? open.dataset.feature ?? null : null; }
     // The IP line whose details are open, by its id: a ring of an outline layer with stations.
     function openLine() { const match = /^overlay:(\d+):(\d+)$/.exec(openFeature() ?? ''); const ring = match ? overlayRings[+match[1]]?.[+match[2]] : null; return ring?.stations && ring.label ? ring.label : null; }
-    // The outline under the pointer is drawn heavier, an IP line with its curtains' frames
-    // (SceneThree's highlight), until the pointer leaves it.
-    let hovered = null;
-    // The body the pointer rests on, named while it does though it is too weak to glow (drawLabels).
-    let hoveredBody = null;
-    function hoverBody(key) { const next = key?.startsWith('body:') ? key : null; if (next === hoveredBody)
-        return; hoveredBody = next; draw(); }
-    function hoverLine(key) { const next = key?.startsWith('overlay:') ? key : null; if (next === hovered || !three)
-        return; hovered = next; three.highlight(next); draw(); }
+    // The feature highlighted under the pointer (SceneHover): an outline on the ground is drawn
+    // heavier, an IP line with its curtains' frames (SceneThree's highlight); a body is outlined
+    // lightly (SceneThree's hover) and named though it is too weak to glow (drawLabels).
+    let hovered = null, hoveredBody = null;
+    function highlightUnder(key) {
+        const line = key?.startsWith('overlay:') ? key : null, body = key?.startsWith('body:') ? key : null;
+        if (line === hovered && body === hoveredBody)
+            return;
+        hovered = line;
+        hoveredBody = body;
+        three?.highlight(line);
+        draw();
+    }
     function draw() {
         syncIsolation();
         if (contextLost || applyingRestoredState || switchingArea)
@@ -1025,6 +1029,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         syncModels();
         engine.sketch(sketch.drawings());
         engine.outline(openFeature());
+        engine.hover(hoveredBody);
         engine.setCamera({ view, projection: proj, near, far, eye: drill.eye, right: drill.right, pxm: drill.pxm, vexag, distance: camera.distance, width: canvas.clientWidth, height: canvas.clientHeight });
         engine.redraw();
         // The tree's loading marks and the status line under it follow the engine's loads.
@@ -1047,11 +1052,13 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // the cursor, the measure and the camera, everything but the outlines on the ground and ghosts.
     const onSurface = (key) => !key.startsWith('overlay:') && !ghostKey(key);
     // A section cut through a model spans the model's box but is drawn only in the cells it holds;
-    // elsewhere a pick looks past it.
-    function threePick(x, y, accept = onSurface) {
-        const hit = three?.pick(x, y, accept) ?? null;
-        return hit?.key === 'section' && !sections?.covers(hit.point) ? three.pick(x, y, key => key !== 'section' && accept(key)) : hit;
+    // elsewhere a pick looks past it. ``under`` holds what is drawn under the point, gathered for an
+    // ``accept`` that takes at least what this one does.
+    function firstUnder(under, accept = onSurface) {
+        const hit = under?.first(accept) ?? null;
+        return hit?.key === 'section' && !sections?.covers(hit.point) ? under.first(key => key !== 'section' && accept(key)) : hit;
     }
+    function threePick(x, y, accept = onSurface) { return firstUnder(three?.under(x, y, accept) ?? null, accept); }
     // The point drawn under the pointer, in true metres from the scene's origin.
     function pointAt(x, y) { return threePick(x, y)?.point ?? null; }
     // Each label's size on the screen by its class and text, measured once in the page's own styles.
@@ -1107,7 +1114,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     const BARREN_LABEL_ORDER = 100000;
     // A body is too weak to glow by the band its page records; a page that records none (written
     // before 30 November 2026) names every body. One too weak to glow is named, and its dropper
-    // labelled, only while the pointer rests on it, while its details are open or while Label
+    // labelled, only while the pointer is over it, while its details are open or while Label
     // everything is on (``unnamed``).
     function tooWeak(i) { const d = S.bodies[i].deposit, band = d?.glow ?? d?.evidence; return band != null && !GLOW[band]; }
     function unnamed(i) { return !labelEverything && tooWeak(i) && hoveredBody !== `body:${i}` && openFeature() !== `body:${i}`; }
@@ -1172,7 +1179,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         // of 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model
         // first keep their places; its full name is the label's hover and heads its details. Every
         // body that glows is named whenever it is shown (the owner's request of 7 December 2026), and
-        // one too weak to glow only while the pointer rests on it, while its details are open or while
+        // one too weak to glow only while the pointer is over it, while its details are open or while
         // Label everything is on (the owner's request of 9 December 2026), each name in the one style
         // and size: a name whose places beside its body are taken moves to the nearest
         // clear row within SceneLabels.REACH, led back to its body by a line, and only where none is
@@ -1658,7 +1665,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         return html + displayNotes(note);
     }
     // How the depth-to-top droppers are drawn (bodyTop), in one note.
-    const DROPPER_NOTE = "Depth-to-top droppers, under Display and off when the page opens, are drawn from every shell, deposit body and coincidence volume shown: from the middle of the top face of its cell that lies least far below the ground up to the ground, labelled with its depth to top counted on its cells, a deposit body's after its name; a body whose top is at the ground has none. A deposit body too weak to glow is labelled only while the pointer rests on it, while its details are open or while Label everything is on.";
+    const DROPPER_NOTE = "Depth-to-top droppers, under Display and off when the page opens, are drawn from every shell, deposit body and coincidence volume shown: from the middle of the top face of its cell that lies least far below the ground up to the ground, labelled with its depth to top counted on its cells, a deposit body's after its name; a body whose top is at the ground has none. A deposit body too weak to glow is labelled only while the pointer is over it, while its details are open or while Label everything is on.";
     // How the lines (SceneLines), the holes and focus are drawn, in one note.
     const LOOK_NOTE = "Presentation only: every line keeps one width on the screen: the licence boundary a thin black line and the sub-areas' outlines a thin dashed black one, neither cased, then, each narrower than the one before and with a dark casing, the survey lines and the tracks and routes; a stretch of a line the ground or a body hides is not drawn; a snapshot draws a line as many times wider as its picture is larger. A drill hole is a line of one width on the screen however near it is. Focus, in a body's details, glides to the body, fades the rest, and opens the ground above it; Esc leaves.";
     // What the page does to show the data that changes no value: each note says so.
@@ -1832,7 +1839,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (S.bodies.some((_, i) => modelColour(i)))
             display += `<div class="row"><label title="${escapeHTML(say("Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label."))}"><input id="by-model" type="checkbox" ${colourByModel ? 'checked' : ''}> ${escapeHTML(say('Colour bodies by deposit model'))}</label></div>`;
         if (S.bodies.some(bd => bd.deposit))
-            display += `<div class="row"><label title="${escapeHTML(say("Off: a deposit-hypothesis body too weak to glow is named only while the pointer rests on it or its details are open."))}"><input id="label-all" type="checkbox" ${labelEverything ? 'checked' : ''}> ${escapeHTML(say('Label everything'))}</label></div>`;
+            display += `<div class="row"><label title="${escapeHTML(say("Off: a deposit-hypothesis body too weak to glow is named only while the pointer is over it or its details are open."))}"><input id="label-all" type="checkbox" ${labelEverything ? 'checked' : ''}> ${escapeHTML(say('Label everything'))}</label></div>`;
         display += boundary + overlayRows('context');
         display += `<div class="row"><label><input id="grd" type="checkbox" ${showGround ? 'checked' : ''}> ${escapeHTML(say(localHole ? 'Relative origin grid (not ground)' : 'Ground grid and coordinates'))}</label></div>`;
         if (floorGrid)
@@ -2329,7 +2336,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                     + `<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
                     + ['very strong', 'strong', 'positive', 'none'].filter(band => bands.has(band)).map(band => `<div>${glowSwatch(band)}${escapeHTML(say(band === 'none' ? EVIDENCE_NONE : SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
                     + (barren ? `<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing', barren, barrenGlowing))}</div>` : '')
-                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. A body too weak to glow is labelled only while the pointer rests on it or its details are open, or while Label everything, under Display, is on. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
+                    + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. A body too weak to glow is labelled only while the pointer is over it or its details are open, or while Label everything, under Display, is on. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
                     + (dotted ? `<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>` : '') + '</div>' });
         }
         else if (hidden.has('deposits'))
@@ -2509,7 +2516,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     function buildAbout() {
         const about = document.getElementById('about');
         about.innerHTML = `<h2>${escapeHTML(say(S.title || S.project || ''))}</h2><div class="grpnote">${escapeHTML(say(S.status || ''))} · ${escapeHTML(say('Run'))} ${escapeHTML(S.run_id)}</div>`
-            + `<div class="grpnote"><b>${escapeHTML(say('Controls'))}</b><br>${escapeHTML(say('Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels'))}<br>${escapeHTML(say('? lists the keyboard shortcuts.'))}<br>${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}<br>${escapeHTML(say('Rest the pointer on a hole, trench, body or line for a card of its name and key values; its details, which the layer tree also opens, hold the same and more.'))}</div>`
+            + `<div class="grpnote"><b>${escapeHTML(say('Controls'))}</b><br>${escapeHTML(say('Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels'))}<br>${escapeHTML(say('? lists the keyboard shortcuts.'))}<br>${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}<br>${escapeHTML(format('Move the pointer over a hole, trench, body or line for a card of its name and key values, listing whatever else lies under the pointer, which {0} steps through; a click opens the details of the one the card shows, and the layer tree opens them too.', SceneHover.STEP))}</div>`
             + `<section id="scene-qualifications"><div class="grp">${escapeHTML(say('Notes'))}</div>${qualifications()}</section>`
             + `<div class="grpnote credits">${escapeHTML(say('Icons and interface colours: Blueprint, by Palantir Technologies, under the Apache License 2.0.'))}</div><button type="button" id="about-close">${escapeHTML(say('Close'))}</button>`;
         document.getElementById('about-close').addEventListener('click', () => about.close());
@@ -2523,7 +2530,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // its panels already answer; the list is written in the page's language.
     const SHORTCUTS = [
         ['Anywhere in the view', [[['?'], 'Show the keyboard shortcuts'], [['H'], 'Show or hide the panel'], [['R'], 'Back to the opening view'],
-                [['Esc'], 'Close the details, the menu or the isolation, or clear the measured points']]],
+                [['Esc'], 'Close the details, the menu or the isolation, or clear the measured points'], [[SceneHover.STEP], 'Step through the features under the pointer; with Shift, back']]],
         ['The strip of panels', [[['↑', '↓'], 'Move to the next or last panel'], [['Home', 'End'], 'Move to the first or last panel'], [['Enter'], 'Open or close the panel'], [['Esc'], 'Close the panel']]],
         ['The layer tree', [[['↓', '↑'], 'Move to the next or last heading or control shown'], [['→'], 'Open a group, or move into it'], [['←'], 'Fold a group, or move out to its heading'],
                 [['Space'], 'Tick or untick'], [['Esc'], 'Clear the filter']]],
@@ -2547,8 +2554,12 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             dialog.setAttribute('open', '');
     }
     // The status bar: coordinate system, the ground under the cursor and the vertical exaggeration.
+    // The point under the pointer and the layer drawn there follow the pointer as it moves, read once
+    // a frame with what lies under it (SceneHover's read): waiting for the pointer to rest before
+    // reading, as the view once did, left the reading still while it moved (the owner's report of 2
+    // December 2026).
     let cursorLayer = '';
-    let cursor = null, cursorTimer = 0;
+    let cursor = null;
     function grouped(v) { return Math.round(v).toLocaleString('en-US'); }
     // Each fact a span of its own, which the style parts with a thin rule; the point under the
     // cursor, the one that changes, in the brighter text.
@@ -2606,35 +2617,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     }
     // What the heights are measured from, where the terrain declares it.
     function heights() { const d = S.frame && S.frame.vertical_datum; return d ? `${say('RL')} ${d}` : ''; }
-    // The point under the pointer follows it while it moves: read at most once every CURSOR_MS,
-    // and once more where it comes to rest, so the reading never lags the last position. (Waiting
-    // for the pointer to rest before reading, as the view once did, left the reading still while
-    // it moved: the owner's report of 2 December 2026.)
-    const CURSOR_MS = 60;
-    let cursorRead = 0, cursorAt = null;
-    function readCursor() {
-        cursorTimer = 0;
-        if (!cursorAt || !currentMvp || contextLost)
-            return;
-        cursorRead = performance.now();
-        const hit = threePick(cursorAt[0], cursorAt[1]);
-        cursor = hit?.point ?? null;
-        cursorLayer = hit?.key ?? '';
-        updateStatus();
-    }
-    canvas.addEventListener('pointermove', e => {
-        if (e.buttons)
-            return;
-        cursorAt = [e.clientX, e.clientY];
-        if (cursorTimer)
-            return;
-        const wait = CURSOR_MS - (performance.now() - cursorRead);
-        if (wait <= 0)
-            readCursor();
-        else
-            cursorTimer = setTimeout(readCursor, wait);
-    });
-    canvas.addEventListener('pointerleave', () => { clearTimeout(cursorTimer); cursorTimer = 0; cursorAt = null; cursor = null; updateStatus(); });
     // North arrow and scale bar, both read at the point the camera looks at.
     let compassAngle = 0, scaleState = null;
     function updateCompass() {
@@ -3013,11 +2995,13 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // shell alone (scene_three's pick, kept to its key), the piece of the triangle it strikes where
     // the shell is drawn as its surface, else the piece holding the cell there (scene_three's
     // pieceAt).
-    function pieceUnder(key, x, y) {
+    // ``hit`` is where the ray meets that shell, where the page has read it already.
+    function pieceUnder(key, x, y, hit) {
         const i = key.startsWith('body:') ? +key.slice(5) : -1, engine = three;
         if (!S.bodies[i]?.solid_pieces || meshes[i].geometry !== 'ready' || !engine)
             return null;
-        const hit = threePick(x, y, picked => picked === key), p = hit?.point;
+        hit ??= threePick(x, y, picked => picked === key);
+        const p = hit?.point;
         const k = hit?.piece ?? (p ? engine.pieceAt(i, [p[0] + O[0], p[1] + O[1], p[2] + O[2]]) : null);
         return k == null ? null : `piece:${i}:${k}`;
     }
@@ -3028,9 +3012,10 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             inspecting = false;
             closeDetails();
         } updateLegend(); draw(); },
-        pick: (x, y, accept) => threePick(x, y, accept ?? (() => true))?.key ?? null });
-    // The pointer resting on a feature in the view (SceneHover) shows a card of its name, kind and
-    // key values, read through the inspector's pick.
+        pick: (x, y, accept) => threePick(x, y, accept ?? (() => true))?.key ?? null, chosen: (x, y) => hover.chosen(x, y) });
+    // What lies under the pointer (SceneHover) is read with the status bar's point, once a frame: a
+    // card of the feature highlighted, its name, kind and key values, and of every feature with
+    // details under the pointer, read through what three.js finds there (under).
     const finite = SceneInspection.finite;
     const metres = (value) => finite(value) ? `${value.toLocaleString('en-US', { maximumFractionDigits: 1 })} m` : say('Unknown');
     // The tree's row actions show their tooltips as the toolbar's do.
@@ -3104,23 +3089,30 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             return { title: geoMeshes[index].name, kind: say('Geological surface'), rows: [] };
         return null;
     }
-    SceneHover.install({ canvas, card: document.getElementById('hover-card'),
-        describe: (x, y) => {
-            if (!inspector || !currentMvp || contextLost)
-                return null;
-            const entry = inspector.pick(x, y);
-            hoverLine(entry?.key ?? null);
-            hoverBody(entry?.key ?? null);
-            if (!entry)
-                return null;
-            const own = hoverCard(entry.key, pieceUnder(entry.key, x, y));
-            if (own)
-                return own;
-            // A logged interval, a reading or a track: its details' title and first two rows.
-            const details = entry.details();
-            return { title: SceneInspection.value(details.title), kind: say(details.subtitle || ''), rows: details.rows.slice(0, 2).map(([label, value]) => [say(label), SceneInspection.value(value)]) };
-        },
-        open: (x, y) => { const top = document.elementFromPoint(x, y); return top === canvas || !!top?.closest('#labels'); }, hidden: () => { hoverLine(null); hoverBody(null); } });
+    // The card of a feature under the pointer at (x, y), where three.js found it (``hit``).
+    function underCard(hit, x, y) {
+        const own = hoverCard(hit.key, pieceUnder(hit.key, x, y, hit));
+        if (own)
+            return own;
+        // A logged interval, a reading or a track: its details' title and first two rows.
+        const details = inspector.entry(hit.key).details();
+        return { title: SceneInspection.value(details.title), kind: say(details.subtitle || ''), rows: details.rows.slice(0, 2).map(([label, value]) => [say(label), SceneInspection.value(value)]) };
+    }
+    // What lies under (x, y), read once: the point and the layer the status bar reads, and the
+    // features with details, the one a click opens first and the rest nearest the eye first.
+    function readUnder(x, y) {
+        if (!three || !currentMvp || contextLost)
+            return [];
+        const under = three.under(x, y), hit = firstUnder(under);
+        cursor = hit?.point ?? null;
+        cursorLayer = hit?.key ?? '';
+        updateStatus();
+        const known = inspector?.accepts;
+        return under && known ? under.all(known).map(found => ({ key: found.key, card: () => underCard(found, x, y) })) : [];
+    }
+    const hover = SceneHover.install({ canvas, card: document.getElementById('hover-card'), read: readUnder,
+        left: () => { cursor = null; updateStatus(); }, moving: () => !!three?.moving(), highlight: highlightUnder,
+        open: (x, y) => { const top = document.elementFromPoint(x, y); return top === canvas || !!top?.closest('#labels'); } });
     // The search box (SceneSearch): every hole, trench, deposit body (by its id, which is the
     // inventory body it was drawn from, its run's target and its leading model), IP line and other
     // named feature of an outline layer, section and area the view holds, by id or name as recorded.

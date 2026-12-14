@@ -38,7 +38,7 @@ ELEMENTS = [
 #: exploration note gives in English beside its Mongolian, so it reads as the Code's; the Code's
 #: own name (JORC), and the axes a body's centroid is given along (X, Y, Z).
 KEPT = [
-    "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "R", "H", "Shift",
+    "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "D", "R", "H", "Shift",
     "NM", "DB", "EX", "SA", "BF",
     "Esc", "Home", "End", "Enter", "PNG", "dpi", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "Copernicus", "inferno",
     "Blueprint", "Palantir", "Technologies", "Apache", "Mineral", "Resource", "JORC", "X", "Y", "Z",
