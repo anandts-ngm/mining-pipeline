@@ -33,6 +33,7 @@ from mining_pipeline.engine.chain.runner import materialise, run_chain
 from mining_pipeline.engine.chain.update import plan_update, write_update
 from mining_pipeline.engine.chain.update_record import record_update, repoint
 from mining_pipeline.engine.storage.run_inventory import RunFolder
+from mining_pipeline.engine.storage.run_pruning import plan_prune
 from tests.helpers.runs import (
     LITERAL_OPERATION,
     LITERAL_WORKFLOW,
@@ -784,6 +785,152 @@ def test_a_rebind_kept_from_an_earlier_update_supersedes_nothing_this_one_record
     report = record_update(plan.record_path, graph_path, deliverables)
     assert report["repointed"] == [{"from": f"t-view-{TAG}-r1", "to": "t-view-next-20261120-r1"}]
     assert load_graph(graph_path).step("view").rebind == {survey: StepRun(step="survey")}
+
+
+def _recordable(licence: Licence, tag: str = "next-20261120", graph: RunGraph | None = None):
+    """A view update that has run, with the graph and deliverables it is to be recorded in."""
+
+    graph = graph or licence.graph()
+    graph_path = licence.work / "config" / "pipelines" / "test_licence.json"
+    if not graph_path.exists():
+        graph_path.parent.mkdir(parents=True, exist_ok=True)
+        write_graph(graph_path, graph)
+        _deliverables(licence, graph, [])
+    deliverables = licence.work / "config" / "deliverables" / "test_licence.json"
+    plan = licence.plan(["view"], graph=graph, tag=tag)
+    write_update(plan)
+    chain = load_chain(plan.chain_path)
+    run_chain(chain, launcher=InProcess(licence.monkeypatch))
+    return plan, chain, graph_path, deliverables
+
+
+def _untouched(*files: Path):
+    before = {path: path.read_bytes() for path in files}
+    return lambda: all(path.read_bytes() == content for path, content in before.items())
+
+
+def test_recording_refuses_a_run_whose_sealed_files_changed(licence):
+    plan, chain, graph_path, deliverables = _recordable(licence)
+    state = json.loads(chain.state_path.read_text(encoding="utf-8"))["steps"]["view"]
+    sealed = Path(state["runs_root"]) / state["run_id"] / "phases" / "02" / "literal.csv"
+    sealed.write_text(sealed.read_text(encoding="utf-8") + "changed\n", encoding="utf-8")
+    untouched = _untouched(graph_path, deliverables)
+
+    with pytest.raises(ValueError, match="does not verify against its seal"):
+        record_update(plan.record_path, graph_path, deliverables)
+
+    assert untouched()
+    assert not (licence.specs / "logs" / "t-next-20261120.deliverables.before.json").exists()
+
+
+def test_recording_refuses_a_state_or_run_that_is_not_this_chains(licence):
+    plan, chain, graph_path, deliverables = _recordable(licence)
+    sealed = chain.state_path.read_text(encoding="utf-8")
+    untouched = _untouched(graph_path, deliverables)
+
+    def state(**changes) -> None:
+        document = json.loads(sealed)
+        steps = changes.pop("steps", {})
+        for name, values in steps.items():
+            document["steps"][name] |= values
+        chain.state_path.write_text(json.dumps(document | changes), encoding="utf-8")
+
+    state(chain_file=str(licence.chain_path))
+    with pytest.raises(ValueError, match="was written by the chain"):
+        record_update(plan.record_path, graph_path, deliverables)
+    # A run of another series and work root named as this step's run.
+    external = {"run_id": "ext-r1", "runs_root": str(licence.external_root)}
+    state(steps={"view": external})
+    with pytest.raises(ValueError, match="outside the work root"):
+        record_update(plan.record_path, graph_path, deliverables)
+    state()
+    chain.path.write_text(chain.path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="changed after"):
+        record_update(plan.record_path, graph_path, deliverables)
+
+    assert untouched()
+
+
+def test_an_interrupted_recording_is_refused_elsewhere_and_finished_by_recording_again(
+    licence, monkeypatch
+):
+    from mining_pipeline.engine.chain import update_record
+
+    plan, chain, graph_path, deliverables = _recordable(licence)
+    graph_before = graph_path.read_bytes()
+    written = update_record.atomic_bytes
+
+    def fail_on_the_graph(path: Path, content: bytes) -> None:
+        if Path(path) == graph_path:
+            raise OSError("the disk filled")
+        written(path, content)
+
+    monkeypatch.setattr(update_record, "atomic_bytes", fail_on_the_graph)
+    with pytest.raises(OSError, match="the disk filled"):
+        record_update(plan.record_path, graph_path, deliverables)
+    monkeypatch.setattr(update_record, "atomic_bytes", written)
+
+    assert chain.recording_path.is_file()
+    assert graph_path.read_bytes() == graph_before
+    entries = json.loads(deliverables.read_text(encoding="utf-8"))["deliverables"]
+    assert entries[0]["run_id"] == "t-view-next-20261120-r1"
+    pruning = plan_prune([licence.work / "roots"], specifications=[licence.work / "config"])
+    assert any("was interrupted" in reason for reason in pruning.blockers)
+    monkeypatch.chdir(licence.work)
+    planned = CliRunner().invoke(
+        app,
+        ["update", "test-licence", "--tag", "other-20261121", "--changed", "side", "--unfrozen"],
+    )
+    assert planned.exit_code == 2 and "was interrupted" in planned.output
+
+    report = record_update(plan.record_path, graph_path, deliverables)
+
+    assert not chain.recording_path.exists()
+    assert report["repointed"] == [{"from": f"t-view-{TAG}-r1", "to": "t-view-next-20261120-r1"}]
+    advanced = load_graph(graph_path)
+    assert advanced.step("view").run.run_id == "t-view-next-20261120-r1"
+    assert [item.name for item in advanced.chains] == [f"t-{TAG}", "t-next-20261120"]
+
+
+def test_a_recording_that_finds_its_files_changed_since_it_began_is_refused(licence, monkeypatch):
+    from mining_pipeline.engine.chain import update_record
+
+    plan, chain, graph_path, deliverables = _recordable(licence)
+    written = update_record.atomic_bytes
+
+    def fail_on_the_graph(path: Path, content: bytes) -> None:
+        if Path(path) == graph_path:
+            raise OSError("the disk filled")
+        written(path, content)
+
+    monkeypatch.setattr(update_record, "atomic_bytes", fail_on_the_graph)
+    with pytest.raises(OSError):
+        record_update(plan.record_path, graph_path, deliverables)
+    monkeypatch.setattr(update_record, "atomic_bytes", written)
+    graph_path.write_text(graph_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    untouched = _untouched(graph_path, deliverables)
+
+    with pytest.raises(ValueError, match="changed after the recording"):
+        record_update(plan.record_path, graph_path, deliverables)
+
+    assert untouched() and chain.recording_path.is_file()
+
+
+def test_recording_twice_changes_nothing_and_an_older_update_cannot_undo_a_newer(licence):
+    graph = licence.graph()
+    older, *_ = _recordable(licence, "next-20261120", graph)
+    newer, _chain, graph_path, deliverables = _recordable(licence, "late-20261121", graph)
+    record_update(newer.record_path, graph_path, deliverables)
+    recorded = _untouched(graph_path, deliverables)
+
+    again = record_update(newer.record_path, graph_path, deliverables)
+
+    assert again["repointed"] == []
+    assert recorded()
+    assert [item.name for item in load_graph(graph_path).chains] == [f"t-{TAG}", "t-late-20261121"]
+    with pytest.raises(ValueError, match="a later update was recorded"):
+        record_update(older.record_path, graph_path, deliverables)
+    assert recorded()
 
 
 def test_two_entries_on_one_new_run_keep_the_one_that_offers_documents(tmp_path):

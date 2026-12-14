@@ -135,7 +135,7 @@ def update(
     """Rerun what a change reaches: write the chain beside the licence's others, every input not
     rerun bound to its sealed run, and dry-run it. Nothing is published."""
 
-    from mining_pipeline.engine.chain.chain_file import load_chain
+    from mining_pipeline.engine.chain.chain_file import load_chain, pending_recordings
     from mining_pipeline.engine.chain.code import resolve_commit
     from mining_pipeline.engine.chain.run_graph import graph_file, load_graph
     from mining_pipeline.engine.chain.runner import plan_chain, start_chain
@@ -157,6 +157,11 @@ def update(
             target = deliverables or Path("config/deliverables") / f"{graph.licence}.json"
             _echo(record_update(update_record_path(written), path, target, left=reuse or ()))
             return
+        if interrupted := pending_recordings(graph.logs):
+            raise ValueError(
+                f"the recording {interrupted[0]} was interrupted, so the graph may not hold what "
+                "the deliverables do: record its chain again to finish it before planning"
+            )
         frozen = None if unfrozen else resolve_commit(graph.repository, commit)
         plan = plan_update(
             graph, changed or [], tag=tag, reuse=reuse or (), commit=frozen, folder=folder

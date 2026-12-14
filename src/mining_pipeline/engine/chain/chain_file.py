@@ -39,6 +39,16 @@ GIB = 1024**3
 #: The suffix of the invocations a chain writes beside a step's specification, one per run whose
 #: inputs refer to other steps. Each records what one run read; none says what to run next.
 CHAIN_SPEC_SUFFIX = ".chain.json"
+#: The suffix of a recording of a chain's runs that is under way or was interrupted, beside the
+#: chain's state. While one exists the licence's deliverables and graph may disagree.
+RECORDING_SUFFIX = ".recording.json"
+
+
+def pending_recordings(logs: Path) -> list[Path]:
+    """The recordings under way or interrupted in a chains' logs folder."""
+
+    folder = Path(logs)
+    return sorted(folder.glob(f"*{RECORDING_SUFFIX}")) if folder.is_dir() else []
 
 
 class StepRun(BaseModel):
@@ -215,6 +225,13 @@ class Chain:
     @property
     def state_path(self) -> Path:
         return self.logs / f"{self.name}.state.json"
+
+    @property
+    def recording_path(self) -> Path:
+        """The record of recording this chain's runs while it is under way
+        (``update_record``)."""
+
+        return self.logs / f"{self.name}{RECORDING_SUFFIX}"
 
     def step(self, name: str) -> ChainStep:
         return next(step for step in self.steps if step.name == name)

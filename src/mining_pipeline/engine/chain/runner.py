@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.paths import beside, comparison_key
 from mining_pipeline.core.resource_budget import admissible_memory_bytes
 from mining_pipeline.engine import processes
@@ -288,6 +289,8 @@ class _Runner:
         self.state: dict[str, Any] = {
             "chain": chain.name,
             "chain_file": str(chain.path),
+            # The chain file's bytes as it ran, which recording its runs checks (`update_record`).
+            "chain_sha256": sha256_file(chain.path),
             "process": {"pid": os.getpid(), "started_at": _now().isoformat()},
             "code": {"folder": str(code.path), "commit": code.commit},
             "started_at": _now().isoformat(),

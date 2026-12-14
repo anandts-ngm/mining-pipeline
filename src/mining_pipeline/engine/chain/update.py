@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.fingerprints import sha256_bytes
 from mining_pipeline.core.datasets.paths import beside, comparison_key
 from mining_pipeline.engine import phase_registry
 from mining_pipeline.engine.chain.chain_file import (
@@ -868,6 +869,13 @@ def plan_update(
         "replaced_steps": {name: run.path.as_posix() for name, run in replaced.items()},
         "replaced": _replaced_runs(steps, binding, kept_rebinds, affected, changes),
         "rebind": kept_rebinds,
+        # The run each step the update advances held when it was planned: recording refuses a
+        # step the graph has since moved to another run, so an old update cannot undo a newer.
+        "graph_runs": {
+            step.name: step.run.folder.path.as_posix()
+            for step in graph.steps
+            if step.name in {name for name, _ in affected} or step.name in replaced
+        },
     }
     return UpdatePlan(graph, path, chain, record, dict(affected), held)
 
@@ -914,5 +922,8 @@ def write_update(plan: UpdatePlan) -> None:
     """Write the chain and, beside it, the record of the update."""
 
     plan.chain_path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_bytes(plan.chain_path, dump_json(plain(plan.chain)).encode("utf-8"))
-    atomic_bytes(plan.record_path, dump_json(plan.record).encode("utf-8"))
+    chain = dump_json(plain(plan.chain)).encode("utf-8")
+    atomic_bytes(plan.chain_path, chain)
+    # Recording refuses a chain changed after it was planned (``update_record``).
+    record = {**plan.record, "chain_sha256": sha256_bytes(chain)}
+    atomic_bytes(plan.record_path, dump_json(record).encode("utf-8"))

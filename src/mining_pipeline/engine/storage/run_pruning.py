@@ -49,6 +49,7 @@ from mining_pipeline.engine.chain.chain_file import (
     Chain,
     ChainFile,
     load_chain,
+    pending_recordings,
 )
 from mining_pipeline.engine.chain.code import locate_code
 from mining_pipeline.engine.chain.run_graph import GRAPH_FORMAT, RunGraph
@@ -710,6 +711,11 @@ def plan_prune(
         take_chain(chain)
     scan([source for source in request.specifications if source.exists()])
     for logs in sorted(chain_logs):
+        for recording in pending_recordings(logs):
+            records.block(
+                f"the recording {recording} was interrupted, so a licence's deliverables register "
+                "and run graph may disagree: record its chain again to finish it"
+            )
         for chain, state_path, state in _running_chains(logs, records, warnings):
             take_chain(chain)
             for name, step in (state.get("steps") or {}).items():
