@@ -1,3 +1,5 @@
+import itertools
+
 import numpy as np
 import pytest
 
@@ -76,6 +78,52 @@ def test_total_contradiction_is_reported_rather_than_resolved():
     assert combined.conflict[0] == pytest.approx(1.0)
     assert combined.belief[0] == 0.0
     assert combined.plausibility[0] == 1.0
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations("abc")))
+def test_a_cell_in_complete_conflict_stays_uncommitted_whatever_comes_after_it(order):
+    # Audit DRL-02: a source wholly for, one wholly against and a third partly for. Dempster's
+    # rule is undefined once the first two meet, and no order of the three may revive the cell.
+    layers = {
+        "a": _layer("a", "mag", 1.0, 0.0),
+        "b": _layer("b", "ip", 0.0, 1.0),
+        "c": _layer("c", "soil", 0.75, 0.0),
+    }
+    combined = combine_sources([layers[name] for name in order])
+    assert combined.conflict[0] == 1.0
+    assert combined.belief[0] == 0.0
+    assert combined.plausibility[0] == 1.0
+
+
+@pytest.mark.parametrize("order", [("a", "b", "c"), ("c", "a", "b"), ("b", "c", "a")])
+def test_a_dependent_group_in_complete_conflict_leaves_the_cell_uncommitted(order):
+    # The cautious rule leaves the group's own cell uncommitted; a third, independent source
+    # must not then commit it while the reported conflict says the combination is undefined.
+    layers = {
+        "a": _layer("a", "mag", 1.0, 0.0),
+        "b": _layer("b", "ip", 0.0, 1.0),
+        "c": _layer("c", "soil", 0.75, 0.0),
+    }
+    combined = combine_sources([layers[name] for name in order], dependent=[["mag", "ip"]])
+    assert combined.conflict[0] == 1.0
+    assert combined.belief[0] == 0.0
+    assert combined.plausibility[0] == 1.0
+
+
+def test_conflict_just_short_of_complete_still_combines_every_source():
+    # The tolerance's other side: two sources that each leave a billionth uncommitted conflict
+    # almost wholly, and Dempster's rule is still defined there. Each then holds half the kept
+    # mass, a third source still counts, and one that cannot see the cell changes nothing,
+    # whatever its place in the order.
+    nearly = [_layer("a", "mag", 1.0 - 1e-9, 0.0), _layer("b", "ip", 0.0, 1.0 - 1e-9)]
+    third = combine_sources([*nearly, _layer("c", "soil", 0.75, 0.0)])
+    assert third.conflict[0] < 1.0
+    assert third.belief[0] == pytest.approx(0.8)
+    for order in itertools.permutations([*nearly, _layer("c", "soil", 0.0, 0.0)]):
+        combined = combine_sources(list(order))
+        assert combined.conflict[0] < 1.0
+        assert combined.belief[0] == pytest.approx(0.5, abs=1e-6)
+        assert combined.plausibility[0] == pytest.approx(0.5, abs=1e-6)
 
 
 def test_logistic_masses_split_evenly_at_the_threshold_and_vanish_outside_support():
