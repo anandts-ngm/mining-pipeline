@@ -298,6 +298,8 @@ def model_drill_logs(
         table = table[~table.hole_id.isin(excluded)]
     if not len(table):
         return None
+    # A logged depth is along the hole: the model needs each hole's direction to place it.
+    positions = holes.positions()
     collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {
             "hole_id": table.hole_id,
@@ -305,6 +307,8 @@ def model_drill_logs(
             "easting": table.easting,
             "northing": table.northing,
             "elevation_m": np.asarray(terrain(table.easting, table.northing)),
+            "azimuth_deg": [positions[h].azimuth_deg for h in table.hole_id],
+            "dip_deg": [positions[h].dip_deg for h in table.hole_id],
         },
         geometry=gpd.points_from_xy(table.easting, table.northing),
         crs=f"EPSG:{epsg}",

@@ -129,6 +129,9 @@ def test_units_contacts_orientations_and_logs_are_classified():
         "cover_thickness_m": 18.0,
         "bedrock_class": "sediment",
         "bedrock_from_m": 18.0,
+        "cover_contact": "logged",
+        "cover_min_m": 18.0,
+        "cover_max_m": 18.0,
     }
 
 
@@ -872,3 +875,130 @@ def test_every_mapped_cover_unit_contributes_its_thickness(tmp_path):
     recorded = model.manifest["cover_model"]
     assert sorted(recorded["mapped_cover_units"]) == ["Q₁", "Q₂"]
     assert recorded["written_as_unit"] == model.units[0].code
+
+
+class _Logs:
+    """Collars and logs as ``drill_ensemble.model_drill_logs`` hands them to the model."""
+
+    def __init__(self, holes, intervals):
+        import geopandas as gpd
+
+        self.collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            pd.DataFrame(holes),
+            geometry=gpd.points_from_xy(
+                [h["easting"] for h in holes], [h["northing"] for h in holes]
+            ),
+            crs=f"EPSG:{EPSG}",
+        )
+        self.lithology = pd.DataFrame(
+            intervals, columns=["hole_id", "from_m", "to_m", "description"]
+        )
+
+
+_COVER = "Глинисто-щебнистые отложения"
+_GRANITE = "Гранит розовато-серый"
+_UNREAD = "Керн не поднят"
+
+
+def _cover_unit():
+    return gm.UnitSpec(code="Q", key="Q", name="Q", kind="cover", age_ma=1.0, colour=(1, 1, 0))
+
+
+def test_only_a_log_continuous_to_its_first_rock_pins_the_cover():
+    """STR-11: a log that starts below the collar, or reaches its first rock through an interval
+    it could not classify, brackets the cover base; it does not pin it, least of all at zero."""
+
+    holes = [
+        {"hole_id": h, "label": h, "easting": 600_000.0 + 500 * i, "northing": 5_000_000.0}
+        for i, h in enumerate(("EXPOSED", "COVERED", "UNLOGGED", "UNREAD", "GAP"))
+    ]
+    intervals = [
+        ("EXPOSED", 0.0, 50.0, _GRANITE),
+        ("COVERED", 0.0, 6.0, _COVER),
+        ("COVERED", 6.0, 50.0, _GRANITE),
+        ("UNLOGGED", 20.0, 50.0, _GRANITE),
+        ("UNREAD", 0.0, 20.0, _UNREAD),
+        ("UNREAD", 20.0, 50.0, _GRANITE),
+        ("GAP", 0.0, 5.0, _COVER),
+        ("GAP", 8.0, 50.0, _GRANITE),
+    ]
+    _rows, summaries = gm.drill_constraints(
+        [_cover_unit()], _Logs(holes, intervals), lambda e, n: np.full(len(e), 900.0)
+    )
+    summary = summaries.set_index("hole_id")
+    assert summary.loc["EXPOSED", "cover_contact"] == "logged"
+    assert summary.loc["COVERED", "cover_contact"] == "logged"
+    for hole, bracket in (("UNLOGGED", (0.0, 20.0)), ("UNREAD", (0.0, 20.0)), ("GAP", (5.0, 8.0))):
+        assert summary.loc[hole, "cover_contact"] == "bracketed"
+        assert (summary.loc[hole, "cover_min_m"], summary.loc[hole, "cover_max_m"]) == bracket
+        # The first rock is still known, so the bedrock check can read the hole.
+        assert summary.loc[hole, "bedrock_class"] == "intrusive"
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    polygons = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"code": ["Q"]}, geometry=[box(598_000, 4_998_000, 605_000, 5_002_000)], crs=f"EPSG:{EPSG}"
+    )
+    cover = gm.cover_model((_cover_unit(),), polygons, summaries.assign(ground_m=900.0))
+    states = {row["hole_id"]: row["state"] for row in cover.observations}
+    assert states["EXPOSED"] == states["COVERED"] == "accepted"
+    assert {states[h] for h in ("UNLOGGED", "UNREAD", "GAP")} == {"withheld_bracketed_contact"}
+    assert len(cover.pins) == 2
+    np.testing.assert_allclose(
+        cover.thickness_at([600_000.0, 600_500.0], [5_000_000.0] * 2), [0.0, 6.0], atol=1e-9
+    )
+
+
+def test_an_inclined_hole_pins_the_cover_where_it_meets_the_contact():
+    """STR-12: 20 m along a hole 30 degrees below horizontal is 10 m of depth, 17.32 m east of
+    the collar; the cover's thickness there is the ground at that point less the contact."""
+
+    holes = [
+        {
+            "hole_id": "INCLINED",
+            "label": "INCLINED",
+            "easting": 600_000.0,
+            "northing": 5_000_000.0,
+            "azimuth_deg": 90.0,
+            "dip_deg": 30.0,
+        },
+        {
+            "hole_id": "VERTICAL",
+            "label": "VERTICAL",
+            "easting": 601_000.0,
+            "northing": 5_000_000.0,
+            "azimuth_deg": 0.0,
+            "dip_deg": 90.0,
+        },
+    ]
+    intervals = [(h, 0.0, 20.0, _COVER) for h in ("INCLINED", "VERTICAL")] + [
+        (h, 20.0, 80.0, _GRANITE) for h in ("INCLINED", "VERTICAL")
+    ]
+
+    def flat(e, n):
+        return np.full(len(np.asarray(e)), 111.0)
+
+    def sloping(e, n):
+        return 111.0 + 0.1 * (np.asarray(e, dtype=float) - 600_000.0)
+
+    for terrain, ground_at_contact in ((flat, 111.0), (sloping, 111.0 + 1.7320508075688772)):
+        rows, summaries = gm.drill_constraints([_cover_unit()], _Logs(holes, intervals), terrain)
+        pin = rows.set_index("hole_id").loc["INCLINED"]
+        assert pin["easting"] == pytest.approx(600_000.0 + 20.0 * math.cos(math.radians(30)))
+        assert pin["northing"] == pytest.approx(5_000_000.0)
+        assert pin["elevation_m"] == pytest.approx(101.0)
+        summary = summaries.set_index("hole_id")
+        assert summary.loc["INCLINED", "cover_thickness_m"] == pytest.approx(
+            ground_at_contact - 101.0
+        )
+        assert summary.loc["INCLINED", "logged_cover_along_hole_m"] == 20.0
+        vertical = summary.loc["VERTICAL"]
+        assert vertical["cover_thickness_m"] == pytest.approx(20.0)
+        assert vertical["easting"] == 601_000.0
+    # A hole whose direction is not supplied is read as vertical, and the record says so.
+    undirected = [{k: v for k, v in holes[0].items() if k not in ("azimuth_deg", "dip_deg")}]
+    _rows, summaries = gm.drill_constraints(
+        [_cover_unit()], _Logs(undirected, intervals[:1] + intervals[2:3]), flat
+    )
+    assert summaries.loc[0, "cover_thickness_m"] == pytest.approx(20.0)
+    assert "vertical assumed" in summaries.loc[0, "trajectory_basis"]
