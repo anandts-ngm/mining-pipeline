@@ -55,6 +55,31 @@ const SceneI18n = (() => {
             'Цооног, суваг, биет эсвэл шугам дээр заагчийг аваачвал нэр ба гол утгуудыг нь харуулсан карт гарч, заагчийн доор байгаа бусад зүйлсийг жагсаана; {0} товчоор тэдгээрийг ээлжлэн харна. Дарвал картын харуулж буй зүйлийн дэлгэрэнгүй нээгдэнэ; давхаргын мод ч мөн нээнэ.',
         'Under the pointer, nearest first: {0} / {1}. {2}: next, Shift+{2}: back': 'Заагчийн доор, ойроос нь эхлэн: {0} / {1}. {2}: дараагийнх, Shift+{2}: өмнөх',
         'Step through the features under the pointer; with Shift, back': 'Заагчийн доорх зүйлсийг ээлжлэн харах; Shift-тэй бол буцааж',
+        // The guide on a first open (scene_guide.ts), 14 December 2026; drafts.
+        'What the view shows': 'Харагдацад юу харагдах вэ', 'Anomaly bodies': 'Гажлын биетүүд', 'Model shells': 'Загварын бүрхүүлүүд', 'Pointer': 'Заагч',
+        "The bodies a deposit-hypotheses run ranked, each drawn on the cells of the inversion model it was found in and labelled with its rank in its area, its leading deposit model and that model's Bayes factor. B lists them by rank.":
+            'Ордын таамаглалын ажиллагааны эрэмбэлсэн биетүүд; тус бүрийг илэрсэн урвуу бодлогын загварын нүднүүд дээр нь зурж, талбай дахь эрэмбэ, тэргүүлэх ордын загвар болон тэр загварын Байесийн фактороор шошголсон. B товч тэдгээрийг эрэмбээр нь жагсаана.',
+        "The surfaces of an inversion model at one level of its property, such as susceptibility or chargeability. They open hidden; an anomaly body is a piece of a shell of its inversion, and that shell's details name the bodies it holds.":
+            'Урвуу бодлогын загварын шинж чанарын (жишээ нь соронзон мэдрэх чадвар эсвэл цэнэгжих чадвар) нэг түвшний гадаргууд. Тэдгээр нуугдсан байдлаар нээгдэнэ; гажлын биет нь өөрийн урвуу бодлогын бүрхүүлийн нэг хэсэг бөгөөд тэр бүрхүүлийн дэлгэрэнгүйд агуулсан биетүүдийг нэрлэнэ.',
+        'Drilled holes along their surveyed paths and proposed holes along their planned ones; their details give what was recorded along them.':
+            'Өрөмдсөн цооногийг хэмжсэн замаар нь, санал болгож буй цооногийг төлөвлөсөн замаар нь зурна; тэдгээрийн дагуу бүртгэсэн зүйлс дэлгэрэнгүйд нь бий.',
+        'Move the pointer over a feature for a card of it, and click it for its details.': 'Объект дээр заагчийг аваачвал түүний карт гарна; дарвал дэлгэрэнгүй нь нээгдэнэ.',
+        'What the colour and the glow mean': 'Өнгө ба гэрэлтэлт юуг илэрхийлэх вэ', 'Glow': 'Гэрэлтэлт',
+        'Filled in the colour of their leading deposit model, as the legend shows; with Colour bodies by deposit model off, under Display, in the colour of what was measured: chargeability yellow, magnetics red.':
+            'Тэмдэглэгээнд үзүүлсэнчлэн тэргүүлэх ордын загварынхаа өнгөөр будагдана; Харагдац доорх «Биетүүдийг ордын загвараар будах»-ыг унтраавал хэмжсэн хэмжигдэхүүний өнгөөр: цэнэгжих чадвар шар, соронзон улаан.',
+        "Coloured by their level on their quantity's fixed scale, so one colour is one value in every shell and area.":
+            'Хэмжигдэхүүнийхээ тогтмол өнгөний шкал дээрх түвшнээрээ будагдах тул нэг өнгө нь бүх бүрхүүл, талбайд нэг утгыг илэрхийлнэ.',
+        "A body glows white as strongly as its leading deposit model's Bayes factor against barren ground: none below 3, faint from 3 (positive evidence), bright from 20 (strong), brightest above 150 (very strong). The glow says how strong the evidence is, not how much metal a body holds.":
+            'Биет нь тэргүүлэх ордын загварынхаа хүдэржилтгүй чулуулгийн эсрэг Байесийн факторын хэрээр цагаанаар гэрэлтэнэ: 3-аас бага бол гэрэлтэхгүй, 3-аас бүдэг (эерэг нотолгоо), 20-оос тод (хүчтэй), 150-аас дээш хамгийн тод (маш хүчтэй). Гэрэлтэлт нь нотолгоо хэр хүчтэйг харуулна, биетэд хэр их металл байгааг биш.',
+        'How to read the scores': 'Үнэлгээг хэрхэн унших вэ',
+        "How many times likelier a body's evidence is under its leading deposit model than under barren ground (Kass and Raftery, 1995). The bodies of each area are ranked by it.":
+            'Биетийн нотолгоо хүдэржилтгүй чулуулгийнхаас тэргүүлэх ордын загварын үед хэдэн дахин илүү магадлалтай болохыг илэрхийлнэ (Kass, Raftery, 1995). Талбай бүрийн биетүүдийг үүгээр эрэмбэлнэ.',
+        "Each model's share of the weight among the models its run scored, barren ground among them. They rest on assumed starting weights (the licence's priors) and on drafted likelihoods, so they are not a calibrated chance.":
+            'Ажиллагааны үнэлсэн загваруудын (хүдэржилтгүй чулуулаг үүнд багтана) нийт жин дэх загвар бүрийн хувь. Тэдгээр нь таамагласан эхлэлийн жин (тусгай зөвшөөрлийн априори магадлал) болон төсөл үнэний хувь бүхий функцуудад тулгуурладаг тул шалгаж тохируулсан магадлал биш.',
+        'Exploration results': 'Хайгуулын үр дүн',
+        'Under the JORC Code these are exploration results: a geophysical anomaly is not mineralisation, a body is not a deposit, and no score here is a chance that a deposit exists.':
+            'JORC кодын дагуу эдгээр нь хайгуулын үр дүн: геофизикийн гажил нь эрдэсжилт биш, биет нь орд биш бөгөөд энд байгаа ямар ч үнэлгээ орд байх магадлал биш.',
+        'Close the guide': 'Танилцуулгыг хаах', 'Show the guide': 'Танилцуулгыг харуулах', 'Next': 'Дараах', 'Done': 'Дууслаа',
         // The ranked anomaly bodies (scene_body_list.ts), 14 December 2026; drafts.
         'Ranked anomaly bodies': 'Эрэмбэлсэн гажлын биетүүд', 'Show or hide the ranked anomaly bodies': 'Эрэмбэлсэн гажлын биетүүдийг харуулах эсвэл нуух',
         'Leading model': 'Тэргүүлэх загвар', 'Bayes factor': 'Байесийн фактор', 'Barren weight': 'Хүдэржилтгүйн жин', '{0} body': '{0} биет', '{0} bodies': '{0} биет',

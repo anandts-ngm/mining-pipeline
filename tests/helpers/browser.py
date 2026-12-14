@@ -21,6 +21,12 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SRC_PRODUCTS = REPOSITORY_ROOT / "src" / "mining_pipeline" / "products"
 #: The compiler ``npm ci --ignore-scripts`` installs at the version package.json pins.
 TYPESCRIPT = REPOSITORY_ROOT / "node_modules" / "typescript"
+#: Run first in a 3-D view page, so it opens as for a reader who has closed its guide on a first
+#: open (``SceneGuide.KEY``): every test profile is new, and the guide would otherwise stand over
+#: the scene's top right, where labels and the pointer's card give way to it.
+GUIDE_SEEN = (
+    "<script>try{localStorage.setItem('mining-pipeline.scene.guide','seen')}catch{}</script>"
+)
 
 
 def _unavailable(runtime: str, purpose: str) -> None:
@@ -143,6 +149,7 @@ def browser_result(
     url: str | None = None,
     flags: tuple[str, ...] = (),
     language: str | None = "en",
+    guide: bool = False,
 ) -> Any:
     """Load ``page`` in headless Chromium and return the JSON it writes to ``<pre id=result_id>``.
 
@@ -153,12 +160,15 @@ def browser_result(
 
     A 3-D view opens in Mongolian for a reader who has never chosen, so the page is asked for
     ``language`` by its link's language parameter (``l``, read once the view has opened); None
-    opens it as a new reader would.
+    opens it as a new reader would. A 3-D view opens as for a reader who has closed its guide
+    (``GUIDE_SEEN``); ``guide`` opens it as on a first open, the guide shown.
     """
 
     from mining_pipeline.engine.publication.headless import dumped, launch
 
     path = path or tmp_path / f"{result_id}.html"
+    if not guide and 'id="guide"' in page:
+        page = page.replace("<head>", "<head>" + GUIDE_SEEN, 1)
     path.write_text(page, encoding="utf8")
     width, height = (int(side) for side in window.split(","))
     address = url or path.as_uri()

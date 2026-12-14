@@ -53,6 +53,7 @@ VIEWER_SCRIPTS = (
     "scene_linked_views.js",
     "scene_hover.js",
     "scene_body_list.js",
+    "scene_guide.js",
     "scene_legend.js",
     "scene_toast.js",
     "scene_sketch.js",
@@ -99,6 +100,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_linked_views.js",
     "viewer/scene_hover.js",
     "viewer/scene_body_list.js",
+    "viewer/scene_guide.js",
     "viewer/scene_legend.js",
     "viewer/scene_toast.js",
     "viewer/scene_sketch.js",
@@ -589,8 +591,14 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #shortcuts .grp{display:flex;align-items:center;gap:8px;margin:12px 0 4px;color:var(--muted);font-size:var(--fs-note);font-weight:600;letter-spacing:.02em}#shortcuts .grp::after{content:'';flex:1;height:1px;background:var(--rule)}
 #shortcuts .hotkey{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:30px}#shortcuts .combo{display:flex;flex:none;gap:4px}
 #shortcuts kbd{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;box-sizing:border-box;padding:0 6px;border-radius:var(--radius);background:var(--bp-dark-gray-3);color:var(--text-2);font:var(--fs-body)/1 var(--font-ui);box-shadow:inset 0 0 0 1px var(--edge),0 1px 1px rgba(17,20,24,.4)}
-#shortcuts button{margin-top:12px}
-#about-close{margin-top:8px}
+#shortcuts button{margin-top:12px}#shortcuts button+button{margin-left:8px}
+#about-close{margin-top:8px}#about #about-guide{margin:8px 0 0 8px}
+#guide{position:fixed;right:12px;top:calc(var(--toolbar-h) + 12px);z-index:6;width:min(380px,calc(100vw - var(--rail-w) - 24px));max-height:calc(100vh - var(--toolbar-h) - var(--status-h) - 24px);overflow-y:auto;box-sizing:border-box;padding:12px 16px;background:var(--dialog);color:var(--text);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow-popover);font:var(--fs-body)/1.5 var(--font-ui)}
+#guide .guide-header{display:flex;align-items:flex-start;gap:8px}#guide h2{flex:1;margin:0;font-size:var(--fs-title);font-weight:600}
+#guide-close{display:flex;flex:none;align-items:center;justify-content:center;width:var(--control-h);height:var(--control-h);padding:0;border:0;border-radius:var(--radius);background:transparent;color:var(--icon);cursor:pointer}#guide-close:hover{background:var(--minimal-hover);color:var(--text)}#guide-close:active{background:var(--minimal-down)}
+#guide dl{margin:8px 0 0}#guide dt{font-weight:600}#guide dd{margin:0 0 8px;color:var(--text-2)}
+#guide .guide-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px}#guide .guide-step{flex:1;color:var(--muted);font-size:var(--fs-note)}
+#guide .guide-footer button{display:inline-flex;align-items:center;min-height:var(--control-h);padding:0 8px;border:1px solid var(--control-edge);border-radius:var(--radius);background:var(--control);color:var(--text);font:var(--fs-body)/1.2 var(--font-ui);cursor:pointer;box-shadow:var(--shadow-control)}#guide .guide-footer button:hover{background:var(--control-hover);color:var(--bp-white)}#guide .guide-footer button:active{background:var(--control-down)}
 #coords{position:fixed;left:0;right:0;bottom:0;height:var(--status-h);line-height:var(--status-h);padding:0 12px;background:var(--bar);border-top:1px solid var(--edge);color:var(--muted);font:var(--fs-note)/var(--status-h) var(--font-ui);z-index:5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box}
 #coords span+span::before{content:'';display:inline-block;width:1px;height:12px;margin:0 8px;background:var(--edge);vertical-align:-2px}
 #coords .here{color:var(--text)}
@@ -710,7 +718,7 @@ __EARLY_JS__</script>
 <div id="coords"></div>
 <div id="tool-panels"><div id="slice-panel" hidden></div><div id="volume-panel" hidden></div><div id="measure-panel" hidden></div></div><div id="sketch-panel" hidden></div>
 <div id="isolation" role="status" hidden></div><div id="context-menu" role="menu" hidden></div>
-<dialog id="about"></dialog><dialog id="shortcuts" aria-labelledby="shortcuts-title"></dialog><div id="warn" hidden></div>
+<dialog id="about"></dialog><dialog id="shortcuts" aria-labelledby="shortcuts-title"></dialog><section id="guide" role="dialog" aria-modal="false" aria-labelledby="guide-title" hidden></section><div id="warn" hidden></div>
 __DATA__<script>
 __VIEWER_JS__</script></body></html>
 """

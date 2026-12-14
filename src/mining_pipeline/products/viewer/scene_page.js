@@ -1081,8 +1081,8 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         }
     }
     // The panels over the view, which a label under them would be hidden by: the action bar and the
-    // panel open beside it among them.
-    const LABEL_OBSTACLES = ['toolbar', 'action-bar', 'dock', 'compass', 'coords', 'slice-panel', 'volume-panel', 'measure-panel', 'sketch-panel'];
+    // panel open beside it among them, and the guide while it shows.
+    const LABEL_OBSTACLES = ['toolbar', 'action-bar', 'dock', 'compass', 'coords', 'slice-panel', 'volume-panel', 'measure-panel', 'sketch-panel', 'guide'];
     function labelObstacles() {
         const out = [], host = canvas.getBoundingClientRect();
         for (const id of LABEL_OBSTACLES) {
@@ -2519,8 +2519,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         about.innerHTML = `<h2>${escapeHTML(say(S.title || S.project || ''))}</h2><div class="grpnote">${escapeHTML(say(S.status || ''))} · ${escapeHTML(say('Run'))} ${escapeHTML(S.run_id)}</div>`
             + `<div class="grpnote"><b>${escapeHTML(say('Controls'))}</b><br>${escapeHTML(say('Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels'))}<br>${escapeHTML(say('? lists the keyboard shortcuts.'))}<br>${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}<br>${escapeHTML(format('Move the pointer over a hole, trench, body or line for a card of its name and key values, listing whatever else lies under the pointer, which {0} steps through; a click opens the details of the one the card shows, and the layer tree opens them too.', SceneHover.STEP))}</div>`
             + `<section id="scene-qualifications"><div class="grp">${escapeHTML(say('Notes'))}</div>${qualifications()}</section>`
-            + `<div class="grpnote credits">${escapeHTML(say('Icons and interface colours: Blueprint, by Palantir Technologies, under the Apache License 2.0.'))}</div><button type="button" id="about-close">${escapeHTML(say('Close'))}</button>`;
+            + `<div class="grpnote credits">${escapeHTML(say('Icons and interface colours: Blueprint, by Palantir Technologies, under the Apache License 2.0.'))}</div><button type="button" id="about-close">${escapeHTML(say('Close'))}</button>` + (localHole ? '' : `<button type="button" id="about-guide">${escapeHTML(say('Show the guide'))}</button>`);
         document.getElementById('about-close').addEventListener('click', () => about.close());
+        document.getElementById('about-guide')?.addEventListener('click', () => { about.close(); guide?.show(); });
     }
     document.getElementById('about-open').addEventListener('click', () => { const about = document.getElementById('about'); if (typeof about.showModal === 'function')
         about.showModal();
@@ -2543,8 +2544,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         const dialog = document.getElementById('shortcuts');
         dialog.innerHTML = `<h2 id="shortcuts-title">${escapeHTML(say('Keyboard shortcuts'))}</h2>` + SHORTCUTS.map(([group, keys]) => `<div class="grp">${escapeHTML(say(group))}</div>`
             + keys.map(([caps, does]) => `<div class="hotkey"><span>${escapeHTML(say(does))}</span><span class="combo">${caps.map(cap => `<kbd>${escapeHTML(say(cap))}</kbd>`).join('')}</span></div>`).join('')).join('')
-            + `<button type="button" id="shortcuts-close">${escapeHTML(say('Close'))}</button>`;
+            + `<button type="button" id="shortcuts-close">${escapeHTML(say('Close'))}</button>` + (localHole ? '' : `<button type="button" id="shortcuts-guide">${escapeHTML(say('Show the guide'))}</button>`);
         document.getElementById('shortcuts-close').addEventListener('click', () => dialog.close());
+        document.getElementById('shortcuts-guide')?.addEventListener('click', () => { dialog.close(); guide?.show(); });
     }
     function openShortcuts() {
         const dialog = document.getElementById('shortcuts');
@@ -2963,7 +2965,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 showAll();
         }
     });
-    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); buildShortcuts(); updateLegend(); renderOverview(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); search?.relabel(); bodyList.relabel(); }
+    function rebuildAll() { buildToolbar(); buildHud(); buildAbout(); buildShortcuts(); updateLegend(); renderOverview(); renderSlice(); renderMeasure(); renderIsolation(); closeMenu(); minimap?.relabel(); search?.relabel(); bodyList.relabel(); guide?.relabel(); }
     // The action bar's panels (ScenePanels): the layer tree, the legend, the overview map, the
     // details and the ranked anomaly bodies. A feature picked opens its details; Back, Esc or a
     // click on empty ground then returns to the panel open before it, unless the reader opened the
@@ -3240,6 +3242,11 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     const bodyList = SceneBodyList.install({ host: document.getElementById('bodies'), scene: S, go: goToFeature });
     SceneToolbar.install(document.getElementById('bodies'), tooltip);
     panels.offer('bodies', bodyList.any);
+    // The guide for a reader opening a view for the first time (SceneGuide); a drill hole's own view
+    // in local metres draws no licence for it to explain.
+    const guide = localHole ? null : SceneGuide.install({ frame: document.getElementById('guide'), changed: draw });
+    if (guide)
+        SceneToolbar.install(document.getElementById('guide'), tooltip);
     renderOverview();
     // The page opens with the layer tree shown beside the bar, its groups folded.
     panels.show('layers');

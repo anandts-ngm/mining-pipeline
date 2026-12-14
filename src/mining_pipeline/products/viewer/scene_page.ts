@@ -731,8 +731,8 @@ function measureLabels(host: HTMLElement,items: LabelCandidate[]){
  const probes=[...missing].map(([id,item])=>{const probe=document.createElement('div');probe.className=item.cls;probe.textContent=item.text;probe.style.visibility='hidden';host.append(probe);return [id,probe] as const;});
  for(const [id,probe] of probes){const box=probe.getBoundingClientRect();labelSizes.set(id,[box.width,box.height]);probe.remove();}}
 // The panels over the view, which a label under them would be hidden by: the action bar and the
-// panel open beside it among them.
-const LABEL_OBSTACLES=['toolbar','action-bar','dock','compass','coords','slice-panel','volume-panel','measure-panel','sketch-panel'];
+// panel open beside it among them, and the guide while it shows.
+const LABEL_OBSTACLES=['toolbar','action-bar','dock','compass','coords','slice-panel','volume-panel','measure-panel','sketch-panel','guide'];
 function labelObstacles(){const out: {x0: number; y0: number; x1: number; y1: number}[]=[],host=canvas.getBoundingClientRect();
  for(const id of LABEL_OBSTACLES){const element=document.getElementById(id);if(!element||element.hidden||element.style.display==='none')continue;const box=element.getBoundingClientRect();if(box.width>0&&box.height>0)out.push({x0:box.left-host.left,y0:box.top-host.top,x1:box.right-host.left,y1:box.bottom-host.top});}
  return out;}
@@ -1568,8 +1568,9 @@ function buildAbout(){const about=document.getElementById('about') as HTMLDialog
  about.innerHTML=`<h2>${escapeHTML(say(S.title||S.project||''))}</h2><div class="grpnote">${escapeHTML(say(S.status||''))} · ${escapeHTML(say('Run'))} ${escapeHTML(S.run_id)}</div>`
   +`<div class="grpnote"><b>${escapeHTML(say('Controls'))}</b><br>${escapeHTML(say('Left-drag: rotate | Right-drag / Shift-drag / middle-drag: pan | Wheel: zoom | R: reset view | H: panels'))}<br>${escapeHTML(say('? lists the keyboard shortcuts.'))}<br>${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}<br>${escapeHTML(format('Move the pointer over a hole, trench, body or line for a card of its name and key values, listing whatever else lies under the pointer, which {0} steps through; a click opens the details of the one the card shows, and the layer tree opens them too.',SceneHover.STEP))}</div>`
   +`<section id="scene-qualifications"><div class="grp">${escapeHTML(say('Notes'))}</div>${qualifications()}</section>`
-  +`<div class="grpnote credits">${escapeHTML(say('Icons and interface colours: Blueprint, by Palantir Technologies, under the Apache License 2.0.'))}</div><button type="button" id="about-close">${escapeHTML(say('Close'))}</button>`;
- document.getElementById('about-close')!.addEventListener('click',()=>about.close());}
+  +`<div class="grpnote credits">${escapeHTML(say('Icons and interface colours: Blueprint, by Palantir Technologies, under the Apache License 2.0.'))}</div><button type="button" id="about-close">${escapeHTML(say('Close'))}</button>`+(localHole?'':`<button type="button" id="about-guide">${escapeHTML(say('Show the guide'))}</button>`);
+ document.getElementById('about-close')!.addEventListener('click',()=>about.close());
+ document.getElementById('about-guide')?.addEventListener('click',()=>{about.close();guide?.show();});}
 document.getElementById('about-open')!.addEventListener('click',()=>{const about=document.getElementById('about') as HTMLDialogElement;if(typeof about.showModal==='function')about.showModal();else about.setAttribute('open','');});
 // The keyboard's shortcuts, listed on ? as Blueprint's hotkeys dialog lists them: each group of
 // keys where they work, each key a key cap beside what it does. They are the keys the page and
@@ -1587,8 +1588,9 @@ const SHORTCUTS: [group: string, keys: [keys: string[], does: string][]][]=[
 function buildShortcuts(){const dialog=document.getElementById('shortcuts') as HTMLDialogElement;
  dialog.innerHTML=`<h2 id="shortcuts-title">${escapeHTML(say('Keyboard shortcuts'))}</h2>`+SHORTCUTS.map(([group,keys])=>`<div class="grp">${escapeHTML(say(group))}</div>`
   +keys.map(([caps,does])=>`<div class="hotkey"><span>${escapeHTML(say(does))}</span><span class="combo">${caps.map(cap=>`<kbd>${escapeHTML(say(cap))}</kbd>`).join('')}</span></div>`).join('')).join('')
-  +`<button type="button" id="shortcuts-close">${escapeHTML(say('Close'))}</button>`;
- document.getElementById('shortcuts-close')!.addEventListener('click',()=>dialog.close());}
+  +`<button type="button" id="shortcuts-close">${escapeHTML(say('Close'))}</button>`+(localHole?'':`<button type="button" id="shortcuts-guide">${escapeHTML(say('Show the guide'))}</button>`);
+ document.getElementById('shortcuts-close')!.addEventListener('click',()=>dialog.close());
+ document.getElementById('shortcuts-guide')?.addEventListener('click',()=>{dialog.close();guide?.show();});}
 function openShortcuts(){const dialog=document.getElementById('shortcuts') as HTMLDialogElement;if(dialog.open)return;
  if(typeof dialog.showModal==='function')dialog.showModal();else dialog.setAttribute('open','');}
 // The status bar: coordinate system, the ground under the cursor and the vertical exaggeration.
@@ -1784,7 +1786,7 @@ window.addEventListener('keydown',e=>{if((e.target as Element).closest?.('input,
  if(e.key==='r'||e.key==='R'){openingView();draw();}
  if(e.key==='Escape'&&measuring&&measurePoints.length){measurePoints=[];measureMessage='';renderMeasure();draw();}
  if(e.key==='Escape'){closeMenu();if(focused)leaveFocus();else showAll();}});
-function rebuildAll(){buildToolbar();buildHud();buildAbout();buildShortcuts();updateLegend();renderOverview();renderSlice();renderMeasure();renderIsolation();closeMenu();minimap?.relabel();search?.relabel();bodyList.relabel();}
+function rebuildAll(){buildToolbar();buildHud();buildAbout();buildShortcuts();updateLegend();renderOverview();renderSlice();renderMeasure();renderIsolation();closeMenu();minimap?.relabel();search?.relabel();bodyList.relabel();guide?.relabel();}
 // The action bar's panels (ScenePanels): the layer tree, the legend, the overview map, the
 // details and the ranked anomaly bodies. A feature picked opens its details; Back, Esc or a
 // click on empty ground then returns to the panel open before it, unless the reader opened the
@@ -1925,6 +1927,9 @@ const search=localHole?null:SceneSearch.install({input:document.getElementById('
 // holds any; a row goes to its body as a choice of the search does.
 const bodyList=SceneBodyList.install({host:document.getElementById('bodies')!,scene:S,go:goToFeature});SceneToolbar.install(document.getElementById('bodies')!,tooltip);
 panels.offer('bodies',bodyList.any);
+// The guide for a reader opening a view for the first time (SceneGuide); a drill hole's own view
+// in local metres draws no licence for it to explain.
+const guide=localHole?null:SceneGuide.install({frame:document.getElementById('guide')!,changed:draw});if(guide)SceneToolbar.install(document.getElementById('guide')!,tooltip);
 renderOverview();
 // The page opens with the layer tree shown beside the bar, its groups folded.
 panels.show('layers');
