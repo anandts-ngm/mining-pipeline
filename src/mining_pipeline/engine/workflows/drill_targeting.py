@@ -1085,7 +1085,7 @@ def design_programme(
             rng=ctx.rng,
         )
     ]
-    existing_points = np.concatenate(existing) if existing else None
+    existing_paths = existing or None
     model = targets["model"]
     all_designs, all_outcomes = [], {}
     assert ctx.ground is not None
@@ -1115,13 +1115,13 @@ def design_programme(
         "sites": sites,
         "eligible": eligible,
         "depth": depth,
-        "existing": existing_points,
+        "existing": existing_paths,
         "plane": plane,
     }
     for region in drill_regions:
         declared_geometry(model, region, plane)
     for region in drill_regions:
-        designs, outcomes = search_ground(ctx, model, region, common, existing_points, tier=TARGET)
+        designs, outcomes = search_ground(ctx, model, region, common, existing_paths, tier=TARGET)
         searched = coverage.region_id == region["region_id"]
         coverage.loc[searched, "feasible_designs"] = len(designs)
         if len(designs):

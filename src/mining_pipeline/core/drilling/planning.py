@@ -528,20 +528,94 @@ def _path_samples(collar, vector, length, step):
     return depths, points_along(collar, vector, depths)
 
 
-def design_path(row, search) -> np.ndarray:
-    """The planned path of a design (``easting``, ``northing``, ``rl_m``, ``azimuth_deg``,
-    ``dip_deg`` negative down, ``planned_depth_m``) sampled every ``search.step_m``."""
+def design_samples(row, search) -> tuple[np.ndarray, np.ndarray]:
+    """A design's planned path sampled every ``search.step_m``, at the middle of each step: the
+    depths along the hole and the points, as a design's cells are read."""
 
     collar = np.array([row["easting"], row["northing"], row["rl_m"]], dtype=float)
     vector = directions(row["azimuth_deg"], -row["dip_deg"])
-    return _path_samples(collar, vector, float(row["planned_depth_m"]), search.step_m)[1]
+    return _path_samples(collar, vector, float(row["planned_depth_m"]), search.step_m)
+
+
+def design_path(row, search) -> np.ndarray:
+    """The planned path of a design (``easting``, ``northing``, ``rl_m``, ``azimuth_deg``,
+    ``dip_deg`` negative down, ``planned_depth_m``): its collar and its end, the straight line a
+    planned hole follows. ``search`` is not read; a path is the same at every sampling step."""
+
+    collar = np.array([row["easting"], row["northing"], row["rl_m"]], dtype=float)
+    vector = directions(row["azimuth_deg"], -row["dip_deg"])
+    return np.vstack([collar, collar + vector * float(row["planned_depth_m"])])
+
+
+def segments_of(paths) -> tuple[np.ndarray, np.ndarray]:
+    """The segments of ``paths``, each a polyline of (k, 3) vertices (a single vertex a point),
+    as (m, 3) starts and ends."""
+
+    starts, ends = [], []
+    for path in paths:
+        vertices = np.asarray(path, dtype=float).reshape(-1, 3)
+        if len(vertices) == 1:
+            starts.append(vertices)
+            ends.append(vertices)
+        elif len(vertices):
+            starts.append(vertices[:-1])
+            ends.append(vertices[1:])
+    if not starts:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    return np.concatenate(starts), np.concatenate(ends)
+
+
+def segment_distances(p0, p1, q0, q1) -> np.ndarray:
+    """The least distance between segments ``p0``-``p1`` and ``q0``-``q1`` (arrays of points
+    broadcast against each other), measured exactly: the closest points of two segments
+    (Ericson 2005, Real-Time Collision Detection, section 5.1.9), clamped to each segment, a
+    segment of no length a point, and parallel segments handled by fixing one end."""
+
+    p0, p1, q0, q1 = (np.asarray(v, dtype=float) for v in (p0, p1, q0, q1))
+    d1, d2, r = p1 - p0, q1 - q0, p0 - q0
+    a = np.einsum("...i,...i", d1, d1)
+    e = np.einsum("...i,...i", d2, d2)
+    f = np.einsum("...i,...i", d2, r)
+    c = np.einsum("...i,...i", d1, r)
+    b = np.einsum("...i,...i", d1, d2)
+    tiny = 1e-12
+    point_p, point_q = a <= tiny, e <= tiny
+    safe_a, safe_e = np.where(point_p, 1.0, a), np.where(point_q, 1.0, e)
+    denominator = a * e - b * b
+    general = denominator > tiny * np.maximum(a * e, tiny)
+    s = np.where(general, np.clip((b * f - c * e) / np.where(general, denominator, 1.0), 0, 1), 0)
+    t = (b * s + f) / safe_e
+    below, above = t < 0.0, t > 1.0
+    s = np.where(
+        below, np.clip(-c / safe_a, 0, 1), np.where(above, np.clip((b - c) / safe_a, 0, 1), s)
+    )
+    t = np.clip(t, 0.0, 1.0)
+    # A segment of no length is a point: the other's nearest point to it.
+    s = np.where(point_p, 0.0, np.where(point_q, np.clip(-c / safe_a, 0, 1), s))
+    t = np.where(point_q, 0.0, np.where(point_p, np.clip(f / safe_e, 0, 1), t))
+    gap = (p0 + d1 * s[..., None]) - (q0 + d2 * t[..., None])
+    return np.sqrt(np.einsum("...i,...i", gap, gap))
+
+
+def clearance(path, segments: tuple[np.ndarray, np.ndarray]) -> float:
+    """The least distance between the polyline ``path`` and the ``segments``
+    (:func:`segments_of`); infinite where there are none."""
+
+    starts, ends = segments
+    p0, p1 = segments_of([path])
+    if not len(starts) or not len(p0):
+        return math.inf
+    return float(segment_distances(p0[:, None], p1[:, None], starts[None], ends[None]).min())
 
 
 def paths_apart(path, other, minimum_m: float) -> bool:
-    """Whether two sampled paths keep at least ``minimum_m`` from each other everywhere."""
+    """Whether two paths keep at least ``minimum_m`` from each other everywhere along both.
 
-    gaps = np.linalg.norm(np.asarray(path)[:, None, :] - np.asarray(other)[None, :, :], axis=2)
-    return bool(gaps.min() >= minimum_m)
+    Measured exactly between their segments, their ends included (:func:`clearance`): the
+    nearest of points sampled along two continuous paths is only an upper bound on how close
+    they come, and could pass two holes that meet between samples (audit DRL-07)."""
+
+    return clearance(path, segments_of([other])) >= minimum_m
 
 
 def _planned_hits(model, collar, vector, length, region_mask, normals, search):
@@ -739,7 +813,8 @@ def search_region(
     is given again where no site met them (``drill_context.search_ground``, which flags what each
     design's collar breaks). ``relax_limits`` sets aside, beside those two, the hole's limits:
     the maximum length (``maximum_length_m`` and the rigs' depth limits), the rigs' inclinations
-    and the separation from ``existing``, holding the boundary, the terrain, the declared access
+    and the separation from ``existing`` (the paths a design keeps clear of, each a polyline,
+    measured exactly by :func:`clearance`), holding the boundary, the terrain, the declared access
     and the path below the ground: the last search a deposit-body ground is given where nothing
     else gave a hole through its body. A design no declared rig takes then names its rig
     :data:`NO_RIG_NAME`.
@@ -772,7 +847,6 @@ def search_region(
     are searched with one seed and one channel.
     """
 
-    from scipy.spatial import KDTree
     from shapely.geometry import LineString
 
     cells = region["cells"]
@@ -871,9 +945,7 @@ def search_region(
         score = expected * sine / search.reference_target_m - max(crossing) * (1.0 - sine)
     order = np.argsort(-score, kind="stable")
     order = order[expected[order] > 0][: search.screen_paths * 4]
-    tree = None
-    if existing is not None and len(existing):
-        tree = KDTree(np.asarray(existing, dtype=float))
+    kept_clear = segments_of(existing or ())
     rows, outcomes = [], {}
     for k in order:
         if len(rows) >= search.screen_paths:
@@ -888,10 +960,9 @@ def search_region(
         suitable = [r for r in rigs if r.accepts(search.core_size, round(inclination, 6), length)]
         if not suitable and not relax_limits:
             continue
-        if tree is not None and not relax_limits:
-            _, points = _path_samples(collar, vector, length, search.step_m)
-            nearest, _ = tree.query(points)
-            if float(nearest.min()) < search.minimum_separation_m:
+        if len(kept_clear[0]) and not relax_limits:
+            path = np.vstack([collar, collar + vector * length])
+            if clearance(path, kept_clear) < search.minimum_separation_m:
                 continue
         scored = evaluate_path(
             model,

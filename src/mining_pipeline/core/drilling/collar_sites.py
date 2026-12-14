@@ -816,13 +816,16 @@ def limit_flags(design: dict[str, Any], search, rigs, existing, named=()) -> lis
     """Each limit of the hole a design breaks (``design``: a design row with its collar,
     azimuth, dip and length): longer than ``search.maximum_length_m``; no declared rig of
     ``rigs`` takes its core size, inclination and length; within ``search.minimum_separation_m``
-    of a hole it keeps clear of (``existing``: sampled points of their paths), named where it is
-    one of ``named`` (the holes proposed before it, each a row with ``drill_hole_id`` and its
-    design), else a drilled or context hole."""
+    of a hole it keeps clear of (``existing``: their paths, each a polyline, measured exactly by
+    ``planning.clearance``), named where it is one of ``named`` (the holes proposed before it,
+    each a row with ``drill_hole_id`` and its design), else a drilled or context hole."""
 
-    from scipy.spatial import KDTree
-
-    from mining_pipeline.core.drilling.planning import design_path
+    from mining_pipeline.core.drilling.planning import (
+        clearance,
+        design_path,
+        paths_apart,
+        segments_of,
+    )
 
     broken = []
     length = float(design["planned_depth_m"])
@@ -834,12 +837,11 @@ def limit_flags(design: dict[str, Any], search, rigs, existing, named=()) -> lis
     if existing is not None and len(existing):
         separation = float(search.minimum_separation_m)
         path = design_path(design, search)
-        nearest, _ = KDTree(np.asarray(existing, float)).query(path)
-        if float(np.min(nearest)) < separation:
+        if clearance(path, segments_of(existing)) < separation:
             names = [
                 str(hole["drill_hole_id"])
                 for hole in named
-                if float(np.min(KDTree(design_path(hole, search)).query(path)[0])) < separation
+                if not paths_apart(path, design_path(hole, search), separation)
             ]
             broken.append(WITHIN.format(separation, ", ".join(names) or UNNAMED_HOLE))
     return broken
