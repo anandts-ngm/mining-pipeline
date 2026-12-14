@@ -1046,6 +1046,39 @@ def test_a_vertical_long_axis_has_no_trend():
     assert orientation.long_axis_plunge_deg == pytest.approx(90.0, abs=0.5)
 
 
+def test_the_projected_cube_footprint_gives_the_analytic_thickness_wherever_the_cells_lie():
+    """GEO-01: the thickness of record counts the squares the cells' centres fall in, which
+    gives a unit cube under an oblique plane a thickness of 1 where its shadow, a hexagon of
+    area sqrt(3), gives 1/sqrt(3), and moves when the cells move. The projected-cube footprint,
+    off by default, is the union of the cubes' own shadows."""
+
+    oblique = np.ones(3) / math.sqrt(3.0)
+    one = np.zeros((1, 3))
+    assert tg.mean_thickness_across(one, oblique, 1.0) == pytest.approx(1.0)
+    exact = tg.mean_thickness_across(one, oblique, 1.0, footprint="projected cubes")
+    assert exact == pytest.approx(1.0 / math.sqrt(3.0), rel=1e-9)
+    level = tg.mean_thickness_across(
+        one, np.array([0.0, 0.0, 1.0]), 1.0, footprint="projected cubes"
+    )
+    assert level == pytest.approx(1.0, rel=1e-9)
+    # A staircase sheet of 432 cells: the default moves with the cells, the union does not.
+    sheet = np.array(
+        [(x, y, z - (x // 2)) for x in range(12) for y in range(18) for z in range(2)], float
+    )
+    axes, _, _ = tg.principal_frame(sheet)
+    normal = axes[2]
+    shifts = [(0, 0, 0), (0.5, 0.5, 0.5), (0.25, 0.5, 0.75), (0, 0, 0.25), (1000, 1000, 0)]
+    record = {tg.mean_thickness_across(sheet + s, normal, 1.0) for s in shifts}
+    union = [
+        tg.mean_thickness_across(sheet + s, normal, 1.0, footprint="projected cubes")
+        for s in shifts
+    ]
+    assert len(record) > 1
+    assert max(union) - min(union) <= 1e-9 * max(union)
+    with pytest.raises(ValueError, match="footprint"):
+        tg.mean_thickness_across(one, oblique, 1.0, footprint="hull")
+
+
 def test_a_bracket_that_does_not_move_from_the_level_tests_nothing():
     """A volume ratio of one from levels that all coincide with the body's own says nothing of
     the body: no ratio is given and the body is called neither separable nor stable."""
