@@ -3,13 +3,16 @@
 /* The hole sketch (the owner's approval of 8 December 2026). A geologist places a collar on the
    ground, turns and tilts a straight hole and sets its length, and the panel previews what the
    hole would pass through: each shell and deposit body shown that it crosses, with the depths in
-   and out along the hole and vertically below the collar. The crossings are read from the
-   model cells the view draws each shown body as (the engine's crossings of each one's cells,
-   SceneEngineApi.cross); they are not a score. The panel also says whether the hole passes or
-   breaks each rule its drill calculation holds a hole to that the view can read, with the
-   calculation's own values: whether a rig the calculation declared drills the hole
-   (scene_sites.collar_rules, the bounds of Rig.accepts) and whether the hole stands inside the
-   licence; the collar's slope is the calculation's to read, and the panel gives its limit. The
+   and out along the hole and vertically below the collar, and which parts of each crossing lie
+   within and beyond the depth of investigation its model was judged to, as the view draws the
+   cells beyond faint. The crossings are read from the model cells the view draws each shown
+   body as (the engine's crossings of each one's cells, SceneEngineApi.cross); they are not a
+   score. The panel also says whether the hole passes or breaks each rule its drill calculation
+   holds a hole to that the view can read, with the calculation's own values: whether a rig the
+   calculation declared drills the hole (scene_sites.collar_rules, the bounds of Rig.accepts)
+   and whether the hole stands inside the licence, read as the calculation reads its boundary
+   (``covers``); the collar's slope is the calculation's to read, and the panel gives its limit.
+   Every rule and crossing is read of the hole as the download writes it. The
    calculation read is the one whose proposed holes are aimed at the region the hole names. The
    sketched holes are downloaded as the list the drill calculation reads under
    ``designs.declared`` (drill_declared.check_declared), which scores each as it scores its own
@@ -28,7 +31,16 @@ const SceneSketch = (() => {
     const NEW_HOLE = {azimuth_deg: 0, dip_deg: -60, length_m: 200};
 
     type Hole = {hole_id: string; easting: number; northing: number; azimuth_deg: number; dip_deg: number; length_m: number; region_id: string; basis: string};
-    type Crossing = {key: string; name: string; from_m: number; to_m: number; vertical_from_m: number; vertical_to_m: number};
+    /** How far the view's record vouches for the cells of a part of a crossing: within or beyond
+        the depth of investigation its model was judged to (a shell's cells, judged in the view's
+        record, ``inside_doi_basis``); judged by the run that formed the body, which kept only the
+        cells its own rules admit and whose record carries no judgement of each cell (a
+        deposit-hypothesis body or a coincidence volume); or not judged at all. */
+    type Support = "within" | "beyond" | "upstream" | "unjudged";
+    /** A crossing: a body's whole stretch along the hole, in metres along it and below the
+        collar, and its parts, which add up to it, each of one kind of support. */
+    type Crossing = {key: string; name: string; from_m: number; to_m: number; vertical_from_m: number; vertical_to_m: number;
+        parts: {from_m: number; to_m: number; support: Support}[]};
     type Options = {
         scene: SceneDocument;
         canvas: HTMLCanvasElement;
@@ -54,43 +66,113 @@ const SceneSketch = (() => {
         const a = azimuth * Math.PI / 180, d = dip * Math.PI / 180;
         return [Math.sin(a) * Math.cos(d), Math.cos(a) * Math.cos(d), Math.sin(d)];
     }
-    /** The stretches of a line from its start to ``length`` that lie inside a closed surface,
-        from the distances, nearest first, at which the whole line beyond its start crosses it: the
-        start lies inside where an odd number of crossings lie ahead of it, and each crossing goes
-        in or out. A surface left open where the ground cuts it is open at the collar's level, so
-        a hole collared over it starts inside, as it does. */
-    function inside(distances: number[], length: number): [number, number][] {
-        const out: [number, number][] = [];
-        let within = distances.length % 2 === 1, from = 0;
-        for (const distance of distances) {
-            if (distance >= length) break;
-            if (within) out.push([from, distance]); else from = distance;
-            within = !within;
+    /** Each body's stretches along a hole ``length`` metres long dipping ``dip`` (negative down)
+        from its collar, nearest first, from the line's crossings of the bodies' cells (``hits``,
+        SceneEngineApi.cross) and the bodies' records (``bodies``, by their index), each named by
+        ``name``: cut where the hole ends, a part shorter than SceneCellBodies.CONTACT_M left out. */
+    function stretches(hits: SceneLineHit[], bodies: SceneBody[], length: number, dip: number, name: (key: string) => string): Crossing[] {
+        const down = Math.sin(-dip * Math.PI / 180), rows: Crossing[] = [];
+        for (const hit of hits) for (const stretch of hit.stretches) {
+            const parts = stretch.parts.filter(part => part.from < length)
+                .map(part => ({from_m: part.from, to_m: Math.min(part.to, length), support: supportOf(bodies[hit.body], part.beyond)}))
+                .filter(part => part.to_m - part.from_m >= SceneCellBodies.CONTACT_M);
+            if (!parts.length) continue;
+            const from = parts[0].from_m, to = parts[parts.length - 1].to_m;
+            rows.push({key: hit.key, name: name(hit.key), from_m: from, to_m: to, vertical_from_m: from * down, vertical_to_m: to * down, parts});
         }
-        if (within) out.push([from, length]);
-        return out.filter(([a, b]) => b - a > 1e-6);
+        return rows.sort((a, b) => a.from_m - b.from_m);
     }
-    /** Whether a point lies inside the rings, by the even-odd rule over all of them, so a ring
-        inside another is a hole in it. */
-    function within(rings: number[][][], east: number, north: number) {
+    function supportOf(body: SceneBody | undefined, beyond: boolean): Support {
+        if (beyond) return "beyond";
+        if (body?.inside_doi_basis) return "within";
+        return body?.deposit || body?.coincidence ? "upstream" : "unjudged";
+    }
+    function supportWords(support: Support) {
+        if (support === "within") return say("within the depth of investigation");
+        if (support === "beyond") return say("beyond the depth of investigation");
+        return support === "upstream" ? say("judged by the run that formed the body") : say("not judged in this view");
+    }
+    /** What a crossing's row says of its support: its one kind, or each part's kind and its
+        metres along the hole. */
+    function support(row: Crossing) {
+        return row.parts.length === 1 ? supportWords(row.parts[0].support)
+            : row.parts.map(part => `${supportWords(part.support)}: ${fixed(part.from_m)}–${fixed(part.to_m)}`).join("; ");
+    }
+    const fixed = (value: number, places = 1) => value.toLocaleString("en-US", {minimumFractionDigits: places, maximumFractionDigits: places});
+
+    /** The sign of the turn from ``a`` to ``b`` to ``c`` in plan: 1 to the left, -1 to the
+        right, 0 on one line, exact for the numbers given, as the drill calculation's geometry
+        library (GEOS) decides it, so a trace through a corner of the boundary or along one of
+        its sides is read as the calculation reads it. Floating point decides where it can
+        (Shewchuk, 1997: orient2d's first error bound, (3 + 16 eps) eps, eps = 2^-53); where it
+        cannot, each number is made an integer over one power of two and the turn is multiplied
+        out exactly. */
+    function turn(a: ArrayLike<number>, b: ArrayLike<number>, c: ArrayLike<number>) {
+        const left = (b[0] - a[0]) * (c[1] - a[1]), right = (b[1] - a[1]) * (c[0] - a[0]), det = left - right;
+        if (Math.abs(det) > 3.3306690738754716e-16 * (Math.abs(left) + Math.abs(right))) return Math.sign(det);
+        const values = [a[0], a[1], b[0], b[1], c[0], c[1]];
+        if (!values.every(Number.isFinite)) return 0;
+        const scaled = values.map(value => { let k = 0; while (!Number.isInteger(value)) { value *= 2; k++; } return [value, k] as const; });
+        const shift = Math.max(...scaled.map(([, k]) => k));
+        const [ax, ay, bx, by, cx, cy] = scaled.map(([value, k]) => BigInt(value) << BigInt(shift - k));
+        const exact = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        return exact > 0n ? 1 : exact < 0n ? -1 : 0;
+    }
+    /** Whether ``r`` lies on the side from ``p`` to ``q``, its ends included. */
+    const onSide = (p: number[], q: number[], r: ArrayLike<number>) => turn(p, q, r) === 0
+        && Math.min(p[0], q[0]) <= r[0] && r[0] <= Math.max(p[0], q[0]) && Math.min(p[1], q[1]) <= r[1] && r[1] <= Math.max(p[1], q[1]);
+    /** Whether the rings hold a point in plan, their sides and corners included, by the even-odd
+        rule over all of them, so a ring inside another is a hole in it, as the drill
+        calculation's boundary ``covers`` a point. */
+    function covered(rings: number[][][], p: ArrayLike<number>) {
         let odd = false;
         for (const ring of rings) for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-            const [xi, yi] = ring[i], [xj, yj] = ring[j];
-            if ((yi > north) !== (yj > north) && east < (xj - xi) * (north - yi) / (yj - yi) + xi) odd = !odd;
+            const a = ring[j], b = ring[i];
+            if (onSide(a, b, p)) return true;
+            // The side crosses the line east of the point: told by the turn, so exactly.
+            if ((a[1] > p[1]) !== (b[1] > p[1]) && turn(a, b, p) * (b[1] - a[1]) > 0) odd = !odd;
         }
         return odd;
     }
-    const turn = (a: number[], b: number[], c: number[]) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
-    /** Whether the rings hold the straight line from ``a`` to ``b`` in plan: both ends inside and
-        no edge crossed, as the drill calculation's ``inside_boundary`` asks of a hole's line from
-        collar to toe (planning.declared_design: the boundary covers it). */
-    function covers(rings: number[][][], a: number[], b: number[]) {
-        if (!within(rings, a[0], a[1]) || !within(rings, b[0], b[1])) return false;
-        for (const ring of rings) for (let i = 1; i < ring.length; i++) {
-            const p = ring[i - 1], q = ring[i];
-            if (turn(a, b, p) * turn(a, b, q) < 0 && turn(p, q, a) * turn(p, q, b) < 0) return false;
+    /** Whether the rings hold the straight line from ``a`` to ``b`` in plan, every point of it,
+        the rings' sides and corners included and their holes not, as the drill calculation's
+        ``inside_boundary`` asks of a hole's line from collar to toe (planning.declared_design:
+        the boundary ``covers`` it). The line is cut where it meets a side or a corner; each piece
+        between two cuts lies wholly inside, wholly outside or along a side, so it is held where
+        it runs along a side or its middle is held. */
+    function covers(rings: number[][][], a: ArrayLike<number>, b: ArrayLike<number>) {
+        if (!covered(rings, a) || !covered(rings, b)) return false;
+        const d = [b[0] - a[0], b[1] - a[1]], square = d[0] ** 2 + d[1] ** 2;
+        if (!square) return true;
+        const at = (p: number[]) => ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / square;
+        const cuts = [0, 1], along: number[][] = [];
+        for (const ring of rings) for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+            const p = ring[j], q = ring[i], tp = turn(a, b, p), tq = turn(a, b, q);
+            if (tp === 0 && tq === 0) {
+                const ends = [at(p), at(q)].sort((x, y) => x - y);
+                cuts.push(...ends); along.push(ends);
+            } else if (tp * tq <= 0 && turn(p, q, a) * turn(p, q, b) <= 0) {
+                const r = [q[0] - p[0], q[1] - p[1]];
+                cuts.push(tp === 0 ? at(p) : tq === 0 ? at(q) : ((p[0] - a[0]) * r[1] - (p[1] - a[1]) * r[0]) / (d[0] * r[1] - d[1] * r[0]));
+            }
+        }
+        const kept = cuts.filter(t => t >= 0 && t <= 1).sort((x, y) => x - y);
+        for (let k = 1; k < kept.length; k++) {
+            const s = kept[k - 1], e = kept[k], m = (s + e) / 2;
+            if (e <= s || along.some(([low, high]) => low <= s && e <= high)) continue;
+            if (!covered(rings, [a[0] + d[0] * m, a[1] + d[1] * m])) return false;
         }
         return true;
+    }
+    /** Where a hole, as the download writes it, stands against the licence's rings: ``none``
+        where the view has no rings, ``collar`` where its collar lies outside them, ``trace``
+        where its trace leaves them in plan, else ``inside``, as the drill calculation's
+        ``inside_boundary`` reads the hole it is given. */
+    function licence(rings: number[][][], hole: Hole): "none" | "collar" | "trace" | "inside" {
+        if (!rings.length) return "none";
+        const w = declared([hole])[0], v = direction(w.azimuth_deg, w.dip_deg), collar = [w.easting, w.northing];
+        if (!covered(rings, collar)) return "collar";
+        return covers(rings, collar, [collar[0] + v[0] * w.length_m, collar[1] + v[1] * w.length_m]) ? "inside" : "trace";
     }
     const round = (value: number, places: number) => { const f = 10 ** places; return Math.round(value * f) / f; };
     /** What keeps each rig from drilling a hole, as Rig.accepts (contracts.py) reads it: its
@@ -133,6 +215,10 @@ const SceneSketch = (() => {
         let open = false, holes: Hole[] = [], current = -1, mode: "collar" | "move" | "aim" | null = null, message = "", press: number[] | null = null;
         let previewKey = "";
         const hole = () => holes[current] ?? null;
+        // The hole as the download writes it (positions to the centimetre, angles and length to
+        // a hundredth), which the view draws, reads crossings of and holds to the rules, as the
+        // drill calculation will read it.
+        const written = (h: Hole): Hole => ({...h, ...declared([h])[0]});
         const collarOf = (h: Hole): Vec3 | null => { const z = options.ground(h.easting, h.northing); return z === null ? null : [h.easting, h.northing, z]; };
         const toeOf = (h: Hole, collar: Vec3): Vec3 => { const v = direction(h.azimuth_deg, h.dip_deg); return [0, 1, 2].map(k => collar[k] + v[k] * h.length_m) as Vec3; };
         const along = (h: Hole, collar: Vec3, metre: number): Vec3 => { const v = direction(h.azimuth_deg, h.dip_deg); return [0, 1, 2].map(k => collar[k] + v[k] * metre) as Vec3; };
@@ -144,10 +230,7 @@ const SceneSketch = (() => {
             many shown are still loading. */
         function crossings(h: Hole, collar: Vec3): {rows: Crossing[]; pending: number} {
             const {hits, pending} = options.engine().cross(collar, direction(h.azimuth_deg, h.dip_deg));
-            const down = Math.sin(-h.dip_deg * Math.PI / 180);
-            const rows = hits.flatMap(hit => inside(hit.distances, h.length_m).map(([from, to]) => ({key: hit.key, name: options.name(hit.key),
-                from_m: from, to_m: to, vertical_from_m: from * down, vertical_to_m: to * down})));
-            return {rows: rows.sort((a, b) => a.from_m - b.from_m), pending: pending.length};
+            return {rows: stretches(hits, S.bodies, h.length_m, h.dip_deg, options.name), pending: pending.length};
         }
         /** What the engine draws of every sketched hole, its stretches inside the shown bodies
             included; the panel's preview follows. The holes are drawn only while the sketch is
@@ -156,8 +239,8 @@ const SceneSketch = (() => {
             if (!open || !holes.length) { preview(null); return []; }
             const out: SketchDrawing[] = [];
             let shown: ReturnType<typeof crossings> | null = null;
-            holes.forEach((h, i) => {
-                const collar = collarOf(h);
+            holes.forEach((each, i) => {
+                const h = written(each), collar = collarOf(h);
                 if (!collar) return;
                 const found = crossings(h, collar);
                 if (i === current) shown = found;
@@ -170,10 +253,9 @@ const SceneSketch = (() => {
         }
         /** The label of each sketched hole: its id above its collar. */
         function labels() {
-            return !open ? [] : holes.flatMap(h => { const collar = collarOf(h); return collar ? [{text: h.hole_id, at: [collar[0], collar[1], collar[2] + 6] as Vec3}] : []; });
+            return !open ? [] : holes.flatMap(h => { const collar = collarOf(written(h)); return collar ? [{text: h.hole_id, at: [collar[0], collar[1], collar[2] + 6] as Vec3}] : []; });
         }
 
-        const fixed = (value: number, places = 1) => value.toLocaleString("en-US", {minimumFractionDigits: places, maximumFractionDigits: places});
         // A limit, a dip or a length as recorded: whole where it is whole.
         const plain = (value: number) => String(round(value, 2));
         const row = (label: string, value: string) => `<dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd>`;
@@ -201,10 +283,11 @@ const SceneSketch = (() => {
             if (kept.every(k => k.longer)) return [line, format("no rig can drill {0} m of {1} (at most {2} m)", plain(hole.length_m), r.core_size, plain(Math.max(...r.rigs.map(rig => rig.depth_limit_m))))];
             return [line, format("no rig can drill {0}° and {1} m", plain(hole.dip_deg), plain(hole.length_m))];
         }
-        function licenceCheck(collar: Vec3, toe: Vec3): Check {
-            if (!rings.length) return [say("No licence boundary in this view"), say("no licence boundary in this view")];
-            if (!within(rings, collar[0], collar[1])) return [say("Collar outside the licence"), say("collar outside the licence")];
-            return covers(rings, collar, toe) ? [say("Collar inside; the whole trace inside in plan"), say("inside the licence")]
+        function licenceCheck(hole: Hole): Check {
+            const where = licence(rings, hole);
+            if (where === "none") return [say("No licence boundary in this view"), say("no licence boundary in this view")];
+            if (where === "collar") return [say("Collar outside the licence"), say("collar outside the licence")];
+            return where === "inside" ? [say("Collar inside; the whole trace inside in plan"), say("inside the licence")]
                 : [say("Collar inside; the trace leaves the licence in plan"), say("the trace leaves the licence")];
         }
         // The preview of the hole being edited and the summary line before the download, written
@@ -213,12 +296,11 @@ const SceneSketch = (() => {
             const h = hole(), box = panel.querySelector<HTMLElement>("#sketch-preview"), verdict = panel.querySelector<HTMLElement>("#sketch-verdict");
             if (!open || !box) return;
             let html = "", summary = "";
-            const collar = h && collarOf(h);
-            if (h && !collar) html = `<p>${escapeHTML(say("No ground at the collar in this view"))}</p>`;
-            else if (h && collar) {
-                // The rules read the hole as the download writes it, as the calculation will.
-                const written = {...h, ...declared([h])[0]}, toe = toeOf(written, collar), r = ruling(written) ?? undefined;
-                const checks = [slopeCheck(r), rigCheck(r, written), licenceCheck(collar, toe)];
+            const w = h && written(h), collar = w && collarOf(w);
+            if (w && !collar) html = `<p>${escapeHTML(say("No ground at the collar in this view"))}</p>`;
+            else if (w && collar) {
+                const r = ruling(w) ?? undefined;
+                const checks = [slopeCheck(r), rigCheck(r, w), licenceCheck(w)];
                 let rows = row(say("Drill calculation"), !r ? say("No drill calculation's proposed holes in this view are aimed at the region the hole names")
                     : format("{0}, whose region the hole is aimed at", r.run_id));
                 rows += row(say("Collar RL"), format("{0} m on the view's ground", fixed(collar[2])));
@@ -227,9 +309,14 @@ const SceneSketch = (() => {
                 html = `<dl>${rows}</dl>`;
                 summary = `<b>${escapeHTML(format("As sketched: {0}.", checks.map(([, words]) => words).join(", ")))}</b>`;
                 if (found?.rows.length) {
-                    html += `<table><thead><tr><th>${escapeHTML(say("Shell or body"))}</th><th>${escapeHTML(say("Along the hole, m"))}</th><th>${escapeHTML(say("Vertical depth, m"))}</th></tr></thead><tbody>`
-                        + found.rows.map(c => `<tr data-key="${escapeHTML(c.key)}"><td>${escapeHTML(c.name)}</td><td>${fixed(c.from_m)}–${fixed(c.to_m)}</td><td>${fixed(c.vertical_from_m)}–${fixed(c.vertical_to_m)}</td></tr>`).join("")
+                    html += `<table><thead><tr><th>${escapeHTML(say("Shell or body"))}</th><th>${escapeHTML(say("Along the hole, m"))}</th><th>${escapeHTML(say("Vertical depth, m"))}</th>`
+                        + `<th>${escapeHTML(say("Depth of investigation"))}</th></tr></thead><tbody>`
+                        + found.rows.map(c => `<tr data-key="${escapeHTML(c.key)}"><td>${escapeHTML(c.name)}</td><td>${fixed(c.from_m)}–${fixed(c.to_m)}</td><td>${fixed(c.vertical_from_m)}–${fixed(c.vertical_to_m)}</td>`
+                            + `<td>${escapeHTML(support(c))}</td></tr>`).join("")
                         + "</tbody></table>";
+                    const kinds = new Set(found.rows.flatMap(c => c.parts.map(part => part.support)));
+                    if (kinds.has("beyond")) html += `<p class="note">${escapeHTML(say("A stretch beyond the depth of investigation lies in cells the readings constrain too weakly to draw as a body, which the view draws faint."))}</p>`;
+                    if (kinds.has("upstream")) html += `<p class="note">${escapeHTML(say("A deposit-hypothesis body or coincidence volume carries no depth of investigation of its own cells: the run that formed it kept only the model cells its rules admit, and the view does not judge them again."))}</p>`;
                 } else html += `<p>${escapeHTML(say("Crosses none of the shells and bodies shown."))}</p>`;
                 if (found?.pending) html += `<p class="note">${escapeHTML(format("{0} shells or bodies shown are still loading and are not counted yet.", found.pending))}</p>`;
             }
@@ -384,5 +471,5 @@ const SceneSketch = (() => {
             declared: () => declared(holes),
         };
     }
-    return {HOLE_KEYS, DASH_M, direction, inside, within, covers, rigsFor, declared, install};
+    return {HOLE_KEYS, DASH_M, direction, stretches, support, covered, covers, licence, rigsFor, declared, install};
 })();

@@ -161,6 +161,11 @@ def test_a_bodys_pieces_are_numbered_as_the_pipeline_numbers_them(tmp_path):
     assert firsts == sorted(firsts)
 
 
+#: JavaScript: ``ends``, a line's stretches inside a body (``SceneCellBodies.crossings``) as
+#: the distances at which it passes in and out, nearest first.
+ENDS = "const ends=found=>found.flatMap(s=>[s.from,s.to]);"
+
+
 def test_a_line_crosses_the_cells_and_a_dropper_rises_from_the_shallowest_top(tmp_path):
     """A line along a row of cells with a gap passes in and out at the cells' faces, in metres
     from its start; one starting inside a held cell is in from its start; a slanting one enters
@@ -182,12 +187,12 @@ def test_a_line_crosses_the_cells_and_a_dropper_rises_from_the_shallowest_top(tm
     out = _read(
         tmp_path,
         masks,
-        """const B=SceneCellBodies,r=Math.SQRT1_2;
-out.along=B.crossings(cells.row,[-5,5,5],[1,0,0]);
-out.inside=B.crossings(cells.row,[15,5,5],[1,0,0]);
-out.back=B.crossings(cells.row,[45,5,5],[-1,0,0]);
-out.slant=B.crossings(cells.block,[-60,0,0],[r,0,-r]);
-out.miss=B.crossings(cells.block,[-60,0,10],[1,0,0]);
+        f"""const B=SceneCellBodies,r=Math.SQRT1_2;{ENDS}
+out.along=ends(B.crossings(cells.row,[-5,5,5],[1,0,0]));
+out.inside=ends(B.crossings(cells.row,[15,5,5],[1,0,0]));
+out.back=ends(B.crossings(cells.row,[45,5,5],[-1,0,0]));
+out.slant=ends(B.crossings(cells.block,[-60,0,0],[r,0,-r]));
+out.miss=ends(B.crossings(cells.block,[-60,0,10],[1,0,0]));
 out.top=B.top(cells.columns,()=>-5);out.none=B.top(cells.columns,()=>-100);""",
     )
     assert out["along"] == [5, 25, 35, 45]
@@ -200,3 +205,105 @@ out.top=B.top(cells.columns,()=>-5);out.none=B.top(cells.columns,()=>-100);""",
     # Under ground at RL -5 the top at RL 0 stands above it; of the others RL -10 lies nearest.
     assert out["top"] == [25.0, 5.0, -10.0]
     assert out["none"] is None
+
+
+def test_a_stretch_is_split_where_its_cells_lie_beyond_the_depth_of_investigation(tmp_path):
+    """A line along three held cells, only the middle one beyond the depth of investigation,
+    passes through one stretch of 30 m in three parts, within, beyond and within, whose lengths
+    add to the stretch's, read either way along the line; two cells beyond side by side are one
+    part. A body whose record carries no depth of investigation of its cells (a deposit body's,
+    ``cell_record``) is one stretch of one part, none of it marked beyond."""
+
+    from mining_pipeline.products.scene_compose import cell_record
+
+    row = np.ones((1, 1, 3), bool)
+    middle = np.zeros_like(row)
+    middle[0, 0, 1] = True
+    four = np.ones((1, 1, 4), bool)
+    inner = np.zeros_like(four)
+    inner[0, 0, 1:3] = True
+    masks = {
+        "middle": cell_mask(row, (0.0, 0.0, 0.0), 10.0, beyond=middle),
+        "inner": cell_mask(four, (0.0, 0.0, 0.0), 10.0, beyond=inner),
+        "deposit": cell_record([[5.0, 5.0, 5.0], [15.0, 5.0, 5.0], [25.0, 5.0, 5.0]], 10.0),
+    }
+    out = _read(
+        tmp_path,
+        masks,
+        """const B=SceneCellBodies,parts=found=>found.map(s=>[s.from,s.to,s.parts.map(p=>[p.from,p.to,p.beyond])]);
+out.middle=parts(B.crossings(cells.middle,[-5,5,5],[1,0,0]));
+out.back=parts(B.crossings(cells.middle,[35,5,5],[-1,0,0]));
+out.inner=parts(B.crossings(cells.inner,[-5,5,5],[1,0,0]));
+out.deposit=parts(B.crossings(cells.deposit,[-5,5,5],[1,0,0]));""",
+    )
+    assert out["middle"] == [
+        [5, 35, [[5, 15, False], [15, 25, True], [25, 35, False]]],
+    ]
+    assert out["back"] == [[5, 35, [[5, 15, False], [15, 25, True], [25, 35, False]]]]
+    for stretch in (*out["middle"], *out["back"]):
+        assert sum(to - start for start, to, _ in stretch[2]) == stretch[1] - stretch[0] == 30
+    assert out["inner"] == [[5, 45, [[5, 15, False], [15, 35, True], [35, 45, False]]]]
+    assert out["deposit"] == [[5, 35, [[5, 35, False]]]]
+
+
+def test_a_cell_holds_its_lower_faces_and_a_line_through_an_edge_or_corner_is_not_cut(tmp_path):
+    """A cell holds the faces on its lower sides and not those on its upper ones, as a point is
+    found in a cell (``SceneCellBodies.cellAt``, ``SceneModelCells.locate``): a line along the
+    face two neighbouring bodies share lies in the upper body only, either way along it, and one
+    a millimetre to either side in the body on that side, for each face and each axis along it.
+    A line passing from one held cell to another through their shared edge or corner is one
+    stretch, not two that touch, whichever axis the walk steps first; one grazing a held cell's
+    edge or corner crosses none. So on cells of 1 m and of 25 m at a licence's coordinates."""
+
+    cases, wanted = {}, {}
+    for scale, origin in ((1.0, (0.0, 0.0, 0.0)), (25.0, (350000.5, 5010000.25, 1200.0))):
+        o = np.asarray(origin)
+        # Two single-cell bodies, the second above the first along ``face``.
+        for face in range(3):
+            step = np.eye(3)[face] * scale
+            lower = cell_mask(np.ones((1, 1, 1), bool), tuple(o), scale)
+            upper = cell_mask(np.ones((1, 1, 1), bool), tuple(o + step), scale)
+            for axis in (a for a in range(3) if a != face):
+                other = 3 - face - axis
+                for offset in (0.0, -1e-3, 1e-3):
+                    for sense in (1, -1):
+                        start = o.copy()
+                        start[other] += scale / 2
+                        start[face] += scale + offset
+                        start[axis] += -scale if sense == 1 else 2 * scale
+                        along = np.eye(3)[axis] * sense
+                        holder = "upper" if offset >= 0 else "lower"
+                        for name, mask in (("lower", lower), ("upper", upper)):
+                            key = f"{scale}:{face}:{axis}:{offset}:{sense}:{name}"
+                            cases[key] = (mask, start.tolist(), along.tolist())
+                            wanted[key] = [scale, 2 * scale] if name == holder else []
+        # Two held cells meeting at an edge (along each pair of axes) or a corner, passed
+        # through either way; and a held cell whose edge or corner the line only grazes.
+        for axes in ((0, 1), (0, 2), (1, 2), (0, 1, 2)):
+            shape = [1, 1, 1]
+            for a in axes:
+                shape[a] = 2
+            diagonal = np.zeros(shape[::-1], bool)
+            diagonal[0, 0, 0] = diagonal[tuple(1 if a in axes else 0 for a in (2, 1, 0))] = True
+            grazed = np.zeros(shape[::-1], bool)
+            grazed[tuple(1 if a == axes[0] else 0 for a in (2, 1, 0))] = True
+            unit = np.array([1.0 if a in axes else 0.0 for a in range(3)])
+            unit /= np.linalg.norm(unit)
+            middle = np.array([0.0 if a in axes else 0.5 for a in range(3)]) * scale
+            through = np.sqrt(len(axes)) * scale
+            for sense in (1, -1):
+                start = o + middle + (unit * np.sqrt(len(axes)) * scale * (-1 if sense == 1 else 3))
+                for name, held in (("diagonal", diagonal), ("grazed", grazed)):
+                    key = f"{scale}:{axes}:{sense}:{name}"
+                    cases[key] = (
+                        cell_mask(held, tuple(o), scale),
+                        start.tolist(),
+                        (unit * sense).tolist(),
+                    )
+                    wanted[key] = [through, 3 * through] if name == "diagonal" else []
+    script = f"""{ENDS}const cases={json.dumps(cases)};
+for(const [key,[mask,start,along]] of Object.entries(cases)){{const c=await SceneCellBodies.read(mask);out[key]=ends(SceneCellBodies.crossings(c,start,along));}}"""
+    out = _read(tmp_path, {}, script)
+    for key, want in wanted.items():
+        found = out[key]
+        assert len(found) == len(want) and np.allclose(found, want, atol=1e-6), (key, found, want)

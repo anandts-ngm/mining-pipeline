@@ -225,6 +225,78 @@ def test_a_section_s_depth_of_investigation_is_the_step_of_the_resolved_cells(tm
     assert {tuple(found) for found in steps.values()} == {(face,), (face - 50.0,), (950.7, face)}
 
 
+def _plane_cuts(node: str, tmp_path: Path, cuts: list[tuple]) -> list[dict | None]:
+    """The polygon the section's plane cuts from a model's box (``SceneSection.planeShape``) for
+    each of ``cuts`` (the box's lowest and highest corners, the plane's normal and a point on
+    it): its corners in their order round it and its area, summed over its fan of triangles;
+    None where the plane cuts none."""
+
+    checks = f"""
+const cuts={json.dumps(cuts)};
+console.log(JSON.stringify(cuts.map(([lo,hi,normal,point])=>{{const made=SceneSection.planeShape(lo,hi,normal,point);
+ if(!made)return null;const p=made.positions,corner=k=>[p[3*k],p[3*k+1],p[3*k+2]];let area=0;
+ for(let t=0;t<made.index.length;t+=3){{const [a,b,c]=[0,1,2].map(k=>corner(made.index[t+k]));
+  const u=[0,1,2].map(k=>b[k]-a[k]),v=[0,1,2].map(k=>c[k]-a[k]);
+  area+=Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])/2;}}
+ return {{corners:[...Array(p.length/3).keys()].map(corner),area}};}})));
+"""
+    scripts = cell_scripts("scene_model_cells.js", "scene_section.js")
+    return json.loads(run_node(node, tmp_path, scripts + checks).stdout)
+
+
+def test_a_section_s_plane_cuts_the_models_box_in_its_whole_polygon(tmp_path):
+    """The section's plane is drawn over the whole polygon it cuts from the model's box, each
+    corner once: across an axis, along the diagonal through four of the box's corners, through
+    three corners, on the box's top or bottom face, and as a hexagon, with the plane's normal
+    either way, the box moved and twice the size. A plane touching the box only at a corner or
+    along an edge, or missing it, draws nothing. A plane within GRAZE_M (a micrometre) of a
+    corner goes through it; one a millimetre either side cuts what it geometrically cuts."""
+
+    node = require_node("the view's sections of a 3-D model")
+    root2, root3 = 2**0.5, 3**0.5
+    # (normal, point on the plane, area cut from the unit cube, its corners; None for no cut)
+    planes = [
+        ((1, 0, 0), (0.5, 0, 0), 1.0, 4),
+        ((1, -1, 0), (0, 0, 0), root2, 4),
+        ((1, 1, 1), (1, 0, 0), root3 / 2, 3),
+        ((1, 1, 1), (1, 1, 0), root3 / 2, 3),
+        ((1, 1, 1), (0.5, 0.5, 0.5), 3 * root3 / 4, 6),
+        ((0, 0, 1), (0, 0, 1), 1.0, 4),
+        ((0, 0, 1), (0, 0, 0), 1.0, 4),
+        ((0, 0, 1), (0, 0, 1 + 1e-7), 1.0, 4),
+        ((0, 0, 1), (0, 0, -1e-7), 1.0, 4),
+        ((0, 0, 1), (0, 0, 0.999), 1.0, 4),
+        ((0, 0, 1), (0, 0, 1.001), None, 0),
+        ((0, 0, 1), (0, 0, -0.001), None, 0),
+        ((1, -1, 0), (1e-7, 0, 0), root2, 4),
+        ((1, -1, 0), (-1e-7, 0, 0), root2, 4),
+        ((1, -1, 0), (1e-3, 0, 0), root2 * (1 - 1e-3), 4),
+        ((1, -1, 0), (-1e-3, 0, 0), root2 * (1 - 1e-3), 4),
+        ((1, 1, 1), (0, 0, 0), None, 0),
+        ((1, 1, 1), (1, 1, 1), None, 0),
+        ((1, 1, 0), (0, 0, 0), None, 0),
+        ((1, 1, 0), (1, 1, 0), None, 0),
+        ((1, 0, 0), (2, 0, 0), None, 0),
+    ]
+    cuts, wanted = [], []
+    for lo, size in (((0.0, 0.0, 0.0), 1.0), ((100.5, -20.25, 7.0), 2.0)):
+        hi = [corner + size for corner in lo]
+        for normal, point, area, corners in planes:
+            for sign in (1, -1):
+                moved = [lo[k] + size * point[k] for k in range(3)]
+                cuts.append((list(lo), hi, [sign * value for value in normal], moved))
+                wanted.append(None if area is None else (area * size**2, corners))
+    drawn = _plane_cuts(node, tmp_path, cuts)
+    for cut, want, made in zip(cuts, wanted, drawn, strict=True):
+        if want is None:
+            assert made is None, (cut, made)
+            continue
+        assert made is not None, cut
+        corners = np.round(np.asarray(made["corners"]), 6)
+        assert len({tuple(corner) for corner in corners}) == len(corners) == want[1], (cut, made)
+        assert made["area"] == pytest.approx(want[0], rel=1e-9), (cut, made)
+
+
 CHARGEABILITY = "ip-3d: IP_3D|chargeability"
 #: The joint model's depth of investigation: its cells centred above 850 m are resolved.
 DOI_FACE_M = 850.7

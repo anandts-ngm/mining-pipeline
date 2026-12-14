@@ -55,6 +55,47 @@ void main(){float ground=groundAt(at3.xy);int cell=modelCell(at3),f=modelFlags(c
  vec3 rgb=texelFetch(band,ivec2(int(floor(t*scale.z+.5)),0),0).rgb;
  if(part==0){gl_FragColor=vec4(rgb,1.);return;}
  float a=alpha;${seeOutput}}`;
+    /** A box corner within this distance of the slice's plane lies on it. A display tolerance
+        only: it lets a plane set through a corner, as a section along a box's diagonal or on its
+        face is, take that corner once whatever the rounding of its place, and a plane touching
+        the box at a corner or along an edge draw nothing; a micrometre is far below anything the
+        view draws, and the section's own pixels still take the cell holding them. */
+    const GRAZE_M = 1e-6;
+    /** The polygon the plane through ``point`` with ``normal`` cuts from the box from ``lo`` to
+        ``hi``: its corners in order around it, each once, fanned into triangles, with the given
+        normal at each; null where the plane cuts the box in less than an area (it misses it or
+        touches it only at a corner or along an edge). A plane on one of the box's faces cuts that
+        face. The polygon's corners are the box's corners on the plane and the points where the
+        box's edges cross it from one side to the other. */
+    function planeShape(lo, hi, normal, point) {
+        const size = Math.hypot(...normal);
+        if (!(size > 0))
+            return null;
+        const n = normal.map(x => x / size), corner = (k) => [k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]];
+        const side = [0, 1, 2, 3, 4, 5, 6, 7].map(k => { const p = corner(k), s = (p[0] - point[0]) * n[0] + (p[1] - point[1]) * n[1] + (p[2] - point[2]) * n[2]; return Math.abs(s) <= GRAZE_M ? 0 : s; });
+        const found = [];
+        for (let a = 0; a < 8; a++) {
+            if (side[a] === 0)
+                found.push(corner(a));
+            for (const bit of [1, 2, 4]) {
+                if (a & bit || side[a] * side[a | bit] >= 0)
+                    continue;
+                const p = corner(a), q = corner(a | bit), t = side[a] / (side[a] - side[a | bit]);
+                found.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), p[2] + t * (q[2] - p[2])]);
+            }
+        }
+        if (found.length < 3)
+            return null;
+        const middle = [0, 1, 2].map(a => found.reduce((s, p) => s + p[a], 0) / found.length);
+        const u = Math.abs(n[2]) > 0.9 ? [1, 0, 0] : [-n[1], n[0], 0], length = Math.hypot(...u);
+        const e = u.map(x => x / length), f = [n[1] * e[2] - n[2] * e[1], n[2] * e[0] - n[0] * e[2], n[0] * e[1] - n[1] * e[0]];
+        const across = (p, axis) => (p[0] - middle[0]) * axis[0] + (p[1] - middle[1]) * axis[1] + (p[2] - middle[2]) * axis[2];
+        found.sort((p, q) => Math.atan2(across(p, f), across(p, e)) - Math.atan2(across(q, f), across(q, e)));
+        const index = [];
+        for (let k = 1; k + 1 < found.length; k++)
+            index.push(0, k, k + 1);
+        return { positions: found.flat(), normals: found.flatMap(() => normal), index };
+    }
     function create(kit, models, shells, scales, origin, ground, changed) {
         let state = { model: "", clip: { mode: 0 }, depth: null, stretched: true }, shapeKey = "", status = "";
         let drawn = null;
@@ -166,35 +207,6 @@ void main(){float ground=groundAt(at3.xy);int cell=modelCell(at3),f=modelFlags(c
             const span = 2 ** cells.depth * cells.finest, o = cells.origin;
             return [o, [o[0] + cells.roots[0] * span, o[1] + cells.roots[1] * span, o[2] + cells.roots[2] * span]];
         }
-        /** The slice's plane across the model's box: its corners in order around it, fanned into
-            triangles, with the plane's normal at each. */
-        function planeShape(cells, normal, point) {
-            const [lo, hi] = box(cells), corner = (k) => [k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]];
-            const side = (p) => (p[0] - point[0]) * normal[0] + (p[1] - point[1]) * normal[1] + (p[2] - point[2]) * normal[2], found = [];
-            for (let a = 0; a < 8; a++)
-                for (const bit of [1, 2, 4]) {
-                    if (a & bit)
-                        continue;
-                    const p = corner(a), q = corner(a | bit), sp = side(p), sq = side(q);
-                    if (sp === 0)
-                        found.push(p);
-                    else if (sp * sq < 0) {
-                        const t = sp / (sp - sq);
-                        found.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), p[2] + t * (q[2] - p[2])]);
-                    }
-                }
-            if (found.length < 3)
-                return null;
-            const middle = [0, 1, 2].map(a => found.reduce((s, p) => s + p[a], 0) / found.length);
-            const u = Math.abs(normal[2]) > 0.9 ? [1, 0, 0] : [-normal[1], normal[0], 0], length = Math.hypot(...u);
-            const e = u.map(x => x / length), f = [normal[1] * e[2] - normal[2] * e[1], normal[2] * e[0] - normal[0] * e[2], normal[0] * e[1] - normal[1] * e[0]];
-            const angle = (p) => Math.atan2((p[0] - middle[0]) * f[0] + (p[1] - middle[1]) * f[1] + (p[2] - middle[2]) * f[2], (p[0] - middle[0]) * e[0] + (p[1] - middle[1]) * e[1] + (p[2] - middle[2]) * e[2]);
-            found.sort((p, q) => angle(p) - angle(q));
-            const index = [];
-            for (let k = 1; k + 1 < found.length; k++)
-                index.push(0, k, k + 1);
-            return { positions: found.flat(), normals: found.flatMap(() => normal), index };
-        }
         /** The surface ``depth`` metres below the ground over the model's box, on the terrain
             grid's nodes and the box's edges, each square of nodes split as the ground's are. */
         function depthShape(cells, depth) {
@@ -221,9 +233,9 @@ void main(){float ground=groundAt(at3.xy);int cell=modelCell(at3),f=modelFlags(c
             if (state.depth !== null)
                 return depthShape(cells, state.depth);
             if (c.mode === 1)
-                return planeShape(cells, [c.n[0], c.n[1], c.nz ?? 0], [c.c[0], c.c[1], c.cz ?? 0]);
+                return planeShape(...box(cells), [c.n[0], c.n[1], c.nz ?? 0], [c.c[0], c.c[1], c.cz ?? 0]);
             if (c.mode === 2)
-                return planeShape(cells, [0, 0, 1], [0, 0, c.z]);
+                return planeShape(...box(cells), [0, 0, 1], [0, 0, c.z]);
             return null;
         }
         function release() {
@@ -346,5 +358,5 @@ void main(){float ground=groundAt(at3.xy);int cell=modelCell(at3),f=modelFlags(c
         });
         return `<option value=""${chosen ? "" : " selected"}>${escape(say(none))}</option>` + models.map((model, k) => `<option value="${escape(model.key)}"${model.key === chosen ? " selected" : ""}>${escape(named[k])}</option>`).join("");
     }
-    return { create, options };
+    return { create, options, planeShape, GRAZE_M };
 })();

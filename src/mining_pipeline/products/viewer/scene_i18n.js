@@ -274,6 +274,11 @@ const SceneI18n = (() => {
         'the trace leaves the licence': 'цооногийн зам тусгай зөвшөөрлөөс гарна', 'no licence boundary in this view': 'энэ харагдацад тусгай зөвшөөрлийн хил алга',
         'Shell or body': 'Бүрхүүл эсвэл биет', 'Along the hole, m': 'Цооногийн дагуу, m', 'Vertical depth, m': 'Босоо гүн, m',
         'Crosses none of the shells and bodies shown.': 'Харуулж буй бүрхүүл, биетүүдийн алийг нь ч дайрахгүй.',
+        // Which parts of a crossing lie within or beyond the depth of investigation, 14 December 2026; drafts.
+        'beyond the depth of investigation': 'судалгааны гүнээс цааш',
+        'judged by the run that formed the body': 'биетийг үүсгэсэн ажиллагаа үнэлсэн', 'not judged in this view': 'энэ харагдацад үнэлээгүй',
+        'A stretch beyond the depth of investigation lies in cells the readings constrain too weakly to draw as a body, which the view draws faint.': 'Судалгааны гүнээс цаашх хэсэг нь хэмжилт биет болгон зурахуйц хангалттай тодорхойлдоггүй нүднүүдэд оршдог бөгөөд харагдац тэдгээрийг бүдгээр зурна.',
+        'A deposit-hypothesis body or coincidence volume carries no depth of investigation of its own cells: the run that formed it kept only the model cells its rules admit, and the view does not judge them again.': 'Ордын таамаглалын биет эсвэл давхцлын эзлэхүүн өөрийн нүднүүдийн судалгааны гүнийг агуулдаггүй: түүнийг үүсгэсэн ажиллагаа зөвхөн өөрийн дүрмээр зөвшөөрсөн загварын нүднүүдийг авсан бөгөөд харагдац тэдгээрийг дахин үнэлэхгүй.',
         '{0} shells or bodies shown are still loading and are not counted yet.': 'Харуулж буй {0} бүрхүүл эсвэл биет ачаалагдаж байгаа тул хараахан тооцоогүй.',
         'Download for the drill calculation': 'Өрөмдлөгийн тооцоонд зориулж татах',
         'Each hole needs its id and drill region, and no two holes may share an id.': 'Цооног бүрд дугаар ба өрөмдлөгийн муж хэрэгтэй; хоёр цооног нэг дугаартай байж болохгүй.',
