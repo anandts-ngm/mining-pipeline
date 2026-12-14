@@ -256,6 +256,9 @@ class UnitSpec:
     age_uncertainty_basis: str = ""
     #: Why the unit sits where it does in the stack: its interval, or an assumption by kind.
     stack_basis: str = ""
+    #: Where the map's polygons of this code disagree on description or age, every variant
+    #: (description, age text, kind, area in the block, the rows giving it); empty otherwise.
+    variants: tuple[dict[str, Any], ...] = field(default=(), compare=False)
 
     @property
     def age_label(self) -> str:
@@ -480,6 +483,58 @@ def hole_summary(intervals) -> dict[str, Any]:
 # --------------------------------------------------------------------------- inputs
 
 
+def _unit_variants(code: str, rows, description_columns, age_column):
+    """One code's polygons ordered by what they say, and the variants of what they say.
+
+    A map can give one code different descriptions or ages in different polygons. The order
+    of the rows in the file carries no geological information, so it must not choose which
+    one describes the unit: the variant covering the largest mapped area inside the block
+    does (ties by its text), and its rows come first, largest first, so every first-row
+    reading (name, colour) follows it too. Every variant is returned with the rows giving it,
+    so a conflict is reported, not hidden. The largest-area rule is a judgement standing in
+    for a reviewed code-to-unit legend, which the map does not supply."""
+
+    def text(row, column) -> str:
+        value = row[column]
+        return "" if value is None or value != value else str(value)
+
+    area = rows.geometry.area
+    variant_of = {
+        label: (
+            " ".join(text(row, column) for column in description_columns),
+            text(row, age_column) if age_column else "",
+        )
+        for label, row in rows.iterrows()
+    }
+    totals: dict[tuple[str, str], float] = {}
+    for label, variant in variant_of.items():
+        totals[variant] = totals.get(variant, 0.0) + float(area[label])
+    ranked = sorted(totals, key=lambda variant: (-totals[variant], variant))
+    rank = {variant: i for i, variant in enumerate(ranked)}
+    order = sorted(
+        rows.index, key=lambda label: (rank[variant_of[label]], -float(area[label]), str(label))
+    )
+    variants = [
+        {
+            "description": description,
+            "age": age,
+            "kind": classify_unit(code, description, age),
+            "area_ha": round(totals[(description, age)] / 1e4, 4),
+            # The map's own row labels, as plain numbers or text for the manifest.
+            "rows": sorted(
+                (
+                    label.item() if hasattr(label, "item") else label
+                    for label, v in variant_of.items()
+                    if v == (description, age)
+                ),
+                key=str,
+            ),
+        }
+        for description, age in ranked
+    ]
+    return rows.loc[order], variants
+
+
 def prepare_units(geology, extent):
     """Dissolve the mapped polygons inside the extent into one record per unit, youngest first."""
 
@@ -504,14 +559,11 @@ def prepare_units(geology, extent):
     units: list[UnitSpec] = []
     dissolved = []
     stack_ages: list[float] = []
-    for code, group in groups:
+    for code, rows in groups:
+        group, variants = _unit_variants(str(code), rows, description_columns, age_column)
         geometry = group.geometry.union_all()
-        description = " ".join(
-            str(group[_column(geology, (c,))].iloc[0]) for c in description_columns
-        )
-        age_value = group[age_column].iloc[0] if age_column else None
-        age_text = "" if age_value is None or age_value != age_value else str(age_value)
-        kind = classify_unit(str(code), description, age_text)
+        description, age_text = variants[0]["description"], variants[0]["age"]
+        kind = variants[0]["kind"]
         colour, colour_source = unit_colour(group, geology, kind, age_text)
         interval, term = read_unit_age(age_text)
         numeric = chronostratigraphy.read_numeric_age(age_text)
@@ -553,6 +605,7 @@ def prepare_units(geology, extent):
                 age_uncertainty_ma=numeric.uncertainty_ma if numeric else None,
                 age_uncertainty_basis=numeric.uncertainty_basis if numeric else "",
                 stack_basis=stack_basis,
+                variants=tuple(variants) if len(variants) > 1 else (),
             )
         )
         dissolved.append({"code": str(code), "geometry": geometry})
@@ -2084,6 +2137,13 @@ def build_geological_model(
         },
         "resolution": {"cell_m": cell, "nx": nx, "ny": ny, "nz": nz},
         "units": unit_rows,
+        "unit_variants": {
+            "basis": "where one code's polygons disagree on description or age, the variant "
+            "covering the largest mapped area in the block describes the unit (a judgement "
+            "standing in for a reviewed legend); row order in the map is not used",
+            "units": [{"code": u.code, "variants": list(u.variants)} for u in units if u.variants],
+            "kinds_disagree": [u.code for u in units if len({v["kind"] for v in u.variants}) > 1],
+        },
         "stack": [
             {"group": u.key, "relation": _relation(u, i, len(units))} for i, u in enumerate(units)
         ],

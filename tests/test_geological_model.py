@@ -1002,3 +1002,56 @@ def test_an_inclined_hole_pins_the_cover_where_it_meets_the_contact():
     )
     assert summaries.loc[0, "cover_thickness_m"] == pytest.approx(20.0)
     assert "vertical assumed" in summaries.loc[0, "trajectory_basis"]
+
+
+def test_the_order_of_a_codes_polygons_never_chooses_its_geology():
+    """STR-10: one code mapped with three descriptions. Whatever order the polygons arrive in,
+    the unit takes the description, age and kind of the variant covering the most ground, and
+    every variant is reported with the rows giving it."""
+
+    import itertools
+    import json
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    x0, y0 = BLOCK[0], BLOCK[1]
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "Индекс": ["D₁ul", "D₁ul", "D₁ul", "γ₂C₂b"],
+            "age_value": ["Early Devonian"] * 3 + ["Middle Carboniferous"],
+            "description": [
+                "basalt, andesite, their tuffs, siltstone",
+                "siltstone and sandstone",
+                "medium-grained granite",
+                "leucogranite",
+            ],
+        },
+        geometry=[
+            box(x0, y0, x0 + 600, y0 + 1200),
+            box(x0 + 600, y0, x0 + 800, y0 + 1200),
+            box(x0 + 800, y0, x0 + 900, y0 + 1200),
+            box(x0 + 900, y0, x0 + 1200, y0 + 1200),
+        ],
+        crs=f"EPSG:{EPSG}",
+    )
+    assert gm.classify_unit("D₁ul", "siltstone and sandstone", "Early Devonian") == "sediment"
+    readings = set()
+    for order in itertools.permutations(range(4)):
+        shuffled = frame.iloc[list(order)]
+        # Row labels as a filtered map gives them (numpy integers) must still be recorded.
+        shuffled.index = shuffled.index.to_numpy(np.int64)
+        units, _ = gm.prepare_units(shuffled, BLOCK)
+        unit = next(u for u in units if u.code == "D₁ul")
+        readings.add((unit.kind, unit.description, json.dumps(unit.variants)))
+    assert len(readings) == 1
+    kind, description, variants = readings.pop()
+    variants = json.loads(variants)
+    assert kind == "volcanic" and description.startswith("basalt")
+    assert [(v["kind"], v["area_ha"], v["rows"]) for v in variants] == [
+        ("volcanic", 72.0, [0]),
+        ("sediment", 24.0, [1]),
+        ("intrusive", 12.0, [2]),
+    ]
+    # A code whose polygons all agree reports no variants.
+    assert next(u for u in units if u.code == "γ₂C₂b").variants == ()
