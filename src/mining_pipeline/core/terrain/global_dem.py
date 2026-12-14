@@ -111,6 +111,15 @@ def _reject_retired(identity) -> None:
 
 
 def validate_terrain_source(dataset) -> None:
+    """Refuse a raster as a source of heights unless it may give them.
+
+    Every reader of ground heights calls this. A raster with a terrain contract must declare
+    elevation as its quantity: a derivative (a position index, relief or hillshade) can carry a
+    valid contract, a payload hash that matches and a unit of metres, and still hold differences
+    with no datum and no zero, so a matching unit alone is no evidence of a height. A raster
+    without a contract (a contractor's or legacy elevation file) is taken on its declared unit.
+    """
+
     _reject_retired(dataset.name)
     tags = dataset.tags()
     _reject_retired(
@@ -124,7 +133,12 @@ def validate_terrain_source(dataset) -> None:
     if declaration.is_file():
         _validate_source_status(load_json(declaration, label="terrain source declaration"))
     if contract_path(path).is_file():
-        read_terrain_contract(path)
+        contract = read_terrain_contract(path)
+        quantity = contract.quantities[0].name if contract is not None else None
+        if quantity != "elevation":
+            raise ScientificPrerequisiteError(
+                f"{path.name} holds {quantity}, not elevation, so it gives no ground height"
+            )
     elif tags.get("terrain_product_id"):
         raise ScientificPrerequisiteError("Typed terrain raster is missing its canonical contract")
 

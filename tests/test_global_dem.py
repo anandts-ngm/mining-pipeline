@@ -136,6 +136,60 @@ def test_derivatives_bind_parent_quantity_and_identity(tmp_path):
     assert global_dem.read_terrain_contract(slope) == contract
 
 
+@pytest.mark.parametrize(
+    ("key", "quantity"),
+    [("tpi", "topographic_position_index"), ("hillshade_315", "hillshade_intensity")],
+)
+def test_a_checked_terrain_derivative_never_provides_a_height(tmp_path, key, quantity):
+    """DEM-01: a derivative whose contract and payload hash are valid is still not elevation, so
+    no height reader takes it, whatever its unit."""
+
+    from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain, terrain_cells
+
+    source, output, profile, _ = _source(tmp_path)
+    global_dem.bind_terrain_product(source, output, profile=profile)
+    derived = tmp_path / f"{key}.tif"
+    stack.write_terrain_stack(output, {key: derived}, workers=1)
+    contract = global_dem.bind_terrain_derivative(
+        output, derived, quantity=quantity, method="fixture"
+    )
+    assert global_dem.read_terrain_contract(derived) == contract
+
+    with rasterio.open(output) as raster:
+        assert read_elevation(raster)[4, 4] == 1040
+    assert RasterTerrain(output, epsg=32649, fallback=0.0)(600135.0, 5099865.0) == 1040
+    with (
+        rasterio.open(derived) as raster,
+        pytest.raises(ScientificPrerequisiteError, match=quantity),
+    ):
+        read_elevation(raster)
+    with pytest.raises(ScientificPrerequisiteError, match=quantity):
+        RasterTerrain(derived, epsg=32649, fallback=0.0)
+    with pytest.raises(ScientificPrerequisiteError, match=quantity):
+        terrain_cells(derived, (600030, 5099760, 600240, 5099970), 32649)
+
+
+def test_a_malformed_terrain_contract_provides_no_height(tmp_path):
+    source, output, profile, _ = _source(tmp_path)
+    global_dem.bind_terrain_product(source, output, profile=profile)
+    global_dem.contract_path(output).write_text("{not a contract", encoding="utf8")
+    with rasterio.open(output) as raster, pytest.raises(ValueError):
+        read_elevation(raster)
+
+
+def test_a_legacy_raster_without_a_contract_reads_its_declared_unit(tmp_path):
+    feet = tmp_path / "contractor_dem.tif"
+    write_raster(
+        feet,
+        np.full((3, 3), 1000.0, dtype="float32"),
+        crs="EPSG:32649",
+        transform=from_origin(0, 90, 30, 30),
+        units="ft",
+    )
+    with rasterio.open(feet) as raster:
+        assert read_elevation(raster)[1, 1] == pytest.approx(304.8)
+
+
 def test_terrain_declarations_travel_with_source_and_canonical_rasters(tmp_path):
     source, output, profile, _ = _source(tmp_path)
     global_dem.bind_terrain_product(source, output, profile=profile)
