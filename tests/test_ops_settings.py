@@ -197,7 +197,10 @@ def test_ip_section_settings_given_twice_are_refused(project, monkeypatch):
 
 @pytest.mark.parametrize(
     ("settings", "reason"),
-    [({"sensitivity_mode": "dense"}, "volume_settings"), ({"max_iterations": "many"}, "invalid")],
+    [
+        ({"sensitivity_mode": "dense"}, "volume_settings"),
+        ({"max_iterations": "many"}, "whole number"),
+    ],
 )
 def test_declared_ip_settings_are_validated_when_the_configuration_loads(project, settings, reason):
     from pydantic import ValidationError
