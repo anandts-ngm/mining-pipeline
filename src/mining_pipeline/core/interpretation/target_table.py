@@ -38,6 +38,7 @@ import numpy as np
 
 from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
 from mining_pipeline.core.datasets.values import optional_finite
+from mining_pipeline.core.interpretation import section_geometry as sg
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.ip.contracts import IP3D_SCOPE, recorded_chargeable_floor
 from mining_pipeline.core.magnetics.bodies import build_regular_grid
@@ -894,12 +895,12 @@ def ip3d_line_geometry(deliverables: Path, data_prefix: str) -> tuple[dict, floa
             }
     spacing = meta.get("electrode_spacing_m")
     if isinstance(spacing, int | float) and np.isfinite(spacing) and spacing > 0:
-        reach = tg.IP_LINE_REACH_SPACINGS * float(spacing)
+        reach = sg.IP_LINE_REACH_SPACINGS * float(spacing)
         basis = (
-            f"{tg.IP_LINE_REACH_SPACINGS:g} x the recorded {float(spacing):g} m electrode spacing"
+            f"{sg.IP_LINE_REACH_SPACINGS:g} x the recorded {float(spacing):g} m electrode spacing"
         )
     else:
-        reach = tg.IP_LINE_REACH_FALLBACK_M
+        reach = sg.IP_LINE_REACH_FALLBACK_M
         basis = "no electrode spacing recorded; three spacings of a 50 m array assumed"
     return lines, reach, basis
 
@@ -916,7 +917,7 @@ def with_ip_line_relations(volume, overlaps, *, lines: dict, reach_m: float, rea
         if not is_ip3d_target(target.target_id):
             placed.append(target)
             continue
-        relation, distance, note = tg.ip_line_relation(
+        relation, distance, note = sg.ip_line_relation(
             (target.centroid_easting_m, target.centroid_northing_m),
             agreeing_lines=agreeing.get(target.target_id, ()),
             lines=lines,
@@ -944,7 +945,7 @@ def with_ip_line_relations(volume, overlaps, *, lines: dict, reach_m: float, rea
 
 @dataclass(frozen=True)
 class _SectionProcessing:
-    targets: list[tg.SectionTarget]
+    targets: list[sg.SectionTarget]
     cells: dict
     geometry: dict
 
@@ -972,7 +973,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
     from mining_pipeline.core.ip.storage import read_collection
     from mining_pipeline.core.ip.workflow import load_ip_inversion
 
-    targets: list[tg.SectionTarget] = []
+    targets: list[sg.SectionTarget] = []
     cells: dict[str, pd.DataFrame] = {}
     geometry: dict[str, object] = {}
     with read_collection(deliverables, data_prefix, "2D"):
@@ -1015,7 +1016,7 @@ def _section_processing_for(deliverables: Path, data_prefix: str) -> _SectionPro
         found = (
             []
             if threshold is None or bracket is None
-            else tg.section_targets(
+            else sg.section_targets(
                 model,
                 line_id=line_id,
                 level=threshold,
@@ -1150,12 +1151,12 @@ def interpret_campaign(
     lattices.update(ip3d_lattices)
 
     sections = _section_processing_for(deliverables, data_prefix)
-    found_overlaps: list[tg.TargetOverlap] = []
+    found_overlaps: list[sg.TargetOverlap] = []
     for key, (origin, cell, shape) in lattices.items():
         scope, tag = key.split(":")
         prefix = f"{tag}-" if scope == IP3D_SCOPE else f"{block_prefix(scope)}-{tag}-"
         found_overlaps.extend(
-            tg.overlaps_with_sections(
+            sg.overlaps_with_sections(
                 [target for target in volume if target.target_id.startswith(prefix)],
                 sections.targets,
                 masks=masks,

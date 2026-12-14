@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.datasets.scientific_contract import SpatialDeclaration
+from mining_pipeline.core.interpretation import section_geometry as sg
 from mining_pipeline.core.interpretation import target_geometry as tg
 
 CELL = 10.0
@@ -329,7 +330,7 @@ def test_a_section_zone_reports_its_plane_and_refuses_the_rest():
     def values(i, j):
         return 20.0 if 5 <= i <= 7 and 4 <= j <= 9 else 2.0
 
-    zones = tg.section_targets(
+    zones = sg.section_targets(
         _section(values),
         line_id="L1",
         level=10.0,
@@ -362,7 +363,7 @@ def test_a_section_zone_that_steps_down_along_the_line_has_an_apparent_dip():
     def values(i, j):
         return 20.0 if abs((9 - i) - (j - 4)) <= 1 and 4 <= j <= 12 else 2.0
 
-    zone = tg.section_targets(
+    zone = sg.section_targets(
         _section(values),
         line_id="L1",
         level=10.0,
@@ -397,7 +398,7 @@ def test_where_a_line_crosses_a_body_is_reported_as_section_cells_never_a_shared
             "depth_m": np.full(10, 200.0 - zs[6]),
         }
     )
-    zone = tg.SectionTarget(
+    zone = sg.SectionTarget(
         target_id="S01",
         source="IP",
         line_id="L1",
@@ -406,7 +407,7 @@ def test_where_a_line_crosses_a_body_is_reported_as_section_cells_never_a_shared
         ground_elevation_m=200.0,
     )
 
-    found = tg.overlaps_with_sections(
+    found = sg.overlaps_with_sections(
         [body],
         [zone],
         masks=masks,
@@ -439,11 +440,11 @@ def test_a_line_that_misses_the_body_reports_no_overlap_at_all():
             "along_m": np.arange(5.0) * CELL,
         }
     )
-    zone = tg.SectionTarget(
+    zone = sg.SectionTarget(
         target_id="S01", source="IP", line_id="L1", quantity="chargeability_mv_v", unit="mV/V"
     )
     assert (
-        tg.overlaps_with_sections(
+        sg.overlaps_with_sections(
             [body],
             [zone],
             masks={body.target_id: np.isfinite(grid) & (grid >= 0.5)},
@@ -471,7 +472,7 @@ def test_overlap_preserves_source_qualification_and_shared_acquisition(section_u
         decision_basis="Fits reached target and IP DOI computed.",
         acquisition_ids=("IP:campaign:L1",),
     )
-    zone = tg.SectionTarget(
+    zone = sg.SectionTarget(
         target_id="L1-IP01",
         source="L1 2.5-D DC/IP inversion",
         line_id="L1",
@@ -494,7 +495,7 @@ def test_overlap_preserves_source_qualification_and_shared_acquisition(section_u
             "decision_supported": [True],
         }
     )
-    overlap = tg.overlaps_with_sections(
+    overlap = sg.overlaps_with_sections(
         [body],
         [zone],
         masks={body.target_id: np.ones((1, 1, 1), dtype=bool)},
@@ -576,7 +577,7 @@ def test_a_refined_mesh_does_not_shatter_one_zone_into_fragments():
             )
     model = pd.DataFrame(rows)
 
-    zones = tg.section_targets(
+    zones = sg.section_targets(
         model,
         line_id="L1",
         level=10.0,
@@ -660,7 +661,7 @@ def test_sloping_terrain_depths_use_each_voxel_horizontal_location():
 def test_section_centre_depth_reconstructs_local_ground_without_half_cell_bias():
     model = _section(lambda i, j: 20.0 if 5 <= i <= 7 and 4 <= j <= 9 else 2.0)
     model["depth_m"] = 220.0 - model.elevation_m
-    target = tg.section_targets(
+    target = sg.section_targets(
         model,
         line_id="L1",
         level=10.0,
@@ -793,7 +794,7 @@ def test_multi_resolution_section_painting_preserves_ground_at_new_cell_centres(
             "chargeability_mv_v": [20.0, 20.0],
         }
     )
-    target = tg.section_targets(
+    target = sg.section_targets(
         model,
         line_id="L1",
         level=10.0,
@@ -925,7 +926,7 @@ def test_published_target_row_uses_json_null_for_unavailable_geometry():
 
 def test_section_overlap_depths_use_source_cell_ground_instead_of_body_mean():
     body = _cube_target(terrain_of=lambda xs, ys: 100.0 + 2.0 * xs)
-    zone = tg.SectionTarget("S1", "IP", "L1", "chargeability", "mV/V", ground_elevation_m=120.0)
+    zone = sg.SectionTarget("S1", "IP", "L1", "chargeability", "mV/V", ground_elevation_m=120.0)
     cells = pd.DataFrame(
         {
             "easting": [5.0, 15.0],
@@ -935,7 +936,7 @@ def test_section_overlap_depths_use_source_cell_ground_instead_of_body_mean():
             "depth_m": [105.0, 125.0],
         }
     )
-    overlap = tg.overlaps_with_sections(
+    overlap = sg.overlaps_with_sections(
         [body],
         [zone],
         masks={body.target_id: np.ones((2, 2, 2), dtype=bool)},
@@ -951,11 +952,11 @@ def test_section_overlap_depths_use_source_cell_ground_instead_of_body_mean():
 
 def test_section_overlap_without_local_depth_does_not_invent_depth_from_mean_ground():
     body = _cube_target(terrain_of=lambda xs, ys: 100.0 + 2.0 * xs)
-    zone = tg.SectionTarget("S1", "IP", "L1", "chargeability", "mV/V", ground_elevation_m=120.0)
+    zone = sg.SectionTarget("S1", "IP", "L1", "chargeability", "mV/V", ground_elevation_m=120.0)
     cells = pd.DataFrame(
         {"easting": [5.0], "northing": [5.0], "elevation_m": [5.0], "along_m": [5.0]}
     )
-    overlap = tg.overlaps_with_sections(
+    overlap = sg.overlaps_with_sections(
         [body],
         [zone],
         masks={body.target_id: np.ones((2, 2, 2), dtype=bool)},
