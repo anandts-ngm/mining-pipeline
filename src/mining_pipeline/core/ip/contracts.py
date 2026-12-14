@@ -34,9 +34,9 @@ IP3D_CONDUCTOR_SCOPE = "IP_3D_Conductors"
 IP3D_RESISTOR_SCOPE = "IP_3D_Resistors"
 #: The body set of its chargeable ground split by the resistivity around it: shells of the
 #: chargeability over its fit's chargeable threshold, one in the cells whose resistivity is
-#: below the model's split (``CHARGEABLE_CONDUCTIVE``, sulphide-rich or graphitic ground) and one
-#: in those at or above it (``CHARGEABLE_RESISTIVE``, sulphides in silicified or quartz-rich
-#: rock), each contoured at 1, the threshold itself, from the model field of its name.
+#: below the model's split (``CHARGEABLE_CONDUCTIVE``) and one in those at or above it
+#: (``CHARGEABLE_RESISTIVE``), each contoured at 1, the threshold itself, from the model field of
+#: its name. They name recovered properties: what rock gives them is the interpretation's to weigh.
 IP3D_CLASS_SCOPE = "IP_3D_Classes"
 CHARGEABLE_CONDUCTIVE = "chargeable_conductive"
 CHARGEABLE_RESISTIVE = "chargeable_resistive"
@@ -522,7 +522,7 @@ class InversionSettings:
     #: grows with it. A line inverted beside others solves its ensemble's members one by one.
     line_workers: int = 1
     #: In the class section a cell is weakly chargeable from this fraction of the chargeable
-    #: threshold up to the threshold, and low (barren) below it.
+    #: threshold up to the threshold, and of low chargeability below it.
     weakly_chargeable_fraction: float = 0.5
     #: Resistivity separating conductive from resistive chargeable cells in the class section.
     #: Unset, it is derived from the lines inverted together: the area-weighted median

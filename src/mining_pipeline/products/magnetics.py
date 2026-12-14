@@ -1059,20 +1059,29 @@ _STRIP_QUANTITIES = (
 
 
 def _ip_class_qml() -> str:
-    from mining_pipeline.core.ip.section_products import CLASS_FIELD, IP_CLASSES
+    """The class section's style, with a category for each key older runs wrote
+    (``section_products.HISTORICAL_CLASSES``), drawn and labelled as the class it became."""
 
+    from mining_pipeline.core.ip.section_products import (
+        CLASS_FIELD,
+        HISTORICAL_CLASSES,
+        IP_CLASSES,
+    )
+
+    labels = dict(IP_CLASSES)
+    keys = [(key, key) for key, _label in IP_CLASSES] + list(HISTORICAL_CLASSES.items())
     return qgis_project.categorized_qml(
         CLASS_FIELD,
         [
             (
-                key,
-                label,
+                value,
+                labels[key],
                 qgis_project.line_symbol(
                     _rgb_text(color_ramps.hex_to_rgb(color_ramps.IP_CLASS_COLOURS[key])) + ",255",
                     1.6,
                 ),
             )
-            for key, label in IP_CLASSES
+            for value, key in keys
         ],
         geometry_type=1,
     )
