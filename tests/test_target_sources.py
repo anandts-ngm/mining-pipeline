@@ -449,6 +449,71 @@ def test_host_rock_reaches_its_contact_distance_and_commits_less_against():
     assert target[9, 9, 9] == 0.0 and against[9, 9, 9] == 0.1
 
 
+def _host(classes, *, supported=None):
+    return host_rock_source(
+        "geology",
+        np.asarray(classes, dtype=np.int8),
+        np.ones(len(classes)),
+        [f"model-{i}" for i in range(len(classes))],
+        GRID,
+        host_classes=[1],
+        supported=np.ones(GRID.count, bool) if supported is None else supported,
+        contact_distance_m=50.0,
+        reliability=0.6,
+        absence_reliability=0.1,
+    )
+
+
+def test_a_model_without_host_rock_has_no_contact_anywhere():
+    # Audit DRL-05: with no host cell the distance to a contact is infinite; the distance
+    # transform of an array with no background made a contact by the grid's corner.
+    layer = _host(np.zeros((1, GRID.count))).layer(0)
+    assert not layer.target.any()
+    assert (layer.against == 0.1).all()
+    # A single host cell still makes its contact, and nothing far from it.
+    point = np.zeros((1, GRID.count))
+    point[0, int(np.ravel_multi_index((5, 5, 5), GRID.shape))] = 1
+    target = _host(point).layer(0).target.reshape(GRID.shape)
+    assert target[5, 5, 5] == 0.6 and target[5, 5, 0] == 0.6 and target[0, 0, 0] == 0.0
+
+
+def test_each_geological_model_leaves_its_own_unclassified_cells_uncommitted():
+    # Audit DRL-05: the support was read from the first model for every model, so a cell the
+    # second model leaves unclassified committed against the target in it.
+    cell = int(np.ravel_multi_index((9, 9, 9), GRID.shape))
+    first = np.zeros(GRID.count)
+    first[int(np.ravel_multi_index((0, 0, 0), GRID.shape))] = 1
+    second = first.copy()
+    second[cell] = -1
+    for classes, unknown in (([first, second], 1), ([second, first], 0)):
+        source = _host(classes)
+        for row in range(2):
+            layer = source.layer(row)
+            committed = layer.target[cell] + layer.against[cell]
+            assert committed == (0.0 if row == unknown else 0.1)
+    # Every cell unclassified: nothing committed at all, for or against.
+    layer = _host(np.full((1, GRID.count), -1)).layer(0)
+    assert not layer.target.any() and not layer.against.any()
+
+
+def test_a_declared_host_class_the_logs_do_not_name_is_refused():
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.interpretation.evidence_sources import geology_source
+
+    holes = SimpleNamespace(rules=[SimpleNamespace(name="granite"), SimpleNamespace(name="skarn")])
+    geology = {"classes": np.zeros((1, GRID.count), dtype=np.int8), "weights": np.ones(1)}
+    settings = {
+        "below": np.ones(GRID.count, bool),
+        "contact_distance_m": 50.0,
+        "spec": {"reliability": 0.6, "absence_reliability": 0.1},
+    }
+    with pytest.raises(ValueError, match="granit"):
+        geology_source(geology, holes, GRID, host_classes=["granit"], **settings)
+    source = geology_source(geology, holes, GRID, host_classes=["granite"], **settings)
+    assert source.layer(0).target.all()
+
+
 def test_surface_evidence_stays_at_the_ground_or_decays_with_depth():
     ground = np.full((10, 10), 75.0)
     depth = depth_below_ground(GRID, ground)

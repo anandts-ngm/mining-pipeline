@@ -420,7 +420,14 @@ def host_rock_source(
     absence_reliability: float,
     groups: Sequence[str] | None = None,
 ) -> SourceModel:
-    """Permissive host per geological model: inside a host class or within reach of its contact."""
+    """Permissive host per geological model: inside a host class or within reach of its contact.
+
+    Each model speaks only where it classifies a cell: a negative class is unknown, so ground a
+    model leaves unclassified commits nothing in that model, whatever another model says there.
+    A model with no host cell has no contact anywhere, and its classified ground is non-host
+    ground like any other; the distance transform of a grid with no host would otherwise find a
+    contact at the grid's edge (audit DRL-05).
+    """
 
     from scipy import ndimage
 
@@ -429,10 +436,14 @@ def host_rock_source(
     def make(row: int):
         def build():
             host = np.isin(classes[row], np.asarray(host_classes))
-            distance = ndimage.distance_transform_edt(~host.reshape(grid.shape)) * grid.cell
-            present = support & (host | (distance.ravel() <= contact_distance_m))
+            seen = support & (np.asarray(classes[row]) >= 0)
+            if host.any():
+                distance = ndimage.distance_transform_edt(~host.reshape(grid.shape)) * grid.cell
+                present = seen & (host | (distance.ravel() <= contact_distance_m))
+            else:
+                present = np.zeros(host.shape, dtype=bool)
             target = np.where(present, reliability, 0.0)
-            against = np.where(support & ~present, absence_reliability, 0.0)
+            against = np.where(seen & ~present, absence_reliability, 0.0)
             return BeliefLayer(f"{name}:{labels[row]}", name, "volume", target, against)
 
         return build
