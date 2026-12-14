@@ -418,6 +418,8 @@ def test_each_option_keeps_the_fit_and_split_cells_and_anisotropy_lower_the_line
 
     (members,) = (tmp_path / "default").rglob("*_Observation_Members_v01.parquet")
     assert len(pd.read_parquet(members)) == len(survey)
+    # A scalar-only fit made no MVI model, so the record names no stage of one (MAG-08).
+    assert default["mvi_model_stage"] is None
     continued = runs["continued"][1]
     assert continued["observation_continuation"]["height_m"] == pytest.approx(40.0, abs=1.0)
     assert continued["receiver_heights"]["raised"] == 0
