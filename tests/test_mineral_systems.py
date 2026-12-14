@@ -1468,3 +1468,20 @@ def test_a_product_the_library_no_longer_reads_says_so_in_its_title():
     group = not_read("FerrousIndex_B12B08", library)
     assert group is library.groups["ferrous_iron"] and group.unmapped
     assert not_read("FerricIndex_B11B08", library) is None
+
+
+@pytest.mark.parametrize(("dates", "needed"), [(254, 127), (255, 128), (256, 128), (257, 129)])
+def test_the_date_majority_holds_for_any_number_of_dates(dates, needed):
+    """SAT-07: the dates were counted in one byte, so 255 dates needed two votes and 256 dates
+    read as a cell no date sees. A cell every date sees needs half of them, however many."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import Reading
+
+    seen = [np.ones(3, bool)] * dates
+    calls = [np.array([k < needed, k < needed - 1, k < 2]) for k in range(dates)]
+    reading = Reading(("f",), seen, calls)
+    assert reading.observed.all()
+    np.testing.assert_array_equal(reading.needed, needed)
+    np.testing.assert_array_equal(reading.agreed(), [True, False, False])
+    unseen = Reading(("f",), [np.zeros(3, bool)] * dates, [np.ones(3, bool)] * dates)
+    assert not unseen.observed.any() and not unseen.agreed().any()

@@ -97,21 +97,22 @@ class Reading:
     needed: np.ndarray = field(init=False)
 
     def __post_init__(self) -> None:
-        dates = np.zeros(self.seen[0].shape, np.uint8)
+        # Counts are kept in 32 bits: a byte wrapped at 255 dates, which then needed two votes,
+        # and at 256, which read as a cell no date sees.
+        dates = np.zeros(self.seen[0].shape, np.int32)
         for cells in self.seen:
             dates += cells
         self.observed = dates > 0
         self.needed = np.maximum((dates + 1) // 2, np.minimum(dates, 2))
-        # More than any count of dates reaches, so a cell no date sees is never anomalous.
-        self.needed[~self.observed] = np.iinfo(np.uint8).max
 
     def agreed(self) -> np.ndarray:
-        """Where the indicator is anomalous once its dates are combined."""
+        """Where the indicator is anomalous once its dates are combined; never where no date
+        sees the cell."""
 
-        hits = np.zeros(self.needed.shape, np.uint8)
+        hits = np.zeros(self.needed.shape, np.int32)
         for anomalous, seen in zip(self.anomalous, self.seen, strict=True):
             hits += anomalous & seen
-        return hits >= self.needed
+        return self.observed & (hits >= self.needed)
 
     def with_anomalous(self, anomalous: Sequence[np.ndarray]) -> Reading:
         """The same reading with each date calling ``anomalous`` instead; the chance test reads
