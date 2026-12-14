@@ -501,7 +501,13 @@ def _shared_identifiers(frame, kind: str) -> tuple[str, ...]:
 
 #: Columns this module adds. They differ between copies of the same record, so a content
 #: comparison has to ignore them or nothing would ever match.
-_PROVENANCE = ("source_capture", "source_geologist", "source_is_master", "edit_conflict")
+_PROVENANCE = (
+    "source_capture",
+    "source_geologist",
+    "source_is_master",
+    "edit_conflict",
+    "edit_record",
+)
 
 #: Columns QGIS's Merge Vector Layers tool (``native:mergevectorlayers``, with its default "Add
 #: source layer information") adds to every record it merges: ``layer``, the name the input layer
@@ -711,7 +717,8 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
 
     When nothing shows it - no edit time, the same time, a time on one copy only - choosing a
     version is a guess about which observation the geologist meant. Every version is kept,
-    flagged ``edit_conflict``, and its identifier listed.
+    flagged ``edit_conflict`` and labelled with its record (``edit_record``), and its identifier
+    listed.
 
     But two records at *different places* under one identifier are two records, whatever the
     identifier says. On this campaign the observation and sample layers both carry the literal
@@ -773,6 +780,7 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
     conflicting = []
     superseded: list[dict[str, str]] = []
     flagged = []
+    records: dict[tuple[int, ...], str] = {}
     kept = merged.copy()
     for positions in _records(merged, identified, key, geometry_signature, columns, readings):
         versions: dict[str, int] = {}
@@ -812,9 +820,15 @@ def _deduplicate(merged: gpd.GeoDataFrame, kind: str) -> Deduplication:
         else:
             flagged.extend(versions.values())
             conflicting.append(str(merged.at[newest, key]))
+            records[tuple(versions.values())] = f"{merged.at[newest, key]}@{newest}"
     if flagged:
         kept["edit_conflict"] = False
         kept.loc[flagged, "edit_conflict"] = True
+        # The versions of one record share a label, so a reader can tell one record's versions
+        # (one observation, its texts in dispute) from two records.
+        kept["edit_record"] = None
+        for rows, label in records.items():
+            kept.loc[list(rows), "edit_record"] = label
     copies = _merge_copies(merged, twins, drop, key)
     kept = kept[~drop].reset_index(drop=True)
     return Deduplication(kept, int(drop.sum()), superseded, tuple(sorted(set(conflicting))), copies)
