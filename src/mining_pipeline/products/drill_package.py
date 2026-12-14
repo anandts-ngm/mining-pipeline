@@ -182,6 +182,8 @@ MAGNETIC_CELL_FIELDS = (
     "sensitivity",
     "depth_below_surface_m",
 )
+#: A fitted observation's own facts. A block-averaged bin's row also carries one of its readings'
+#: fields as ``representative_*``, which describe that reading, not the bin, and are left out.
 MAGNETIC_READING_COLUMNS = (
     "easting_m",
     "northing_m",
@@ -192,10 +194,9 @@ MAGNETIC_READING_COLUMNS = (
     "predicted_nt",
     "residual_nt",
     "uncertainty_nt",
-    "levelled_nt",
-    "igrf_total_nt",
-    "igrf_inclination_deg",
-    "igrf_declination_deg",
+    "removed_median_nt",
+    "readings_in_observation",
+    "lines_in_observation",
 )
 MAGNETIC_CELL_REACH_M = 200.0
 

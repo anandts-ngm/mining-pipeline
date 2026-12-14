@@ -28,6 +28,37 @@ def _cells(**columns):
     return pd.DataFrame({**base, **columns})
 
 
+def test_the_class_section_names_properties_not_rocks_or_ore():
+    """IP-04: low chargeability does not exclude oxide, sparse, non-polarisable or unresolved
+    mineralisation, and high chargeability can be graphite, clay or barren sulphide. Each class
+    names the recovered properties only; the record says what else each can be."""
+
+    from mining_pipeline.core.ip.section_products import HISTORICAL_CLASSES, IP_CLASSES
+    from mining_pipeline.products.color_ramps import IP_CLASS_COLOURS
+
+    words = ("barren", "sulphide", "graphite", "silicified", "ore", "mineralis")
+    for key, label in IP_CLASSES:
+        assert not any(word in f"{key} {label}".casefold() for word in words), (key, label)
+    assert set(IP_CLASS_COLOURS) == {key for key, _label in IP_CLASSES}
+    cells = _cells()
+    record = section_products.classify(
+        cells, threshold_mv_v=12.0, split_ohm_m=100.0, settings=InversionSettings()
+    )
+    assert "low_chargeability" in set(cells["ip_class"])
+    limitation = record["limitation"].casefold()
+    assert "does not exclude" in limitation and "graphite" in limitation
+    # Runs written before keep their own key, drawn as the class it was renamed to.
+    assert HISTORICAL_CLASSES == {"low_barren": "low_chargeability"}
+
+
+def test_a_runs_class_style_draws_the_key_older_runs_wrote():
+    from mining_pipeline.products.magnetics import _ip_class_qml
+
+    qml = _ip_class_qml()
+    assert 'value="low_chargeability"' in qml and 'value="low_barren"' in qml
+    assert "barren" not in qml.replace('value="low_barren"', "")
+
+
 def test_normalized_chargeability_and_metal_factor_follow_their_definitions():
     cells = _cells(resistivity_ohm_m=[50.0, 400.0, 0.0, 400.0, 50.0])
     section_products.add_conductivity_scaled(cells)
@@ -49,12 +80,12 @@ def test_cells_are_classed_by_the_zone_threshold_the_split_and_the_doi():
     assert cells["ip_class"].tolist() == [
         "chargeable_conductive",
         "chargeable_resistive",
-        "low_barren",
-        "low_barren",
+        "low_chargeability",
+        "low_chargeability",
         "unconstrained",  # 30 mV/V, but outside the IP depth of investigation
     ]
     assert record["weakly_chargeable_threshold_mv_v"] == pytest.approx(6.0)
-    assert record["cells"]["low_barren"] == 2 and record["cells"]["weakly_chargeable"] == 0
+    assert record["cells"]["low_chargeability"] == 2 and record["cells"]["weakly_chargeable"] == 0
 
     weak = replace(settings, weakly_chargeable_fraction=0.4)
     section_products.classify(cells, threshold_mv_v=threshold, split_ohm_m=100.0, settings=weak)

@@ -160,15 +160,38 @@ def fit_quality(
     }
 
 
+#: The stages of a vector inversion that can make an MVI model, and what each is. The model's
+#: file keeps its historical name, ``*_MVI_Sparse_Spherical_Model_v01.vtu``, whichever made it
+#: (sealed runs are read by that name), so the file's ``mvi_stage`` and the scope record's
+#: ``mvi_model_stage`` say which did.
+MVI_STAGES = {
+    "smooth_cartesian": "smooth Cartesian magnetisation vector cooled to the target misfit, least "
+    "squares; no sparse spherical stage ran",
+    "sparse_spherical": "sparse spherical magnetisation vector (IRLS cycles on amplitude and "
+    "angles), started from the smooth Cartesian model",
+}
+
+
+def mvi_stage(record: Mapping) -> str:
+    """Which stage (:data:`MVI_STAGES`) made the MVI model of a vector fit's convergence
+    record: the smooth Cartesian stage where the spherical stage says it did not run, else the
+    sparse spherical stage, which every record from before the stage could be skipped ran."""
+
+    spherical = record.get("spherical")
+    if isinstance(spherical, Mapping) and spherical.get("ran") is False:
+        return "smooth_cartesian"
+    return "sparse_spherical"
+
+
 def mvi_model_stage(record: Mapping) -> Mapping:
     """The convergence record of the MVI stage that made the vector model, which its fit is
     judged on: the sparse spherical stage, or the smooth Cartesian stage where the spherical
     stage did not run because no sparse cycles were asked for (``solvers._vector_fit``). The
     oldest records hold the spherical stage's entries at their top level."""
 
-    stage = record.get("spherical", record)
-    if isinstance(stage, Mapping) and stage.get("ran") is False:
-        stage = record.get("cartesian")
+    stage = record.get("cartesian") if mvi_stage(record) == "smooth_cartesian" else None
+    if stage is None:
+        stage = record.get("spherical", record)
     return stage if isinstance(stage, Mapping) else {}
 
 

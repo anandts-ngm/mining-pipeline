@@ -89,18 +89,34 @@ def calibration_scale(mu_per_m: float, calibration_height_m: float) -> float:
 
 
 def relative_response(
-    height_m, mu_per_m, *, radius_m: float | None, calibration_height_m: float
+    height_m,
+    mu_per_m,
+    *,
+    radius_m: float | None,
+    calibration_height_m: float,
+    calibration_mu_per_m: float | None = None,
 ) -> np.ndarray:
     """A reading at ``height_m`` over flat uniform ground relative to one at the calibration height.
 
-    ``mu_per_m`` may be one value per height (each reading's own air density). The calibration
-    reading uses the first value's air: the 80 cm of air below a detector at the calibration
-    height hardly attenuates at any density.
+    ``mu_per_m`` may be one value per height (each reading's own air density); the calibration
+    reading is then in the air ``calibration_mu_per_m`` names, the same for every reading, as
+    ``kernel`` divides every reading by ``calibration_scale`` at the reference density's
+    coefficient. A single ``mu_per_m`` is its own calibration air. Several with none named are
+    refused: taking one reading's air for the calibration would make each reading's response
+    depend on which reading came first.
     """
 
     mu = np.asarray(mu_per_m, dtype=float)
-    reference = float(np.ravel(mu)[0]) if mu.ndim else float(mu)
-    return flat_response(height_m, mu, radius_m) / flat_response(calibration_height_m, reference)
+    if calibration_mu_per_m is None:
+        if mu.size != 1:
+            raise ValueError(
+                "relative_response: several attenuations need the calibration air named "
+                "(calibration_mu_per_m)"
+            )
+        calibration_mu_per_m = float(mu.ravel()[0])
+    return flat_response(height_m, mu, radius_m) / flat_response(
+        calibration_height_m, calibration_mu_per_m
+    )
 
 
 def exponential_equivalent(
@@ -667,7 +683,9 @@ def calibrate_attenuation(
     climb's on-ground reading as ``ln(surroundings / pad)``: the ground the detector sees from
     the air against the few metres of pad it sees on the ground. Each climb's value is listed
     with its pad's position (``pads``), and its spread over climbs is the pad-to-surroundings
-    spread that judges the take-off spots.
+    spread that judges the take-off spots. ``bins`` gives, by clearance, the mean of each reading
+    over its own climb's on-ground reading beside the kernel at the same attenuation as the
+    levels. Readings are compared with a calibration reading in the reference density's air.
     """
 
     from scipy.optimize import minimize_scalar
@@ -701,6 +719,7 @@ def calibrate_attenuation(
                 mu * ratio[index],
                 radius_m=radius_m,
                 calibration_height_m=calibration_height_m,
+                calibration_mu_per_m=mu,
             )
         )
         left = log_values[index] - model
@@ -729,9 +748,12 @@ def calibrate_attenuation(
         index = np.concatenate([members[label] for label in picked])
         draws.append(fit(index))
     left, _level = residual(mu, everything)
-    _left, level = residual(levels_at or mu, everything)
-    first = np.array([member[0] for member in members])
-    pad = level - ground[first]
+    applied = levels_at or mu
+    _left, level = residual(applied, everything)
+    sizes = np.array([len(member) for member in members])
+    # A climb's on-ground reading is one value repeated on each of its records; averaged per
+    # climb, the pad is the climb's own whatever order its records come in.
+    pad = level - np.bincount(groups, weights=ground, minlength=len(labels)) / sizes
     pads = [
         {
             "climb": str(label),
@@ -741,34 +763,29 @@ def calibrate_attenuation(
         }
         for label, member, value in zip(labels, members, pad, strict=True)
     ]
-    sizes = np.array([len(member) for member in members])
     bins = []
     for low, high in ((8, 12), (12, 18), (18, 24), (24, 30), (30, 40), (40, 60)):
         chosen = (heights >= low) & (heights < high)
         if chosen.sum() < 3:
             continue
+        # Each reading aloft over its own climb's on-ground reading, beside the kernel at the
+        # attenuation the pads were levelled at, so both columns describe one attenuation.
+        kernel = relative_response(
+            heights[chosen],
+            applied * ratio[chosen],
+            radius_m=radius_m,
+            calibration_height_m=calibration_height_m,
+            calibration_mu_per_m=applied,
+        )
         bins.append(
             {
                 "clearance_m": f"{low:g}-{high:g}",
                 "records": int(chosen.sum()),
                 "measured_relative_to_ground": float(
-                    np.mean(np.exp(log_values[chosen] - ground[groups[chosen]]))
+                    np.mean(np.exp(log_values[chosen] - ground[chosen]))
                 ),
-                "kernel_relative_to_ground": float(
-                    np.mean(
-                        np.exp(
-                            np.log(
-                                relative_response(
-                                    heights[chosen],
-                                    mu * ratio[chosen],
-                                    radius_m=radius_m,
-                                    calibration_height_m=calibration_height_m,
-                                )
-                            )
-                            + pad[groups[chosen]]
-                        )
-                    )
-                ),
+                "kernel_relative_to_ground": float(np.mean(kernel * np.exp(pad[groups[chosen]]))),
+                "kernel_mu_per_m": float(applied),
             }
         )
     return {

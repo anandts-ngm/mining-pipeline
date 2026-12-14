@@ -229,8 +229,10 @@ def _ledger(settings, responses, reference_density) -> tuple[dict, ...]:
             + ", ".join(name for name, item in responses.items() if not np.isfinite(item.mu_per_m)),
             "basis": "Exponential normalisation of the footprint clearance (the laser range "
             "averaged along the track over the footprint length) to the reference clearance, "
-            "inside the normalisation window. The coefficient is fitted on repeated passes and "
-            "checked against climbs. Heights are scaled to the survey's reference air density.",
+            "inside the normalisation window. The coefficients: "
+            + height.sources_sentence({name: item.as_dict() for name, item in responses.items()})
+            + "; the repeated-pass and climb fits not applied are reported beside each as "
+            "checks. Heights are scaled to the survey's reference air density.",
             "parameters": {
                 "reference_clearance_m": settings.reference_clearance_m,
                 "clearance_footprint_m": settings.clearance_footprint_m,
@@ -345,6 +347,11 @@ def process(
         basis=f"interpolated between K-40 and Th-232 by narrow-beam air attenuation "
         f"(weight {U_FROM_K_WEIGHT:.3f} on K-40); the onboard U-238 is too noisy to fit",
         climbs=int(u_climb.get("climbs", 0)),
+        source="interpolated",
+        derived_from=(
+            {"quantity": "k40", "weight": U_FROM_K_WEIGHT, "source": k.source},
+            {"quantity": "th232", "weight": 1 - U_FROM_K_WEIGHT, "source": th.source},
+        ),
     )
     clearance_sigma = settings.laser_sigma_m * density / reference_density
     in_window = out.accepted.to_numpy(dtype=bool)

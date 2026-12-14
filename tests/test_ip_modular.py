@@ -203,6 +203,68 @@ def test_chargeability_at_either_receiver_limit_is_excluded_as_an_overload(tmp_p
     assert summary["dc_used"] == 2 and "-299.99 to 999.99 mV/V" in summary["policy"]
 
 
+def test_a_readings_total_is_set_against_the_mean_of_its_windows_and_kept(tmp_path):
+    """IP-10: an IRIS receiver stores a total chargeability M and twenty windows whose
+    duration-weighted mean M should be. BT-1A-01 reading 310 stores -9.875 mV/V against a window
+    mean of -1,505.475, past the receiver's range, which clips each stack's M and not the
+    windows. The reader records the mean and what the difference says beside the stored total,
+    which stays the reading's chargeability."""
+
+    from mining_pipeline.core.ip.iris_binary import WINDOW_CLOSURE_TOLERANCE_MV_V
+    from mining_pipeline.core.ip.quality import qc_summary
+    from mining_pipeline.core.ip.readers import read_elrec_bin
+    from tests.helpers.ip import REMOTE, _write_bin
+
+    common = {"x_b": REMOTE, "x_n": REMOTE, "z_a": 1000.0, "z_m": 1000.0, "iab_ma": 1000.0}
+    rounding = [7.0 + 2e-4 * (-1) ** i for i in range(20)]
+    clipped = [999.99] * 5 + [40.0] * 15
+    _write_bin(
+        tmp_path / "BT.bin",
+        [
+            {**common, "x_a": 0.0, "x_m": 50.0, "vp_mv": 120.0, "rho": 200.0, "m": 7.0,
+             "windows": rounding},
+            {**common, "x_a": 0.0, "x_m": 100.0, "vp_mv": 90.0, "rho": 150.0, "m": 60.0,
+             "windows": clipped},
+            {**common, "x_a": 0.0, "x_m": 150.0, "vp_mv": 80.0, "rho": 120.0, "m": -9.875,
+             "windows": [-1505.475] * 20},
+            {**common, "x_a": 0.0, "x_m": 200.0, "vp_mv": 70.0, "rho": 110.0, "m": 5.0,
+             "windows": [0.0] * 20},
+        ],
+    )  # fmt: skip
+    _instrument, readings = read_elrec_bin(tmp_path / "BT.bin")
+    np.testing.assert_allclose(readings["m_mv_v"], [7.0, 60.0, -9.875, 5.0], atol=1e-5)
+    np.testing.assert_allclose(
+        readings["m_window_mean_mv_v"],
+        [np.mean(rounding), np.mean(clipped), -1505.475, 0.0],
+        atol=1e-3,
+    )
+    np.testing.assert_allclose(
+        readings["m_window_closure_mv_v"],
+        readings["m_mv_v"] - readings["m_window_mean_mv_v"],
+    )
+    assert readings["m_window_closure"].tolist() == [
+        "closes",
+        "window at or past range limit",
+        "window at or past range limit",
+        "differs",
+    ]
+    assert abs(readings.loc[0, "m_window_closure_mv_v"]) <= WINDOW_CLOSURE_TOLERANCE_MV_V
+    # Nothing is set aside or weighted for it: QC reads the same without the diagnostic.
+    columns = ["m_window_mean_mv_v", "m_window_closure_mv_v", "m_window_closure"]
+    assessed = assess_readings(readings, InversionSettings())
+    without = assess_readings(readings.drop(columns=columns), InversionSettings())
+    for column in ("use_dc", "use_ip", "qc_reason", "ip_error_factor"):
+        assert assessed[column].tolist() == without[column].tolist()
+    closure = qc_summary(assessed)["chargeability_window_closure"]
+    assert closure["tolerance_mv_v"] == WINDOW_CLOSURE_TOLERANCE_MV_V
+    assert closure["readings"] == {
+        "closes": 1,
+        "differs": 1,
+        "window at or past range limit": 2,
+    }
+    assert [item["reading"] for item in closure["not_closing"]] == [2, 3, 4]
+
+
 def test_a_primary_voltage_below_the_minimum_removes_the_resistance_and_the_chargeability():
     from mining_pipeline.core.ip.contracts import FULL_SCALE_FIELD
     from mining_pipeline.core.ip.iris_binary import at_full_scale

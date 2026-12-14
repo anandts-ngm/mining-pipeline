@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from PIL import Image
 
-from mining_pipeline.core.radiometrics import interpretation
+from mining_pipeline.core.radiometrics import gridding, interpretation
 from mining_pipeline.core.radiometrics.gridding import Frame, Grids
 from mining_pipeline.products import radiometric_sheets
 
@@ -150,3 +150,16 @@ def test_interpretation_sheets_draw_a_signed_scale_an_image_and_a_coarser_frame(
     for path in written[-3:]:
         with Image.open(path) as sheet:
             assert sheet.size[0] > 2000
+
+
+def test_every_combined_sigma_says_it_leaves_the_counting_correlation_out():
+    """RAD-04: the ratio, K deviation and F parameter sigmas combine the grids' sigmas as if
+    independent, and their tags say what that leaves out rather than present them as complete."""
+
+    from mining_pipeline.core.radiometrics.contracts import RadiometricSettings
+    from mining_pipeline.engine.workflows import radiometrics as workflow
+
+    tags = workflow._grid_tags({"quantities": {}}, RadiometricSettings())
+    for name in (*gridding.RATIOS, "k_deviation", "f_parameter"):
+        sigma = tags[name].get("relative_sigma") or tags[name]["sigma"]
+        assert "as if independent" in sigma and "correlates the nuclides" in sigma, name

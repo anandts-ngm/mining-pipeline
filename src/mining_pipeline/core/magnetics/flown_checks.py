@@ -8,11 +8,13 @@ lines and readings and with what the licence declares (``decision_acceptance``):
 shorter than the production rule are accepted, that the sensor QA/QC and the vertical reference
 were validated, and a heading correction measured from the survey's own readings
 (``heading_compensation``). Each check records its result, its metrics and any qualification on
-the campaign's ``ProcessingState``.
+the campaign's ``ProcessingState``. A declaration stands behind a check only for the flights it
+covers (``decision_acceptance.declaration_coverage``), recorded as ``<declaration>_coverage``.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +26,7 @@ from mining_pipeline.core.magnetics.contracts import (
     MagneticCampaignError,
     ProcessingState,
 )
+from mining_pipeline.core.magnetics.decision_acceptance import declaration_coverage
 
 
 def line_geometry(
@@ -37,7 +40,13 @@ def line_geometry(
         if "line_acceptance" in lines
         else lines.iloc[:0]
     )
-    short_lines_accepted = bool(len(short_lines)) and settings.short_line_acceptance is not None
+    short_lines_accepted = (
+        bool(len(short_lines))
+        and settings.short_line_acceptance is not None
+        and _covered(
+            state, "short_line_acceptance", settings.short_line_acceptance, short_lines["start_utc"]
+        )
+    )
     if len(short_lines):
         state.metrics["provisional_short_line_km"] = float(short_lines["length_m"].sum()) / 1000.0
     if short_lines_accepted:
@@ -106,7 +115,10 @@ def sensor_noise(state: ProcessingState, lines, settings: CampaignSettings) -> N
     )
     state.metrics["sensor_noise_limit_nt"] = settings.sensor_noise_max_nt
     state.checks["sensor_noise_within_limit"] = sensor_noise_valid
-    state.checks["sensor_qaqc_valid"] = bool(sensor_noise_valid and settings.sensor_qaqc_validated)
+    validated = bool(settings.sensor_qaqc_validated) and _covered(
+        state, "sensor_qaqc_acceptance", settings.sensor_qaqc_acceptance, lines["start_utc"]
+    )
+    state.checks["sensor_qaqc_valid"] = bool(sensor_noise_valid and validated)
     if settings.sensor_qaqc_acceptance is not None:
         state.metrics["sensor_qaqc_basis"] = _declared(settings.sensor_qaqc_acceptance)
     if not settings.sensor_qaqc_validated:
@@ -181,7 +193,12 @@ def vertical_reference(
     terrain_samples_complete = bool(
         dem_path is not None and Path(dem_path).is_file() and observations["agl_m"].notna().all()
     )
-    vertical_reference_valid = bool(settings.vertical_reference_validated)
+    vertical_reference_valid = bool(settings.vertical_reference_validated) and _covered(
+        state,
+        "vertical_reference_acceptance",
+        settings.vertical_reference_acceptance,
+        observations["timestamp_utc"],
+    )
     terrain_complete = bool(terrain_samples_complete and vertical_reference_valid)
     state.checks["terrain_samples_complete"] = terrain_samples_complete
     state.checks["vertical_reference_validated"] = vertical_reference_valid
@@ -201,6 +218,36 @@ def vertical_reference(
             "unvalidated."
         )
     return terrain_samples_complete, terrain_complete
+
+
+def _covered(state: ProcessingState, name: str, acceptance, times) -> bool:
+    """Whether the declaration ``name`` covers every UTC day of ``times``, the acquisitions its
+    check judges; without a declaration, True, the check then resting on its own flag. Records
+    the coverage on ``state`` and names a day it leaves out, or, for a declaration that names no
+    flights, the days flown after it was made."""
+
+    import pandas as pd
+
+    if acceptance is None:
+        return True
+    stamps = pd.to_datetime(pd.Series(times), utc=True, format="mixed")
+    days = stamps.dt.strftime("%Y-%m-%d").fillna("no recorded time").tolist()
+    coverage = declaration_coverage(acceptance, days)
+    state.metrics[f"{name}_coverage"] = json.dumps(coverage)
+    if coverage["uncovered_days"]:
+        state.gaps.append(
+            f"The {name} of {acceptance['accepted_on']} covers the flights of "
+            f"{acceptance['flights_from']} to {acceptance['flights_until']}; those of "
+            f"{', '.join(coverage['uncovered_days'])} are not covered, so its check fails "
+            "until a declaration covers them."
+        )
+    elif coverage["days_after_declaration"]:
+        state.gaps.append(
+            f"The {name} of {acceptance['accepted_on']} names no flights, so it is applied to "
+            f"the flights of {', '.join(coverage['days_after_declaration'])}, flown after it was "
+            "made, which it cannot have reviewed."
+        )
+    return bool(coverage["covers"])
 
 
 def _declared(acceptance: dict[str, str]) -> str:

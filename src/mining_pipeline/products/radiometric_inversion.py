@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from mining_pipeline.core.radiometrics import height
 from mining_pipeline.products.map_sheets import MISSING, percent
 from mining_pipeline.products.radiometric_sheets import Sheet, map_view, render, terrain_shade
 from mining_pipeline.products.radiometrics import _write_grid
@@ -115,7 +116,7 @@ def layer_notes(quantity: str, layer: str, entry: dict, attenuation: dict, tag: 
         notes.append(
             f"Attenuation {_number(attenuation.get('mu_per_m'))} per m "
             f"({_number(interval[0])}-{_number(interval[1])}), "
-            f"{'repeated passes' if attenuation.get('basis', '').startswith('repeated') else 'climbs'}."
+            f"{height.describe_source(attenuation)}."
         )
     if layer == "anomaly_sigma":
         notes.append(

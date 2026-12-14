@@ -117,3 +117,66 @@ def test_three_dimensional_inversion_filters_mapped_geometry_before_meshing(tmp_
             support, tmp_path, data_prefix="Test", target_epsg=32649, terrain_of=None
         )
     assert not (tmp_path / "inversion" / "IP_3D").exists()
+
+
+def _remote_reading(a, b, m, n, *, r_ohm, line="L1", located=(True, True)):
+    """One world-placed reading whose B and N are remote electrodes, ``located`` saying which
+    stand at a declared position (``geometry.place_remote_electrodes``)."""
+
+    row = {"line_id": line, "r_ohm": r_ohm, "use_dc": True, "remote_b": True, "remote_n": True}
+    for end, east in zip("abmn", (a, b, m, n), strict=True):
+        row.update({f"e_{end}": 500000.0 + east, f"n_{end}": 5400000.0, f"z_{end}_terrain": 900.0})
+    row["remote_b_located"], row["remote_n_located"] = located
+    return row
+
+
+def test_a_reciprocal_exchanges_the_same_remote_electrodes():
+    """IP-08: the current remote at 100 m and the potential remote at 200 m are two electrodes;
+    a reading pairs only with the one that swaps the same four electrodes."""
+
+    genuine = pd.DataFrame(
+        [
+            _remote_reading(0.0, 100.0, 30.0, 200.0, r_ohm=2.0),
+            _remote_reading(30.0, 200.0, 0.0, 100.0, r_ohm=2.2),
+        ]
+    )
+    rows, summary = reciprocal_diagnostics(genuine)
+    assert rows.has_dc_reciprocal.all() and summary["paired_observations"] == 2
+    np.testing.assert_allclose(rows.dc_reciprocal_relative_error, 0.2 / 2.1)
+
+    swapped_near_only = pd.DataFrame(
+        [
+            _remote_reading(0.0, 100.0, 30.0, 200.0, r_ohm=2.0),
+            _remote_reading(30.0, 100.0, 0.0, 200.0, r_ohm=2.0),
+        ]
+    )
+    rows, summary = reciprocal_diagnostics(swapped_near_only)
+    assert not rows.has_dc_reciprocal.any() and summary["paired_observations"] == 0
+
+
+def test_a_remote_of_unknown_position_pairs_only_within_its_own_line():
+    """A remote nobody placed is taken at infinity, as the forward model takes it; another
+    line's remote is another electrode even where the near electrodes coincide."""
+
+    unknown = {"located": (False, False)}
+    same_line = pd.DataFrame(
+        [
+            _remote_reading(0.0, 9e4, 30.0, 9e4, r_ohm=2.0, **unknown),
+            _remote_reading(30.0, 9e4, 0.0, 9e4, r_ohm=2.0, **unknown),
+        ]
+    )
+    rows, summary = reciprocal_diagnostics(same_line)
+    assert rows.has_dc_reciprocal.all()
+    assert summary["readings_with_remote_at_infinity"] == 2
+    across_lines = same_line.assign(line_id=["L1", "L2"])
+    rows, summary = reciprocal_diagnostics(across_lines)
+    assert not rows.has_dc_reciprocal.any()
+    # A placed remote never stands in for one of unknown position.
+    mixed = pd.DataFrame(
+        [
+            _remote_reading(0.0, 100.0, 30.0, 200.0, r_ohm=2.0),
+            _remote_reading(30.0, 200.0, 0.0, 100.0, r_ohm=2.0, **unknown),
+        ]
+    )
+    rows, _summary = reciprocal_diagnostics(mixed)
+    assert not rows.has_dc_reciprocal.any()

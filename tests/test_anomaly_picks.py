@@ -121,15 +121,23 @@ def test_the_analytic_signal_is_picked_unless_the_reduction_to_the_pole_is_accep
         (-1.0, 66.5, "negative", True),
         (1.0, 66.5, "positive", False),
         (-1.0, 30.0, "negative", False),
-        (1.0, -60.0, "positive", True),
+        (1.0, -60.0, "positive", False),
+        (-1.0, -60.0, "negative", True),
     ],
-    ids=["low-under-steep-north", "high-under-steep-north", "low-near-equator", "high-south"],
+    ids=[
+        "low-under-steep-north",
+        "high-under-steep-north",
+        "low-near-equator",
+        "high-south",
+        "low-south",
+    ],
 )
-def test_a_dominant_lobe_against_the_inducing_field_indicates_remanence(
+def test_a_dominant_low_under_a_steep_field_is_flagged_in_either_hemisphere(
     boundary, sign, inclination, polarity, remanence
 ):
     """Nudengiin Khar's strongest walking anomaly is a 2,015 nT low under a field inclined 66
-    degrees down: induction alone gives a dominant high there."""
+    degrees down: induction alone gives a dominant high there, and under a field inclined 60
+    degrees up as well (MAG-04)."""
 
     residual = _noise() + _body(sign) - _body(sign, centre=(200, 215)) * 0.3
     grids = {"residual_tmi": residual, "analytic_signal": np.abs(_body(1.0)) + np.abs(_noise())}
@@ -142,3 +150,54 @@ def test_a_dominant_lobe_against_the_inducing_field_indicates_remanence(
     assert abs(top.dominant_lobe_nt) > 1_500.0
     summary = anomalies.pick_summary(picks, grids)
     assert summary["anomaly_picks_remanence_indicated"] == int(picks["remanence_indicated"].sum())
+
+
+def _induced_dipole_tmi(inclination_deg: float, declination_deg: float, contrast: float):
+    """The total-field anomaly over a grid 100 m above a small induced body: a dipole magnetised
+    along the inducing field's unit vector, its field projected on that same vector."""
+
+    inclination, declination = np.radians(inclination_deg), np.radians(declination_deg)
+    field = np.array(
+        [
+            np.cos(inclination) * np.sin(declination),
+            np.cos(inclination) * np.cos(declination),
+            -np.sin(inclination),
+        ]
+    )
+    east, north = np.meshgrid(np.arange(-400.0, 401.0, 10.0), np.arange(-400.0, 401.0, 10.0))
+    offset = np.stack((east, north, np.full(east.shape, 100.0)), axis=-1)
+    distance = np.linalg.norm(offset, axis=-1)
+    moment = contrast * field
+    along = offset @ moment
+    dipole = (3.0 * along[..., None] * offset / distance[..., None] ** 2 - moment) / distance[
+        ..., None
+    ] ** 3
+    return 1e9 * (dipole @ field)
+
+
+@pytest.mark.parametrize("inclination", [50.0, 66.5, 89.0])
+@pytest.mark.parametrize("contrast", [1.0, -1.0])
+def test_reversing_the_inducing_field_changes_no_induced_anomaly_and_no_flag(inclination, contrast):
+    """Induced anomalies are unchanged when the field is reversed (u to -u leaves u'Tu alone), so
+    an induced body of positive contrast is a dominant high in both hemispheres and the flag,
+    a sign observation, does not follow the hemisphere (audit of 13cc647d, MAG-04)."""
+
+    north = _induced_dipole_tmi(inclination, 10.0, contrast)
+    south = _induced_dipole_tmi(-inclination, 190.0, contrast)
+    assert south == pytest.approx(north, rel=1e-12, abs=1e-12)
+    centre = north.shape[0] // 2
+    lobes = [anomalies._dominant_lobe(grid, centre, centre, 30.0) for grid in (north, south)]
+    assert lobes[0] == pytest.approx(lobes[1])
+    assert np.sign(lobes[0]) == np.sign(contrast)
+    flags = [
+        anomalies._remanence_indicated(lobe, sign * inclination)
+        for lobe, sign in zip(lobes, (1.0, -1.0), strict=True)
+    ]
+    assert flags[0] is flags[1] is (contrast < 0)
+
+
+def test_the_flag_s_basis_claims_no_impossibility():
+    basis = anomalies.REMANENCE_BASIS
+    assert "cannot be produced" not in basis
+    for cause in ("remanent", "less magnetic", "neighbour"):
+        assert cause in basis

@@ -116,36 +116,51 @@ def chargeability_groups(line_facts, resistivity_only) -> tuple[ChargeabilityGro
 
 
 def partition(outlines: Sequence[Any], electrodes: Sequence[np.ndarray]) -> list[Any]:
-    """Each fit's ground: its ``outline`` less the ground it shares with another fit's outline
-    that lies nearer that fit's electrodes (``electrodes``, easting and northing first, one array
-    per fit). The grounds then meet without overlapping, along the line midway between the two
-    fits' nearest electrodes."""
+    """Each fit's ground: the part of its ``outline`` where no other fit whose outline also
+    holds the ground has an electrode nearer (``electrodes``, easting and northing first, one
+    array per fit). Two fits' grounds meet along the line midway between their nearest
+    electrodes, the grounds together cover every outline, and a third fit's electrodes, nearer
+    or not, take nothing outside its own outline.
+
+    Fits are compared two at a time, each pair over its own electrodes only. An electrode two
+    fits share is the first's, the fit of most lines (``chargeability_groups``)."""
 
     if len(outlines) < 2:
         return list(outlines)
     from shapely import MultiPoint, voronoi_polygons
+    from shapely.geometry import Polygon
     from shapely.ops import unary_union
 
-    points: list[tuple[float, float]] = []
-    owner: list[int] = []
-    seen: set[tuple[float, float]] = set()
-    for index, positions in enumerate(electrodes):
-        for x, y in np.round(np.asarray(positions, float)[:, :2], 3):
-            if (x, y) not in seen:
-                seen.add((x, y))
-                points.append((float(x), float(y)))
-                owner.append(index)
-    cells = voronoi_polygons(
-        MultiPoint(points), extend_to=unary_union(list(outlines)).envelope, ordered=True
-    )
-    nearer = [
-        unary_union([cell for cell, own in zip(cells.geoms, owner, strict=True) if own == index])
-        for index in range(len(outlines))
-    ]
+    envelope = unary_union(list(outlines)).envelope
+
+    def nearer(first: int, second: int) -> tuple[Any, Any]:
+        points: list[tuple[float, float]] = []
+        owner: list[int] = []
+        seen: set[tuple[float, float]] = set()
+        for index in (first, second):
+            for x, y in np.round(np.asarray(electrodes[index], float)[:, :2], 3):
+                if (x, y) not in seen:
+                    seen.add((x, y))
+                    points.append((float(x), float(y)))
+                    owner.append(index)
+        if len(set(owner)) < 2:
+            mine = owner[0] == first
+            return (envelope, Polygon()) if mine else (Polygon(), envelope)
+        cells = voronoi_polygons(MultiPoint(points), extend_to=envelope, ordered=True)
+        return tuple(
+            unary_union([cell for cell, own in zip(cells.geoms, owner, strict=True) if own == i])
+            for i in (first, second)
+        )
+
+    regions: dict[tuple[int, int], Any] = {}
+    for first in range(len(outlines)):
+        for second in range(first + 1, len(outlines)):
+            mine, theirs = nearer(first, second)
+            regions[first, second], regions[second, first] = mine, theirs
     grounds = []
     for index, outline in enumerate(outlines):
         taken = [
-            other.difference(nearer[index])
+            other.difference(regions[index, position])
             for position, other in enumerate(outlines)
             if position != index
         ]
@@ -155,22 +170,32 @@ def partition(outlines: Sequence[Any], electrodes: Sequence[np.ndarray]) -> list
 
 def owners(x, y, grounds: Sequence[Any], electrodes: Sequence[np.ndarray]) -> np.ndarray:
     """The fit each cell takes its chargeability from, numbered from 1: the one whose ground
-    holds the cell's column, else the one with the electrode nearest it."""
+    holds the cell's column; on the edge two or more grounds share, the one of those with the
+    electrode nearest it (the first on a tie); else the one with the electrode nearest it."""
 
     x, y = np.asarray(x, float), np.asarray(y, float)
     if len(grounds) == 1:
         return np.ones(len(x), dtype=int)
     from scipy.spatial import KDTree
-    from shapely import contains_xy
+    from shapely import contains_xy, intersects_xy
 
-    nearest = np.full(len(x), np.inf)
-    owner = np.zeros(len(x), dtype=int)
-    for number, positions in enumerate(electrodes, 1):
-        distance, _ = KDTree(np.asarray(positions, float)[:, :2]).query(np.c_[x, y])
-        closer = distance < nearest
-        owner[closer], nearest[closer] = number, distance[closer]
-    for number, ground in enumerate(grounds, 1):
-        owner[contains_xy(ground, x, y)] = number
+    distances = np.array(
+        [
+            KDTree(np.asarray(positions, float)[:, :2]).query(np.c_[x, y])[0]
+            for positions in electrodes
+        ]
+    )
+    # The first of equally near fits, as a strict comparison fit by fit keeps it.
+    owner = np.argmin(distances, axis=0) + 1
+    inside = np.array([contains_xy(ground, x, y) for ground in grounds])
+    edge = ~inside.any(axis=0)
+    covering = np.array([intersects_xy(ground, x[edge], y[edge]) for ground in grounds])
+    shared = np.flatnonzero(edge)[covering.sum(axis=0) >= 2]
+    if shared.size:
+        eligible = covering[:, covering.sum(axis=0) >= 2]
+        owner[shared] = np.argmin(np.where(eligible, distances[:, shared], np.inf), axis=0) + 1
+    for number, held in enumerate(inside, 1):
+        owner[held] = number
     return owner
 
 

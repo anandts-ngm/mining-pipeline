@@ -40,12 +40,15 @@ from mining_pipeline.core.magnetics.inversion_scopes import (
 from mining_pipeline.core.magnetics.model_quality import (
     AMPLITUDE_AT_BOUND,
     IN_CORE,
+    MVI_STAGES,
     SUSCEPTIBILITY_AT_BOUND,
     ZERO_BOUND_TOLERANCE_SI,
     held_at_bounds,
     mvi_model_stage,
+    mvi_stage,
     settings_fit_quality,
 )
+from mining_pipeline.core.magnetics.observation_tables import original_support, write_residuals
 from mining_pipeline.core.magnetics.receiver_heights import stand_above_ground
 from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 from mining_pipeline.core.magnetics.response_validation import (
@@ -84,7 +87,7 @@ class _FitDelivery:
 
         label = "Scalar" if kind == "scalar" else "MVI"
         prepared = self.prepared
-        residual_path = _write_residuals(
+        residual_path = write_residuals(
             self.frame,
             prepared["indices"],
             prepared["observed"],
@@ -267,6 +270,7 @@ def _invert_scope(
         active,
     )
     prepared["locations"] = off_node_planes(placed, mesh, cell)
+    outputs.append(original_support(frame, prepared, mesh, active, cell, scope_dir, name))
     constraint_model = constraint_models.build_for_scope(
         mesh,
         active,
@@ -543,6 +547,7 @@ def _vector_models(fit, fitted, region, outputs, response_validation, metrics) -
         },
         fit.scope_dir / f"{fit.scope}_MVI_Sparse_Spherical_Model_v01.vtu",
         settings.target_epsg,
+        mvi_stage=mvi_stage(diagnostics),
     )
     rmse, nrms = fit.deliver("mvi", vector, predicted, path, outputs, response_validation)
     metrics[f"{fit.scope}_mvi_rmse_nt"] = rmse
@@ -827,6 +832,8 @@ def _scope_record(
         "mvi": "Cartesian smooth start followed by sparse spherical inversion"
         if irls
         else "Smooth Cartesian inversion cooled to the target misfit; no sparse spherical stage",
+        # The stage that made the MVI model, which its file's name does not tell.
+        "mvi_model_stage": None if vector is None else mvi_stage(vector["diagnostics"]),
         "depth_of_investigation": scalar["doi"],
         "mvi_depth_of_investigation": NO_MVI_DOI if vector is None else vector["doi"],
         **_posterior_entry(scope, scalar, vector),
@@ -1302,7 +1309,10 @@ def _mesh(
     return mesh, active
 
 
-def _write_model(mesh, active, models, path: Path, epsg: int):
+def _write_model(mesh, active, models, path: Path, epsg: int, *, mvi_stage: str | None = None):
+    """The model's cell arrays on the whole mesh as VTU; an MVI model also names the stage of
+    the vector fit that made it (``model_quality.MVI_STAGES``)."""
+
     full = {}
     for name, values in models.items():
         array = np.full(mesh.nC, np.nan)
@@ -1313,6 +1323,9 @@ def _write_model(mesh, active, models, path: Path, epsg: int):
     if "magnetization_declination_deg" in models:
         vtk.field_data["magnetization_coordinate_axes"] = ["x grid easting; y grid northing; z up"]
         vtk.field_data["magnetization_declination_reference"] = ["projected grid north"]
+    if mvi_stage is not None:
+        vtk.field_data["mvi_stage"] = [mvi_stage]
+        vtk.field_data["mvi_stage_description"] = [MVI_STAGES[mvi_stage]]
     vtk.save(path)
     return path
 
@@ -1335,45 +1348,6 @@ def _uncertainty_summary(prepared) -> dict[str, float]:
             out[f"{label}_median"] = float(np.median(values))
             out[f"{label}_p95"] = float(np.percentile(values, 95))
     return out
-
-
-def _write_residuals(frame, indices, observed, predicted, path: Path, *, prepared=None):
-    selected = frame.iloc[indices].copy()
-    if prepared is not None:
-        import geopandas as gpd
-
-        locations = prepared["locations"]
-        selected["source_easting_m"] = selected.geometry.x
-        selected["source_northing_m"] = selected.geometry.y
-        selected["source_gps_altitude_m"] = selected["gps_altitude_m"]
-        selected.geometry = gpd.points_from_xy(locations[:, 0], locations[:, 1], crs=frame.crs)
-        selected["easting_m"] = locations[:, 0]
-        selected["northing_m"] = locations[:, 1]
-        selected["gps_altitude_m"] = locations[:, 2]
-        selected["terrain_m"] = prepared["topography"][:, 2]
-        selected["agl_m"] = locations[:, 2] - prepared["topography"][:, 2]
-        selected["uncertainty_nt"] = prepared["uncertainty"]
-        # A block-averaged bin's uncertainty is its readings' and its representation error
-        # together; both parts are kept so a reader can tell sensor noise from binning.
-        for key in (
-            "reading_uncertainty",
-            "position_uncertainty",
-            "representation_uncertainty",
-            "continuation_misfit_uncertainty",
-            "continuation_lolo_uncertainty",
-        ):
-            if key in prepared:
-                selected[f"{key}_nt"] = prepared[key]
-        for key in ("bin_gradient_nt_m", "diurnal_uncorrected_fraction"):
-            if key in prepared:
-                selected[key] = prepared[key]
-        selected["observation_selection"] = prepared["selection"]
-        selected["removed_median_nt"] = prepared["removed_median_nt"]
-    selected["observed_nt"] = observed
-    selected["predicted_nt"] = predicted
-    selected["residual_nt"] = observed - predicted
-    selected.to_parquet(path, index=False, compression="zstd")
-    return path
 
 
 def _full_model(mesh, active, values):

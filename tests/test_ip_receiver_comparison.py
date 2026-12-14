@@ -37,6 +37,47 @@ def test_a_decays_mean_over_an_interval_holds_each_window_over_its_own_time():
     assert np.isnan(window_mean(values, [[0, 100], [100, 200], [200, 300]], (50, 400))).all()
 
 
+def test_a_mean_needs_every_moment_of_its_interval_observed_once():
+    """IP-09: windows [0, 2] and [1, 3] sum to the length of [0, 4], but the last unit was never
+    observed and [1, 2] twice. Summed length is not coverage."""
+
+    values = np.array([[1.0, 2.0]])
+    assert np.isnan(window_mean(values, [[0, 2], [1, 3]], (0, 4))).all()
+    # Overlapping windows inside a covered interval are ambiguous too.
+    assert np.isnan(
+        window_mean(np.array([[1.0, 2.0, 3.0]]), [[0, 2], [1, 3], [2, 4]], (0, 4))
+    ).all()
+    # A gap between windows inside the interval leaves it uncovered.
+    assert np.isnan(window_mean(np.array([[1.0, 2.0]]), [[0, 1.5], [2, 4]], (0, 4))).all()
+    # Exactly tiled windows with fractional ends give the constant they hold, whatever the
+    # windows outside the interval, and a value missing outside the interval does not matter.
+    tiled = [[0.0, 0.25], [0.25, 1.75], [1.75, 4.0], [4.0, 9.0]]
+    np.testing.assert_allclose(
+        window_mean(np.array([[5.0, 5.0, 5.0, np.nan]]), tiled, (0.1, 3.9)), [5.0]
+    )
+    # Stored out of time order, the same windows give the same mean.
+    order = [2, 0, 3, 1]
+    np.testing.assert_allclose(
+        window_mean(
+            np.array([[1.0, 2.0, 3.0, np.nan]])[:, order], [tiled[i] for i in order], (0.1, 3.9)
+        ),
+        window_mean(np.array([[1.0, 2.0, 3.0, np.nan]]), tiled, (0.1, 3.9)),
+    )
+
+
+def test_a_definition_refuses_decay_windows_that_overlap():
+    with pytest.raises(ValueError, match="overlap"):
+        ChargeabilityDefinition(
+            receiver="R", window_ms=(0.0, 4.0), unit="ms",
+            decay_windows_ms=((0.0, 2.0), (1.0, 3.0)), decay_window_mv_v=0.1,
+        )  # fmt: skip
+    # Touching windows and gaps between them are a receiver's own layout.
+    ChargeabilityDefinition(
+        receiver="R", window_ms=(0.0, 4.0), unit="ms",
+        decay_windows_ms=((0.0, 2.0), (2.0, 3.0), (3.5, 4.0)), decay_window_mv_v=0.1,
+    )  # fmt: skip
+
+
 def test_decay_windows_are_declared_with_their_unit_and_kept_in_the_record():
     with pytest.raises(ValueError, match="with the mV/V"):
         ChargeabilityDefinition(

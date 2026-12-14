@@ -64,16 +64,14 @@ def test_a_block_averaged_survey_combines_reading_and_bin_uncertainty(tmp_path):
     # surroundings the sensor's error stands.
     assert spread.max() > 10 * reading.max() and np.median(prepared["uncertainty"]) < 5.0
     # Both parts are kept with the run: in the residual table and summarised in the metadata.
-    from mining_pipeline.core.magnetics.numerical_inversion import (
-        _uncertainty_summary,
-        _write_residuals,
-    )
+    from mining_pipeline.core.magnetics.numerical_inversion import _uncertainty_summary
+    from mining_pipeline.core.magnetics.observation_tables import write_residuals
 
     summary = _uncertainty_summary(prepared)
     assert summary["reading_median"] == 2.0
     assert summary["representation_p95"] == pytest.approx(np.percentile(spread, 95))
     observed = prepared["observed"]
-    path = _write_residuals(
+    path = write_residuals(
         frame, prepared["indices"], observed, observed, tmp_path / "r.parquet", prepared=prepared
     )
     written = pd.read_parquet(path)
