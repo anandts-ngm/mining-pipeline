@@ -479,3 +479,96 @@ def test_declared_native_dataset_aliases_keep_semantic_product_selection_and_unc
         .bands[0]
         .source_record_locator.startswith("provider_reflectance[")
     )
+
+
+def _dated(path, *, day="2026-01-01", line="emit20260101t000000_o00001_s000", wavelengths=None):
+    with _h5().File(path, "a") as file:
+        file.attrs["time_coverage_start"] = f"{day}T00:00:00+0000"
+        file.attrs["flight_line"] = line
+        file.attrs["product_version"] = "V001"
+        if wavelengths is not None:
+            del file["sensor_band_parameters/wavelengths"]
+            file["sensor_band_parameters/wavelengths"] = wavelengths
+    return path
+
+
+def test_emit_companion_files_must_come_from_the_reflectance_acquisition(tmp_path):
+    """SAT-09: masks and uncertainties of another flight of the same detector shape were bound
+    to the reflectance by shape alone. A companion that names another date, flight line, grid or
+    band order is refused; the exact counterpart is accepted, and a companion that names no
+    identity is accepted with the missing identifiers recorded as not verified."""
+
+    source = _dated(_emit(tmp_path / "rfl.nc"))
+    twin = _dated(_emit(tmp_path / "twin.nc"))
+    companions: dict[str, dict[str, str]] = {
+        "quality": {"source": twin.name, "dataset": "quality"},
+        "uncertainty": {"source": twin.name},
+    }
+    spec = {"sensor": "EMIT", "product": "L2A", "source": source.name, "tile_size": 2}
+    spec.update(companions)
+    with _h5().File(twin, "a") as file:
+        file["reflectance_uncertainty"] = np.full((2, 2, 3), 0.02, dtype="float32")
+    accepted = hyperspectral.process_scene(spec, tmp_path / "same", base=tmp_path)
+    record = {row["role"]: row for row in accepted["facts"]["companions"]}
+    assert set(record) == {"quality", "uncertainty"}
+    assert "flight_line" in record["uncertainty"]["verified"]
+    assert "wavelengths" in record["uncertainty"]["verified"]
+    for change, value in (
+        ("day", "2026-03-01"),
+        ("line", "emit20260301t000000_o00002_s000"),
+        ("wavelengths", [2200.0, 650.0, 2400.0]),
+    ):
+        other = tmp_path / f"other_{change}.nc"
+        _dated(_emit(other), **{change: value})
+        with _h5().File(other, "a") as file:
+            file["reflectance_uncertainty"] = np.full((2, 2, 3), 0.02, dtype="float32")
+        # A mask has no spectral bands: only a spectral companion is held to the band order.
+        for role in ("uncertainty",) if change == "wavelengths" else ("quality", "uncertainty"):
+            trial = {**spec, role: {**companions[role], "source": other.name}}
+            with pytest.raises(ValueError, match="another acquisition|band order"):
+                hyperspectral.process_scene(trial, tmp_path / f"{change}_{role}", base=tmp_path)
+    shifted = _dated(_emit(tmp_path / "shifted.nc"))
+    with _h5().File(shifted, "a") as file:
+        file.attrs["geotransform"] = [104.0, 0.0005, 0.0, 44.0, 0.0, -0.0005]
+    with pytest.raises(ValueError, match="another acquisition"):
+        hyperspectral.process_scene(
+            {**spec, "quality": {"source": shifted.name, "dataset": "quality"}},
+            tmp_path / "shifted",
+            base=tmp_path,
+        )
+    bare = tmp_path / "bare.nc"
+    with _h5().File(bare, "w") as file:
+        file["reflectance_uncertainty"] = np.full((2, 2, 3), 0.02, dtype="float32")
+    result = hyperspectral.process_scene(
+        {**spec, "uncertainty": {"source": bare.name}}, tmp_path / "bare", base=tmp_path
+    )
+    unverified = {row["role"]: row for row in result["facts"]["companions"]}["uncertainty"]
+    assert {"flight_line", "time_coverage_start"} <= set(unverified["unverified"])
+    assert not unverified["verified"]
+
+
+def test_emit_quality_bands_must_name_flags_in_the_mask_legend(tmp_path):
+    """SAT-09: a declared quality band that the mask's own legend names as a continuous
+    quantity (aerosol depth, water vapour) is not a flag and cannot screen pixels."""
+
+    source = _dated(_emit(tmp_path / "rfl.nc"))
+    mask = _dated(_emit(tmp_path / "mask.nc", reflectance=False))
+    with _h5().File(mask, "a") as file:
+        file["mask"] = np.zeros((2, 2, 3), dtype="float32")
+        file["sensor_band_parameters/mask_bands"] = np.array(
+            [b"Cloud flag", b"AOD550", b"Aggregate Flag"]
+        )
+    spec = {
+        "sensor": "EMIT",
+        "product": "L2A",
+        "source": source.name,
+        "quality": {"source": mask.name, "dataset": "mask", "bands": [1, 3]},
+        "tile_size": 2,
+    }
+    hyperspectral.process_scene(spec, tmp_path / "flags", base=tmp_path)
+    with pytest.raises(ValueError, match="AOD550"):
+        hyperspectral.process_scene(
+            {**spec, "quality": {**spec["quality"], "bands": [1, 2]}},
+            tmp_path / "aerosol",
+            base=tmp_path,
+        )
