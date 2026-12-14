@@ -45,6 +45,86 @@ def test_the_envelope_keeps_a_column_no_more_constrained_than_the_ground_above_i
     np.testing.assert_allclose(enveloped, [0.1, 0.5, 0.1, 0.1, 0.5])
 
 
+def _two_columns_through_a_wide_cell(x0=0.0, z0=0.0, mirrored=False):
+    """Two 10 m columns, a 20 m cell spanning both, and the two columns again beneath it: the
+    coarse-to-fine transition of an adaptive mesh. The left column turns unconstrained at
+    15 m below its first constrained cell; the right one stays constrained."""
+
+    left, right = (15.0, 5.0) if mirrored else (5.0, 15.0)
+    centres = np.array(
+        [[left, -5], [left, -15], [right, -5], [right, -15], [10, -25], [left, -35], [right, -35]],
+        float,
+    ) + [x0, z0]
+    widths = np.array([[10, 10]] * 4 + [[20, 10]] + [[10, 10]] * 2, float)
+    index = np.array([0.1, 0.8, 0.1, 0.1, 0.1, 0.1, 0.2])
+    return index, centres, widths, -(centres[:, 1] - z0)
+
+
+def _shared_column_pairs(centres, widths):
+    """Each (upper, lower) pair of cells that share some of their horizontal extent."""
+
+    lower, upper = centres - widths / 2, centres + widths / 2
+    pairs = []
+    for a in range(len(centres)):
+        for b in range(len(centres)):
+            overlap = np.minimum(upper[a, :-1], upper[b, :-1]) - np.maximum(
+                lower[a, :-1], lower[b, :-1]
+            )
+            if (overlap > 1e-9).all() and centres[a, -1] > centres[b, -1]:
+                pairs.append((a, b))
+    return pairs
+
+
+def test_the_envelope_holds_beneath_a_wide_cell_and_a_second_pass_changes_nothing():
+    """IP-06: the wide cell takes the left column's 0.8, so the right column's cell beneath it
+    must not read 0.2, constrained under the 0.4 cut, below ground that is not."""
+
+    threshold = 0.4
+    for x0, z0, mirrored in ((0.0, 0.0, False), (0.0, 0.0, True), (512_345.0, 1_634.0, False)):
+        index, centres, widths, depths = _two_columns_through_a_wide_cell(x0, z0, mirrored)
+        enveloped = depth_envelope(index, centres, widths, depths, threshold)
+        np.testing.assert_allclose(enveloped, [0.1, 0.8, 0.1, 0.1, 0.8, 0.8, 0.8])
+        again = depth_envelope(enveloped, centres, widths, depths, threshold)
+        np.testing.assert_array_equal(again, enveloped)
+        for a, b in _shared_column_pairs(centres, widths):
+            assert enveloped[b] >= enveloped[a] or index[a] > threshold, (a, b)
+
+
+def test_the_envelope_holds_through_coarsening_and_refining_in_both_horizontal_directions():
+    rng = np.random.default_rng(6)
+    fine = [(x, y) for x in (5.0, 15.0) for y in (5.0, 15.0)]
+    centres = np.array(
+        [[x, y, -5.0] for x, y in fine]
+        + [[x, y, -15.0] for x, y in fine]
+        + [[10.0, 10.0, -25.0]]
+        + [[x, y, -35.0] for x, y in fine]
+        + [[10.0, 10.0, -50.0]]
+    )
+    widths = np.array([[10.0, 10.0, 10.0]] * 8 + [[20.0, 20.0, 10.0]] + [[10.0, 10.0, 10.0]] * 4)
+    widths = np.vstack([widths, [[20.0, 20.0, 20.0]]])
+    depths = -centres[:, 2]
+    pairs = _shared_column_pairs(centres, widths)
+    for _ in range(200):
+        index = rng.uniform(0.0, 1.0, len(centres))
+        index[rng.uniform(size=len(index)) < 0.1] = np.nan
+        enveloped = depth_envelope(index, centres, widths, depths, 0.4)
+        assert np.all(np.isnan(enveloped) == np.isnan(index))
+        finite = np.isfinite(index)
+        assert np.all(enveloped[finite] >= index[finite])
+        np.testing.assert_array_equal(
+            depth_envelope(enveloped, centres, widths, depths, 0.4), enveloped
+        )
+        order = rng.permutation(len(centres))
+        np.testing.assert_array_equal(
+            depth_envelope(index[order], centres[order], widths[order], depths[order], 0.4),
+            enveloped[order],
+        )
+        # Below a cell at or under the cut every cell sharing its ground is at least as large.
+        for a, b in pairs:
+            if finite[a] and finite[b] and index[a] <= 0.4:
+                assert enveloped[b] >= enveloped[a], (a, b)
+
+
 def test_the_index_is_scaled_to_the_bottom_of_the_mesh_or_refused():
     centres = np.array([[0.0, -5.0], [0.0, -15.0], [0.0, -25.0]])
     widths = np.full((3, 2), 10.0)
