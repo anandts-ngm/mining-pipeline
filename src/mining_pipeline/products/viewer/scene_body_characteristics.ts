@@ -148,9 +148,14 @@ const SceneBodyCharacteristics = (() => {
         if (finite(c.ensemble_share)) rows.push(["Ensemble", format("Every member of its model's ensemble holds {0} of its cells", percent(c.ensemble_share))]);
         if (c.members) rows.push(["Ensemble", c.members.present ? format("{0} of {1} members draw it, keeping a median {2} of its cells", c.members.present, c.members.count, percent(c.members.kept_share)) : format("None of {0} members draws it", c.members.count)]);
         if (c.plane_spread_deg) rows.push(["Plane spread", format("{0}° median, {1}° at P90, over the variants that keep a plane", number(c.plane_spread_deg[0]), number(c.plane_spread_deg[1]))]);
+        // A span from the highest cutoff to the lowest only where both sides of its level were
+        // tested and it is found at each (target_geometry.threshold_extent_record).
         if (finite(c.threshold_volume_ratio)) rows.push(["Volume across the cutoffs", format(c.threshold_extent_status === "unresolved"
             ? "{0} times from the highest cutoff to the lowest: at the lower it merges with the ground around it"
+            : c.threshold_extent_status === "one_sided" ? "{0} times across the cutoffs on one side of its level only: its edge on the other side was not tested"
             : "{0} times from the highest cutoff to the lowest, under the tenfold that would merge it with the ground around it", number(c.threshold_volume_ratio, 1))]);
+        else if (c.threshold_extent_status === "disappears") rows.push(["Volume across the cutoffs", say("None: it is absent at a tested cutoff, so its size is known only where it is found")]);
+        else if (c.threshold_extent_status === "not_tested") rows.push(["Volume across the cutoffs", say("Not tested: every cutoff coincides with its own level")]);
         rows.push(["Cell size", format("{0} m cells: no length is known more finely than a cell", number(c.cell_m, 1))]);
         const table = levels(c);
         return table ? {title: "Continuity and uncertainty", open: true, rows, table} : {title: "Continuity and uncertainty", open: true, rows};

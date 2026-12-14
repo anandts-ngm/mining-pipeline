@@ -759,6 +759,9 @@ const SceneI18n = (() => {
         '{0}° median, {1}° at P90, over the variants that keep a plane': 'хавтгайтай хувилбаруудаар медиан {0}°, P90-д {1}°',
         '{0} times from the highest cutoff to the lowest: at the lower it merges with the ground around it': 'хамгийн өндөр хязгаараас хамгийн нам хүртэл {0} дахин: нам хязгаарт эргэн тойрныхоо газартай нийлдэг',
         '{0} times from the highest cutoff to the lowest, under the tenfold that would merge it with the ground around it': 'хамгийн өндөр хязгаараас хамгийн нам хүртэл {0} дахин, эргэн тойрныхоо газартай нийлэх арав дахинаас бага',
+        '{0} times across the cutoffs on one side of its level only: its edge on the other side was not tested': 'түвшнийхээ зөвхөн нэг талын хязгааруудын хооронд {0} дахин: нөгөө талын хил нь шалгагдаагүй',
+        'None: it is absent at a tested cutoff, so its size is known only where it is found': 'Байхгүй: шалгасан хязгаарт биет илрээгүй тул хэмжээ нь зөвхөн илэрсэн түвшиндээ мэдэгдэнэ',
+        'Not tested: every cutoff coincides with its own level': 'Шалгаагүй: бүх хязгаар өөрийнх нь түвшинтэй давхцдаг',
         '{0} m cells: no length is known more finely than a cell': '{0} m-ийн нүд: аль ч уртыг нүднээс нарийн мэдэх боломжгүй',
         // The note of a page written before 14 December 2026, which classed a piece of a shell a
         // geophysical anomaly body, for such a page drawn by this viewer (view_frames.with_viewer).

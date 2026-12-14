@@ -1062,3 +1062,53 @@ def test_a_bracket_that_does_not_move_from_the_level_tests_nothing():
     assert moved["threshold_extent_status"] == "below_large_change_criterion"
     wide = tg.threshold_extent_record({"volume_m3": (8.0, 800.0)}, levels=(0.05, 0.02, 0.05))
     assert wide["threshold_extent_status"] == "unresolved"
+
+
+def test_a_bracket_on_one_side_of_the_level_or_a_body_that_vanishes_gives_no_two_sided_span():
+    """GEO-05: both tested levels below the body's own (the floor lifting its own above them)
+    tested one side of its edge only, and a body absent at a tested level has no volume span
+    across its edge at all; both were reported as a span below the large-change criterion."""
+
+    below = tg.threshold_extent_record({"volume_m3": (8.0, 12.0)}, levels=(8.29863, 8.0, 8.26685))
+    assert below["threshold_extent_status"] == "one_sided"
+    assert below["threshold_volume_ratio"] == pytest.approx(1.5)
+    assert "below its own level of 8.2986" in below["threshold_extent_qualification"]
+    assert "above it was not tested" in below["threshold_extent_qualification"]
+    above = tg.threshold_extent_record({"volume_m3": (4.0, 8.0)}, levels=(0.05, 0.07, 0.09))
+    assert above["threshold_extent_status"] == "one_sided"
+    assert "below it was not tested" in above["threshold_extent_qualification"]
+    # Found at the lower cutoff, gone at the higher: no ratio, and it says where it vanished.
+    gone = tg.threshold_extent_record(
+        {"volume_m3": (8.0, 58.64)}, levels=(0.05, 0.02, 0.08), absent=(0.08,)
+    )
+    assert gone["threshold_extent_status"] == "disappears"
+    assert gone["threshold_volume_ratio"] is None
+    assert "Absent at 0.08 (above its own level)" in gone["threshold_extent_qualification"]
+    assert "conditional on its being found" in gone["threshold_extent_qualification"]
+    assert "merges" not in gone["threshold_extent_qualification"]
+    # Gone above and merging with the ground below: both are said, and no ratio is given.
+    merging = tg.threshold_extent_record(
+        {"volume_m3": (8.0, 800.0)}, levels=(0.05, 0.02, 0.08), absent=(0.08,)
+    )
+    assert merging["threshold_extent_status"] == "disappears"
+    assert merging["threshold_volume_ratio"] is None
+    assert (
+        "spans 100x, so at the looser level it merges" in merging["threshold_extent_qualification"]
+    )
+    # Exchanging which side vanished says the other side.
+    lost = tg.threshold_extent_record(
+        {"volume_m3": (8.0, 8.0)}, levels=(0.05, 0.02, 0.08), absent=(0.02,)
+    )
+    assert "Absent at 0.02 (below its own level)" in lost["threshold_extent_qualification"]
+
+
+def test_a_body_gone_at_a_bracketing_level_is_said_to_vanish_in_the_volume_targets():
+    grid = np.full((5, 5, 24), np.nan)
+    grid[2, 2, 2:12] = 0.5
+    grid[2, 2, 2] = 1.0
+    (target,) = _volume_targets(
+        grid, level=0.4, source="fixture", level_basis="levels", bracket=(0.1, 2.0), min_cells=1
+    )
+    assert target.threshold_extent_status == "disappears"
+    assert target.threshold_volume_ratio is None
+    assert "Absent at 2 (above its own level)" in target.threshold_extent_qualification

@@ -684,7 +684,13 @@ def volume_inventory(
             acquisition_ids=model.acquisition_ids,
             qualification=(*target.qualification, *model.qualification),
             **tg.threshold_extent_record(
-                spans, levels=(level, *(item["level"] for item in cutoffs.values()))
+                spans,
+                levels=(level, *(item["level"] for item in cutoffs.values())),
+                absent=[
+                    item["level"]
+                    for item in variants_here
+                    if item["family"] == "cutoff" and not item["present"]
+                ],
             ),
             **model.support.fields(),
         )

@@ -436,6 +436,12 @@ const wall=SceneInspection.bodyDetails({deposit:{...deposit,characteristics:upri
 assert.equal(rows(wall).Orientation,'Strike 045°, vertical');
 assert.deepEqual(['Strike azimuth','Dip angle','Dip direction'].map(k=>within(wall,'Geometry and orientation')[k]),['045°','90°, vertical','Either side: vertical']);
 assert.equal(within(wall,'Size')['Down-dip extent'],'307 m');
+// A span from the highest cutoff to the lowest only where both sides were tested and the body is
+// found at each; one side, a vanishing body and an untested bracket say so (GEO-05).
+const across=status=>within(SceneInspection.bodyDetails({deposit:{...deposit,characteristics:{...slab,...status}}},32649),'Continuity and uncertainty')['Volume across the cutoffs'];
+assert.equal(across({threshold_extent_status:'one_sided'}),'4.2 times across the cutoffs on one side of its level only: its edge on the other side was not tested');
+assert.equal(across({threshold_volume_ratio:null,threshold_extent_status:'disappears'}),'None: it is absent at a tested cutoff, so its size is known only where it is found');
+assert.equal(across({threshold_volume_ratio:null,threshold_extent_status:'not_tested'}),'Not tested: every cutoff coincides with its own level');
 // In Mongolian: the owner's terms, and no English but the data names.
 SceneI18n.set('mn');
 const t=SceneI18n.t;
@@ -458,6 +464,8 @@ for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspecti
 }
 assert.equal(SceneBodyCharacteristics.hoverLine(slab,{depth_to_top_m:12.5}),'Дээд хил 13 m · Сунал 045°, унал 135° чиглэлд 60° · 29 m зузаан');
 assert.equal(SceneBodyCharacteristics.hoverLine(lens,{depth_to_top_m:12.5}),'Дээд хил 13 m · Сунал 045°, унал 135° чиглэлд 60°, сул тодорхойлогдсон · 29 m зузаан');
+assert.equal(across({threshold_volume_ratio:null,threshold_extent_status:'disappears'}),'Байхгүй: шалгасан хязгаарт биет илрээгүй тул хэмжээ нь зөвхөн илэрсэн түвшиндээ мэдэгдэнэ');
+assert.equal(across({threshold_extent_status:'one_sided'}),'түвшнийхээ зөвхөн нэг талын хязгааруудын хооронд 4.2 дахин: нөгөө талын хил нь шалгагдаагүй');
 assert.equal(SceneBodyCharacteristics.hoverLine(flat,{depth_to_top_m:12.5}),'Дээд хил 13 m · Хэвтээ: сунал ба уналын чиглэлгүй · 29 m зузаан');
 assert.equal(SceneBodyCharacteristics.hoverLine(upright,{depth_to_top_m:12.5}),'Дээд хил 13 m · Сунал 045°, босоо · 29 m зузаан');
 assert.equal(t('Weakly defined: shortest axis {0} of the middle'),'Сул тодорхойлогдсон: хамгийн богино тэнхлэг нь дунд тэнхлэгийн {0}');

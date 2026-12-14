@@ -140,6 +140,13 @@ NO_THRESHOLD_VARIATION = (
     "own level of {level:.5g}, so how its extent moves with the cutoff is unknown; it is "
     "neither shown separable nor stable at its threshold."
 )
+#: Said of a body found at its own level and absent at a bracketing level: it has no volume span
+#: from one side of its edge to the other, and its size is known only where it is found.
+THRESHOLD_ABSENT = (
+    "Absent at {levels}: no region holds this body there, so its volume has no span across its "
+    "edge and no ratio is given; its size at the levels where it is found is conditional on its "
+    "being found."
+)
 
 
 @dataclass(frozen=True)
@@ -942,6 +949,7 @@ def volume_targets(
     for rank, mask in enumerate(bodies, start=1):
         measured = measure(mask)
         bands: dict[str, tuple[float, float]] = {}
+        gone: list[float] = []
         if brackets:
             # The same body at another threshold is whichever region still contains this
             # body's peak cell: regions split and merge as the level moves, and matching
@@ -949,6 +957,9 @@ def volume_targets(
             peak = _peak_cell(grid, origin, cell, measured)
             regions = [(labels, int(labels[peak])) for labels in labelled]
             alternates = [measure(labels == region) for labels, region in regions if region]
+            gone = [
+                other for other, (_, region) in zip(brackets, regions, strict=True) if not region
+            ]
             for name in _BANDED:
                 spread = [measured[name]] + [item[name] for item in alternates]
                 finite = [value for value in spread if value is not None and math.isfinite(value)]
@@ -956,7 +967,9 @@ def volume_targets(
                     continue
                 if finite:
                     bands[name] = (min(finite), max(finite))
-        threshold_extent = threshold_extent_record(bands, levels=(float(level), *brackets))
+        threshold_extent = threshold_extent_record(
+            bands, levels=(float(level), *brackets), absent=gone
+        )
         targets.append(
             VolumeTarget(
                 target_id=f"{prefix}{rank:02d}",
@@ -981,15 +994,22 @@ def volume_targets(
 
 
 def threshold_extent_record(
-    bands: dict[str, tuple[float, float]], *, levels: Sequence[float] | None = None
+    bands: dict[str, tuple[float, float]],
+    *,
+    levels: Sequence[float] | None = None,
+    absent: Sequence[float] = (),
 ) -> dict[str, Any]:
     """Whether a body is separable at its threshold, from its volume span across the cutoffs.
 
-    ``levels`` are the body's own level followed by its bracketing levels. Where every
-    bracketing level coincides with its own (the floor setting them all), the bracket tested
-    nothing: the status is ``not_tested`` and no ratio is given, since a ratio of one there
-    says nothing of the body. Where only some coincide, the ratio covers the side that moved
-    and the qualification says which side did not.
+    ``levels`` are the body's own level followed by its bracketing levels, and ``absent`` those
+    of them at which the body is not found. Where every bracketing level coincides with its own
+    (the floor setting them all), the bracket tested nothing: the status is ``not_tested`` and
+    no ratio is given, since a ratio of one there says nothing of the body. Where it vanishes at
+    a level, it has no span across its edge: ``disappears``, with no ratio and the level and its
+    side named, and where it is found its volume growing past ``THRESHOLD_VOLUME_RATIO_LIMIT``
+    said in words. Where the levels that moved all lie on one side of its own (some coinciding, or
+    the floor lifting its own above both), the ratio covers that side, the status is
+    ``one_sided`` and the qualification says which side was not tested.
     """
 
     volume = bands.get("volume_m3")
@@ -1008,6 +1028,27 @@ def threshold_extent_record(
                 "threshold_extent_status": "not_tested",
                 "threshold_extent_qualification": NO_THRESHOLD_VARIATION.format(level=own),
             }
+    own = float(levels[0]) if levels else None
+    if absent:
+        where = ", ".join(
+            f"{float(value):.5g}"
+            + ("" if own is None else f" ({'above' if value > own else 'below'} its own level)")
+            for value in absent
+        )
+        found = volume[1] / volume[0]
+        return {
+            "threshold_volume_ratio": None,
+            "threshold_extent_status": "disappears",
+            "threshold_extent_qualification": THRESHOLD_ABSENT.format(levels=where)
+            + (
+                f" Where it is found its volume spans {found:,.0f}x, so at the looser level it "
+                "merges with the ground around it."
+                if found >= THRESHOLD_VOLUME_RATIO_LIMIT
+                else ""
+            ),
+        }
+    sides = {"above" if value > own else "below" for value in moved} if own is not None else set()
+    one_sided = len(sides) == 1
     ratio = volume[1] / volume[0]
     unresolved = ratio >= THRESHOLD_VOLUME_RATIO_LIMIT
     qualification = (
@@ -1018,17 +1059,27 @@ def threshold_extent_record(
             "large-change criterion; this does not establish geological resolution."
         )
     )
-    if still:
-        sides = ", ".join(f"{value:.5g}" for value in moved)
+    listed = ", ".join(f"{value:.5g}" for value in moved)
+    if one_sided and still:
         qualification += (
-            f" Only the level{'s' if len(moved) > 1 else ''} {sides} moved from the body's own; "
+            f" Only the level{'s' if len(moved) > 1 else ''} {listed} moved from the body's own; "
             f"{len(still)} bracketing level{'s' if len(still) > 1 else ''} coincide"
             f"{'' if len(still) > 1 else 's'} with it, so that side of its edge was not tested."
+        )
+    elif one_sided:
+        (side,) = sides
+        qualification += (
+            f" The levels that moved, {listed}, all lie {side} its own level of {own:.5g}, so "
+            f"its edge {'below' if side == 'above' else 'above'} it was not tested."
         )
     return {
         "threshold_volume_ratio": ratio,
         "threshold_extent_status": (
-            "unresolved" if unresolved else "one_sided" if still else "below_large_change_criterion"
+            "unresolved"
+            if unresolved
+            else "one_sided"
+            if one_sided
+            else "below_large_change_criterion"
         ),
         "threshold_extent_qualification": qualification,
     }
