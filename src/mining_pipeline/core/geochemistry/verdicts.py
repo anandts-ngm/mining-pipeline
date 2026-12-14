@@ -25,8 +25,9 @@ def screen(
     fence it lies on. Every verdict against a fence is given here.
 
     A measured result is above the fence or not. An over-range result (``over_range``) is known
-    only to exceed its ceiling, its value: it is above where its ceiling is, and unknown
-    otherwise, since its true value may lie on either side. A result below detection
+    only to exceed its ceiling, its value: it is above where its ceiling is at or above the
+    fence (it exceeds the ceiling, so it exceeds a fence equal to it), and unknown otherwise,
+    since its true value may lie on either side. A result below detection
     (``censored``) is known not to be above where its detection limit (``limits``) is at or
     below the fence, and unknown where the limit lies above the fence or was not recorded;
     ``below_limit_judged=False`` leaves every result below detection unknown. A result without
@@ -46,11 +47,12 @@ def screen(
     fenced = ~np.isnan(level)
     with np.errstate(invalid="ignore"):
         above = value > level
+        exceeds = value >= level
         cleared = limit <= level
     verdict = pd.array(np.full(shape, None), dtype="boolean")
     measured = fenced & ~below & ~over & ~np.isnan(value)
     verdict[measured] = above[measured]
-    verdict[fenced & over & above] = True
+    verdict[fenced & over & exceeds] = True
     if below_limit_judged:
         verdict[fenced & below & cleared] = False
     return pd.Series(verdict, index=index)

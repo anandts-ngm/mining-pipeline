@@ -19,7 +19,9 @@ CASES = [
     ("measured at the fence", 10.0, False, np.nan, False, False),
     ("measured below", 5.0, False, np.nan, False, False),
     ("over range, ceiling above", 50.0, False, np.nan, True, True),
-    ("over range, ceiling at the fence", 10.0, False, np.nan, True, None),
+    # Over range is a strict qualifier: the true value exceeds its ceiling, so a ceiling at
+    # the fence is above it (CHEM-12).
+    ("over range, ceiling at the fence", 10.0, False, np.nan, True, True),
     ("over range, ceiling below", 8.0, False, np.nan, True, None),
     ("below a limit under the fence", np.nan, True, 2.0, False, False),
     ("below a limit at the fence", np.nan, True, 10.0, False, False),
