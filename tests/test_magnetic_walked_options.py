@@ -413,6 +413,11 @@ def test_each_option_keeps_the_fit_and_split_cells_and_anisotropy_lower_the_line
     # Every reading behind the bins was placed by the rule the bins were (MAG-02).
     originals = default["receiver_heights"]["original_readings"]
     assert originals["readings"] == len(survey) and originals["status"] == "ALL_PLACEABLE"
+    # Each scope lists the readings behind its observations (MAG-06).
+    import pandas as pd
+
+    (members,) = (tmp_path / "default").rglob("*_Observation_Members_v01.parquet")
+    assert len(pd.read_parquet(members)) == len(survey)
     continued = runs["continued"][1]
     assert continued["observation_continuation"]["height_m"] == pytest.approx(40.0, abs=1.0)
     assert continued["receiver_heights"]["raised"] == 0
