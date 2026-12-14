@@ -262,6 +262,9 @@ class ChargeabilityDefinition:
         windows = tuple((float(a), float(b)) for a, b in self.decay_windows_ms)
         if any(not (math.isfinite(a) and math.isfinite(b) and 0 <= a < b) for a, b in windows):
             raise ValueError("each decay window runs from a start to a later end, in ms")
+        timed = sorted(windows)
+        if any(later[0] < earlier[1] for earlier, later in zip(timed, timed[1:], strict=False)):
+            raise ValueError("decay windows overlap; a receiver records each moment in one window")
         if bool(windows) != (self.decay_window_mv_v is not None):
             raise ValueError("decay windows are declared with the mV/V of their stored unit")
         if self.decay_window_mv_v is not None and not (
