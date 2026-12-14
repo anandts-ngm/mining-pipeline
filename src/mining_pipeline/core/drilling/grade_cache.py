@@ -133,12 +133,16 @@ class GradeFitCache:
         self._lock = threading.Lock()
         self.fitted = 0
         self.reused = 0
+        self.dropped = 0
 
     def _shrink(self) -> None:
+        # Down to no fit at all: a fit larger than the whole bound is handed to its caller but
+        # not kept, since the bound is what a long calculation counts on (REP-05).
         total = sum(entry.size for entry in self._entries.values())
-        while total > self.limit_bytes and len(self._entries) > 1:
+        while total > self.limit_bytes and self._entries:
             _, dropped = self._entries.popitem(last=False)
             total -= dropped.size
+            self.dropped += 1
 
     def fit(
         self,

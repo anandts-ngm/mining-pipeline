@@ -128,6 +128,10 @@ def test_a_body_test_cache_drops_its_least_recently_used_results_past_its_limit(
     cache.remember(("ip line offset", "b"), make("b"))
     assert made == ["a", "b", "c", "d", "b"]
     assert cache.counts == {"ip line offset": {"computed": 5, "reused": 2}}
+    # A result larger than the whole limit is handed back but not kept, not even alone.
+    big = cache.remember(("ip line offset", "big"), lambda: {"estimate": np.zeros(4000)})
+    assert big["estimate"].size == 4000
+    assert cache.get(("ip line offset", "big")) is None and not cache._entries
     assert digest(np.zeros(2), 1.0) != digest(np.zeros(2, dtype=np.float32), 1.0)
     assert digest(np.zeros(2), 1.0) != digest(np.zeros((2, 1)), 1.0)
 

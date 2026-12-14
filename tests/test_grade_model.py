@@ -889,10 +889,12 @@ def test_a_cache_holds_no_more_than_its_bound():
     cache = GradeFitCache(limit_bytes=1)
     evidence, settings = _evidence(), _settings(QUICK)
     for hole in ("H1", "H2", "H3"):
-        cache.fit(settings, evidence, terrain=_terrain, exclude_holes=(hole,), seed=3)
-    assert len(cache._entries) == 1
+        fold = cache.fit(settings, evidence, terrain=_terrain, exclude_holes=(hole,), seed=3)
+        # A fit larger than the bound is handed over but not kept, not even as the last one.
+        assert cache._entries == {} and fold.models
+    assert fold.product("x", lambda: np.ones(3)).sum() == 3
     cache.fit(settings, evidence, terrain=_terrain, exclude_holes=("H1",), seed=3)
-    assert (cache.fitted, cache.reused) == (4, 0)
+    assert (cache.fitted, cache.reused, cache.dropped) == (4, 0, 4)
 
 
 def test_sensitivity_variants_reuse_the_grade_fit_unless_they_change_it(tmp_path):

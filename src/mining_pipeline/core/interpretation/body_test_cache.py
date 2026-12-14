@@ -120,7 +120,9 @@ class BodyTestCache:
             self._entries.move_to_end(key)
             self._count(key, "computed")
             total = sum(size for _, size in self._entries.values())
-            while total > self.limit_bytes and len(self._entries) > 1:
+            # Down to no result at all: one larger than the whole bound is handed back but not
+            # kept (REP-05).
+            while total > self.limit_bytes and self._entries:
                 _, (_, size) = self._entries.popitem(last=False)
                 total -= size
         return value
