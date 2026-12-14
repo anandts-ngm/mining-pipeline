@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -104,6 +106,50 @@ def test_a_kept_fit_gives_the_background_a_new_fit_gives_and_other_readings_fit_
     changed[7] += 1e-9
     fit_background(x[:, None], changed, np.ones_like(x), trend, cache=cache)
     assert len(fits) == 3
+
+
+def test_a_kept_body_test_cannot_be_changed_by_one_caller_for_the_next():
+    """A caller that wrote into a kept result changed what every later caller read (REP-04)."""
+
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
+
+    def make() -> dict[str, Any]:
+        return {"estimate": np.zeros(3), "record": {}}
+
+    cache = BodyTestCache()
+    first = cache.remember(("ip volume", "a"), make)
+    with pytest.raises(ValueError, match="read-only"):
+        first["estimate"][0] = 1.0
+    first["record"]["changed"] = True
+    first["estimate"] = np.ones(3)
+
+    again = cache.remember(("ip volume", "a"), lambda: pytest.fail("kept result made again"))
+
+    assert again["record"] == {} and not again["estimate"].any()
+
+
+def test_callers_asking_for_one_body_test_at_once_compute_it_once():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
+
+    cache, made, start = BodyTestCache(), [], threading.Barrier(4)
+
+    def make():
+        made.append(1)
+        return {"estimate": np.arange(4.0)}
+
+    def ask(key):
+        start.wait(timeout=10)
+        return cache.remember(("ip volume", key), make)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(ask, ["a", "a", "a", "b"]))
+
+    assert len(made) == 2
+    assert cache.counts == {"ip volume": {"computed": 2, "reused": 2}}
+    assert all(np.array_equal(result["estimate"], np.arange(4.0)) for result in results)
 
 
 def test_a_body_test_cache_drops_its_least_recently_used_results_past_its_limit():
@@ -474,8 +520,11 @@ def test_a_kept_magnetic_block_test_is_reused_only_for_the_same_cells_and_readin
     second = test(np.array([[5.0, 0, 0], [6, 0, 0]]))
     assert first["estimate"].tolist() == [4.0, 8.0]
     assert second["estimate"].tolist() == [20.0, 24.0]
-    # The first cells again reuse their test; changed readings are tested again.
-    assert test(np.array([[1.0, 0, 0], [2, 0, 0]])) is first and len(read) == 2
+    # The first cells again reuse their test (its shared, read-only arrays); changed readings
+    # are tested again.
+    reused = test(np.array([[1.0, 0, 0], [2, 0, 0]]))
+    assert reused["estimate"] is first["estimate"] and len(read) == 2
     readings_file.write_bytes(b"other readings")
-    assert test(np.array([[1.0, 0, 0], [2, 0, 0]])) is not first and len(read) == 3
+    retested = test(np.array([[1.0, 0, 0], [2, 0, 0]]))
+    assert retested["estimate"] is not first["estimate"] and len(read) == 3
     assert cache.counts["magnetic block"] == {"computed": 3, "reused": 1}
