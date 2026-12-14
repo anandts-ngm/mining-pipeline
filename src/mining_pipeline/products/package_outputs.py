@@ -599,7 +599,12 @@ def write_outputs(
     """
 
     from mining_pipeline.core.spatial.vector_io import write_layer
-    from mining_pipeline.products.qgis_project import QgzExtent, QgzLayer, write_geopackage_styles
+    from mining_pipeline.products.qgis_project import (
+        QgzExtent,
+        QgzLayer,
+        raster_crs_wkt,
+        write_geopackage_styles,
+    )
 
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -663,7 +668,7 @@ def write_outputs(
             visible=raster.visible,
             read_only=True,
             raster_style=raster.style,
-            crs_wkt=_own_crs(folder / raster.file, epsg),
+            crs_wkt=raster_crs_wkt(folder / raster.file, epsg),
         )  # fmt: skip
         for raster in rasters
     ]
@@ -683,20 +688,6 @@ def write_outputs(
         folder, stem, title=title, epsg=epsg, layers=entries, extent=opening
     )
     return written
-
-
-def _own_crs(path: Path, epsg: int) -> str | None:
-    """A grid's own CRS as WKT where it is not the project's ``epsg``, else ``None``. A project
-    layer without one is read in the project's CRS, which would place a grid stored in latitude
-    and longitude (EMIT's) at its degrees taken as metres."""
-
-    import rasterio
-
-    with rasterio.open(path) as dataset:
-        crs = dataset.crs
-    if crs is None or crs.to_epsg() == int(epsg):
-        return None
-    return crs.to_wkt()
 
 
 def _background_layers(folder: Path, background, opening, epsg: int) -> list:

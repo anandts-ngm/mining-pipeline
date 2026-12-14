@@ -820,6 +820,39 @@ def _layer_id(name: str) -> str:
     return f"{name}_{_LAYER_ID_SUFFIX}"
 
 
+def _source_file(project: Path, source: str) -> Path | None:
+    """The file a layer's ``source`` names, relative to the project's folder unless absolute;
+    None where it names no file (a web service, a virtual path)."""
+
+    candidate = Path(source)
+    if not candidate.is_absolute():
+        candidate = Path(project).parent / candidate
+    return candidate if candidate.is_file() else None
+
+
+def raster_crs_wkt(path: Path | None, epsg: int) -> str | None:
+    """A raster's own CRS as WKT where it is not the project's ``epsg``, else None (also where
+    ``path`` is None, is not a raster GDAL reads, or holds no CRS, which leaves the layer in the
+    project's CRS as before). A project layer saved without its own CRS is read in the
+    project's, which would place a grid stored in latitude and longitude (a global DEM's,
+    EMIT's) at its degrees taken as metres: QGIS keeps the CRS the project names for the layer
+    even where the file's own differs (GIS-01)."""
+
+    import rasterio
+    from rasterio.errors import RasterioIOError
+
+    if path is None:
+        return None
+    try:
+        with rasterio.open(path) as dataset:
+            crs = dataset.crs
+    except RasterioIOError:
+        return None
+    if crs is None or crs.to_epsg() == int(epsg):
+        return None
+    return crs.to_wkt()
+
+
 def _srs_element(definition: int | str) -> ET.Element:
     """Full spatialrefsys block - QGIS needs the WKT/proj4 definition to reconstruct
     the CRS on load (authid alone reads back as an invalid/empty CRS)."""
@@ -1596,7 +1629,10 @@ def write_layered_qgz(
         if lyr.crs_unknown:
             srs.append(ET.Element("spatialrefsys", {"nativeFormat": "Wkt"}))
         else:
-            srs.append(_srs_element(lyr.epsg or lyr.crs_wkt or epsg))
+            own = None
+            if lyr.provider == "gdal" and lyr.epsg is None and lyr.crs_wkt is None:
+                own = raster_crs_wkt(_source_file(path, lyr.source), epsg)
+            srs.append(_srs_element(lyr.epsg or lyr.crs_wkt or own or epsg))
         ET.SubElement(maplayer, "provider", {"encoding": "UTF-8"}).text = lyr.provider
         if lyr.point_3d_style is not None:
             if lyr.provider in RASTER_PROVIDERS or geometry_attr != "Point":
