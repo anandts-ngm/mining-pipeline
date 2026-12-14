@@ -458,3 +458,14 @@ def test_the_mapping_keeps_the_size_filter_the_trace_origin_and_the_filter_suppo
     tir = metadata["filter_support"]["tir"]
     assert tir["window_cells"] == 9
     assert tir["cells_with_incomplete_window"] == int(((support < 9) & ~support.mask).sum())
+
+
+def test_code_zero_is_labelled_as_unmapped_not_as_negative_ground():
+    """SAT-14: code 0 also holds high responses whose patch is below the mapping area, so no
+    legend may call it the absence of a response."""
+
+    from mining_pipeline.core.geology.geology_legend import ALTERATION, LITHOLOGY, MINERALIZATION
+
+    for legend in (LITHOLOGY, ALTERATION, MINERALIZATION):
+        label = legend[0][0]
+        assert "mapped" in label and "below the mapping area" in label
