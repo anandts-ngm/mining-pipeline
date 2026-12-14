@@ -2559,3 +2559,34 @@ def test_a_bodys_shape_size_and_depth_share_one_weight():
     apart = evidence_contract.weights(_compiled(), observations)
     assert {name: apart[name] for name in names} == {"shape": 1.0, "size": 1.0, "depth": 1.0}
     assert evidence_contract.dependency_group("shape", observations) == "shape"
+
+
+def test_a_leading_deposit_model_says_when_the_evidence_prefers_none():
+    """Audit HYP-07: with no observation every factor is one, and the leading deposit model of
+    equal priors is the one the catalogue lists first. The record names the models tied with it
+    and that the ranking is the priors' alone, in either order of declaration; one observation
+    that tells the models apart leaves no tie."""
+
+    from mining_pipeline.core.interpretation.deposit_hypotheses import (
+        deposit_preference,
+        posterior,
+    )
+
+    for order in (("greisen", "cu_au_skarn"), ("cu_au_skarn", "greisen")):
+        priors = {order[0]: 0.25, order[1]: 0.25, "barren_lithology": 0.5}
+        model = _compiled(priors).model
+        found = deposit_preference(posterior(model, {}), "barren_lithology")
+        assert found == {"leading": order[0], "tied_with": [order[1]], "prior_only": True}
+        told = posterior(model, {"host_rock": ("felsic_intrusive",)})
+        apart = deposit_preference(told, "barren_lithology")
+        assert apart["tied_with"] == [] and not apart["prior_only"]
+        assert apart["leading"] == "greisen"
+    # A non-discriminating observation: scored, yet no preference among the tied models.
+    model = _compiled({"greisen": 0.25, "cu_au_skarn": 0.25, "barren_lithology": 0.5}).model
+    scored = posterior(model, {"host_rock": ("felsic_intrusive",)})
+    scored["probabilities"] = {
+        **scored["probabilities"],
+        "cu_au_skarn": scored["probabilities"]["greisen"],
+    }
+    tied = deposit_preference(scored, "barren_lithology")
+    assert tied["tied_with"] == ["cu_au_skarn"] and not tied["prior_only"]

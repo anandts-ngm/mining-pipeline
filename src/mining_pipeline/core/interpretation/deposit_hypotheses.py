@@ -38,6 +38,7 @@ __all__ = [
     "conditional_likelihood",
     "context_of",
     "contradicts",
+    "deposit_preference",
     "hypotheses_from",
     "level_of",
     "load_hypotheses",
@@ -335,6 +336,31 @@ def posterior(
         ),
         "contributions": contributions,
         "log_likelihood": log_likelihood,
+    }
+
+
+def deposit_preference(scored: Mapping[str, Any], barren: str) -> dict[str, Any]:
+    """Which deposit model the evidence prefers over the others, barren ground left out.
+
+    ``leading`` is the first model other than ``barren`` in ``scored["ranked"]``. Where other
+    deposit models hold the same relative weight (to a relative 1e-9), the ranking's order,
+    the catalogue's, put it first and the evidence prefers none of them: ``tied_with`` names
+    them. Where no observation was scored, every factor is one and the ranking is the priors'
+    alone (``prior_only``). Neither changes ``leading``; both say what it does not mean
+    (audit HYP-07)."""
+
+    weights = scored["probabilities"]
+    deposits = [key for key in scored["ranked"] if key != barren]
+    leading = deposits[0] if deposits else None
+    tied = [
+        key
+        for key in deposits[1:]
+        if leading is not None and math.isclose(weights[key], weights[leading], rel_tol=1e-9)
+    ]
+    return {
+        "leading": leading,
+        "tied_with": tied,
+        "prior_only": not scored.get("contributions"),
     }
 
 
