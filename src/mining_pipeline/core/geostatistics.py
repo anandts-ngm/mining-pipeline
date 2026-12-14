@@ -18,7 +18,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
@@ -31,6 +31,7 @@ __all__ = [
     "censored_indicator",
     "covariance_components",
     "cross_validate",
+    "declustering_phase_record",
     "declustering_weights",
     "experimental_variogram",
     "fit_anisotropic_variogram",
@@ -42,17 +43,56 @@ __all__ = [
 Kind = Literal["spherical", "exponential", "gaussian", "wendland"]
 
 
-def declustering_weights(points: np.ndarray, cell_m: float | None) -> np.ndarray:
+#: The phases, as shares of a declustering cell along every axis at once, at which
+#: :func:`declustering_phase_record` re-reads a declustered distribution. The lattice of record
+#: has its corners at whole multiples of the cell from coordinate zero, a phase no more right
+#: than another, and moving the samples by part of a cell regroups them (audit finding STAT-02).
+#: Quarters are prespecified, not tuned; a quarter cell's move along every axis takes each phase
+#: to the next, so their spread does not depend on where the coordinates start.
+DECLUSTERING_PHASES = (0.0, 0.25, 0.5, 0.75)
+
+
+def declustering_weights(
+    points: np.ndarray, cell_m: float | None, *, phase: float = 0.0
+) -> np.ndarray:
     """Each point's weight: one over the count of points sharing its cell of a lattice
     ``cell_m`` on a side (in the plane or in three dimensions, as ``points`` has columns); one
     each without a cell. The grade model weights its composites and the geochemical zonation its
-    samples by it."""
+    samples by it. ``phase`` moves the lattice by that share of a cell along every axis; at 0,
+    the lattice of record, its corners lie at whole multiples of the cell."""
 
     if not cell_m:
         return np.ones(len(points))
-    keys = np.floor(points / float(cell_m)).astype(np.int64)
+    keys = np.floor(points / float(cell_m) - phase).astype(np.int64)
     _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
     return 1.0 / counts[inverse.reshape(-1)]
+
+
+def declustering_phase_record(
+    points: np.ndarray, cell_m: float | None, transform_of, values
+) -> dict[str, Any] | None:
+    """How much of a declustered normal-score transform the declustering lattice's phase sets:
+    the transform ``transform_of`` makes from each phase's weights (:data:`DECLUSTERING_PHASES`),
+    its declustered median at each, and the largest move of the scores of ``values`` from the
+    lattice of record's. ``None`` without a declustering cell. A diagnostic: the transform of
+    record is the phase-0 one."""
+
+    if not cell_m:
+        return None
+    found = [
+        transform_of(declustering_weights(points, cell_m, phase=phase))
+        for phase in DECLUSTERING_PHASES
+    ]
+    values = np.asarray(values, dtype=float)
+    scores = [transform.forward(values) for transform in found]
+    return {
+        "basis": "the transform re-read with the declustering lattice moved by these shares of "
+        "a cell along every axis; the lattice of record is phase 0, its corners at whole "
+        "multiples of the cell from coordinate zero",
+        "phases": list(DECLUSTERING_PHASES),
+        "declustered_medians": [float(t.back(np.asarray(0.0))) for t in found],
+        "largest_score_shift": float(max(np.max(np.abs(s - scores[0])) for s in scores)),
+    }
 
 
 def wendland(distance, radius: float) -> np.ndarray:

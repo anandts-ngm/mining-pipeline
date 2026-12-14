@@ -4,6 +4,7 @@ operation delivers its GeoPackage, sheets and summary from a configured pXRF cam
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -157,6 +158,13 @@ def test_results_below_detection_are_part_of_the_distribution_the_scores_come_fr
     xs, ys = zonation.grid_axes(xy, settings)
     record = zonation.map_quantity(xy, bounds, quantity, settings, xs, ys).summary["transform"]
     assert record["declustered_median"] == pytest.approx(float(np.median(true)), rel=0.1)
+    # Without a declustering cell there is no lattice to move; with one, the transform of
+    # record is its phase 0 and the others are reported beside it.
+    assert record["declustering_phase"] is None
+    declustered = replace(settings, declustering_cell_m=200.0)
+    phased = zonation.map_quantity(xy, bounds, quantity, declustered, xs, ys).summary["transform"]
+    phase = phased["declustering_phase"]
+    assert phase["declustered_medians"][0] == phased["declustered_median"]
     assert (record["measured"], record["below_a_limit"]) == (int((~below).sum()), int(below.sum()))
     assert record["minimum"] == pytest.approx(reported[~below].min())
 

@@ -57,6 +57,7 @@ from mining_pipeline.core.geostatistics import (
     Kind,
     censored_indicator,
     cross_validate,
+    declustering_phase_record,
     declustering_weights,
     experimental_variogram,
     fit_variogram,
@@ -473,13 +474,16 @@ def _normal_score_surface(
     # Kaplan-Meier estimate cannot place, so it enters as its interval on the others' transform.
     below_limit = located & ~measured & np.isfinite(upper) & (upper > 0)
     counted = measured | below_limit
-    weights = declustering_weights(points[counted], settings.declustering_cell_m)
-    transform = geochem.censored_normal_score(
-        lower[measured],
-        upper[below_limit],
-        measured_weights=weights[measured[counted]],
-        limit_weights=weights[below_limit[counted]],
-    )
+
+    def transform_of(weights):
+        return geochem.censored_normal_score(
+            lower[measured],
+            upper[below_limit],
+            measured_weights=weights[measured[counted]],
+            limit_weights=weights[below_limit[counted]],
+        )
+
+    transform = transform_of(declustering_weights(points[counted], settings.declustering_cell_m))
     usable = located & (np.isfinite(lower) | np.isfinite(upper))
     low = np.where(np.isfinite(lower), lower, 0.0)
     scores, censor_variance = transform.interval(low[usable], upper[usable])
@@ -496,6 +500,9 @@ def _normal_score_surface(
         "minimum": float(lower[measured].min()),
         "maximum": float(lower[measured].max()),
         "declustered_median": float(transform.back(np.asarray(0.0))),
+        "declustering_phase": declustering_phase_record(
+            points[counted], settings.declustering_cell_m, transform_of, lower[measured]
+        ),
     }
     if model is None:
         summary.update(status="unmapped", reason=f"variogram: {failure}")

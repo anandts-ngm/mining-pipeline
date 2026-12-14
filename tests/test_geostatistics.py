@@ -9,6 +9,8 @@ from mining_pipeline.core.geostatistics import (
     censored_indicator,
     covariance_components,
     cross_validate,
+    declustering_phase_record,
+    declustering_weights,
     experimental_variogram,
     fit_anisotropic_variogram,
     fit_variogram,
@@ -142,6 +144,51 @@ def test_a_model_with_no_structured_sill_has_no_signal_to_estimate():
     unfiltered = krige(points, [1.0, 2.0, 3.0], [[10.0, 10.0]], model, filter_nugget=False)
     assert unfiltered.estimate == pytest.approx([2.0])
     assert unfiltered.relative_variance == pytest.approx([1.0 + 1.0 / 3.0])
+
+
+def _clustered(seed: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    spread = rng.uniform(0.0, 1000.0, (60, 2))
+    cluster = rng.normal((300.0, 400.0), 15.0, (40, 2))
+    points = np.vstack((spread, cluster))
+    values = np.exp(rng.normal(0.0, 1.0, len(points))) + np.r_[np.zeros(60), np.full(40, 3.0)]
+    return points, values
+
+
+def _transform_of(values):
+    def transform(weights):
+        return NormalScore.fit(values, weights)
+
+    return transform
+
+
+def test_the_declustering_lattice_of_record_is_unchanged_and_its_phase_is_reported():
+    """STAT-02: the declustering cells are anchored at coordinate zero, a phase as arbitrary as
+    any, and moving the samples by part of a cell regroups them; the record now says how far
+    the declustered distribution moves over prespecified quarter-cell phases."""
+
+    points, values = _clustered()
+    legacy_keys = np.floor(points / 100.0).astype(np.int64)
+    _, inverse, counts = np.unique(legacy_keys, axis=0, return_inverse=True, return_counts=True)
+    assert np.array_equal(declustering_weights(points, 100.0), 1.0 / counts[inverse.reshape(-1)])
+
+    found = declustering_phase_record(points, 100.0, _transform_of(values), values)
+    assert found is not None and found["phases"] == [0.0, 0.25, 0.5, 0.75]
+    assert found["declustered_medians"][0] == pytest.approx(
+        float(_transform_of(values)(declustering_weights(points, 100.0)).back(np.asarray(0.0)))
+    )
+    assert found["largest_score_shift"] > 0.0
+    # A whole cell's move keeps every phase's grouping; a quarter cell's along every axis
+    # moves each phase to the next, so the phases' spread is the same.
+    whole = declustering_phase_record(points + 300.0, 100.0, _transform_of(values), values)
+    assert whole is not None
+    assert whole["declustered_medians"] == pytest.approx(found["declustered_medians"], abs=1e-12)
+    quarter = declustering_phase_record(points + 25.0, 100.0, _transform_of(values), values)
+    assert quarter is not None
+    assert sorted(quarter["declustered_medians"]) == pytest.approx(
+        sorted(found["declustered_medians"]), abs=1e-12
+    )
+    assert declustering_phase_record(points, None, _transform_of(values), values) is None
 
 
 def test_weighted_fit_recovers_a_known_structure_and_respects_the_nugget_floor():
