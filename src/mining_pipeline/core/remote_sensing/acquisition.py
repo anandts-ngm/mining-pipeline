@@ -11,7 +11,8 @@ login. Each file's place in the raw archive comes from a declared filing layout.
 Filing adds a downloaded, verified file to its archive folder with a provenance record beside
 it (``<file>.provenance.json``: url, bytes, SHA-256, what it was verified against). An existing
 file with other bytes stops the filing before anything is written; one with the same bytes is
-left as it is.
+left as it is. A file the archive already holds is downloaded again unless its bytes pass the
+catalogue's checks and agree with its filing record (``archive_holding``).
 """
 
 from __future__ import annotations
@@ -44,8 +45,8 @@ from mining_pipeline.core.remote_sensing.catalogue import (
     SceneSearch,
     Transport,
 )
-from mining_pipeline.core.remote_sensing.downloads import Fetched
-from mining_pipeline.strict_json import load_json
+from mining_pipeline.core.remote_sensing.downloads import Fetched, verify_file
+from mining_pipeline.strict_json import StrictJSONError, load_json
 
 CMR_UMM_URL = "https://cmr.earthdata.nasa.gov/search/granules.umm_json"
 CDSE_ODATA_URL = "https://catalogue.dataspace.copernicus.eu/odata/v1/Products"
@@ -508,13 +509,41 @@ def filed_copy(item: PlannedFile, archive_root: Path) -> Path:
     return archive_root.joinpath(*portable(item.destination).parts, item.name)
 
 
-def held_in_archive(item: PlannedFile, archive_root: Path) -> bool:
-    """Whether the archive already holds this file with the catalogue's size."""
+def _filing_record(path: Path) -> Mapping[Any, Any] | None:
+    if not os_path(path).is_file():
+        return None
+    try:
+        record = load_json(os_path(path), label="filing record")
+    except StrictJSONError:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def archive_holding(item: PlannedFile, archive_root: Path) -> str | None:
+    """How the archive's copy of this file is shown to be the catalogue's file, or None.
+
+    A file of the right name and size is not yet the catalogue's file: its bytes must pass the
+    check a fresh download passes, and where the archive recorded the file's SHA-256 and granule
+    when it filed it, they must still agree. A catalogue checksum is the provider's own evidence
+    of identity; without one, only the archive's filing record is, so a copy with neither is not
+    held. A copy that is not held is downloaded again, and filing then compares the two byte for
+    byte and stops on any difference without touching the archive's copy.
+    """
 
     target = filed_copy(item, archive_root)
-    return os_path(target).is_file() and (
-        item.size is None or os_path(target).stat().st_size == item.size
-    )
+    if not os_path(target).is_file():
+        return None
+    ok, sha256, how = verify_file(os_path(target), item)
+    if not ok:
+        return None
+    record = _filing_record(target.with_name(target.name + ".provenance.json"))
+    if record is None:
+        return how if item.checksum else None
+    if record.get("sha256") != sha256 or record.get("granule") != item.granule:
+        return None
+    if not item.checksum:
+        how = how.split(";", 1)[0]
+    return f"{how}; SHA-256 equals the archive's filing record"
 
 
 def _provenance(item: PlannedFile, target: Path, fetched: Fetched, filed_at: str) -> str:

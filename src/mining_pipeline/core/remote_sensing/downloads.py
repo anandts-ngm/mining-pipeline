@@ -209,7 +209,7 @@ def cdse_senders(login: Login, transport: Transport | None = None) -> Callable[[
     return fresh
 
 
-def _verify(path: Path, wanted: Wanted) -> tuple[bool, str, str]:
+def verify_file(path: Path, wanted: Wanted) -> tuple[bool, str, str]:
     """Whether the file matches the catalogue, its SHA-256, and what was compared."""
 
     size = path.stat().st_size
@@ -276,7 +276,7 @@ def fetch(
     final = folder / wanted.name
     part = final.with_name(final.name + ".part")
     if final.exists():
-        ok, sha256, how = _verify(final, wanted)
+        ok, sha256, how = verify_file(final, wanted)
         if ok:
             return Fetched(final, final.stat().st_size, sha256, how, "present")
         # A staged file that does not verify is downloaded again; staging is a work folder.
@@ -316,7 +316,7 @@ def fetch(
             except OSError, http.client.HTTPException:
                 sleep(wait_s * attempt)
                 continue
-        ok, sha256, how = _verify(part, wanted)
+        ok, sha256, how = verify_file(part, wanted)
         if ok:
             os.replace(part, final)
             return Fetched(

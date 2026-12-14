@@ -520,7 +520,7 @@ def test_filing_adds_each_file_with_its_provenance_and_never_replaces_one(tmp_pa
     assert provenance["filed_at"] == "2026-11-04T09:30:00Z"
     assert (target.parent / f"{EMIT_A}.cmr.json").is_file()
     assert [result["status"] for result in results] == ["filed", "filed"]
-    assert acquisition.held_in_archive(item, archive)
+    assert acquisition.archive_holding(item, archive) is not None
 
     again = acquisition.file_downloads(
         [item], {item.name: _fetched(staged, data)}, archive, [record]
@@ -539,6 +539,79 @@ def test_filing_adds_each_file_with_its_provenance_and_never_replaces_one(tmp_pa
             archive,
         )
     assert not acquisition.filed_copy(other, archive).exists()
+
+
+def _archive_copy(archive: Path, item: acquisition.PlannedFile, data: bytes) -> Path:
+    target = acquisition.filed_copy(item, archive)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return target
+
+
+def _filing_record(target: Path, data: bytes, granule: str) -> None:
+    record = {"granule": granule, "sha256": hashlib.sha256(data).hexdigest()}
+    target.with_name(target.name + ".provenance.json").write_text(
+        json.dumps(record), encoding="utf-8"
+    )
+
+
+def test_an_archive_copy_counts_as_held_only_when_its_bytes_are_shown_to_be_the_catalogues(
+    tmp_path,
+):
+    """INT-01: a copy of the right name and size is not the catalogue's file until its bytes
+    pass the check a fresh download passes, and agree with what the archive recorded filing it."""
+
+    archive = tmp_path / "archive"
+    data = b"abcd"
+    item = _planned("granule.nc", data)
+    assert acquisition.archive_holding(item, archive) is None
+
+    target = _archive_copy(archive, item, b"bad!")
+    assert acquisition.archive_holding(item, archive) is None, "same size, other bytes"
+
+    target.write_bytes(data[:2])
+    assert acquisition.archive_holding(item, archive) is None, "an interrupted transfer"
+
+    target.write_bytes(data)
+    assert acquisition.archive_holding(item, archive) == "size and SHA-512 equal the catalogue's"
+
+    _filing_record(target, b"what was filed first", item.granule)
+    assert acquisition.archive_holding(item, archive) is None, "changed since it was filed"
+    _filing_record(target, data, "another granule")
+    assert acquisition.archive_holding(item, archive) is None, "same name, other granule"
+    _filing_record(target, data, item.granule)
+    assert acquisition.archive_holding(item, archive) == (
+        "size and SHA-512 equal the catalogue's; SHA-256 equals the archive's filing record"
+    )
+
+    unpublished = dataclasses.replace(item, size=None, checksum=None, checksum_algorithm=None)
+    assert acquisition.archive_holding(unpublished, archive) == (
+        "no size or checksum published; SHA-256 equals the archive's filing record"
+    )
+    target.with_name(target.name + ".provenance.json").unlink()
+    assert acquisition.archive_holding(unpublished, archive) is None, "no evidence of identity"
+    sized_only = dataclasses.replace(item, checksum=None, checksum_algorithm=None)
+    assert acquisition.archive_holding(sized_only, archive) is None, "size alone is no identity"
+
+    target.write_bytes(b"")
+    _filing_record(target, b"", item.granule)
+    assert acquisition.archive_holding(unpublished, archive) is None, "an empty file"
+
+
+def test_a_copy_that_is_not_held_is_downloaded_again_and_never_overwritten(tmp_path):
+    """INT-01: a same-size copy with other bytes stops the filing and stays as it was."""
+
+    archive = tmp_path / "archive"
+    data = b"abcd"
+    item = _planned("granule.nc", data)
+    target = _archive_copy(archive, item, b"bad!")
+    pending = [entry for entry in [item] if acquisition.archive_holding(entry, archive) is None]
+    assert pending == [item]
+    staged = tmp_path / "staging" / item.granule / item.name
+    with pytest.raises(acquisition.FilingError, match="already holds different files"):
+        acquisition.file_downloads(pending, {item.name: _fetched(staged, data)}, archive)
+    assert target.read_bytes() == b"bad!"
+    assert not target.with_name(target.name + ".provenance.json").exists()
 
 
 def _emit_files(folder: Path, *, cloudy_columns: int) -> tuple[Path, Path]:
@@ -697,4 +770,7 @@ def test_the_command_plans_without_logins_and_files_downloads_only_when_asked(
 
     rerun = runner.invoke(app, [*arguments, "--download"])
     assert rerun.exit_code == 0, rerun.output
-    assert json.loads(rerun.stdout)["filed"] == []
+    again = json.loads(rerun.stdout)
+    assert again["filed"] == []
+    assert len(again["held"]) == 4
+    assert all("equal the catalogue's" in item["verified"] for item in again["held"])

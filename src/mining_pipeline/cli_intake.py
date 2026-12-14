@@ -260,6 +260,7 @@ def intake_satellite(
     today = date.today()
     staging = out / "staging"
     filed: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
     covers: list[dict[str, Any]] = []
     looks: list[dict[str, Any]] = []
     try:
@@ -319,9 +320,15 @@ def intake_satellite(
                     "the search or the file listing is incomplete (see the plan's errors); "
                     "nothing was downloaded"
                 )
-            pending = [
-                item for item in plan.files if not acquisition.held_in_archive(item, archive)
-            ]
+            pending = []
+            for item in plan.files:
+                how = acquisition.archive_holding(item, archive)
+                if how is None:
+                    pending.append(item)
+                else:
+                    held.append(
+                        {"file": str(acquisition.filed_copy(item, archive)), "verified": how}
+                    )
             asked = _Logins({item.login for item in pending})
             got = fetch_all(pending, staging, asked.senders, report=_progress)
             filed = acquisition.file_downloads(pending, got, archive, plan.records)
@@ -354,6 +361,7 @@ def intake_satellite(
             "bytes": sum(item.size or 0 for item in plan.files),
             "emit_masks": covers,
             "downloaded": download,
+            "held": held,
             "filed": filed,
             "spectral_report": looks,
             "errors": [*search.errors, *plan.errors],
