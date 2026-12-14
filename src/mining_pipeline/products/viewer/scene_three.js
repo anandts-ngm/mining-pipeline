@@ -109,7 +109,14 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
         const GLOW = `vec3(${o.style.glow.map(SceneShading.number).join(",")})`;
         const renderer = new THREE.WebGLRenderer({ canvas, context: o.context });
         renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-        renderer.setPixelRatio(window.devicePixelRatio || 1);
+        // The canvas's pixels for each of the page's: the screen's own while the camera rests, so
+        // at 150 % scaling it has 1.5 times the page's pixels across and up rather than being
+        // enlarged by the browser, and one while the camera moves (redraw), never more than the
+        // screen's. Only how many pixels the graphics card fills changes: the geometry, the
+        // colours and every line's width on the screen are the same.
+        const fullRatio = () => window.devicePixelRatio || 1;
+        const MOVING_RATIO = 1;
+        renderer.setPixelRatio(fullRatio());
         // Whether the device draws into half-float targets, which the see-through pass adds up its
         // colours in. Without it the see-through bodies, surfaces, sections and markers are drawn
         // opaque (seeThrough). The stencil needs no such target, so the ground is still laid over
@@ -1693,10 +1700,13 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // What a layer the page draws of its own (scene_section, scene_volume) lays in the
         // see-through pass, which is drawn while any of these says so (the layers kit's ``seen``).
         const alsoSeeing = new Set();
-        // What is drawn brought up to date with what the page shows; ``scale`` the times a CSS
-        // pixel's device pixels are drawn larger (a snapshot's tiles), which every line is drawn
-        // as wide as. Whether the see-through pass is drawn.
-        function prepare(scale) {
+        // What is drawn brought up to date with what the page shows, at ``ratio`` of the canvas's
+        // pixels to the page's; ``scale`` the times a CSS pixel's device pixels are drawn larger
+        // (a snapshot's tiles), which every line is drawn as wide as. Whether the see-through pass
+        // is drawn.
+        function prepare(scale, ratio = fullRatio()) {
+            if (renderer.getPixelRatio() !== ratio)
+                renderer.setPixelRatio(ratio);
             renderer.getSize(size);
             if (size.x !== frame.width || size.y !== frame.height)
                 renderer.setSize(frame.width, frame.height, false);
@@ -1748,8 +1758,9 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             renderer.render(scene, camera);
         }
         // The camera is moving while it has changed between frames drawn for the screen within the
-        // last REST_MS; once it has rested that long the shown surfaces' pick structures are built
-        // (prepareBounds).
+        // last REST_MS. While it moves the frame is drawn at MOVING_RATIO; once it has rested that
+        // long the page draws it again (``changed``), at the screen's own pixels, and the shown
+        // surfaces' pick structures are built (prepareBounds).
         const REST_MS = 150;
         let lastCamera = null, movedAt = -Infinity, restTimer;
         function cameraMoved(f) {
@@ -1765,9 +1776,9 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             if (cameraMoved(frame)) {
                 movedAt = performance.now();
                 clearTimeout(restTimer);
-                restTimer = setTimeout(prepareBounds, REST_MS);
+                restTimer = setTimeout(o.changed, REST_MS);
             }
-            paint(prepare(1));
+            paint(prepare(1, moving() ? Math.min(MOVING_RATIO, fullRatio()) : fullRatio()));
             if (!moving())
                 prepareBounds();
         }
@@ -2057,6 +2068,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES),
                 bounds: ((shown) => [shown.filter(mesh => mesh.geometry.boundsTree).length, shown.length])(surfaces()) }),
             outlined: () => outlined,
+            rest: () => { movedAt = -Infinity; clearTimeout(restTimer); },
             /** The piece of body ``body`` at or nearest ``point`` (absolute, in true metres), by
                 its cells (SceneCellBodies.pieces); null where its cells have not arrived or none
                 is near. */

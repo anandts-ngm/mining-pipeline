@@ -642,9 +642,6 @@ function mat4(){return new Float32Array(16);}
 // A perspective whose middle is drawn ``shift`` (normalised device coordinates) off the screen's.
 function persp(fov: number,asp: number,near: number,far: number,shift: [number, number]=[0,0]){const f=1/Math.tan(fov/2),m=mat4();m[0]=f/asp;m[5]=f;m[8]=-shift[0];m[9]=-shift[1];m[10]=(far+near)/(near-far);m[11]=-1;m[14]=2*far*near/(near-far);return m;}
 function mul(a: ArrayLike<number>,b: ArrayLike<number>){const o=mat4();for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;}return o;}
-// The view is drawn at the screen's own pixels (devicePixelRatio), never fewer, moving or still: a
-// canvas sized in CSS pixels is stretched, and soft, on a screen scaled above 100 % (the owner's
-// decision of 3 December 2026 that nothing be drawn at a lower resolution).
 // The camera of the frame about to be drawn, which picking and the labels then follow.
 function viewFrame(){const cssW=canvas.clientWidth,cssH=canvas.clientHeight;
  // The eye is the view's translation turned back by its rotation (the view is a rigid motion).

@@ -1439,7 +1439,12 @@ type SceneEngineApi = {
     colour(key: string, colour: Colour): void;
     pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
     setCamera(frame: SceneCameraFrame): void;
+    /** Draws the frame: at the screen's own pixels while the camera rests, and at one pixel of
+        the canvas a pixel of the page while it moves. */
     redraw(): void;
+    /** The camera taken to be at rest from now, so the next frame is drawn at the screen's own
+        pixels however lately it moved (a snapshot reads the canvas at that size). */
+    rest(): void;
     /** Row ``row`` (from the top) of the frame cut into ``k`` by ``k`` tiles, each drawn on the
         canvas in turn and ``copy(column)`` called while it is there: the frame ``k`` times as
         large, a canvas at a time (SceneSnapshot). */

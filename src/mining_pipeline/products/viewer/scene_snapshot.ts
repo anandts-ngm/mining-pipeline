@@ -405,6 +405,8 @@ const SceneSnapshot = (() => {
     };
     /** The view at ``scale`` times the screen's size, as a PNG with its title band, and its size. */
     async function picture(o: Options, scale: number) {
+        // Drawn at the screen's own pixels, which the canvas takes only while the camera rests.
+        o.engine()?.rest();
         o.draw();
         const engine = o.engine();
         if (!engine) return null;

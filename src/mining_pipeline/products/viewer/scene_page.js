@@ -941,9 +941,6 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 s += a[k * 4 + j] * b[i * 4 + k];
             o[i * 4 + j] = s;
         } return o; }
-    // The view is drawn at the screen's own pixels (devicePixelRatio), never fewer, moving or still: a
-    // canvas sized in CSS pixels is stretched, and soft, on a screen scaled above 100 % (the owner's
-    // decision of 3 December 2026 that nothing be drawn at a lower resolution).
     // The camera of the frame about to be drawn, which picking and the labels then follow.
     function viewFrame() {
         const cssW = canvas.clientWidth, cssH = canvas.clientHeight;
