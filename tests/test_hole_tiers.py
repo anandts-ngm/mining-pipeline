@@ -485,6 +485,35 @@ def test_switching_the_best_exploration_holes_off_needs_a_stated_basis():
     assert off.record()["exploration_holes"] == 0 and "basis" not in off.record()
 
 
+@pytest.mark.parametrize("count", [0.5, -0.5, "0", "3", True, False, None, 3.0])
+def test_a_count_that_is_not_a_whole_number_is_refused_not_read_as_a_switch(count):
+    """CFG-04: 0.5 or "0" used to switch the search off (int(0.5) is 0) while the record and
+    the no-hole sentence still read the tier as on, so an unsearched area read as one where no
+    exploration hole could be designed. A count is a whole number, never a Boolean or text."""
+
+    with pytest.raises(ValueError, match="exploration_holes must be a whole number"):
+        HoleTiers.declared({"exploration_holes": count, "basis": BASIS})
+    for name in ("holes_per_near_miss", "exploration_grounds", "minimum_kinds"):
+        with pytest.raises(ValueError, match=f"{name} must be a whole number"):
+            HoleTiers.declared({name: 1.5})
+
+
+@pytest.mark.parametrize("basis", [None, 0, ["a reason"], {"why": "a reason"}])
+def test_switching_the_tier_off_needs_a_basis_written_as_text(basis):
+    with pytest.raises(ValueError, match="designs.tiers.basis must say why"):
+        HoleTiers.declared({"exploration_holes": 0, "basis": basis})
+
+
+def test_the_search_and_the_record_read_one_validated_switch():
+    from mining_pipeline.core.drilling.hole_tiers import exploration_switched_off
+
+    for block, searched in ((OFF, False), ({"exploration_holes": 2}, True), (None, True)):
+        tiers = HoleTiers.declared(block)
+        record = {"settings": tiers.record(), "declared_basis": tiers.basis}
+        assert tiers.explores is searched
+        assert (exploration_switched_off(record) is None) is searched
+
+
 def test_a_drill_calculation_refuses_zero_exploration_holes_without_a_basis_before_its_work(
     tmp_path, monkeypatch
 ):

@@ -117,17 +117,28 @@ class HoleTiers:
     basis: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
-        for name in ("holes_per_near_miss", "exploration_grounds", "minimum_kinds"):
-            if int(getattr(self, name)) < 1:
-                raise ValueError(f"designs.tiers.{name} must be at least one")
-        if int(self.exploration_holes) < 0:
-            raise ValueError("designs.tiers.exploration_holes must be zero or more")
-        if not self.explores and not str(self.basis).strip():
+        # The search reads these counts and the run's record and its no-hole sentence read them
+        # again, so each must be the one whole number both read: int(0.5) or int("0") would
+        # switch the search off while the record still read the tier as on.
+        for name, least in (
+            ("holes_per_near_miss", 1),
+            ("exploration_grounds", 1),
+            ("minimum_kinds", 1),
+            ("exploration_holes", 0),
+        ):
+            if type(getattr(self, name)) is not int:
+                raise ValueError(f"designs.tiers.{name} must be a whole number")
+            if getattr(self, name) < least:
+                raise ValueError(
+                    f"designs.tiers.{name} must be " + ("at least one" if least else "zero or more")
+                )
+        if not self.explores and not (isinstance(self.basis, str) and self.basis.strip()):
             raise ValueError(
                 "designs.tiers.exploration_holes 0 switches the best exploration holes off, and "
                 "designs.tiers.basis must say why"
             )
-        if not 0.0 < float(self.half_maximum) < 1.0:
+        half = self.half_maximum
+        if isinstance(half, bool) or not isinstance(half, int | float) or not 0.0 < half < 1.0:
             raise ValueError("designs.tiers.half_maximum must lie strictly between 0 and 1")
         if self.deposit_bodies is not None:
             from mining_pipeline.core.drilling.body_holes import DeclaredBodies
@@ -144,7 +155,7 @@ class HoleTiers:
     def explores(self) -> bool:
         """Whether the run proposes best exploration holes where it proposes no other hole."""
 
-        return int(self.exploration_holes) > 0
+        return self.exploration_holes > 0
 
     def record(self) -> dict[str, Any]:
         values = asdict(self)
