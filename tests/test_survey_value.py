@@ -313,6 +313,56 @@ def test_a_decided_target_can_fall_below_the_bar_after_a_survey():
     assert found["p_focus_changes"] == pytest.approx(1.0 - found["p_focus_target_after"])
 
 
+def _line(azimuth_deg: float, length: float = 400.0, *, reverse: bool = False) -> LineString:
+    import math
+
+    end = (
+        length * math.sin(math.radians(azimuth_deg)),
+        length * math.cos(math.radians(azimuth_deg)),
+    )
+    ends = [(300.0, 300.0), (300.0 + end[0], 300.0 + end[1])]
+    return LineString(ends[::-1] if reverse else ends)
+
+
+def test_existing_lines_whose_directions_cancel_give_no_parallel_direction():
+    """GEO-08: one north and one east line of equal length have no mean axis; rounding once
+    chose 45 or 135 degrees by which end a line was drawn from."""
+
+    from mining_pipeline.core.drilling.survey_design import _lines_azimuth
+
+    for turn in (0.0, 17.0, 60.0):
+        crossed = [_line(turn), _line(turn + 90.0)]
+        assert _lines_azimuth(crossed) is None
+        assert _lines_azimuth([crossed[0], _line(turn + 90.0, reverse=True)]) is None
+        assert _lines_azimuth(crossed[::-1]) is None
+    # Each line counts once, whatever its length, as the candidates have always read them.
+    assert _lines_azimuth([_line(30.0), _line(120.0, length=100.0)]) is None
+    assert _lines_azimuth([_line(30.0), _line(50.0, length=100.0)]) == pytest.approx(40.0)
+    assert _lines_azimuth([_line(170.0, reverse=True)]) == pytest.approx(170.0)
+    cluster = [_line(a) for a in (33.0, 35.0, 36.0, 37.0, 38.5)]
+    assert _lines_azimuth(cluster) == pytest.approx(35.9, abs=0.01)
+    assert _lines_azimuth(cluster[::-1]) == pytest.approx(_lines_azimuth(cluster))
+    assert _lines_azimuth([]) is None
+
+
+def test_crossed_existing_lines_suppress_no_candidate_direction():
+    model, depth = _near_miss()
+    (focus,) = _focus(model, depth)
+    ground = GridGround(GRID, depth, depth > 0)
+    licence = box(0, 0, 600, 600)
+    crossed = [LineString([(0.0, 50.0), (0.0, 450.0)]), LineString([(100.0, 0.0), (500.0, 0.0)])]
+    flipped = [crossed[0], LineString(list(crossed[1].coords)[::-1])]
+
+    found = [
+        ip_candidates(focus, model, ground, _ip(), existing=lines, boundary=licence)[0]
+        for lines in (crossed, flipped)
+    ]
+
+    for made in found:
+        assert "parallel to the area's IP lines" not in {c.orientation for c in made}
+    assert [c.geometry.wkt for c in found[0]] == [c.geometry.wkt for c in found[1]]
+
+
 def test_candidates_are_laid_over_the_ground_and_refused_where_they_repeat_a_line():
     model, depth = _near_miss()
     (focus,) = _focus(model, depth)
