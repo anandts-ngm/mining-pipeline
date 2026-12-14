@@ -445,13 +445,13 @@ def _pieces(
 
 
 def _piece_characteristics(centres, cell, index, grid, resolved, doi_basis, ensemble) -> dict:
-    """One piece's characteristics (``body_characteristics.of_cells``): a geophysical anomaly
-    body, with the share of its columns open at depth (the cell below each column's lowest cell
+    """One piece's characteristics (``body_characteristics.of_cells``): a piece of a model
+    shell, not an anomaly body (``body_characteristics.SHELL_PIECE``), with the share of its columns open at depth (the cell below each column's lowest cell
     holding no value of the painted ``grid``, or lying on the grid's floor), of its cells inside
     the depth of investigation (``resolved``, judged by ``doi_basis``) and of its cells every
     ensemble member holds (``ensemble``), each where it can be read."""
 
-    from mining_pipeline.core.interpretation.body_characteristics import ANOMALY_BODY
+    from mining_pipeline.core.interpretation.body_characteristics import SHELL_PIECE
     from mining_pipeline.core.interpretation.body_characteristics import of_cells as characterise
     from mining_pipeline.core.interpretation.body_inventory import open_base_fraction
 
@@ -468,7 +468,7 @@ def _piece_characteristics(centres, cell, index, grid, resolved, doi_basis, ense
         mask = np.zeros(grid[box].shape, dtype=bool)
         mask[k - box[0].start, j - box[1].start, i - box[2].start] = True
         open_share = open_base_fraction(mask, grid[box])
-    found = {"kind": ANOMALY_BODY, **characterise(centres, cell, open_fraction=open_share)}
+    found = {"kind": SHELL_PIECE, **characterise(centres, cell, open_fraction=open_share)}
     if resolved is not None:
         found["inside_doi_share"] = round(float(np.mean(resolved[k, j, i])), 3)
         found["doi_basis"] = doi_basis

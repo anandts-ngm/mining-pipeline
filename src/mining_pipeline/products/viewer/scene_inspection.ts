@@ -41,6 +41,11 @@ const SceneInspection = (() => {
         epithermal_ag_au: "Epithermal Ag-Au", greisen: "Greisen Sn-W", intrusion_related_gold: "Intrusion-related Au",
         cu_zn_vms: "Cu-Zn VMS", pyritic_silicified_replacement: "Pyritic replacement", barren_lithology: "Barren rock",
     };
+    // A body's leading deposit model by its short name, in the reader's language.
+    function shortName(deposit: SceneDeposit): string {
+        const lead = deposit.leading;
+        return lead ? say(lead.short_label ?? EARLIER_SHORT_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
+    }
     // The bands of evidence a body's label names (Kass and Raftery, 1995). A page written before
     // 30 November 2026 records barren ground ranked first as a band of its own, which no label
     // names: its details say it.
@@ -57,7 +62,7 @@ const SceneInspection = (() => {
         name follows its rank, as the layer tree and its details give it (depositName), where
         another body's label would read the same (namedDeposits). */
     function depositLabel(deposit: SceneDeposit, named = false): string {
-        const lead = deposit.leading, short = lead ? say(lead.short_label ?? EARLIER_SHORT_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
+        const lead = deposit.leading, short = shortName(deposit);
         const head = named ? `#${deposit.rank} ${bodyName(deposit)} ·` : `#${deposit.rank}`;
         if (!lead) return `${head} ${short}`;
         const band = deposit.glow ?? deposit.evidence ?? "", factor = lead.factor_text || number(lead.bayes_factor_vs_barren, 1);
@@ -563,17 +568,42 @@ const SceneInspection = (() => {
         if(body.solid_pieces?.cells.length)rows.push(["Pieces drawn",String(body.solid_pieces.cells.length)]);
         return rows;
     }
-    /** A shell's details; with ``piece``, the place of one piece of its cells among its record's
-        solid_pieces, picked: that piece's length, width, thickness and depth below ground first,
-        measured on its cells, then the whole shell's (wholeRows). */
-    function bodyDetails(body: SceneBody,epsg: number | null | undefined,bounds: number[] | null=null,piece: number | null=null): Details {
+    // What a shell is, said first in its details and on its card (the owner's decision of 14
+    // December 2026): a reader took a shell for an anomaly body without a deposit hypothesis.
+    const SHELL_IS = "Model shell: the model drawn at this level, not an anomaly body; it carries no deposit hypothesis.";
+    /** A deposit-hypothesis body a piece of a shell holds, as the piece's details link to it: its
+        name, its leading deposit model's short name and, where its run ranks barren ground
+        first, that barren ground is the likelier. */
+    function heldBody(deposit: SceneDeposit): string {
+        return `${bodyName(deposit)} · ${shortName(deposit)}${barrenFirst(deposit) ? ` · ${say("barren more likely")}` : ""}`;
+    }
+    // Each body's place on the page by its node id, made once for a scene.
+    const placed = new WeakMap<SceneDocument, Map<string | undefined, number>>();
+    /** The deposit-hypothesis bodies piece ``k`` of ``body`` holds, each by the key the page
+        selects it by, as the pipeline found them on their cells (solid_pieces.deposits, never
+        guessed here); one the page does not draw is left out. */
+    function heldBodies(scene: SceneDocument, body: SceneBody, k: number): {key: string; deposit: SceneDeposit}[] {
+        let at = placed.get(scene);
+        if (!at) { at = new Map(scene.bodies.map((bd, i) => [bd.node_id, i])); placed.set(scene, at); }
+        const index = at;
+        return (body.solid_pieces?.deposits?.[k] ?? []).flatMap(id => {
+            const i = index.get(id), deposit = i == null ? undefined : scene.bodies[i].deposit;
+            return deposit ? [{key: `body:${i}`, deposit}] : [];
+        });
+    }
+    /** A shell's details, headed by what a shell is; with ``piece``, the place of one piece of its
+        cells among its record's solid_pieces, picked: the deposit-hypothesis bodies it holds
+        (``held``, each by the key the page selects it by, as the pipeline found them on their
+        cells), then that piece's length, width, thickness and depth below ground, measured on its
+        cells, then the whole shell's (wholeRows). */
+    function bodyDetails(body: SceneBody,epsg: number | null | undefined,bounds: number[] | null=null,piece: number | null=null,held: {key: string; deposit: SceneDeposit}[]=[]): Details {
         if(body.deposit)return depositDetails(body,epsg,bounds);
         if(body.coincidence)return coincidenceDetails(body,epsg,bounds);
         const pieces=piece!=null&&piece<(body.solid_pieces?.cells.length??0)?body.solid_pieces!:null,size=pieces?pieceDimensions(pieces,piece!):null;
         const character=pieces?.characteristics?.[piece!]??null;
         const calibration=body.quantity_calibration,pending=body.calibration_state==='pending';
         const unit=pending?(calibration?.source_unit||say('unit unknown')):(body.unit||'');
-        const rows: DetailRow[]=[["Type",quantity(body.quantity)],["Threshold",number(body.level,6,unit)]];
+        const rows: DetailRow[]=[...(pieces?held.map(({key,deposit}): DetailRow=>["Holds anomaly body",heldBody(deposit),{go:key}]):[]),["Type",quantity(body.quantity)],["Threshold",number(body.level,6,unit)]];
         if(pending)rows.push(["Intended physical unit",value(calibration?.unit)],
             ["Calibration",format("Pending: stored value × {0} + {1}; raw values retained",value(calibration?.calibration_scale),value(calibration?.calibration_offset))]);
         if(body.certainty) rows.push(["Drawn",say(body.certainty==="core"?"The ground every member of the ensemble puts at or above the level":"The ground any member of the ensemble puts at or above the level")]);
@@ -602,7 +632,7 @@ const SceneInspection = (() => {
         const measured: DetailSection[]=!size?.cells?[]:character?SceneBodyCharacteristics.sections(character,size,sizeRows(size)):[{title:"Size and depth",open:true,rows:sizeRows(size)}];
         const whole: DetailSection[]=pieces&&size?[...measured,{title:"Whole shell",open:true,rows:wholeRows(body)}]:[];
         const named=pieces?` · ${format("Piece {0} of {1}",piece!+1,pieces.cells.length)}`:"";
-        return {title:(shellName(body) || say("Model body"))+named,exploration:true,subtitle:"Inversion body",rows,
+        return {title:(shellName(body) || say("Model body"))+named,exploration:true,subtitle:SHELL_IS,rows,
             sections:[...(body.member_agreement?[{title:"How certain the body is",open:true,rows:agreementRows(body.member_agreement)}]:[]),
                 ...whole,{title:"Model and fit",open:true,rows:model},
                 ...(drawn.length?[{title:"How it is drawn",open:true,rows:drawn}]:[]),{title:"Location",rows:locationRows(epsg,bounds)},...evidenceSections(body)]};
@@ -743,7 +773,7 @@ const SceneInspection = (() => {
             const known=keys.get(key),match=/^piece:(\d+):(\d+)$/.exec(key);if(known||!match)return known;
             const i=+match[1],k=+match[2],body=scene.bodies[i];
             if(!body||!(k<(body.solid_pieces?.cells.length??0)))return undefined;
-            if(!pieceEntries.has(key))pieceEntries.set(key,{key,shown:()=>state().visible[i],details:()=>bodyDetails(body,scene.epsg,null,k)});
+            if(!pieceEntries.has(key))pieceEntries.set(key,{key,shown:()=>state().visible[i],details:()=>bodyDetails(body,scene.epsg,null,k,heldBodies(scene,body,k))});
             return pieceEntries.get(key);
         }
         const staticKeys=new Map(keys);
@@ -807,7 +837,12 @@ const SceneInspection = (() => {
                     const term = document.createElement("dt"), detail = document.createElement("dd"), text = value(item); term.textContent = say(value(label));
                     if (extra?.tag) { const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = extra.tag; detail.append(tag, " "); }
                     if (extra?.swatch && /^#[0-9a-f]{6}$/i.test(extra.swatch)) { const swatch = document.createElement("span"); swatch.className = "sw dot"; swatch.style.background = extra.swatch; detail.append(swatch); }
-                    withUnits(detail, text);
+                    if (extra?.go && options.go) {
+                        const key = extra.go, link = document.createElement("a"); link.href = "#"; link.textContent = text; link.dataset.go = key;
+                        link.addEventListener("click", event => { event.preventDefault(); options.go!(key); });
+                        detail.append(link);
+                    }
+                    else withUnits(detail, text);
                     const copied = copyText(label, text);
                     if (copied) detail.append(copyButton(copied, COORDINATES.has(label) ? "Copy the coordinate" : "Copy the identifier"));
                     list.append(term, detail);
@@ -884,6 +919,6 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, featureDetails,
+    return {drillDetails, historicalDetails, bodyDetails, heldBody, heldBodies, SHELL_IS, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, featureDetails,
  proposedTrenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install};
 })();

@@ -14,17 +14,19 @@ the colour of the quantity it was found in (``color_ramps.BODY_FILL_COLOURS``), 
 deposit model's colour on its label, glowing white as strongly as the evidence for that model
 against barren ground is (``GLOW_RULE``). The bands are ``core.interpretation.deposit_bands``',
 which the drill calculation reads too, proposing a hole through every glowing body its run ranks
-a deposit model first for. A body is a piece of a shell of the inversion it was found in, and
-both open shown (``SHELL_RULE``). A deposit-maps run's maps are not drawn in the view: they are
+a deposit model first for. A body is a piece of a shell of the inversion it was found in, the
+shell hidden when the page opens (``SHELL_RULE``), and each piece of a shell names the bodies it
+holds (:func:`held_bodies`). A deposit-maps run's maps are not drawn in the view: they are
 interpolated surfaces, which stay in their package and its QGIS project.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -45,9 +47,11 @@ __all__ = [
     "GLOW_RULE",
     "OPENING_RULE",
     "SHELL_RULE",
+    "FoundBody",
     "body_fill",
     "deposit_bodies",
     "evidence_band",
+    "held_bodies",
     "hole_crossings",
     "model_colour",
     "node_id",
@@ -92,17 +96,21 @@ GLOW_RULE = (
     "(barren ground likelier than every deposit model) is drawn as the rest are and glows by the "
     "same rule; its details say barren ground is first."
 )
-#: How a shown body and the shells it came from are drawn (the owner's decision of 9 December
-#: 2026, where the shells of a body's inversion opened hidden, the decision of 3 December). A
-#: body is the body inventory's base body of its model, at the model's 90th percentile or its
-#: floor, so it lies on that model's own cells at its 90th-percentile and chargeable-threshold
-#: levels; both are drawn on the cells, the body over its shell where their faces meet.
+#: How a shown body and the shells it came from are drawn (the owner's decision of 14 December
+#: 2026, where both opened shown from 9 December and the shells of a body's inversion hidden from
+#: 3 December). A body is the body inventory's base body of its model, at the model's 90th
+#: percentile or its floor, so it lies on that model's own cells at its 90th-percentile and
+#: chargeable-threshold levels; both are drawn on the cells, the body over its shell where their
+#: faces meet, and the piece of the shell at the body's own level names the body
+#: (:func:`held_bodies`).
 SHELL_RULE = (
     "A deposit-hypothesis body is a piece of a shell of the inversion it was found in (a "
     "magnetic run's block, or a joint 3-D IP run's chargeability fits and its conductor, resistor "
-    "and class shells), so the two occupy the same cells. Both are shown when the page opens, "
-    "the body drawn over its shell where their faces meet; switching the shells off, or "
-    "lowering the opacity of bodies and shells, shows the body alone."
+    "and class shells), so the two occupy the same cells. The body is shown when the page opens "
+    "and the shell hidden, as every shell is, one tick away; with both shown the body is drawn "
+    "over its shell where their faces meet. Where the view draws a shell of the body's own "
+    "run, model and quantity at its level, the piece of that shell holding the body's cells "
+    "names the body in its details; a shell at any other level names none."
 )
 #: The note behind About on the bodies.
 DEPOSIT_NOTE = (
@@ -145,8 +153,10 @@ DEPOSIT_NOTE = (
     "weight is conditional on those likelihoods and the licence's priors. Neither is the "
     "probability that a deposit exists. Lowering the opacity of bodies and shells, under "
     "Display, draws them see-through, still glowing. A body is a piece of a shell of the "
-    "inversion it was found in, so the two occupy the same cells: both are shown when the page "
-    "opens, the body drawn over its shell."
+    "inversion it was found in, so the two occupy the same cells: the body is shown when the "
+    "page opens and the shell hidden, one tick away under Geophysics, and with both shown the "
+    "body is drawn over its shell. Where the view draws the shell at the body's own level, the "
+    "piece of it that holds the body names the body in its details, with a link to it."
 )
 #: The note behind About on the holes drawn through the bodies (``hole_crossings``).
 CROSSING_NOTE = (
@@ -383,7 +393,6 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
         "level_tag": DEPOSIT_METHOD,
         "visible_default": True,
         "display_colour": body_fill(model.model.quantity),
-        "leading": True,
         "scope": f"Deposit hypotheses: {hypotheses.run_id}",
         **({"scope_area": area} if area in areas else {}),
         "scope_method": DEPOSIT_METHOD,
@@ -397,6 +406,84 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
         "deposit": record,
         **model.model.support.fields(),
     }
+
+
+class FoundBody(NamedTuple):
+    """A deposit-hypothesis body the view draws, as the shells of its model know it: its
+    ``node_id``, the view's scope of the model it was found in (``<run id>: <scope>``, as the
+    shells of that model are scoped), the page's name of the model's quantity
+    (``scene_characteristics.QUANTITIES``), the level it was cut at and its cells' centres
+    (easting, northing, elevation)."""
+
+    node_id: str
+    scope: str
+    quantity: str
+    level: float
+    centres: np.ndarray
+
+
+#: How far apart a body's level and a shell's may lie, as a fraction of the level, for the shell to
+#: be the one the body was cut from: the same number written once by the run and read again, as
+#: ``licence_scene`` matches a declared magnetic level. A shell of the same model at any other
+#: level, a percentile shell a hair above the chargeable threshold among them, is another shell.
+LEVEL_TOLERANCE = 1e-6
+
+
+def held_bodies(shells: Sequence[dict], bodies: Sequence[FoundBody]) -> dict[str, list]:
+    """Give each piece of each shell the deposit-hypothesis bodies it holds, so the page names
+    them in the piece's details rather than guess them (the owner's decision of 14 December
+    2026): a column of the shell's ``solid_pieces``, ``deposits``, holding for each piece the
+    ``node_id`` of every body it holds, none for a piece that holds none. Returns, for each
+    body, the shell (its page ``node_id``) and the place among its pieces of every piece holding
+    it.
+
+    A body is drawn from a piece of a shell: the shell of the same run and model (``scope``),
+    quantity and level (within :data:`LEVEL_TOLERANCE`), whose cells the body's lie on. A piece
+    holds a body where one of the body's cells has its centre in one of the piece's cells, read
+    on the cells both were drawn as, never on a surface. A body the inventory joins through a
+    cell's edge or corner may lie across two pieces, which are joined only through their faces,
+    and both name it. A certainty shell is a shell's ensemble, not the shell the body was cut
+    from, and a shell of another run, model, quantity or level gains nothing; nor does a shell no
+    body was found in, so its pieces say nothing of the bodies."""
+
+    from mining_pipeline.core.datasets.values import optional_finite
+    from mining_pipeline.products.scene_compose import body_node_id, mask_cells
+    from mining_pipeline.products.scene_solids import cell_pieces
+
+    holding: dict[str, list] = {}
+    for shell in shells:
+        pieces = shell.get("solid_pieces")
+        level = optional_finite(shell.get("level"))
+        if shell.get("certainty") or not shell.get("cell_mask") or not pieces or level is None:
+            continue
+        quantity = str(shell.get("quantity") or "").casefold()
+        own = [
+            body
+            for body in bodies
+            if body.scope == shell.get("scope")
+            and body.quantity == quantity
+            and math.isclose(body.level, level, rel_tol=LEVEL_TOLERANCE)
+        ]
+        if not own:
+            continue
+        held, _, origin, cell = mask_cells(shell["cell_mask"])
+        flats = cell_pieces(held)
+        if [len(flat) for flat in flats] != list(pieces["cells"]):
+            raise ValueError(f"{body_node_id(shell)}: its cells' pieces are not those it records")
+        owner = np.full(held.size, -1, dtype=np.int64)
+        for k, flat in enumerate(flats):
+            owner[flat] = k
+        owner = owner.reshape(held.shape)
+        column: list[list[str]] = [[] for _ in flats]
+        for body in own:
+            index = np.floor((np.asarray(body.centres, dtype=float) - origin) / cell).astype(int)
+            inside = ((index >= 0) & (index < held.shape[::-1])).all(axis=1)
+            found = owner[index[inside, 2], index[inside, 1], index[inside, 0]]
+            for k in np.unique(found[found >= 0]).tolist():
+                column[k].append(body.node_id)
+                holding.setdefault(body.node_id, []).append((body_node_id(shell), k))
+        pieces["deposits"] = column
+    return holding
 
 
 def _inversion(run_id: str, scope: str) -> str:
@@ -416,6 +503,7 @@ def deposit_bodies(
     areas: Sequence[str],
     headings: Mapping[str, Mapping[str, Any]] | None = None,
     cells: list[tuple[dict, np.ndarray]] | None = None,
+    shells: Sequence[dict] = (),
 ) -> tuple[list[dict], dict[str, Any], list[str]]:
     """The bodies a deposit-hypotheses run (its scientific folder) ranked, as shells the scene
     writer draws, each found in the model of the view's magnetic or joint 3-D IP runs (each given
@@ -429,10 +517,13 @@ def deposit_bodies(
     in its quantity's colour, its leading deposit model's colour recorded beside it, and glowing
     by the band of that model's factor (``GLOW_RULE``). Where ``cells`` is given, each drawn
     body's characteristics are added to it with the centres of its cells, for what the view's
-    models read there (``scene_characteristics.read_properties``)."""
+    models read there (``scene_characteristics.read_properties``). Each piece of the view's
+    ``shells`` names the bodies it holds (:func:`held_bodies`), and the record gives each body's
+    pieces (``held_by``: each shell and its piece's number, from 1, as the page numbers it)."""
 
     from mining_pipeline.core.interpretation.body_coincidence import inventory_bodies
     from mining_pipeline.products.deposit_hypotheses import read_results
+    from mining_pipeline.products.scene_characteristics import QUANTITIES
 
     hypotheses = read_results(Path(run))
     barren = str(hypotheses.facts["licence"]["barren"])
@@ -449,6 +540,7 @@ def deposit_bodies(
         if heading.get("scope_area"):
             heads.setdefault(_inversion(run_id, within), str(heading["scope_area"]))
     records: list[dict] = []
+    found_in: list[FoundBody] = []
     inversions: dict[str, str] = {}
     not_drawn: dict[str, str] = {}
     for row in frame.itertuples():
@@ -467,12 +559,22 @@ def deposit_bodies(
             not_drawn[target] = NO_MODEL
             continue
         record = _record(hypotheses, row, lattice, body, ranks[target], ranking, areas)
+        found_in.append(
+            FoundBody(
+                record["node_id"],
+                f"{key[0]}: {model.model.scope}",
+                QUANTITIES.get(model.model.quantity, model.model.quantity),
+                float(lattice.level),
+                body.points,
+            )
+        )
         if cells is not None:
             cells.append((record["deposit"]["characteristics"], body.points))
         inversions[record["node_id"]] = _inversion(key[0], model.model.scope)
         if "scope_area" not in record and inversions[record["node_id"]] in heads:
             record["scope_area"] = heads[inversions[record["node_id"]]]
         records.append(record)
+    holding = held_bodies(shells, found_in)
     shown = [record for record in records if record["visible_default"]]
     notes = [DEPOSIT_NOTE] if records else []
     for reason, template in REASON_NOTES.items():
@@ -498,6 +600,13 @@ def deposit_bodies(
         ],
         "inversions": {
             record["deposit"]["target"]: inversions[record["node_id"]] for record in records
+        },
+        "held_by": {
+            record["deposit"]["target"]: [
+                {"shell": shell, "piece": piece + 1}
+                for shell, piece in holding.get(record["node_id"], [])
+            ]
+            for record in records
         },
         "not_drawn": not_drawn,
         "unread": unread,

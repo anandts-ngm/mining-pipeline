@@ -1124,12 +1124,12 @@ def test_a_shell_is_drawn_as_its_model_cells_inside_and_beyond_its_doi(tmp_path)
     """A shell is drawn as its model's cells that reach its level (the owner's decision of
     9 December 2026), nothing cut at the depth of investigation: its cells reach below the
     resolved ground, those beyond it marked to be drawn faint; ground outside the footprint its
-    run drew within is left out; every level opens shown but one the view declares not shown."""
+    run drew within is left out."""
 
     import pyvista as pv
     from shapely.geometry import box
 
-    from mining_pipeline.products.licence_scene import model_shells, name_scopes, open_shells
+    from mining_pipeline.products.licence_scene import model_shells, name_scopes
     from mining_pipeline.products.scene_solids import shell_cells
 
     scope = tmp_path / "block_GROUND_B01"
@@ -1182,9 +1182,6 @@ def test_a_shell_is_drawn_as_its_model_cells_inside_and_beyond_its_doi(tmp_path)
     for whole, half in zip(shells, halves, strict=True):
         assert _cell_centres(half["cell_mask"])[:, 0].max() < edge
         assert half["inside_doi_fraction"] == pytest.approx(whole["inside_doi_fraction"], abs=0.1)
-    # Every level opens shown although its campaign keeps it from planning.
-    open_shells(shells)
-    assert all(shell["visible_default"] for shell in shells)
     name_scopes(
         shells,
         [("Far", box(WEST + 5_000, SOUTH, WEST + 6_000, SOUTH + 1_000)),
@@ -1198,15 +1195,13 @@ def test_a_shell_is_drawn_as_its_model_cells_inside_and_beyond_its_doi(tmp_path)
 def test_a_joint_models_conductor_is_judged_by_the_resistivitys_doi(tmp_path):
     """A conductor shell holds the model's cells whose conductivity in mS/m reaches its level and
     is judged against the resistivity's DOI index, not the chargeability's; its inversion is
-    headed as conductors, opens hidden at every level as context for the chargeable bodies (the
-    owner's decision of 10 December 2026) with its 90th-percentile shell leading its list, and is
-    drawn on the resistivity palette, darker at its core."""
+    headed as conductors and is drawn on the resistivity palette, darker at its core."""
 
     import pyvista as pv
     from shapely.geometry import box
 
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.licence_scene import name_scopes, open_shells
+    from mining_pipeline.products.licence_scene import name_scopes
     from mining_pipeline.products.scene_compose import shell_colour
     from mining_pipeline.products.scene_solids import shell_cells
 
@@ -1247,9 +1242,6 @@ def test_a_joint_models_conductor_is_judged_by_the_resistivitys_doi(tmp_path):
         assert 0.0 < shell["inside_doi_fraction"] < 1.0
         drawn = _cell_centres(shell["cell_mask"])
         assert drawn[:, 2].max() > 720.0
-    open_shells(shells)
-    assert not any(shell["visible_default"] for shell in shells)
-    assert [shell["percentile"] for shell in shells if shell["leading"]] == [90.0]
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
     assert {shell["scope_method"] for shell in shells} == {"3-D IP conductors"}
     # A conductor is coloured as the resistivity it is (1000 over 12 and 25 mS/m: 83 and 40
@@ -1266,20 +1258,19 @@ def test_a_joint_models_conductor_is_judged_by_the_resistivitys_doi(tmp_path):
     assert halo != shell_colour("chargeability", 12.0, "mV/V")
 
 
-def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
+def test_a_joint_models_resistors_are_headed_and_coloured(tmp_path):
     """A resistor shell holds the model's cells whose resistivity in ohm m reaches its level and
     is judged against the resistivity's DOI index, not the chargeability's. Its inversion is
-    headed as resistors and opens hidden as context, as the conductors do, while the
-    chargeability shell beside it opens shown (the owner's decision of 10 December 2026); its
-    90th-percentile shell leads its list. It is drawn by its level on the resistivity scale, lighter at its core,
-    as the conductors are drawn darker on the same scale, and the view's notes say so."""
+    headed as resistors. It is drawn by its level on the resistivity scale, lighter at its core,
+    as the conductors are drawn darker on the same scale, and the view's notes say so, and that
+    every shell opens hidden, not an anomaly body (the owner's decision of 14 December 2026)."""
 
     import pyvista as pv
     from shapely.geometry import box
 
     from mining_pipeline.engine.workflows.interpretation_scene import _notes
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.licence_scene import name_scopes, open_shells
+    from mining_pipeline.products.licence_scene import name_scopes
     from mining_pipeline.products.scene_compose import shell_colour
     from mining_pipeline.products.scene_solids import shell_cells
 
@@ -1338,12 +1329,6 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
         assert shell["inside_doi_basis"] == "doi_dc_index at most 0.4"
         assert len(_cell_centres(shell["cell_mask"]))
     shells = [*resistors, *beside]
-    open_shells(shells)
-    assert [shell["visible_default"] for shell in shells] == [False] * len(resistors) + [
-        shell["quantity"] == "chargeability" for shell in beside
-    ]
-    assert [shell["percentile"] for shell in resistors if shell["leading"]] == [90.0]
-    assert all(shell["leading"] for shell in beside)
     name_scopes(shells, [("Near", box(WEST, SOUTH, WEST + 400, SOUTH + 400))])
     assert {shell["scope_method"] for shell in resistors} == {"3-D IP resistors"}
 
@@ -1362,20 +1347,22 @@ def test_a_joint_models_resistors_are_headed_coloured_and_open_hidden(tmp_path):
     notes = " ".join(_notes(Path("ground.tif"), historical=False))
     assert "its resistors, the resistivity in ohm m" in notes
     assert "Conductors and resistors are context, not deposit candidates." in notes
-    assert "The page opens on the shells that are bodies" in notes
-    assert "the conductors, resistors and chargeable ground by resistivity" in notes
+    assert "The page opens on the shells that are bodies" not in notes
+    assert (
+        "Every shell, its certain core and widest extent and each section's resistivity are "
+        "hidden when the page opens" in notes
+    )
+    assert "not an anomaly body, and carries no deposit hypothesis" in notes
 
 
-def test_the_view_opens_on_the_shells_that_are_bodies():
-    """The opening view of the owner's decision of 10 December 2026 (every shell from 9
-    December): each quantity of each inversion has a leading level (its first fixed level, else
-    its 90th percentile), the level its bodies are cut at, and the page opens on that shell and
-    those above it, shown although its campaign or fit is diagnostic only. The context opens
-    hidden: a shell below the leading level, a magnetisation amplitude model beside the
-    susceptibility one, and the conductors, resistors and chargeable ground by resistivity. A
-    magnetic model lists only its declared levels (susceptibility at 0.01 and 0.05 SI,
-    magnetisation amplitude at 0.01 SI), and a model with no shell at a declared level says
-    so."""
+def test_every_shell_opens_hidden_and_lists_only_its_models_declared_levels():
+    """The view opens with every model shell hidden, one tick away under Geophysics (the owner's
+    decision of 14 December 2026, where from 10 December the shells at and above each model's
+    body level opened shown): whatever its quantity, level, campaign or fit, and its certain core
+    and widest extent too. A shell is the model drawn at one of its levels, not an anomaly body;
+    the anomaly bodies, under Deposit hypotheses, open shown by their own rule. A magnetic model
+    lists only its declared levels (susceptibility at 0.01 and 0.05 SI, magnetisation amplitude
+    at 0.01 SI), and a model with no shell at a declared level says so."""
 
     from mining_pipeline.core.datasets.scientific_scene import ScientificScene
     from mining_pipeline.engine.workflows.interpretation_scene import SceneSpec
@@ -1425,7 +1412,15 @@ def test_the_view_opens_on_the_shells_that_are_bodies():
         weak: {"quantities": {"susceptibility"}, "run_id": "mag-r2", "scope_area": "South"},
     }
     shells, absent = magnetic_levels([*magnetic, *ip, *smooth], levels, modelled)
-    open_shells(shells)
+    # A shell's certain core and widest extent, which the view lists beside it.
+    certain = [
+        {**shells[0], "certainty": kind, "certainty_of": "body:mag-r1: block_GROUND_A:s"}
+        for kind in ("core", "widest")
+    ]
+    # Whatever a shell held before, the rule alone decides.
+    for item in [*shells, *certain]:
+        item["visible_default"] = True
+    open_shells([*shells, *certain])
 
     def described(selected):
         return [(s["scope"], s["quantity"], s["level_kind"], s["percentile"], s["level"]) for s in selected]  # fmt: skip
@@ -1438,27 +1433,11 @@ def test_the_view_opens_on_the_shells_that_are_bodies():
         (weak, "susceptibility", "absolute", None, 0.05),
     ]
     assert len(shells) == 4 + len(ip)
-    # Each quantity of each inversion leads with one level.
     assert len(levels) == 3
-    assert described(s for s in shells if s["leading"]) == [
-        (mag, "mvi_amplitude", "absolute", None, 0.01),
-        (mag, "susceptibility", "absolute", None, 0.01),
-        ("ip-r1: IP_3D", "chargeability", "absolute", None, 15.0),
-        ("ip-r1: IP_3D_Conductors", "conductivity", "percentile", 90, None),
-        ("ip-r1: IP_3D_Resistors", "resistivity", "percentile", 90, None),
-        ("ip-r1: IP_3D_Classes", "chargeable_conductive", "absolute", None, 1.0),
-        ("ip-r1: IP_3D_Classes", "chargeable_resistive", "absolute", None, 1.0),
-        (weak, "susceptibility", "absolute", None, 0.05),
-    ]
-    # The shells that are bodies open shown; the context, below the body level or beside the
-    # bodies, opens hidden.
-    assert described(s for s in shells if s["visible_default"]) == [
-        (mag, "susceptibility", "absolute", None, 0.01),
-        (mag, "susceptibility", "absolute", None, 0.05),
-        ("ip-r1: IP_3D", "chargeability", "percentile", 97.0, 18.0),
-        ("ip-r1: IP_3D", "chargeability", "absolute", None, 15.0),
-        (weak, "susceptibility", "absolute", None, 0.05),
-    ]
+    # Every shell opens hidden, and so do its certain core and widest extent; none is marked as
+    # the one its quantity leads with.
+    assert [s["visible_default"] for s in [*shells, *certain]] == [False] * (len(shells) + 2)
+    assert not any("leading" in s for s in shells)
     # The weak model shows nothing at 0.01 SI and its list says so, under its area.
     assert absent == [
         {
@@ -1470,16 +1449,13 @@ def test_the_view_opens_on_the_shells_that_are_bodies():
             "unit": "SI",
         }
     ]
-    # The diagnostic magnetic model keeps its qualification and its susceptibility shows.
-    assert sum(s["visible_default"] for s in shells if s["scope"] == mag) == 2
+    # The diagnostic magnetic model keeps its qualification, hidden as every other shell.
     kept = [s for s in shells if s["scope"] == mag]
     scene = ScientificScene.from_portable(
         {"epsg": EPSG, "origin": [WEST, SOUTH, 0.0], "bodies": kept}
     ).payload
     assert all(body["planning_excluded"] for body in scene["bodies"])
-    assert [body["visible_default"] for body in scene["bodies"]] == [
-        s["visible_default"] for s in kept
-    ]
+    assert not any(body["visible_default"] for body in scene["bodies"])
 
 
 def _magnetics_run(folder: Path, scopes: list[str], coverage: dict[str, Any]) -> Path:
@@ -2014,6 +1990,9 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
   // The samples open hidden; shown, they stay shown while another area's geophysics switches.
   const northSamples=[...document.querySelectorAll('input[data-tx]')].find(i=>i.dataset.tx===textured.find(m=>m.area==='North').toggle);
   check(!northSamples.checked,'the samples open shown');northSamples.click();
+  // Every shell opens hidden (licence_scene.open_shells); the south's magnetics tick shows them.
+  check(state(geoTick)==='none'&&S.bodies.every((_,i)=>!visible[i]),'a shell opens shown');
+  geoTick.click();check(S.bodies.every((_,i)=>visible[i]),'ticking the south magnetics leaves a shell hidden');
   const now=()=>JSON.stringify([S.bodies.map((_,i)=>visible[i]),texturedVisible]),before=now();
   geoTick.click();
   check(S.bodies.every((_,i)=>!visible[i]),'switching the south magnetics off leaves a shell shown');
@@ -2051,7 +2030,7 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
     # layers are left out. Every group opens closed, the south's too though the page opens on it.
     # A group's tick is on where all its layers are shown, a dash where some are (the south's IP
     # opens with its chargeability section shown and its resistivity one hidden), off where none
-    # is. The IP
+    # is (the south's magnetics, every shell opening hidden). The IP
     # lines are IP's licence-wide layer; the sub-areas' outlines are listed under Display, which
     # groups nothing by area.
     assert result["tree"] == {
@@ -2060,7 +2039,7 @@ def test_the_view_places_every_layer_in_its_area_and_files_it_once(tmp_path):
             ["South", False, "all"],
             ["Licence-wide", False, "all"],
         ],
-        "magnetics": [["South", False, "all"]],
+        "magnetics": [["South", False, "none"]],
         "ip": [["South", False, "some"], ["Licence-wide", False, "all"]],
         "geochemistry": [["North", False, "none"]],
         "maps": [],
@@ -2235,36 +2214,10 @@ def test_an_ip_shell_is_judged_at_its_runs_doi_and_holds_the_same_cells_however_
     np.testing.assert_allclose(plain_shell.max(axis=0), padded_shell.max(axis=0), atol=1.0)
 
 
-def test_the_body_levels_open_shown_and_each_quantity_leads_with_one():
-    """A quantity leads with its first fixed level, and a quantity of no fixed level and no 90th
-    percentile with its first level by rank. Its leading level and those above it open shown, a
-    licence-wide model's beside the area models among them; a magnetisation amplitude model
-    beside a susceptibility one opens hidden (the owner's decision of 10 December 2026)."""
+def test_the_view_takes_no_setting_that_would_show_or_hide_a_run_or_a_level():
+    """Whether a shell is shown when the page opens is the view's one rule
+    (``licence_scene.open_shells``), never a licence's setting."""
 
-    from mining_pipeline.products.licence_scene import open_shells
-
-    def shell(level, rank, quantity="susceptibility", kind="absolute", percentile=None):
-        return {
-            "scope": "mag-r1: block_GROUND_A",
-            "quantity": quantity,
-            "level_kind": kind,
-            "percentile": percentile,
-            "rank": rank,
-            "level": level,
-        }
-
-    first, second, third = shell(0.01, 0), shell(0.02, 1), shell(0.05, 2)
-    p95, p97 = (
-        shell(None, rank, "mvi_amplitude", "percentile", p) for rank, p in ((0, 95.0), (1, 97.0))
-    )
-    licence = {**shell(0.01, 0), "scope": "nkh-mag-3d-licence-r4: block_GROUND_B01"}
-    shells = [first, second, third, p95, p97, licence]
-    open_shells(shells)
-    assert [s["visible_default"] for s in shells] == [True, True, True, False, False, True]
-    assert first["leading"] and not second["leading"] and not third["leading"]
-    assert (p95["leading"], p97["leading"]) == (True, False)
-    assert licence["leading"]
-    # The view takes no setting that would hide a run or a level when the page opens.
     from pydantic import ValidationError
 
     from mining_pipeline.engine.workflows.interpretation_scene import MagneticShell, SceneSpec

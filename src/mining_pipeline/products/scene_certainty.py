@@ -22,15 +22,16 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.products.scene_compose import ENSEMBLE_OPACITY
+from mining_pipeline.products.scene_compose import ENSEMBLE_OPACITY, body_node_id
 
 __all__ = ["CERTAINTY_KINDS", "CERTAINTY_NOTE", "certainty_shells", "finish_certainty"]
 
 #: The two shells drawn for each body, and the member value each takes its cells by.
 CERTAINTY_KINDS = (("core", "min"), ("widest", "max"))
 #: How the view draws them (the owner's decision of 9 December 2026, where the reader chose one
-#: extent at a time): each as a layer of its own under its shell's model, shown when the page
-#: opens and drawn faint (``scene_compose.ENSEMBLE_OPACITY``), so the shell itself reads first.
+#: extent at a time): each as a layer of its own under its shell's model, hidden when the page
+#: opens as every shell is (``licence_scene.open_shells``) and drawn faint
+#: (``scene_compose.ENSEMBLE_OPACITY``), so the shell itself reads first.
 CERTAINTY_NOTE = (
     "How certain each body is: for a shell whose model holds its sensitivity ensemble, nine "
     "deterministic inversions with the readings' errors and the regularisation length scaled "
@@ -181,7 +182,7 @@ def certainty_shells(shells: Sequence[dict]) -> tuple[list[dict], list[str]]:
 def _candidates(shell: dict, mesh, model: Path, field: str, members, reduced) -> list[dict]:
     """A shell's agreement record, and its certain core and widest extent to be drawn."""
 
-    shell.setdefault("node_id", f"body:{shell.get('scope') or ''}:{Path(shell['path']).stem}")
+    shell.setdefault("node_id", body_node_id(shell))
     shell["member_agreement"] = _agreement(mesh, shell, model, field, members)
     candidates = []
     for kind, values in reduced.items():
@@ -201,9 +202,9 @@ def _candidates(shell: dict, mesh, model: Path, field: str, members, reduced) ->
 
 
 def finish_certainty(candidates: Sequence[dict]) -> list[dict]:
-    """The certainty shells ``scene_solids.shell_cells`` found cells for, each hidden when the
-    page opens, as context for its shell (the owner's decision of 10 December 2026), and drawn
-    faint (``CERTAINTY_NOTE``). The model field its cells were taken from
+    """The certainty shells ``scene_solids.shell_cells`` found cells for, each drawn faint
+    (``CERTAINTY_NOTE``) and, as every shell is, hidden when the page opens
+    (``licence_scene.open_shells``). The model field its cells were taken from
     is dropped, since the scene checks a shell's field against its model's quantities."""
 
     from mining_pipeline.core.magnetics.bodies import body_label
@@ -217,8 +218,6 @@ def finish_certainty(candidates: Sequence[dict]) -> list[dict]:
         named = candidate.get("label") or body_label(candidate)
         candidate.update(
             label=f"{named} ({'certain core' if which == 'every' else 'widest extent'})",
-            visible_default=False,
-            leading=False,
             description=f"The model cells {which} member of its sensitivity ensemble puts at or "
             f"above {candidate.get('level')} {candidate.get('unit') or ''} of "
             f"{candidate.get('quantity')} in inversion {candidate.get('scope') or ''}, drawn "

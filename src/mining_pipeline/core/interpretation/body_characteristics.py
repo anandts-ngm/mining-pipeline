@@ -53,6 +53,7 @@ __all__ = [
     "DIP_CLASSES",
     "INTERPRETED_BODY",
     "NOT_GIVEN",
+    "SHELL_PIECE",
     "dip_class",
     "of_cells",
     "of_inventory_body",
@@ -61,12 +62,17 @@ __all__ = [
     "shape_of",
 ]
 
-#: The two kinds of body the view draws, in the four classes of the owner's reference: a model
-#: shell's body is a geophysical anomaly body, and a body a deposit-hypotheses run scored against
-#: the deposit models an interpreted geological body. A mineralized body, which drilled and
-#: assayed intervals define, and a mineral resource body are neither drawn nor ever assigned.
+#: The kinds of body the view draws. A body a deposit-hypotheses run scored against the deposit
+#: models is an interpreted geological body, and a coincidence volume, the ground a magnetic and
+#: a chargeable body share, a geophysical anomaly body, two of the four classes of the owner's
+#: reference of 8 December 2026. A piece of a model shell is neither: a shell is the model drawn
+#: at one of its levels, not an anomaly body, and carries no deposit hypothesis (the owner's
+#: decision of 14 December 2026, where the reference classed it a geophysical anomaly body). A
+#: mineralized body, which drilled and assayed intervals define, and a mineral resource body are
+#: neither drawn nor ever assigned.
 ANOMALY_BODY = "geophysical anomaly body"
 INTERPRETED_BODY = "interpreted geological body"
+SHELL_PIECE = "model shell piece"
 #: The reference's characteristics never given for a body, and why.
 NOT_GIVEN = (
     "Tonnage, grade, density, contained metal, recovery, stripping ratio and resource class are "

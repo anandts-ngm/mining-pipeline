@@ -97,7 +97,9 @@ def test_a_page_gives_its_size_and_tells_the_load_bar_how_far_each_part_of_its_d
     # Each part of the scene and the drill logs is followed by the share of the page's bytes
     # before it, to four decimals; the two style records after them, a few hundred bytes each,
     # by the view being prepared, before the viewer's own script.
-    shares = []
+    # A part shorter than a ten-thousandth of the page (the scene's last, a few characters, say)
+    # may give the same four decimals as the one before it, so the bytes read are what must grow.
+    shares, reached = [], []
     for _, _, _, end in elements[:-2]:
         after = page[end + len("</script>\n") :]
         read = re.match(r"<script>SceneLoading\.read\((\d\.\d{4})\)</script>\n", after)
@@ -105,7 +107,9 @@ def test_a_page_gives_its_size_and_tells_the_load_bar_how_far_each_part_of_its_d
         before = len(page[: end + len("</script>\n")].encode("utf8"))
         assert float(read[1]) == pytest.approx(before / len(data), abs=5e-5)
         shares.append(float(read[1]))
-    assert shares == sorted(shares) and len(set(shares)) == len(shares) and shares[-1] < 1
+        reached.append(before)
+    assert shares == sorted(shares) and shares[-1] < 1
+    assert reached == sorted(reached) and len(set(reached)) == len(reached)
     style_end = elements[-1][3] + len("</script>\n")
     assert page[style_end:].startswith("<script>SceneLoading.prepare()</script>\n<script>\n")
     # The bar and the scripts it needs come before the data, with the licence's names.

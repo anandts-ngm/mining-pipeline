@@ -229,7 +229,9 @@ def test_the_view_characterises_every_body_it_draws_and_reads_each_model_in_it(t
         for found in (body.get("solid_pieces") or {}).get("characteristics") or []
         if found is not None
     ]
-    assert pieces and {found["kind"] for found in pieces} == {bc.ANOMALY_BODY}
+    # A piece of a shell is the model drawn at the shell's level, not an anomaly body (the
+    # owner's decision of 14 December 2026).
+    assert pieces and {found["kind"] for found in pieces} == {bc.SHELL_PIECE}
     assert all(found["properties"] for found in pieces)
     assert facts["characteristics"]["bodies"] == len(pieces) + len(deposits)
     assert facts["characteristics"]["models_unread"] == {}
@@ -291,7 +293,7 @@ def test_a_shells_pieces_say_how_they_move_with_the_level_and_the_depth_of_inves
     assert len(cells) == 2 and cells[0][0] is low and len(cells[0][1]) == low["cells"]
     for shell, found in zip(shells, (low, high), strict=True):
         held, beyond, _, _ = mask_cells(shell["cell_mask"])
-        assert found["kind"] == bc.ANOMALY_BODY and found["pieces"] == 1
+        assert found["kind"] == bc.SHELL_PIECE and found["pieces"] == 1
         assert found["cells"] == held.sum()
         assert found["inside_doi_share"] == pytest.approx(1.0 - beyond.sum() / held.sum())
     assert [item["level"] for item in low["levels"]] == [0.02]
@@ -341,7 +343,7 @@ assert.deepEqual(english.sections.find(s=>s.title==='Continuity and uncertainty'
 assert.equal(within(english,'What this body is')['Class'],'Interpreted geological body');
 assert.equal(SceneBodyCharacteristics.hoverLine(slab,{depth_to_top_m:12.5}),'Top 13 m · Strike 045°, dip 60° towards 135° · 29 m thick');
 // A shell's piece with no plane and a vertical long axis says why it has neither.
-const pipe={...slab,kind:'geophysical anomaly body',shape:'pipe-like',shortest_to_middle:0.9,plane:'not flattened',strike_deg:null,dip_deg:null,dip_direction_deg:null,dip_class:null,
+const pipe={...slab,kind:'model shell piece',shape:'pipe-like',shortest_to_middle:0.9,plane:'not flattened',strike_deg:null,dip_deg:null,dip_direction_deg:null,dip_class:null,
  strike_length_m:null,down_dip_extent_m:null,true_thickness_m:null,plunge_deg:90,trend_deg:null,pieces:2,doi_basis:'sensitivity_doi_index at most 0.2',members:undefined,variants:undefined,ensemble_share:0.4,
  levels:[{level:0.05,pieces:1,depth_to_top_m:40,depth_to_base_m:120,volume_m3:15625},{level:0.1,pieces:0,depth_to_top_m:null,depth_to_base_m:null,volume_m3:0}]};
 const pieces={cell_m:25,faces:[12],vertices:[8],cells:[540],depth_to_top_m:[0],depth_to_base_m:[300],vertical_extent_m:[300],mean_vertical_thickness_m:[300],
@@ -358,7 +360,10 @@ assert.equal(within(shell,'Geometry and orientation')['Plunge and trend'],'90°,
 assert.equal(within(shell,'Continuity and uncertainty')['Ensemble'],"Every member of its model's ensemble holds 40 % of its cells");
 assert.equal(within(shell,'Continuity and uncertainty')['Inside the depth of investigation'],'92 % of its cells, by sensitivity_doi_index at most 0.2');
 assert.deepEqual(shell.sections.find(s=>s.title==='Continuity and uncertainty').table.records,[{level:'0.05',pieces:'1',top:'40 m',base:'120 m',volume:'15,625 m³'},{level:'0.1',pieces:'None',top:'–',base:'–',volume:'–'}]);
-assert.equal(within(shell,'What this body is')['Class'],'Geophysical anomaly body');
+assert.equal(within(shell,'What this body is')['Class'],'Model shell piece');
+// A page written before 14 December 2026 classes a shell's piece a geophysical anomaly body.
+const before=SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',level_kind:'absolute',scope:'mag-r4: block',solid_pieces:{...pieces,characteristics:[{...pipe,kind:'geophysical anomaly body'}]}},32649,null,0);
+assert.equal(within(before,'What this body is')['Class'],'Geophysical anomaly body');
 assert.equal(SceneBodyCharacteristics.hoverLine(pipe,{depth_to_top_m:0}),'Top 0 m · No clear orientation');
 // A flattened lens gives its plane, marked weakly defined with how flattened it is.
 const lens={...slab,shape:'lenticular',shortest_to_middle:0.48,plane:'weakly defined'};
@@ -372,10 +377,10 @@ SceneI18n.set('mn');
 const t=SceneI18n.t;
 assert.deepEqual(['Centroid coordinates (X, Y, Z)','Depth to top','Depth to bottom','Strike azimuth','Dip angle','Dip direction','Strike length','Down-dip extent',
  'True thickness','Plunge and trend','Volume','Morphology','Magnetic susceptibility','Chargeability','Resistivity','Continuity','Tabular','Pipe-like','Lenticular','Irregular',
- 'Geophysical anomaly body','Interpreted geological body','horizontal','shallow dipping','moderately inclined','steeply inclined','very steep','vertical'].map(word=>t(word)),
+ 'Geophysical anomaly body','Interpreted geological body','Model shell piece','horizontal','shallow dipping','moderately inclined','steeply inclined','very steep','vertical'].map(word=>t(word)),
  ['Төвийн координат (X, Y, Z)','Дээд хил хүртэлх гүн','Доод хил хүртэлх гүн','Суналын азимут','Уналын өнцөг','Уналын чиглэл','Суналын дагуух урт','Уналын дагуух урт',
   'Жинхэнэ зузаан','Шугаман тэнхлэгийн налуу ба чиглэл','Эзлэхүүн','Хэлбэр','Соронзон мэдрэх чадвар','Цэнэгжих чадвар','Хувийн цахилгаан эсэргүүцэл','Үргэлжлэл',
-  'Хавтан хэлбэртэй','Хоолой хэлбэртэй','Мэшил хэлбэртэй','Жигд бус хэлбэртэй','Геофизикийн гажлын биет','Геологийн тайллын биет',
+  'Хавтан хэлбэртэй','Хоолой хэлбэртэй','Мэшил хэлбэртэй','Жигд бус хэлбэртэй','Геофизикийн гажлын биет','Геологийн тайллын биет','Загварын бүрхүүлийн хэсэг',
   'хэвтээ','бага уналтай','налуу','их уналтай','эгц уналтай','босоо']);
 const data=/reference_pair|sensitivity_doi_index|sensitivity|block_GROUND_B01:SCALAR|IP_3D:IP3D|ip-r1|mag-r4|mV\/V|SI|JORC|P90|P10/g;
 for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspection.bodyDetails({deposit:{...deposit,characteristics:lens}},32649),SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',scope:'mag-r4: block',solid_pieces:pieces},32649,null,0)]){

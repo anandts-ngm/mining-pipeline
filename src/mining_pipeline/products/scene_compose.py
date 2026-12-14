@@ -228,6 +228,18 @@ def _box(bounds: dict) -> tuple[float, float, float, float]:
     return (bounds["emin"], bounds["nmin"], bounds["emax"], bounds["nmax"])
 
 
+def _stem(body: dict) -> str:
+    return str(body.get("stem") or Path(body.get("path") or "body").stem)
+
+
+def body_node_id(body: dict) -> str:
+    """The node a body or shell is on the page: its own ``node_id``, else
+    ``body:<scope>:<stem>``, which a certainty shell names its shell by before the page is
+    written."""
+
+    return str(body.get("node_id") or f"body:{body.get('scope') or ''}:{_stem(body)}")
+
+
 def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray]:
     """The page's record of one body or shell (the ``index``-th of the view's bodies): its model
     cells (``cell_mask``) and the surface it is drawn as between their centres (``surface``,
@@ -245,7 +257,7 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
     mask = body.get("cell_mask")
     if not mask:
         raise ValueError(f"{body.get('node_id') or body.get('path')}: a body is drawn from cells")
-    stem = str(body.get("stem") or Path(body.get("path") or "body").stem)
+    stem = _stem(body)
     elevation_shift = float(body.get("elevation_shift_m", 0))
     if not np.isfinite(elevation_shift):
         raise ValueError("body elevation shift must be finite")
@@ -271,7 +283,7 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
     on_scale = shell_scale_place(body.get("quantity"), body.get("level"), unit)
     pattern = SHELL_PATTERNS.get(str(body.get("quantity") or "").casefold())
     record = {
-        "node_id": str(body.get("node_id") or f"body:{body.get('scope') or ''}:{stem}"),
+        "node_id": body_node_id(body),
         "name": body.get("label") or body_label(body, body.get("field_nt")),
         "level_kind": level_kind,
         "level_tag": body.get("level_tag") or level_tag(body),
@@ -284,7 +296,6 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         **{
             key: body[key]
             for key in (
-                "leading",
                 "category",
                 "scope_area",
                 "scope_lines",

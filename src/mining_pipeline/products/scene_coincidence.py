@@ -278,7 +278,6 @@ def coincidence_layers(
                         # Where a magnetic and a chargeable body overlap is the view's sharpest
                         # pointer to a target, so it opens shown (owner, 27 November 2026).
                         "visible_default": True,
-                        "leading": True,
                         "scope": f"Coincidence: {area or ''}",
                         **({"scope_area": area} if area else {}),
                         "scope_method": COINCIDENCE_METHOD,

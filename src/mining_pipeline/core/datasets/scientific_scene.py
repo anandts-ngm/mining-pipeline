@@ -444,9 +444,10 @@ class ScientificScene:
                 record.update(context)
                 identifier = str(record.get("node_id") or f"{collection}:{index}")
                 record["node_id"] = identifier
-                # A model excluded from planning opens shown like every other (the owner's
-                # decision of 9 December 2026); its qualification travels with it, for the
-                # details a reader opens.
+                # Whether a record opens shown is its writer's to say (every shell of the
+                # licence view opens hidden, licence_scene.open_shells); a model excluded from
+                # planning opens as any other does, and its qualification travels with it, for
+                # the details a reader opens.
                 record["visible_default"] = bool(record.get("visible_default", True))
                 nodes.append(
                     {

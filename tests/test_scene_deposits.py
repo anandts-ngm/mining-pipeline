@@ -94,8 +94,10 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     magnetic body, which the run ranks barren ground first for, red,
     its leading model the skarn, each model's colour recorded for the body's label; the view
     records the opening and glow rules, the ranks, each body's bands and fill, the bodies barren
-    ground leads and what it drew; each body is drawn as its own cells, and every shell of both
-    bodies' inversions opens shown too (the owner's decision of 9 December 2026)."""
+    ground leads and what it drew; each body is drawn as its own cells. Every shell of both
+    bodies' inversions opens hidden, and the piece of the shell each body was cut from names it,
+    while the shells of the same models at other levels, which hold its cells too, name none
+    (the owner's decision of 14 December 2026)."""
 
     from mining_pipeline.core.datasets.scene_transport import read_scene_payload
     from mining_pipeline.products import color_ramps
@@ -179,8 +181,8 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     assert magnetic["deposit"]["top"]["barren"] is True
     assert magnetic["deposit"]["leading"]["model"] == "cu_au_skarn"
     assert DEPOSIT_NOTE in scene["scene_notes"]
-    # A body is a piece of a shell of its inversion; both open shown, the body drawn over the
-    # shell, and no shell names the bodies (which drew it translucent before 3 December 2026).
+    # A body is a piece of a shell of its inversion: the body opens shown and the shell hidden,
+    # and the piece of the shell at the body's own level names it.
     assert record["shell_rule"] == SHELL_RULE
     assert record["inversions"] == {
         "ip IP3D-01": "ip: IP_3D", "mag G01-SCALAR-01": "mag: block_GROUND_B01"
@@ -191,13 +193,129 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
         if "deposit" not in body and not body.get("certainty") and body["quantity"] != "coincidence"
     ]
     assert {shell["scope"].partition(":")[0] for shell in shells} == {"ip", "mag"}
-    for shell in shells:
-        assert shell["visible_default"] is True, shell["node_id"]
-        assert "deposit_bodies" not in shell, shell["node_id"]
+    assert not any(shell["visible_default"] for shell in shells)
+    named = {
+        (shell["quantity"], shell["level"]): shell["solid_pieces"].get("deposits")
+        for shell in shells
+    }
+    assert named == {
+        ("susceptibility", 0.01): [[magnetic["node_id"]]],
+        ("susceptibility", 0.05): None,
+        ("chargeability", 260.0): [[chargeable["node_id"]]],
+        ("chargeability", 300.0): None,
+        ("chargeability", 10.0): None,
+    }
+    by_level = {(shell["quantity"], shell["level"]): shell["node_id"] for shell in shells}
+    assert record["held_by"] == {
+        "ip IP3D-01": [{"shell": by_level["chargeability", 260.0], "piece": 1}],
+        "mag G01-SCALAR-01": [{"shell": by_level["susceptibility", 0.01], "piece": 1}],
+    }
     described = {
         element.name: element.description for element in _read(out / facts["omf"]).elements
     }
     assert any("ranked 1 of 2 in Block" in text for text in described.values())
+
+
+#: A shell's cells for the piece tests: three groups joined face to face, of 12, 4 and 2 cells,
+#: on 10 m cells from (1000, 2000, 300), apart from one another.
+PIECE_CELL = 10.0
+PIECE_ORIGIN = np.array([1000.0, 2000.0, 300.0])
+
+
+def _pieces_shell(scope="mag-r1: block_GROUND_A", quantity="susceptibility", level=0.01, **extra):
+    """A shell of three pieces, as the view writes one: its cells and its pieces' cell counts."""
+
+    from mining_pipeline.products.scene_compose import cell_mask
+    from mining_pipeline.products.scene_solids import cell_pieces
+
+    held = np.zeros((3, 4, 12), dtype=bool)  # (z, y, x)
+    held[0:3, 0:2, 0:2] = True  # 12 cells
+    held[0, 0:2, 5:7] = True  # 4 cells
+    held[2, 3, 10:12] = True  # 2 cells
+    return {
+        "node_id": f"body:{scope}:{level}",
+        "scope": scope,
+        "quantity": quantity,
+        "level": level,
+        "cell_mask": cell_mask(held, PIECE_ORIGIN, PIECE_CELL),
+        "solid_pieces": {"cells": [len(piece) for piece in cell_pieces(held)]},
+        **extra,
+    }
+
+
+def _centres(cells) -> np.ndarray:
+    """The centres of the shell lattice's cells at (x, y, z) indices ``cells``."""
+
+    return PIECE_ORIGIN + (np.asarray(cells, dtype=float) + 0.5) * PIECE_CELL
+
+
+def test_each_piece_of_a_shell_names_the_bodies_its_cells_hold():
+    """The piece of a shell that holds a body's cells names the body (the owner's decision of 14
+    December 2026), read on the cells: a shell of three pieces and one body in its second names
+    the body there and nothing in the other two; a body lying across two pieces is named by
+    both, and two bodies in one piece by that piece."""
+
+    from mining_pipeline.products.scene_deposits import FoundBody, held_bodies
+
+    shell = _pieces_shell()
+    assert shell["solid_pieces"]["cells"] == [12, 4, 2]
+    body = FoundBody(
+        "deposit:h:mag G01", "mag-r1: block_GROUND_A", "susceptibility", 0.01,
+        _centres([(5, 0, 0), (6, 1, 0)]),
+    )  # fmt: skip
+    holding = held_bodies([shell], [body])
+    assert shell["solid_pieces"]["deposits"] == [[], ["deposit:h:mag G01"], []]
+    assert holding == {"deposit:h:mag G01": [(shell["node_id"], 1)]}
+
+    shell = _pieces_shell()
+    across = FoundBody(
+        "deposit:h:mag G02", "mag-r1: block_GROUND_A", "susceptibility", 0.01,
+        _centres([(0, 0, 0), (10, 3, 2)]),
+    )  # fmt: skip
+    beside = FoundBody(
+        "deposit:h:mag G03", "mag-r1: block_GROUND_A", "susceptibility", 0.01,
+        _centres([(1, 1, 2)]),
+    )  # fmt: skip
+    held_bodies([shell], [across, beside])
+    assert shell["solid_pieces"]["deposits"] == [
+        ["deposit:h:mag G02", "deposit:h:mag G03"],
+        [],
+        ["deposit:h:mag G02"],
+    ]
+
+
+def test_a_shell_names_only_the_bodies_of_its_own_run_quantity_and_level():
+    """A body is named only by the shell it was cut from: its own run and model, quantity and
+    level. On the very same cells, a body of another run, of another quantity, or of the same
+    model at another level (a 90th-percentile shell a hair above the chargeable threshold among
+    them) is named by none; nor does a shell's certain core or widest extent name its shell's
+    bodies. A shell no body was found in records no bodies at all, and one whose cells no longer
+    make the pieces it records is refused rather than named wrongly."""
+
+    from mining_pipeline.products.scene_deposits import FoundBody, held_bodies
+
+    cells = _centres([(0, 0, 0), (5, 0, 0)])
+    own = "mag-r1: block_GROUND_A"
+    strangers = [
+        FoundBody("other run", "mag-r2: block_GROUND_A", "susceptibility", 0.01, cells),
+        FoundBody("other quantity", own, "mvi_amplitude", 0.01, cells),
+        FoundBody("other level", own, "susceptibility", 0.01 * (1 + 6e-5), cells),
+    ]
+    shell = _pieces_shell()
+    core = _pieces_shell(certainty="core", certainty_of=shell["node_id"])
+    assert held_bodies([shell, core], strangers) == {}
+    assert "deposits" not in shell["solid_pieces"] and "deposits" not in core["solid_pieces"]
+
+    # The same level written once and read again is the same level.
+    same = FoundBody("same level", own, "susceptibility", 0.01 * (1 + 1e-9), cells)
+    held_bodies([shell, core], [same])
+    assert shell["solid_pieces"]["deposits"] == [["same level"], ["same level"], []]
+    assert "deposits" not in core["solid_pieces"]
+
+    stale = _pieces_shell()
+    stale["solid_pieces"]["cells"] = [10, 6, 2]
+    with pytest.raises(ValueError, match="pieces"):
+        held_bodies([stale], [same])
 
 
 def test_a_body_its_run_ranks_in_no_area_is_listed_under_the_area_whose_survey_made_it(tmp_path):
@@ -543,15 +661,14 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.ticks=[...document.querySelectorAll('#layers-deposits input[data-i]')].map(t=>[+t.dataset.i,t.checked]);
   result.inGeophysics=[...document.querySelectorAll('#layers-geophysics input[data-i]')].map(t=>+t.dataset.i).filter(i=>i===top||i===other);
   result.visible=[visible[top],visible[other]];result.opacity=[bodyOpacity(top),bodyOpacity(other)];
-  // The shells of both inversions open shown with the bodies, solid; one switched off leaves the
-  // bodies drawn.
+  // The shells of both inversions open hidden, a tick away; one turned on is drawn solid, and
+  // switched off again leaves the bodies drawn.
   const shells=S.bodies.map((_,i)=>i).filter(i=>!S.bodies[i].deposit&&!S.bodies[i].certainty&&S.bodies[i].quantity!=='coincidence');
   result.shellsOpen=[shells.filter(i=>visible[i]).length,shells.length];
   const shell=shells.find(i=>S.bodies[i].scope.startsWith('ip: '));
-  result.shellOn=[visible[shell],bodyOpacity(shell)];
-  document.querySelector(`#layers-geophysics input[data-i="${shell}"]`).click();
-  result.shellOff=[visible[shell],visible[top]];
-  document.querySelector(`#layers-geophysics input[data-i="${shell}"]`).click();
+  const shellTick=document.querySelector(`#layers-geophysics input[data-i="${shell}"]`);
+  shellTick.click();result.shellOn=[visible[shell],bodyOpacity(shell)];
+  shellTick.click();result.shellOff=[visible[shell],visible[top]];
   const depositLabels=()=>[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title,l.className]);
   result.labels=depositLabels();
   // The barren-first body, too weak to glow, is named only while the pointer rests on it, while
@@ -583,6 +700,25 @@ window.addEventListener('load',()=>setTimeout(()=>{
   inspector.inspect('body:'+top);
   result.details=document.getElementById('feature-inspector').textContent;
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+  // The piece of the shell the chargeable body was cut from says first what a shell is, then
+  // names the body by a link that opens its details; a piece of a shell at another level names
+  // no body.
+  const holding=shells.find(i=>(S.bodies[i].solid_pieces?.deposits?.[0]??[]).includes(S.bodies[top].node_id));
+  const lower=shells.find(i=>S.bodies[i].quantity==='chargeability'&&i!==holding);
+  for(const i of [holding,lower])document.querySelector(`#layers-geophysics input[data-i="${i}"]`).click();
+  const card=document.getElementById('feature-inspector');
+  inspector.inspect(`piece:${holding}:0`);
+  const link=card.querySelector('a[data-go]');
+  result.piece=[card.querySelector('.note')?.textContent,link&&link.dataset.go,link&&link.textContent,`body:${top}`];
+  link?.click();
+  result.followed=[card.textContent.includes('Deposit-hypothesis body'),card.textContent.includes('IP3D-01'),visible[top]];
+  window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+  inspector.inspect(`piece:${lower}:0`);
+  result.lowerPiece=[card.querySelector('.note')?.textContent,card.querySelectorAll('a[data-go]').length,card.textContent.includes('Holds anomaly body')];
+  window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+  // The pointer's card over each piece says the same, and names the body the piece holds.
+  result.hover=[hoverCard(`body:${holding}`,`piece:${holding}:0`),hoverCard(`body:${lower}`,`piece:${lower}:0`),hoverCard(`body:${holding}`)];
+  for(const i of [holding,lower])document.querySelector(`#layers-geophysics input[data-i="${i}"]`).click();
   document.querySelector(`#layers-deposits input[data-i="${other}"]`).click();
   result.after=[visible[other],visible[top]];
   result.glError=canvas.getContext('webgl2').getError();
@@ -596,8 +732,10 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     """In the page the bodies are listed under Deposit hypotheses, not among the inversions, by
     rank with their leading model and weight, a magnetic body called in words; every body is shown
     when the page opens, solid whether it glows or not (the owner's request of 9 December 2026),
-    and the shells of their inversions shown with them, solid (the owner's decision of 9 December
-    2026, where they opened hidden). Each is labelled by its rank, its leading
+    and the shells of their inversions hidden, a tick away (the owner's decision of 14 December
+    2026). A piece of a shell says first that it is a model shell, not an anomaly body, and the
+    piece a body was cut from names it by a link to its details, and the pointer's card over the
+    piece names it too. Each is labelled by its rank, its leading
     model's short name, and that model's Bayes factor against barren ground with its band of
     evidence (the full name, the weights and barren ground first on its label's hover), in one
     style whatever its run ranks first and whether it glows or not (the owner's decision of 4
@@ -636,8 +774,22 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["inGeophysics"] == []
     assert result["visible"] == [True, True] and result["opacity"] == [1, 1]
     opened, shells = result["shellsOpen"]
-    assert opened == shells > 0
+    assert opened == 0 and shells > 0
     assert result["shellOn"] == [True, 1] and result["shellOff"] == [False, True]
+    shell_is = (
+        "Model shell: the model drawn at this level, not an anomaly body; it carries no deposit "
+        "hypothesis."
+    )
+    note, go, text, key = result["piece"]
+    assert note == shell_is and go == key
+    assert text.startswith("IP3D-01 · Porphyry Cu-Mo") and "barren" not in text, text
+    assert result["followed"] == [True, True, True]
+    assert result["lowerPiece"] == [shell_is, 0, False]
+    holding, lower, whole = result["hover"]
+    assert holding["kind"] == lower["kind"] == whole["kind"] == shell_is
+    label, named = holding["rows"][0]
+    assert label == "Holds anomaly body" and named == text, holding
+    assert not any(row[0].startswith("Holds") for row in [*lower["rows"], *whole["rows"]])
     # At opening the body a deposit model leads, which glows, is named, and the barren-first one,
     # too weak to glow, is not (the owner's request of 9 December 2026): it is named while the
     # pointer rests on it and while its details are open, and with Label everything on.

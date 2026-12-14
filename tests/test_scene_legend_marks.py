@@ -17,7 +17,7 @@ from tests.test_scene_deposit_glow import ball_cells
 
 #: The rows of the key in the order it lists them, by the words of each.
 ROWS = {
-    "plain": "Plain fill: a geophysical anomaly body or a deposit-hypothesis body",
+    "plain": "Plain fill: a model shell or a deposit-hypothesis body",
     "stripes": "Diagonal stripes: magnetisation amplitude (MVI)",
     "faint": "Faint: cells beyond the depth of investigation",
     "see-through": "See-through: a shell's certain core or widest extent",
@@ -31,7 +31,7 @@ ROWS = {
     "doi line": "Black stepped line on a section: the depth of investigation",
 }
 MONGOLIAN = [
-    "Энгийн будаг: геофизикийн гажлын биет эсвэл ордын таамаглалын биет",
+    "Энгийн будаг: загварын бүрхүүл эсвэл ордын таамаглалын биет",
     "Ташуу судал: соронзлолын далайц (MVI)",
     "Бүдэг: судалгааны гүнээс цаашх нүднүүд",
     "Нэвт харагдах: бүрхүүлийн тодорхой цөм эсвэл хамгийн өргөн хүрээ",

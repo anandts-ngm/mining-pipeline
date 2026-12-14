@@ -199,3 +199,29 @@ def test_a_scene_built_by_the_writers_holds_only_declared_fields(tmp_path):
             assert not extra, f"{key} ({element}) holds undeclared fields: {sorted(extra)}"
             checked.add(key)
     assert {"bodies", "textured", "overlays"} <= checked
+
+
+def test_the_pieces_of_a_shell_hold_only_declared_fields_and_name_their_bodies(tmp_path):
+    """A view of a deposit-hypotheses run's bodies, drawn by the operation: each body record
+    holds only the fields its type declares, and each shell's pieces (``SceneSolidPieces``) too,
+    the deposit bodies each piece holds (``deposits``, the owner's decision of 14 December 2026)
+    among them, named by the ``node_id`` of a body the page draws."""
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from tests.test_scene_deposits import _view
+
+    facts, out = _view(tmp_path)
+    scene = read_scene_payload(out / facts["html"], hydrate=False)
+    types = _declarations()
+    allowed = _type_fields("SceneBody", types)
+    pieces = _type_fields("SceneSolidPieces", types)
+    assert "deposits" in pieces
+    nodes = {body["node_id"] for body in scene["bodies"] if "deposit" in body}
+    named = set()
+    for body in scene["bodies"]:
+        assert not set(body) - allowed, sorted(set(body) - allowed)
+        extra = set(body.get("solid_pieces") or {}) - pieces
+        assert not extra, sorted(extra)
+        for held in (body.get("solid_pieces") or {}).get("deposits", []):
+            named.update(held)
+    assert named == nodes and len(nodes) == 2

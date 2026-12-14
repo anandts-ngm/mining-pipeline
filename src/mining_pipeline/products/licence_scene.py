@@ -416,54 +416,21 @@ def licence_wide_ground(shells: Sequence[dict]) -> None:
 MAGNETIC_QUANTITIES = ("susceptibility", "mvi_amplitude")
 
 
-#: The quantities of a joint 3-D IP model drawn as context for its chargeable bodies, never as
-#: bodies themselves: its conductors, its resistors and its chargeable ground split by the
-#: resistivity around it.
-CONTEXT_QUANTITIES = (
-    "conductivity",
-    "resistivity",
-    "chargeable_conductive",
-    "chargeable_resistive",
-)
-
-
 def open_shells(shells: Sequence[dict]) -> None:
-    """The shells the view opens with, and the leading shell of each quantity of each inversion
-    (``leading``): its first fixed level where it has one, else its 90th percentile, else its
-    first by rank. The leading level is the level its bodies are cut at.
+    """Open the page with every model shell hidden, each one tick away under Geophysics: the
+    shells of the view's runs, those the view contours itself and each shell's certain core and
+    widest extent (``scene_certainty``), whatever their quantity, level, campaign or fit. This is
+    the one place the licence view decides whether a shell is shown when its page opens.
 
-    The page opens on the shells that are bodies (the owner's decision of 10 December 2026,
-    after every shell opened shown on 9 December): each model's leading shell and its shells at
-    higher levels, its stronger cores. A shell that is context opens hidden, one tick away:
-    a shell below its quantity's leading level (a percentile shell under the chargeable
-    threshold or the floor, which holds ground the model does not count as anomalous), a
-    magnetisation amplitude shell of an inversion that also modelled susceptibility (a second
-    model of the same readings, while the bodies and their scores are read on susceptibility),
-    and a joint 3-D IP model's conductors, resistors and chargeable ground by resistivity
-    (:data:`CONTEXT_QUANTITIES`). A shell opens or stays hidden whatever its campaign or fit
-    keeps from planning."""
+    A shell is a run's model drawn at one of its levels. It is not an anomaly body and carries no
+    deposit hypothesis, yet a reader who opened the view with the shells shown and clicked one at
+    Tsagaan Del took it for an anomaly body without a hypothesis (the owner's decision of 14
+    December 2026, where from 10 December each model's shells at and above its leading level
+    opened shown). The anomaly bodies, the deposit-hypothesis bodies each drawn from a piece of a
+    shell, open shown by their own rule (``scene_deposits.OPENING_RULE``)."""
 
-    groups: dict[str, list[dict]] = {}
     for shell in shells:
-        groups.setdefault(str(shell.get("scope") or ""), []).append(shell)
-    for group in groups.values():
-        quantities = {_shell_kind(shell)[0] for shell in group}
-        for quantity in dict.fromkeys(_shell_kind(shell)[0] for shell in group):
-            levels = [shell for shell in group if _shell_kind(shell)[0] == quantity]
-            lead = (
-                _first_shell(group, quantity, "absolute", None)
-                or _first_shell(group, quantity, "percentile", 90.0)
-                or min(levels, key=lambda shell: int(shell.get("rank") or 0))
-            )
-            context = quantity in CONTEXT_QUANTITIES or (
-                quantity == "mvi_amplitude" and "susceptibility" in quantities
-            )
-            floor = optional_finite(lead.get("level"))
-            for shell in levels:
-                shell["leading"] = shell is lead
-                level = optional_finite(shell.get("level"))
-                below = floor is not None and level is not None and level < floor
-                shell["visible_default"] = not (context or below)
+        shell["visible_default"] = False
 
 
 def magnetic_levels(
@@ -681,21 +648,6 @@ def _shell_kind(shell: dict) -> tuple[str, str, float | None]:
         str(shell.get("level_kind") or "percentile"),
         finite_float(shell.get("percentile")),
     )
-
-
-def _first_shell(
-    group: Sequence[dict], quantity: str, level_kind: str, percentile: float | None
-) -> dict | None:
-    """An inversion's shell of ``quantity`` at the kind of level given: its first fixed level
-    by rank, or the percentile given."""
-
-    matching = [
-        shell
-        for shell in group
-        if _shell_kind(shell)[:2] == (quantity, level_kind)
-        and (percentile is None or _shell_kind(shell)[2] == percentile)
-    ]
-    return min(matching, key=lambda shell: int(shell.get("rank") or 0)) if matching else None
 
 
 #: Where the footprint of an area's scope comes from when its run did not record it: the cells

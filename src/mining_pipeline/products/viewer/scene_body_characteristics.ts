@@ -31,7 +31,11 @@ const SceneBodyCharacteristics = (() => {
         "open at depth": "None: open at depth and dipping under 45°, its plane would be the depth of investigation's",
         "too few cells": "None: too few cells to have a shape",
     };
+    // What a body is (body_characteristics): a piece of a model shell is no anomaly body (the
+    // owner's decision of 14 December 2026); a page written before then calls it a geophysical
+    // anomaly body, as it calls a coincidence volume.
     const KINDS: Record<string, [name: string, meaning: string]> = {
+        "model shell piece": ["Model shell piece", "Model cells at or above the shell's level, joined face to face: the model drawn at that level where the survey measured a contrast, not an anomaly body and not rock seen; it carries no deposit hypothesis."],
         "geophysical anomaly body": ["Geophysical anomaly body", "The model cells at or above a shell's level: where the survey measured a contrast, not rock seen."],
         "interpreted geological body": ["Interpreted geological body", "A model's body that a deposit-hypotheses run scored against the deposit models: an interpretation of the survey, not rock seen."],
     };

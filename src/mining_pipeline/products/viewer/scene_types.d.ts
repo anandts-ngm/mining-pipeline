@@ -170,7 +170,8 @@ type SceneBody = EvidenceRecord & {
     level_tag?: string;
     percentile?: number | null;
     visible_default?: boolean;
-    leading?: boolean;
+    /** What the record is, in a sentence the 3-D export (OMF) carries; the page does not show it. */
+    description?: string;
     planning_excluded?: boolean;
     exclusion_reason?: string;
     inside_doi_fraction?: number | null;
@@ -238,6 +239,11 @@ type SceneSolidPieces = {
     /** Each piece's characteristics, null for one that encloses no cell's centre; a page
         written before 8 December 2026 has none. */
     characteristics?: (SceneCharacteristics | null)[];
+    /** For each piece, the node_id of every deposit-hypothesis body it holds, as the pipeline
+        found them on their cells (scene_deposits.held_bodies): only on a shell of the run,
+        model, quantity and level a body was cut at. A shell no body was found in, and a page
+        written before 14 December 2026, has none, and its pieces name no body. */
+    deposits?: string[][];
 };
 
 /** A body's characteristics, read by the pipeline from its own cells where the view was made
@@ -1246,8 +1252,10 @@ type MinimapLine = {points: number[][]; colour: string; width: number; dashed?: 
 type MinimapCamera = {eye: number[]; target: number[]; footprint: number[][]};
 
 /** A row of a feature's details: its label, its value and, for some, a word shown before the
-    value as a tag (a deposit body's band of evidence). */
-type DetailRow = [label: string, value: unknown, extra?: {tag?: string; swatch?: string}];
+    value as a tag (a deposit body's band of evidence), a dot of a colour, or the key of a
+    feature its value links to (``go``), which the page selects and frames (a deposit body a
+    piece of a shell holds). */
+type DetailRow = [label: string, value: unknown, extra?: {tag?: string; swatch?: string; go?: string}];
 type DetailSection = {
     title: string;
     open?: boolean;
@@ -1314,6 +1322,9 @@ type InspectionOptions = {
     onClose?: () => void;
     /** What a feature's details offer to do, by its key. */
     actions?: (key: string) => DetailAction[];
+    /** Select and frame the feature of a key a row of the details links to, showing its layer
+        where it is off. */
+    go?: (key: string) => void;
     /** The key of the part of a clicked feature under the pointer (a piece of a shell's drawn
         solid, ``piece:<shell>:<piece>``), where the page can find one; null opens the feature. */
     narrow?: (key: string, clientX: number, clientY: number) => string | null;

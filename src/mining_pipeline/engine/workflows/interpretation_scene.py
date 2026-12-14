@@ -90,8 +90,8 @@ class SceneSpec(MapsOverDeclaredAreas):
     ``terrain_cells`` is the ground mesh's nodes along its longer side; without it the mesh takes
     the terrain raster's own cell (``scene_grid.terrain_grid``).
     ``magnetic_shells`` are the only shells of a magnetic model the view lists, each at a fixed
-    level in SI (``licence_scene.magnetic_levels``); the shells that are bodies open shown and
-    the context hidden (``licence_scene.open_shells``).
+    level in SI (``licence_scene.magnetic_levels``); every shell opens hidden
+    (``licence_scene.open_shells``).
     ``focus_area`` is the area the page opens on, the licence when none is named. A shell is drawn
     from its model's cells (``scene_solids.shell_cells``), as the surface between their centres
     or, while the reader asks for blocks, as the cells themselves, those whose DOI index is at
@@ -641,14 +641,14 @@ def _notes(
         "A joint 3-D IP model also draws its chargeable ground split by the resistivity around "
         "it: the chargeability at or above its chargeable threshold in the cells below the "
         "model's median resistivity (chargeable, conductive) and in those at or above it "
-        "(chargeable, resistive). The page opens on the shells that are bodies: each model's "
-        "shell at the level its bodies are cut at and its shells at higher levels. Its shells "
-        "below that level, a magnetisation amplitude model beside its susceptibility model, the "
-        "conductors, resistors and chargeable ground by resistivity, the certain cores and "
-        "widest extents and the resistivity sections are context, each one tick away. "
-        "Where a model's lines measured chargeability over two decay windows, each window's "
-        "lines are fitted on their own on the one resistivity, and their shells are named by "
-        "those lines and drawn at their own levels.",
+        "(chargeable, resistive). Every shell, its certain core and widest extent and each "
+        "section's resistivity are hidden when the page opens, each one tick away: a shell is "
+        "the model drawn at one of its levels, not an anomaly body, and carries no deposit "
+        "hypothesis. The anomaly bodies, each drawn from a piece of a shell with its deposit "
+        "hypothesis, are shown under Deposit hypotheses. Where a model's lines measured "
+        "chargeability over two decay windows, each window's lines are fitted on their own on "
+        "the one resistivity, and their shells are named by those lines and drawn at their own "
+        "levels.",
     ]
     if register is not None:
         notes.append(
@@ -817,9 +817,9 @@ def _opening_shells(
     shells: list[dict], spec: SceneSpec, modelled, areas, terrain, cells: list | None = None
 ) -> tuple[list[dict], list[dict], list[dict], list[str], list[str]]:
     """The shells the view lists, each with its model cells (``scene_solids.shell_cells``: those
-    inside its depth of investigation and those beyond it, which the page draws faint) and opened
-    or hidden as the view opens (``licence_scene.open_shells``), and the declared magnetic levels
-    a model has no shell at. An inversion is headed before its magnetic shells are narrowed to
+    inside its depth of investigation and those beyond it, which the page draws faint) and hidden
+    as the view opens, its certain core and widest extent alike (``licence_scene.open_shells``),
+    and the declared magnetic levels a model has no shell at. An inversion is headed before its magnetic shells are narrowed to
     the view's levels, so a model that reaches none of them is still headed by its area in the
     note saying so; a licence-wide magnetic model is drawn outside the ground the area models
     cover (``licence_scene.licence_wide_ground``). Also each shell's certain core and widest
@@ -842,8 +842,9 @@ def _opening_shells(
         for shell in shells
         if not shell.get("cell_mask")
     ]
-    licence_scene.open_shells(drawn)
-    return drawn, absent, scene_certainty.finish_certainty(candidates), without, undrawn
+    certain = scene_certainty.finish_certainty(candidates)
+    licence_scene.open_shells([*drawn, *certain])
+    return drawn, absent, certain, without, undrawn
 
 
 def _models(
@@ -861,7 +862,8 @@ def _models(
     extent where its model holds its sensitivity ensemble, the coincidence volumes of the
     magnetic and joint 3-D IP models (``products.scene_coincidence``) and the bodies a
     deposit-hypotheses run ranked, found in those models (``products.scene_deposits``, also
-    alone as ``deposits``); with the notes behind About and what ``Scene_Facts.json`` records of the certainty, the coincidences
+    alone as ``deposits``), each piece of a shell naming the bodies it holds
+    (``scene_deposits.held_bodies``); with the notes behind About and what ``Scene_Facts.json`` records of the certainty, the coincidences
     and the deposit bodies (``facts``, and the counts among its ``layers``). Each piece of a
     shell's solid and each deposit body carries its characteristics, and what every model of the
     view reads in its cells (``products.scene_characteristics``), read in one pass over the
@@ -904,6 +906,7 @@ def _models(
             [name for name, _ in areas],
             headings=headings,
             cells=characterised,
+            shells=shells,
         )
         if deposit_hypotheses_run is not None
         else ([], None, [])

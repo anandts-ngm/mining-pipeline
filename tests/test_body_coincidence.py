@@ -185,9 +185,7 @@ def test_a_cell_every_member_holds_is_in_the_core_and_one_some_hold_in_the_wides
     for item in certain.values():
         assert item["certainty_of"] == shell["node_id"]
         assert item["cell_mask"]["cell"] == shell["cell_mask"]["cell"]
-        # Context for its shell: hidden when the page opens (the owner's decision of 10 December
-        # 2026).
-        assert item["visible_default"] is False and "quantity_field" not in item
+        assert "quantity_field" not in item
     base = _centres(shell)
     core, widest = (_centres(certain[kind]) for kind in ("core", "widest"))
     # The core stops below the layer the ninth member leaves out (its cells centred at 837.5 m),
@@ -226,8 +224,6 @@ def _view(tmp_path: Path, chargeable_block, *, members=True) -> tuple[dict, Path
     from mining_pipeline.engine.workflows.interpretation_scene import execute
     from tests.test_interpretation_scene import _spec
 
-    # The view opens each magnetic quantity at its leading level, so the certainty choice and the
-    # coincidence are checked on a shown shell.
     spec = _spec(tmp_path)
     facts = execute(
         spec,
@@ -269,7 +265,7 @@ def test_the_view_records_and_draws_the_coincidence_and_the_certainty(tmp_path):
         item["category"] for item in scene["bodies"] if item["quantity"] == "chargeability"
     } == {"ip"}
     assert body["colour"] == pytest.approx(color_ramps.hex_to_rgb(color_ramps.COINCIDENCE_COLOUR))
-    assert body["visible_default"] is True and body["leading"] is True
+    assert body["visible_default"] is True and "leading" not in body
     assert (
         body["scope_method"] == COINCIDENCE_METHOD and body["name"] == "G01-SCALAR-01 × IP3D-CT01"
     )
@@ -278,19 +274,16 @@ def test_the_view_records_and_draws_the_coincidence_and_the_certainty(tmp_path):
     # Each magnetic shell's certain core and widest extent are drawn beside it, hidden.
     shells = {item["node_id"]: item for item in scene["bodies"]}
     certain = [item for item in scene["bodies"] if item.get("certainty")]
-    # The shells that are bodies open shown, each model's at and above the level its bodies
-    # are cut at, and the coincidence; the context below that level opens hidden (the owner's
-    # decision of 10 December 2026).
+    # Every shell opens hidden, its certain core and widest extent too, and the coincidence
+    # shown (the owner's decision of 14 December 2026).
     others = [item for item in scene["bodies"] if not item.get("certainty")]
     assert {"susceptibility", "chargeability", "coincidence"} <= {
         item["quantity"] for item in others
     }
     assert len({item["level"] for item in others if item["quantity"] == "susceptibility"}) > 1
-    assert all(
-        item["visible_default"]
-        for item in others
-        if item["quantity"] in {"susceptibility", "coincidence"}
-    )
+    assert [item["visible_default"] for item in others] == [
+        item["quantity"] == "coincidence" for item in others
+    ]
     assert not any(item["visible_default"] for item in certain)
     assert facts["layers"]["certainty_shells"] == len(certain) == 4
     for item in certain:

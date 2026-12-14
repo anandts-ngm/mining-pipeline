@@ -38,8 +38,9 @@ CHARACTERISTICS_NOTE = (
     "1935); its strike, dip, dip direction, extents and true thickness only where it is tabular "
     "and not cut flat by the depth of investigation; the plunge and trend of its long axis only "
     "where it has one; what each model of the view reads in its cells; and how far it can be "
-    "trusted. A deposit-hypothesis body is an interpreted geological body and any other a "
-    "geophysical anomaly body; none is a mineralized body, which only drilled and assayed "
+    "trusted. A deposit-hypothesis body is an interpreted geological body and a coincidence "
+    "volume a geophysical anomaly body; a piece of a shell is the model drawn at the shell's "
+    "level, not an anomaly body. None is a mineralized body, which only drilled and assayed "
     "intervals define. " + NOT_GIVEN
 )
 

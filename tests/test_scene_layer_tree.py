@@ -169,8 +169,8 @@ def test_the_layer_tree_groups_ticks_counts_filters_and_acts_on_its_layers(tmp_p
     ]
     assert result["licenceWide"] == "layers-magnetics-area-2"
     # A group's tick hides all its layers and shows again those it hid; a layer ticked by hand
-    # moves its groups' ticks and counts at once. The resistivity shell opens hidden as context
-    # (`licence_scene.CONTEXT_QUANTITIES`), so two of the five IP layers show at first.
+    # moves its groups' ticks and counts at once. The fixture opens the resistivity shell and the
+    # higher chargeability level hidden, so two of the five IP layers show at first.
     assert result["ipBefore"] == ["some", "2 of 5"]
     assert result["ipOff"] == ["none", "0 of 5", [False, False, False]]
     assert result["ipBack"] == ["some", "2 of 5", True]

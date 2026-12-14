@@ -1364,7 +1364,7 @@ function marksEntry(): LegendEntry | null{
  const sw=(background: string,opacity=1)=>`<span class="sw" style="background:${background}${opacity<1?`;opacity:${opacity}`:''}"></span>`;
  const row=(symbol: string,words: string,tip='')=>`<div${tip?` title="${escapeHTML(tip)}"`:''}>${symbol}<span>${escapeHTML(words)}</span></div>`;
  const rows: string[]=[];
- if(plain!==undefined)rows.push(row(sw(swatchBackground(rgb(meshes[plain].colour),false)),say('Plain fill: a geophysical anomaly body or a deposit-hypothesis body'),
+ if(plain!==undefined)rows.push(row(sw(swatchBackground(rgb(meshes[plain].colour),false)),say('Plain fill: a model shell or a deposit-hypothesis body'),
   say("A shell of susceptibility, chargeability, resistivity or conductivity, or a deposit-hypothesis body. A shell's colour says what was measured and its level on the quantity's fixed scale, which the colour bars below give; a deposit-hypothesis body's colour is named in its entry.")));
  if(striped!==undefined)rows.push(row(sw(swatchBackground(rgb(meshes[striped].colour),true)),say('Diagonal stripes: magnetisation amplitude (MVI)'),
   say('A magnetisation amplitude (MVI) shell, its certain core and widest extent. They share the susceptibility colour scale, so the stripes tell the two apart.')));
@@ -1807,7 +1807,7 @@ function pieceUnder(key: string,x: number,y: number){const i=key.startsWith('bod
  const hit=threePick(x,y,picked=>picked===key),p=hit?.point;
  const k=hit?.piece??(p?engine.pieceAt(i,[p[0]+O[0],p[1]+O[1],p[2]+O[2]]):null);return k==null?null:`piece:${i}:${k}`;}
 inspector=SceneInspection.install({canvas,scene:S,meshes,geoMeshes,holes,overlays:overlayFeatures,intervals:drillLogs.picks,narrow:pieceUnder,trenches:textured.filter(isTrench).map(m=>({index:m.index,shown:()=>!!texturedVisible[m.toggle]})),
- state:()=>({visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,ghost:ghostKey,blocks:bodiesAsBlocks}),sidebar:panel,active:()=>!measuring,actions:isolationActions,
+ state:()=>({visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,ghost:ghostKey,blocks:bodiesAsBlocks}),sidebar:panel,active:()=>!measuring,actions:isolationActions,go:goToFeature,
  // The open feature is outlined in the view, so opening or closing its details draws it again.
  onOpen:()=>{inspecting=true;openDetails();updateLegend();draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}updateLegend();draw();},
  pick:(x: number,y: number,accept?: (key: string)=>boolean)=>threePick(x,y,accept??(()=>true))?.key??null});
@@ -1826,7 +1826,9 @@ const toaster=SceneToast.install({host:document.getElementById('toasts')!,closeL
  details.addEventListener('click',event=>{const button=(event.target as Element).closest?.<HTMLElement>('button[data-copy]');if(!button)return;const text=button.dataset.copy!;
   SceneToast.copy(text).then(copied=>toaster.show(copied?format('Copied {0}',text):say('It could not be copied: select it instead'),copied?'tick-circle':'info-sign'));});}
 // A feature's card: its id or name, its kind and one or two key values, in the page's language.
-function hoverCard(key: string): {title: string; kind: string; rows: [string, string][]} | null{const [kind,first,second]=key.split(':'),index=+first;
+// A shell's card says first what a shell is, as its details do, and names the deposit-hypothesis
+// bodies the piece under the pointer (``piece``, its key) holds, from its record.
+function hoverCard(key: string,piece: string | null=null): {title: string; kind: string; rows: [string, string][]} | null{const [kind,first,second]=key.split(':'),index=+first;
  if(kind==='hole'){const o=holes[index],h=o.h,p=h.proposal,rows: [string, string][]=[[say('Depth'),h.collar_only?say('Never recorded'):metres(h.depth_m)]];
   if(p)rows.push([say('Class'),`${say(SceneInspection.PROPOSED_CLASSES[SceneInspection.proposedClass(p)])}${p.tier&&p.tier!=='target'?` · ${say(SceneInspection.TIER_TAGS[p.tier])}`:''} · #${p.rank}`]);
   else if(layerArea(h))rows.push([say('Area'),say(layerArea(h))]);
@@ -1840,9 +1842,11 @@ function hoverCard(key: string): {title: string; kind: string; rows: [string, st
     rows:[...SceneInspection.depositEssentials(d).slice(0,2).map(([label,value]): [string, string]=>[say(label),SceneInspection.value(value)]),...(line?[[say('Geometry'),line] as [string, string]]:[])]};}
   const rows: [string, string][]=[];if(bd.scope)rows.push([say('Model'),scopeTitle(bd.scope,bd)]);
   if(finite(bd.depth_to_top_m))rows.push([say('Top depth'),metres(bd.depth_to_top_m)]);
+  const k=piece?.startsWith(`piece:${index}:`)?+piece.split(':')[2]:null,held=k==null?[]:SceneInspection.heldBodies(S,bd,k);
+  const holds: [string, string][]=held.length?[[say(held.length>1?'Holds anomaly bodies':'Holds anomaly body'),held.map(h=>SceneInspection.heldBody(h.deposit)).join('; ')]]:[];
   const pieces=bd.solid_pieces,line=bd.coincidence?.characteristics?SceneBodyCharacteristics.hoverLine(bd.coincidence.characteristics,bd.coincidence)
    :pieces?.characteristics?.length===1?SceneBodyCharacteristics.hoverLine(pieces.characteristics[0],{depth_to_top_m:pieces.depth_to_top_m[0]}):null;
-  return {title:shellName(bd),kind:say(isCoincidence(index)?'Magnetic and chargeable coincidence':'Inversion body'),rows:[...rows.slice(0,2),...(line?[[say('Geometry'),line] as [string, string]]:[])]};}
+  return {title:shellName(bd),kind:say(isCoincidence(index)?'Magnetic and chargeable coincidence':SceneInspection.SHELL_IS),rows:[...holds,...rows.slice(0,2),...(line?[[say('Geometry'),line] as [string, string]]:[])]};}
  if(kind==='trench'){const trench=S.textured![index].trench!,p=trench.proposed,rows: [string, string][]=[[say('Length'),metres(p?p.length_m:trench.length_m)]];
   if(p)rows.push([say('Class'),p.trench_class?say(SceneInspection.TRENCH_CLASSES[p.trench_class]??p.trench_class):say(p.ground_kind==='deposit body'?SceneInspection.TIER_TAGS['deposit body']:p.ground_kind)]);
   else rows.push([say('Depth'),SceneInspection.trenchDimension(trench.depth)]);
@@ -1853,7 +1857,7 @@ function hoverCard(key: string): {title: string; kind: string; rows: [string, st
  return null;}
 SceneHover.install({canvas,card:document.getElementById('hover-card')!,
  describe:(x,y)=>{if(!inspector||!currentMvp||contextLost)return null;const entry=inspector.pick(x,y);hoverLine(entry?.key??null);hoverBody(entry?.key??null);if(!entry)return null;
-  const own=hoverCard(entry.key);if(own)return own;
+  const own=hoverCard(entry.key,pieceUnder(entry.key,x,y));if(own)return own;
   // A logged interval, a reading or a track: its details' title and first two rows.
   const details=entry.details();return {title:SceneInspection.value(details.title),kind:say(details.subtitle||''),rows:details.rows.slice(0,2).map(([label,value]): [string, string]=>[say(label),SceneInspection.value(value)])};},
  open:(x,y)=>{const top=document.elementFromPoint(x,y);return top===canvas||!!top?.closest('#labels');},hidden:()=>{hoverLine(null);hoverBody(null);}});
@@ -1891,18 +1895,19 @@ function featureCorners(points: number[][]){const lo=[0,1,2].map(k=>Math.min(...
  const corners: number[][]=[];for(const e of [lo[0],hi[0]])for(const n of [lo[1],hi[1]])for(const z of [lo[2],hi[2]])corners.push(displayed(e,n,z));
  return corners;}
 function frameFeature(points: number[][]){camera.fit([{points:featureCorners(points),fill:OPENING_FILL}],canvas.clientWidth/Math.max(1,canvas.clientHeight),openArea());draw();}
-// A choice shows the feature's layer where it is off, opens its details where it has them (so
+// A choice of the search, or a link in a feature's details (the deposit body a piece of a shell
+// holds), shows the feature's layer where it is off, opens its details where it has them (so
 // the view frames it beside the details), and frames it; a shell whose geometry is still in its
 // file beside the page is framed once it is in.
-function goToFeature(item: SearchItem){const [kind,first]=item.key.split(':'),index=+first;
+function goToFeature(key: string){const [kind,first]=key.split(':'),index=+first;
  if(kind==='area'){const go=document.getElementById('goto') as HTMLSelectElement;go.value=first;go.dispatchEvent(new Event('change'));return;}
  if(kind==='hole'){const o=holes[index],area=layerArea(o.h);if(!showHoles)switchOn('#hol');if(!holeAreaShown(index))switchOn(o.kind==='proposed'?`input[data-proposed="${CSS.escape(area)}"]`:`input[data-holes="${CSS.escape(area)}"]`);}
  if(kind==='trench'||kind==='section')switchOn(`input[data-tx="${CSS.escape(textured[index].toggle)}"]`);
  if(kind==='body')switchOn(`input[data-i="${index}"]`);
  if(kind==='overlay')switchOn(`input[data-ov="${index}"]`);
- if(inspector&&kind!=='section')inspector.inspect(item.key);
- let tries=0;const frame=()=>{const points=featurePoints(item.key);if(points&&points.length)frameFeature(points);else if(tries++<100)setTimeout(frame,50);};frame();}
-const search=localHole?null:SceneSearch.install({input:document.getElementById('search') as HTMLInputElement,list:document.getElementById('search-results')!,items:searchItems,choose:goToFeature});
+ if(inspector&&kind!=='section')inspector.inspect(key);
+ let tries=0;const frame=()=>{const points=featurePoints(key);if(points&&points.length)frameFeature(points);else if(tries++<100)setTimeout(frame,50);};frame();}
+const search=localHole?null:SceneSearch.install({input:document.getElementById('search') as HTMLInputElement,list:document.getElementById('search-results')!,items:searchItems,choose:item=>goToFeature(item.key)});
 renderOverview();
 // The page opens with the layer tree shown beside the bar, its groups folded.
 panels.show('layers');
