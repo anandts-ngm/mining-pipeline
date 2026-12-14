@@ -15,9 +15,9 @@ Each finding is verified against current main and resolved in its own worktree, 
 | Retention and run safety (REP) | 17 | 8 merged (af8f61cb: retention fails closed, record checks, no deletion through links); 8 in progress; 1 waits on the owner (REP-17) |
 | Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | merged: 14 corrected (the release check refuses a set mixing designs), TRN-02 needs surveyed ground |
 | Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | merged: 21 corrected (assay acceptances bound to their jobs, results resting on an accepted failure counted, collar heights against the drawn ground; the licence configs updated to match, no value changed); CHEM-02 and CHEM-04 built behind settings that are off, awaiting the owner; CHEM-01 needs the geologist's sample reconciliation |
-| Geophysics (IP, MAG, RAD) | 26 | in progress |
+| Geophysics (IP, MAG, RAD) | 26 | merged: 20 corrected (IP-01 first; electrode heights, class names, trade-off acceptance at the iteration cap, magnetic records and declaration scopes, radiometric bins); MAG-05 and RAD-03 built behind settings that are off; IP-03, MAG-01, MAG-03 and RAD-04 described for the owner; no inversion needs refitting |
 | Satellite and structure (SAT, STR) | 29 | 24 corrected and merged (STR-09 field risk first; structural readings, unit descriptions by mapped area, satellite records and legends); SAT-04 built behind a setting that is off; SAT-03, 05, 06 and the SAT-01 early refusal in progress; STR-07 waits on the owner |
-| Numerics, geometry, statistics, performance and documents (NUM, GEO, STAT, PER, DOC) | 22 | in progress |
+| Numerics, geometry, statistics, performance and documents (NUM, GEO, STAT, PER, DOC) | 22 | 16 corrected and merged (shell and section geometry, body brackets, plane attitudes, diagnostics named as such; the catalogue's size and nearness wording); NUM-01, GEO-01 and GEO-06 built behind settings that are off; GEO-04, GEO-08 and the over-budget modules in progress; PER-01 waits on REP-01 |
 | Evidence and drilling (HYP, MAP, DRL, ML, RNK) | 31 | in progress |
 | Validation and economics (VAL, ECO) | 23 | next, as capacity frees |
 
