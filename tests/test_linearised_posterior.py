@@ -10,11 +10,13 @@ import scipy.sparse as sp
 
 from mining_pipeline.core.linearised_posterior import (
     NormalOperator,
+    PosteriorRefused,
     PosteriorSettings,
     conjugate_gradients,
     posterior_spread,
     prior_scale,
     probe_colours,
+    verification,
 )
 
 
@@ -174,19 +176,79 @@ def test_the_rank_cap_is_recorded_and_bounds_the_error():
     assert capped.record["check"]["rank_rms_relative_error_sd"] > 1e-3
 
 
-def test_a_memory_budget_lowers_the_rank_cap_and_says_so():
+def _diagonal_problem(cells=64):
+    """Readings of precision 4 on every cell and a unit prior: each posterior variance is
+    exactly 1 / (1 + 4) = 0.2, and the data term has one direction per cell."""
+
+    centres = np.indices((8, cells // 8)).reshape(2, cells).T.astype(float)
+    operator = NormalOperator(
+        lambda block: 4.0 * block, np.full(cells, 4.0), sp.eye(cells, format="csr")
+    )
+    return centres, operator
+
+
+def test_the_memory_free_when_an_estimate_starts_never_changes_it():
+    """NUM-02: a memory budget once lowered the rank cap, so another process's memory changed a
+    variance (0.2 at rank 64, 0.6 at rank 32 on this problem). The estimate is now the one its
+    settings give, or it is refused."""
+
+    centres, operator = _diagonal_problem()
+    count = len(centres)
+    settings = PosteriorSettings(block=8, max_rank=64, check_cells=16)
+    free = posterior_spread(operator, centres, [1.0, 1.0], settings=settings)
+    np.testing.assert_allclose(free.variance, 0.2, rtol=1e-12)
+    ample = posterior_spread(
+        operator, centres, [1.0, 1.0], settings=settings, memory_bytes=8.0 * count * 64
+    )
+    np.testing.assert_array_equal(ample.blocks, free.blocks)
+    np.testing.assert_array_equal(ample.prior, free.prior)
+    cap = ample.record["data_directions"]["rank_cap"]
+    assert cap["settings"] == cap["used"] == 64
+    with pytest.raises(PosteriorRefused, match="refused"):
+        posterior_spread(
+            operator, centres, [1.0, 1.0], settings=settings, memory_bytes=8.0 * count * 32
+        )
+
+
+def test_a_budget_the_estimate_fits_in_leaves_a_dense_problem_bit_for_bit_unchanged():
     centres, operator, _hessian = _linear_problem(nx=6, ny=6, nz=5, readings=40)
     count = len(centres)
-    capped = posterior_spread(
+    settings = PosteriorSettings(period_cells=6, block=4, check_cells=4)
+    free = posterior_spread(operator, centres, 10.0, settings=settings)
+    rank = free.record["data_directions"]["basis"]
+    fitted = posterior_spread(
+        operator, centres, 10.0, settings=settings, memory_bytes=8.0 * count * (rank + 4)
+    )
+    np.testing.assert_array_equal(fitted.blocks, free.blocks)
+    with pytest.raises(PosteriorRefused):
+        posterior_spread(operator, centres, 10.0, settings=settings, memory_bytes=8.0 * count * 12)
+
+
+def test_a_check_whose_reference_solves_did_not_converge_verifies_nothing():
+    """NUM-03: the check's reference is itself a conjugate-gradient solve; where it stops short
+    its error measures are not the estimate's, and the record must not call it exact."""
+
+    centres, operator, _hessian = _linear_problem(nx=6, ny=6, nz=5, readings=20, prior_weight=1e-7)
+    short = posterior_spread(
         operator,
         centres,
         10.0,
-        settings=PosteriorSettings(period_cells=6, block=4, check_cells=0),
-        memory_bytes=8.0 * count * 12,
-    )
-    cap = capped.record["data_directions"]["rank_cap"]
-    assert cap["settings"] == 2000 and cap["used"] == 12
-    assert capped.record["data_directions"]["basis"] <= 12
+        settings=PosteriorSettings(
+            period_cells=6, max_rank=8, block=4, check_cells=6, max_iterations=1,
+            relative_tolerance=1e-12,
+        ),
+    )  # fmt: skip
+    check = short.record["check"]
+    assert check["solves"]["unconverged"] > 0
+    assert check["verified"] is False and check["status"].startswith("not verified")
+    assert "exactly" not in check["basis"]
+    assert verification(check) == {"verified": False, "status": check["status"]}
+    settled = posterior_spread(
+        operator, centres, 10.0, settings=PosteriorSettings(period_cells=6, check_cells=6)
+    ).record["check"]
+    assert settled["solves"]["unconverged"] == 0 and settled["verified"] is True
+    assert verification({"cells": 0, "reason": "no cells were checked"})["verified"] is False
+    assert verification(None)["status"] == "not checked"
 
 
 def test_cells_of_one_colour_lie_a_period_apart():

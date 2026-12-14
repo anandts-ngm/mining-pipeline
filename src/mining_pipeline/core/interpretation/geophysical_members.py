@@ -50,6 +50,7 @@ which weighs the cells it supports (:mod:`~mining_pipeline.core.interpretation.p
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,7 @@ from mining_pipeline.core.interpretation.posterior_weight import (
     IGNORED,
     NO_FIELD,
     cell_information,
+    estimate_check,
     information_record,
     not_read,
 )
@@ -589,12 +591,13 @@ def _line_options(
 
 
 def _line_posterior(
-    model, supports: list[np.ndarray], posterior: str
+    model, supports: list[np.ndarray], posterior: str, metadata: Mapping[str, Any] | None = None
 ) -> tuple[np.ndarray | None, dict[str, Any]]:
     """A section's or joint model's information per cell from its base fit's chargeability
     posterior, and its record of it; no information where the posterior is ignored or was not
     estimated. ``model`` maps field names to per-cell values: a section's table or a joint
-    model's cell data."""
+    model's cell data; ``metadata`` is its run's record, which says whether the estimate was
+    verified."""
 
     field = POSTERIOR_RATIO_CHARGEABILITY
     if posterior == "ignore":
@@ -603,7 +606,9 @@ def _line_posterior(
         return None, not_read(NO_FIELD.format(field=field))
     ratio = np.asarray(model[field], dtype=float)
     seen = np.logical_or.reduce(supports) if supports else np.zeros(len(ratio), dtype=bool)
-    return cell_information(ratio), information_record(field, ratio, seen)
+    return cell_information(ratio), information_record(
+        field, ratio, seen, estimate_check(metadata, "ip")
+    )
 
 
 def _bounded_counts(pieces: list[tuple[_BoundPiece, ...]]) -> list[int]:
