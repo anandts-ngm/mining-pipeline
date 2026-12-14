@@ -38,8 +38,9 @@ def read_elrec_bin(
     """Read native receiver values; opt in to original byte locators and transport IDs.
 
     Each reading's chargeability at a limit of the receiver's range is marked in
-    ``FULL_SCALE_FIELD``, the range being the IRIS receiver's own."""
-    from .iris_binary import at_full_scale
+    ``FULL_SCALE_FIELD``, the range being the IRIS receiver's own, and its stored total is set
+    against the mean of its stored windows (``iris_binary.window_closure``)."""
+    from .iris_binary import WINDOW_CLOSURE_FIELDS, at_full_scale, window_closure
     from .normalization import ip_scientific_contract, normalize_ip
 
     data = normalize_ip(Path(path), cache_root=cache_root)
@@ -50,6 +51,9 @@ def read_elrec_bin(
             columns=["source_byte_start", "source_byte_end"], errors="ignore"
         )
     )
+    closure = window_closure(frame["m_mv_v"], frame["windows_ms"], frame["window_m_mv_v"])
+    for name, values in zip(WINDOW_CLOSURE_FIELDS, closure, strict=True):
+        frame[name] = values
     for name in ("windows_ms", "window_m_mv_v"):
         frame[name] = [json.dumps(list(values)) for values in frame[name]]
     frame[FULL_SCALE_FIELD] = at_full_scale(frame["m_mv_v"])

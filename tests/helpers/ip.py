@@ -132,7 +132,7 @@ def _write_bin(path, readings, *, gps=(49.2, 113.5), delay_ms=240.0):
             r["m"],
             r.get("q", 0.1),
             *([80.0] * 20),
-            *([r["m"] / 4.0] * 20),
+            *r.get("windows", [r["m"] / 4.0] * 20),
         )
         body += struct.pack(
             "<B B H 12s f f f f",
