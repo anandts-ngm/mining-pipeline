@@ -55,6 +55,16 @@ const SceneI18n = (() => {
             'Цооног, суваг, биет эсвэл шугам дээр заагчийг аваачвал нэр ба гол утгуудыг нь харуулсан карт гарч, заагчийн доор байгаа бусад зүйлсийг жагсаана; {0} товчоор тэдгээрийг ээлжлэн харна. Дарвал картын харуулж буй зүйлийн дэлгэрэнгүй нээгдэнэ; давхаргын мод ч мөн нээнэ.',
         'Under the pointer, nearest first: {0} / {1}. {2}: next, Shift+{2}: back': 'Заагчийн доор, ойроос нь эхлэн: {0} / {1}. {2}: дараагийнх, Shift+{2}: өмнөх',
         'Step through the features under the pointer; with Shift, back': 'Заагчийн доорх зүйлсийг ээлжлэн харах; Shift-тэй бол буцааж',
+        // The ranked anomaly bodies (scene_body_list.ts), 14 December 2026; drafts.
+        'Ranked anomaly bodies': 'Эрэмбэлсэн гажлын биетүүд', 'Show or hide the ranked anomaly bodies': 'Эрэмбэлсэн гажлын биетүүдийг харуулах эсвэл нуух',
+        'Leading model': 'Тэргүүлэх загвар', 'Bayes factor': 'Байесийн фактор', 'Barren weight': 'Хүдэржилтгүйн жин', '{0} body': '{0} биет', '{0} bodies': '{0} биет',
+        "Its rank in its area, by its leading deposit model's Bayes factor against barren ground": 'Талбай дахь эрэмбэ нь, тэргүүлэх ордын загварынх нь хүдэржилтгүй чулуулгийн эсрэг Байесийн фактороор',
+        "The body's id in the body inventory": 'Биетийн бүртгэл дэх дугаар', 'Its leading deposit model': 'Тэргүүлэх ордын загвар нь',
+        "The leading deposit model's Bayes factor against barren ground": 'Тэргүүлэх ордын загварын хүдэржилтгүй чулуулгийн эсрэг Байесийн фактор',
+        "Barren ground's relative weight among the models scored": 'Үнэлсэн загваруудын дундах хүдэржилтгүй чулуулгийн харьцангуй жин',
+        'Its recorded depth to top below the ground': 'Газрын гадаргаас доош бүртгэсэн оройн гүн', 'Its volume, counted on its model cells': 'Загварын нүднүүдээр тоолсон эзэлхүүн',
+        "The deposit-hypothesis bodies each area's run ranked. Their Bayes factors and weights are exploration results, not a chance of a deposit. A heading sorts the bodies of every area; a row goes to its body.":
+            'Талбай бүрийн ажиллагааны эрэмбэлсэн ордын таамаглалын биетүүд. Тэдгээрийн Байесийн фактор ба жин нь хайгуулын үр дүн бөгөөд орд байх магадлал биш. Гарчиг дээр дарвал талбай бүрийн биетүүдийг эрэмбэлнэ; мөр дээр дарвал биет рүү нь очно.',
         // A link to the view (scene_link.ts), 2 December 2026; drafts.
         'Copy a link to this view': 'Энэ харагдацын холбоосыг хуулах', 'Link copied': 'Холбоосыг хуулсан',
         'Keyboard shortcuts': 'Гарын товчлол', '? lists the keyboard shortcuts.': '? товч гарын товчлолуудыг жагсаана.',

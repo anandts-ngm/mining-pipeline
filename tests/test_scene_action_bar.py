@@ -1,6 +1,6 @@
 """The 3-D view's action bar: a strip of icon buttons along the left edge, each opening one panel
-beside it (the layers, the legend, the overview map, the details), one at a time; operated by the
-keyboard as a toolbar, named in English and Mongolian; the scene's labels keep clear of the open
+beside it (the layers, the legend, the overview map, the details and, where the scene has
+deposit bodies, the ranked anomaly bodies), one at a time; operated by the keyboard as a toolbar, named in English and Mongolian; the scene's labels keep clear of the open
 panel and the opening view frames the licence beside it; a feature picked opens its details, and
 closing them returns to the panel open before."""
 
@@ -30,15 +30,15 @@ def _checks(body: str) -> str:
 PANELS = _checks(r"""
   const bar=document.getElementById('action-bar'),dock=document.getElementById('dock');
   const buttons=[...bar.querySelectorAll('button[data-panel]')];
-  const ids=['hud','legend','minimap','panel'];
+  const ids=['hud','legend','minimap','panel','bodies'];
   // What shows: each panel's own element, the strip's pressed buttons and the panel's title.
   const state=()=>({open:panels.open,shown:ids.filter(id=>document.getElementById(id).checkVisibility()),dock:dock.checkVisibility(),
    expanded:buttons.filter(b=>b.getAttribute('aria-expanded')==='true').map(b=>b.dataset.panel),title:document.getElementById('dock-title').textContent});
   result.bar=[bar.getAttribute('role'),bar.getAttribute('aria-orientation'),bar.getAttribute('aria-label')];
-  result.buttons=buttons.map(b=>[b.dataset.panel,b.getAttribute('aria-controls'),b.getAttribute('aria-label'),b.querySelector('scene-icon').getAttribute('name')]);
+  result.buttons=buttons.map(b=>[b.dataset.panel,b.getAttribute('aria-controls'),b.getAttribute('aria-label'),b.querySelector('scene-icon').getAttribute('name'),b.hidden]);
   result.opening=state();
   result.each={};
-  for(const button of [...buttons.slice(1),buttons[0]]){button.click();result.each[button.dataset.panel]=state();}
+  for(const button of [...buttons.slice(1),buttons[0]]){if(button.hidden)continue;button.click();result.each[button.dataset.panel]=state();}
   // A press on the open panel's button closes it, and the scene is clear of panels.
   buttons[0].click();result.closed=state();
   // The close button closes the open panel too; H opens again the one last open, and closes it.
@@ -62,10 +62,12 @@ def test_the_action_bar_opens_one_panel_at_a_time(tmp_path):
     assert "error" not in result, result["error"]
     assert result["bar"] == ["toolbar", "vertical", "Panels"]
     assert result["buttons"] == [
-        ["layers", "hud", "Layers", "layers"],
-        ["legend", "legend", "Legend", "properties"],
-        ["map", "minimap", "Overview map", "path-search"],
-        ["details", "panel", "Details", "panel-stats"],
+        ["layers", "hud", "Layers", "layers", False],
+        ["legend", "legend", "Legend", "properties", False],
+        ["map", "minimap", "Overview map", "path-search", False],
+        ["details", "panel", "Details", "panel-stats", False],
+        # A scene without deposit bodies offers no list of them (tests/test_scene_body_list.py).
+        ["bodies", "bodies", "Ranked anomaly bodies", "numbered-list", True],
     ]
     # The page opens with the layer tree beside the strip.
     assert result["opening"] == {
@@ -113,7 +115,7 @@ KEYBOARD = _checks(r"""
   result.moves=moves;result.movedStops=buttons.map(b=>b.tabIndex);
   // Enter presses the focused button as a click does; Esc on the strip closes its panel.
   document.activeElement.click();result.opened=panels.open;
-  key(document.activeElement,'Escape');result.escaped=[panels.open,document.activeElement===buttons.at(-1)];
+  key(document.activeElement,'Escape');result.escaped=[panels.open,document.activeElement===buttons[3]];
   // Esc inside a panel closes it and gives the focus back to its button.
   buttons[0].click();const summary=document.querySelector('#hud>details>summary');summary.focus();
   key(summary,'Escape');result.fromPanel=[panels.open,document.activeElement===buttons[0],document.getElementById('hud').hidden];
@@ -134,11 +136,12 @@ def test_the_action_bar_is_a_toolbar_for_the_keyboard_and_speaks_mongolian(tmp_p
     page = before_first_draw(render_scene_html(_view()), KEYBOARD)
     result = browser_result(browser, tmp_path, page, "bar-result", window="1400,900")
     assert "error" not in result, result["error"]
-    assert result["stops"] == [0, -1, -1, -1]
+    assert result["stops"] == [0, -1, -1, -1, -1]
     # The keyboard's focus shows Blueprint's ring and the button's name beside it, on its right.
     assert result["focus"] == [True, "solid", "Layers", True, True]
+    # The keys pass over a button the scene does not offer.
     assert result["moves"] == [1, 2, 1, 3, 0, 0, 3]
-    assert result["movedStops"] == [-1, -1, -1, 0]
+    assert result["movedStops"] == [-1, -1, -1, 0, -1]
     assert result["opened"] == "details"
     assert result["escaped"] == [None, True]
     assert result["fromPanel"] == [None, True, True]
@@ -150,6 +153,7 @@ def test_the_action_bar_is_a_toolbar_for_the_keyboard_and_speaks_mongolian(tmp_p
         "Тэмдэглэгээ",
         "Тойм зураг",
         "Дэлгэрэнгүй",
+        "Эрэмбэлсэн гажлын биетүүд",
         "Давхаргууд",
         "Самбарыг хаах",
     ]

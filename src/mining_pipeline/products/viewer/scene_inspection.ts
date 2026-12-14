@@ -926,6 +926,6 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit: SceneDeposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return {drillDetails, historicalDetails, bodyDetails, heldBody, heldBodies, SHELL_IS, depositEssentials, drillBasis, barrenFirst, bodyName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, featureDetails,
+    return {drillDetails, historicalDetails, bodyDetails, heldBody, heldBodies, SHELL_IS, depositEssentials, drillBasis, barrenFirst, bodyName, shortName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, featureDetails,
  proposedTrenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install};
 })();

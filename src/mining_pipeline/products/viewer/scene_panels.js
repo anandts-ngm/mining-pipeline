@@ -2,7 +2,8 @@
 "use strict";
 /* The action bar and the one panel it opens. The bar is a narrow strip of icon buttons along the
    page's left edge (Calcite's layout, drawn in Blueprint's dark theme), each naming one panel:
-   the layers, the legend, the overview map and the details of a feature. A press opens its panel
+   the layers, the legend, the overview map, the details of a feature and the ranked anomaly
+   bodies (where the scene holds any, ``offer``). A press opens its panel
    beside the strip and closes the one open before, so one panel at a time takes the scene; a
    press on the open panel's button, the panel's close button, Esc within the strip or the panel,
    or the page's H closes it, leaving the scene clear, and H opens the panel last open again.

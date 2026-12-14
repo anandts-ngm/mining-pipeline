@@ -52,6 +52,7 @@ VIEWER_SCRIPTS = (
     "scene_link.js",
     "scene_linked_views.js",
     "scene_hover.js",
+    "scene_body_list.js",
     "scene_legend.js",
     "scene_toast.js",
     "scene_sketch.js",
@@ -97,6 +98,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_link.js",
     "viewer/scene_linked_views.js",
     "viewer/scene_hover.js",
+    "viewer/scene_body_list.js",
     "viewer/scene_legend.js",
     "viewer/scene_toast.js",
     "viewer/scene_sketch.js",
@@ -315,7 +317,8 @@ def render_scene_html(scene: dict) -> str:
 #:
 #: The panels take Calcite's layout, its code none: a strip of icon buttons along the left edge
 #: (``#action-bar``) opens one panel at a time in the frame beside it (``#dock``: the layer tree
-#: ``#hud``, ``#legend``, the overview map ``#minimap`` and the details ``#panel``), each element
+#: ``#hud``, ``#legend``, the overview map ``#minimap``, the details ``#panel`` and the ranked
+#: anomaly bodies ``#bodies``, scene_body_list.ts), each element
 #: keeping the id the page's scripts and tests know it by (``scene_panels.ts``). Checkboxes,
 #: sliders and lists stay the browser's own controls, so they keep its keyboard and screen-reader
 #: behaviour, drawn as Blueprint draws its checkbox, slider and menu; a list's open choices take
@@ -433,7 +436,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #dock{position:fixed;left:calc(var(--rail-w) + var(--gap));top:calc(var(--toolbar-h) + var(--gap));z-index:3;display:flex;flex-direction:column;max-height:calc(100vh - var(--toolbar-h) - var(--status-h) - 2 * var(--gap));background:var(--surface);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow);box-sizing:border-box}
 #dock .dock-header{flex:none;display:flex;align-items:center;gap:8px;min-height:36px;padding:0 6px 0 12px;border-bottom:1px solid var(--rule)}
 #dock-title{flex:1;min-width:0;margin:0;font-size:var(--fs-group);font-weight:600;overflow-wrap:anywhere}
-#hud,#legend,#minimap,#panel{flex:0 1 auto;min-height:0;box-sizing:border-box;overflow:auto}
+#hud,#legend,#minimap,#panel,#bodies{flex:0 1 auto;min-height:0;box-sizing:border-box;overflow:auto}
 #tooltip{position:fixed;left:0;top:0;z-index:9;max-width:280px;display:flex;align-items:baseline;gap:8px;padding:4px 8px;border-radius:var(--radius);background:var(--bp-light-gray-3);color:var(--bp-dark-gray-5);font:var(--fs-body)/16px var(--font-ui);box-shadow:var(--shadow-tooltip);white-space:normal}
 #hover-card{position:fixed;left:0;top:0;z-index:8;max-width:300px;padding:6px 10px;border:1px solid var(--popover-edge);border-radius:var(--radius);background:var(--popover);color:var(--text);font:var(--fs-note)/1.4 var(--font-ui);box-shadow:var(--shadow-popover);pointer-events:none}
 #hover-card b{display:block;font-size:var(--fs-body);font-weight:600;overflow-wrap:anywhere}#hover-card small{display:block;color:var(--muted)}
@@ -455,7 +458,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #documents-panel a.document:hover,#documents-panel a.document:focus-visible{background:var(--item-hover)}#documents-panel a.document:focus-visible{outline-offset:-2px}#documents-panel a.document small{color:var(--muted);white-space:nowrap}
 #documents-panel a.all{display:block;margin:8px 12px 0;color:var(--accent)}
 #slice-panel,#measure-panel,#volume-panel,#isolation{background:var(--surface);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow);box-sizing:border-box}
-#hud,#panel,#legend{scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
+#hud,#panel,#legend,#bodies{scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
 #hud{width:330px;padding:2px 12px 8px;overflow-wrap:anywhere}
 #hud details{padding-left:var(--indent)}
 #hud summary,#legend summary,#panel summary,#about summary{display:flex;align-items:center;cursor:pointer;list-style:none;border-radius:var(--radius)}
@@ -616,6 +619,14 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #labels .measure{color:#d7ff5a;font-weight:600}
 #labels [data-inspect]{pointer-events:auto;cursor:pointer}
 #panel{width:min(560px,36vw,calc(100vw - var(--rail-w) - 3 * var(--gap)));padding:0 12px 12px}
+#bodies{width:min(780px,calc(100vw - var(--rail-w) - 3 * var(--gap)));padding:0 12px 12px;font-size:var(--fs-body)}
+#bodies .note{margin:10px 0 4px;color:var(--muted);font-size:var(--fs-note)}
+#bodies table.ranked{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+#bodies th,#bodies td{padding:4px 6px;text-align:left;box-shadow:inset 0 -1px 0 var(--rule);white-space:nowrap}#bodies :is(th,td).numeric{text-align:right}
+#bodies thead th{position:sticky;top:0;z-index:1;background:var(--surface-solid);color:var(--muted);font-weight:600}
+#bodies tr.area th{padding-top:12px;color:var(--text);font-weight:600}
+#bodies th button{display:inline-flex;align-items:center;gap:2px;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}#bodies th[aria-sort] button{color:var(--text)}
+#bodies tbody tr[data-key]{cursor:pointer}#bodies tbody tr[data-key]:hover td{background:var(--row-hover)}#bodies tbody tr[data-key]:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 #scene-overview{padding-top:12px}
 #panel h2{font-size:var(--fs-group);font-weight:600;margin:0 0 8px}
 #panel table{border-collapse:collapse;font-size:var(--fs-note)}
@@ -685,12 +696,13 @@ __EARLY_JS__</script>
 <span class="spacer"></span>
 <span class="group"><button type="button" data-language="en" aria-pressed="true" data-tip="Show the page in English">EN</button><button type="button" data-language="mn" aria-pressed="false" data-tip="Show the page in Mongolian">MN</button></span>
 <span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="link-views" class="icon" aria-pressed="false" data-tip="Link views: views of this coordinate system open in this browser follow one another's camera"><scene-icon name="duplicate"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
-<div id="action-bar" role="toolbar" aria-orientation="vertical" aria-label="Panels" data-label="Panels"><button type="button" class="icon" data-panel="layers" aria-controls="hud" aria-expanded="false" data-tip="Layers"><scene-icon name="layers"></scene-icon></button><button type="button" class="icon" data-panel="legend" aria-controls="legend" aria-expanded="false" data-tip="Legend"><scene-icon name="properties"></scene-icon></button><button type="button" class="icon" data-panel="map" aria-controls="minimap" aria-expanded="false" data-tip="Overview map"><scene-icon name="path-search"></scene-icon></button><button type="button" class="icon" data-panel="details" aria-controls="panel" aria-expanded="false" data-tip="Details"><scene-icon name="panel-stats"></scene-icon></button></div>
+<div id="action-bar" role="toolbar" aria-orientation="vertical" aria-label="Panels" data-label="Panels"><button type="button" class="icon" data-panel="layers" aria-controls="hud" aria-expanded="false" data-tip="Layers"><scene-icon name="layers"></scene-icon></button><button type="button" class="icon" data-panel="legend" aria-controls="legend" aria-expanded="false" data-tip="Legend"><scene-icon name="properties"></scene-icon></button><button type="button" class="icon" data-panel="map" aria-controls="minimap" aria-expanded="false" data-tip="Overview map"><scene-icon name="path-search"></scene-icon></button><button type="button" class="icon" data-panel="details" aria-controls="panel" aria-expanded="false" data-tip="Details"><scene-icon name="panel-stats"></scene-icon></button><button type="button" class="icon" data-panel="bodies" aria-controls="bodies" aria-expanded="false" data-tip="Ranked anomaly bodies" data-key="B"><scene-icon name="numbered-list"></scene-icon></button></div>
 <div id="dock" hidden><div class="dock-header"><h2 id="dock-title"></h2><button type="button" id="dock-close" class="icon" data-tip="Close the panel" data-key="H"><scene-icon name="small-cross"></scene-icon></button></div>
 <div id="hud" role="region" aria-labelledby="dock-title" hidden></div>
 <div id="legend" role="region" aria-labelledby="dock-title" hidden><div id="legend-body"></div></div>
 <div id="minimap" role="region" aria-labelledby="dock-title" hidden></div>
-<div id="panel" role="region" aria-labelledby="dock-title" hidden></div></div>
+<div id="panel" role="region" aria-labelledby="dock-title" hidden></div>
+<div id="bodies" role="region" aria-labelledby="dock-title" hidden></div></div>
 <div id="tooltip" role="tooltip" hidden></div><div id="toasts"></div><div id="hover-card" hidden></div>
 <div id="licence-menu" role="menu" hidden></div><div id="snapshot-menu" role="menu" hidden></div><div id="documents-panel" role="dialog" aria-labelledby="documents-heading" hidden></div><ul id="search-results" role="listbox" data-label="Matches" hidden></ul>
 <div id="labels"></div>

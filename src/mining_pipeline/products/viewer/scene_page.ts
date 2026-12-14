@@ -1576,7 +1576,8 @@ document.getElementById('about-open')!.addEventListener('click',()=>{const about
 // its panels already answer; the list is written in the page's language.
 const SHORTCUTS: [group: string, keys: [keys: string[], does: string][]][]=[
  ['Anywhere in the view',[[['?'],'Show the keyboard shortcuts'],[['H'],'Show or hide the panel'],[['R'],'Back to the opening view'],
-  [['Esc'],'Close the details, the menu or the isolation, or clear the measured points'],[[SceneHover.STEP],'Step through the features under the pointer; with Shift, back']]],
+  [['Esc'],'Close the details, the menu or the isolation, or clear the measured points'],[[SceneHover.STEP],'Step through the features under the pointer; with Shift, back'],
+  [['B'],'Show or hide the ranked anomaly bodies']]],
  ['The strip of panels',[[['↑','↓'],'Move to the next or last panel'],[['Home','End'],'Move to the first or last panel'],[['Enter'],'Open or close the panel'],[['Esc'],'Close the panel']]],
  ['The layer tree',[[['↓','↑'],'Move to the next or last heading or control shown'],[['→'],'Open a group, or move into it'],[['←'],'Fold a group, or move out to its heading'],
   [['Space'],'Tick or untick'],[['Esc'],'Clear the filter']]],
@@ -1777,16 +1778,17 @@ SceneSnapshot.install({canvas,engine:()=>three,draw,toast:(message,icon)=>toaste
 // The details panel's overview, while no feature's details are open, in the language chosen.
 function renderOverview(){const overview=document.getElementById('scene-overview');if(overview)overview.innerHTML=`<div class="note">${escapeHTML(say('Click a feature for its details. Esc returns to the overview.'))}</div>`;}
 window.addEventListener('keydown',e=>{if((e.target as Element).closest?.('input,select,textarea'))return;if(e.key==='h'||e.key==='H')panels.toggle();
+ if((e.key==='b'||e.key==='B')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&bodyList.any)panels.show(panels.open==='bodies'?null:'bodies');
  if(e.key==='?'){openShortcuts();e.preventDefault();}
  // Unlimited zoom makes it easy to end up nowhere; R comes back to the opening view.
  if(e.key==='r'||e.key==='R'){openingView();draw();}
  if(e.key==='Escape'&&measuring&&measurePoints.length){measurePoints=[];measureMessage='';renderMeasure();draw();}
  if(e.key==='Escape'){closeMenu();if(focused)leaveFocus();else showAll();}});
-function rebuildAll(){buildToolbar();buildHud();buildAbout();buildShortcuts();updateLegend();renderOverview();renderSlice();renderMeasure();renderIsolation();closeMenu();minimap?.relabel();search?.relabel();}
-// The action bar's panels (ScenePanels): the layer tree, the legend, the overview map and the
-// details. A feature picked opens its details; Back, Esc or a click on empty ground then returns
-// to the panel open before it, unless the reader opened the details from the bar, which they
-// return to instead.
+function rebuildAll(){buildToolbar();buildHud();buildAbout();buildShortcuts();updateLegend();renderOverview();renderSlice();renderMeasure();renderIsolation();closeMenu();minimap?.relabel();search?.relabel();bodyList.relabel();}
+// The action bar's panels (ScenePanels): the layer tree, the legend, the overview map, the
+// details and the ranked anomaly bodies. A feature picked opens its details; Back, Esc or a
+// click on empty ground then returns to the panel open before it, unless the reader opened the
+// details from the bar, which they return to instead.
 // The page draws its first frame once it has started, any state it restores applied, so a panel
 // opened while it starts draws nothing, which would read the layers the page opens with before
 // the restored state replaces them.
@@ -1919,6 +1921,10 @@ function goToFeature(key: string){const [kind,first]=key.split(':'),index=+first
  if(inspector&&kind!=='section')inspector.inspect(key);
  let tries=0;const frame=()=>{const points=featurePoints(key);if(points&&points.length)frameFeature(points);else if(tries++<100)setTimeout(frame,50);};frame();}
 const search=localHole?null:SceneSearch.install({input:document.getElementById('search') as HTMLInputElement,list:document.getElementById('search-results')!,items:searchItems,choose:item=>goToFeature(item.key)});
+// The ranked anomaly bodies (SceneBodyList), a panel of the action bar offered where the scene
+// holds any; a row goes to its body as a choice of the search does.
+const bodyList=SceneBodyList.install({host:document.getElementById('bodies')!,scene:S,go:goToFeature});SceneToolbar.install(document.getElementById('bodies')!,tooltip);
+panels.offer('bodies',bodyList.any);
 renderOverview();
 // The page opens with the layer tree shown beside the bar, its groups folded.
 panels.show('layers');
