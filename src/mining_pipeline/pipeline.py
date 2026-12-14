@@ -36,6 +36,7 @@ from mining_pipeline.engine.input_snapshot import (
     build_input_snapshot,
 )
 from mining_pipeline.engine.run_context import RunContext
+from mining_pipeline.engine.storage.run_inventory import runs_read_by_path
 from mining_pipeline.engine.storage.run_manifest import (
     PhaseOutcome,
     RunManifest,
@@ -452,7 +453,9 @@ def run_pipeline(
                     if entry.status in {InputStatus.MISSING, InputStatus.FAILED}
                 )
                 return manifest
-            record_consumer(layout, operation.sealed_run_inputs, snapshot)
+            record_consumer(
+                layout, operation.sealed_run_inputs, runs_read_by_path(snapshot.entries)
+            )
             outcome = PhaseOutcome(
                 operation.id,
                 operation.name,
