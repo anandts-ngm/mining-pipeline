@@ -592,10 +592,13 @@ function bodyTop(i: number): Vec3 | null{const depth=S.bodies[i].depth_to_top_m,
  if(depth==null||!isFinite(depth)||depth<=0||!cells)return null;
  if(!bodyTops.has(cells))bodyTops.set(cells,SceneCellBodies.top(cells,GZ));
  return bodyTops.get(cells)!;}
-// The droppers drawn while Depth-to-top droppers is on: each body shown, ghosts aside, that
-// records its top, as pairs of points.
-function droppers(){const points: number[]=[];if(!showDepths)return points;
- S.bodies.forEach((_,i)=>{const top=visible[i]&&!ghostBody(i)?bodyTop(i):null;if(top)points.push(...top,top[0],top[1],GZ(top[0],top[1]));});
+// Whether a body's dropper is drawn: every body's while Depth-to-top droppers is on, and a
+// deposit body's while the pointer is over it.
+function dropped(i: number){return showDepths||(hoveredBody===`body:${i}`&&!!S.bodies[i].deposit);}
+// The droppers drawn: each body shown, ghosts aside, whose dropper is drawn and that records its
+// top, as pairs of points.
+function droppers(){const points: number[]=[];
+ S.bodies.forEach((_,i)=>{const top=dropped(i)&&visible[i]&&!ghostBody(i)?bodyTop(i):null;if(top)points.push(...top,top[0],top[1],GZ(top[0],top[1]));});
  return points;}
 const holes: SceneHole[]=(S.drillholes||[]).map((h,i)=>({h,z:h.z,d:h.depth_m,e1:h.e1,n1:h.n1,z1:h.z1,kind:h.kind||'historical',path:drillLogData.paths[String(i)]||null,path_basis:drillLogData.path_basis[String(i)]||null}));
 // The page builds no geometry for the drill logs: each builder says what scene_three draws, the
@@ -794,10 +797,10 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  // clear is written over the labels there, though never under a panel (SceneLabels.place,
  // ``always``). Its dot is its leading deposit model's colour, whatever the body is filled in.
  // Bodies of equal evidence share a rank, so where two labels would read the same each carries
- // its body's name too (namedDeposits). While the droppers are shown, a body with one carries
- // its depth to top after its name.
+ // its body's name too (namedDeposits). While its dropper is drawn (dropped), a body with one
+ // carries its recorded depth to top after its name.
  meshes.forEach((m,i)=>{const deposit=S.bodies[i].deposit;if(!deposit||!visible[i]||ghostBody(i)||!m.bounds||unnamed(i))return;const b=m.bounds,top: [number, number, number]=[(b[0]+b[3])/2,(b[1]+b[4])/2,b[5]+10];
-  const depth=showDepths&&bodyTop(i)?` · ${format('top {0} m below ground',fmt(S.bodies[i].depth_to_top_m))}`:'';
+  const depth=dropped(i)&&bodyTop(i)?` · ${format('top {0} m below ground',fmt(S.bodies[i].depth_to_top_m))}`:'';
   put('deposit','deposit',SceneInspection.depositLabel(deposit,namedDeposits.has(i))+depth,top,at(...top),{key:`body:${i}`,title:SceneInspection.shellName(S.bodies[i]),order:(SceneInspection.barrenFirst(deposit)?BARREN_LABEL_ORDER:0)+deposit.rank,beside:true,always:true,swatch:`rgb(${(modelColour(i)??m.colour).map(v=>Math.round(v*255)).join(',')})`});});
  // A best-ranked proposed hole is named before the other designs collared beside it, which
  // stand beside it or give way, and the designs by their rank.

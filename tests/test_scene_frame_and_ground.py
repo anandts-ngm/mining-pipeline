@@ -164,6 +164,12 @@ DROPPERS = r"""
   // The depths written: a body's own depth label, or a deposit body's name carrying its depth.
   const depths=()=>{draw();return [...document.querySelectorAll('#labels .depth, #labels .deposit')].map(l=>l.textContent).filter(t=>t.includes('240 m'));};
   const base=pixels();result.closed=depths();
+  // With the droppers off, the deposit body under the pointer has its dropper, its recorded
+  // depth written on its name; a body of no deposit run under the pointer has none, nor a
+  // deposit body whose top is at the ground.
+  highlightUnder('body:1');const hover=pixels();result.hoverDrawn=[0,1,2].map(i=>near(hover,base,middle(i)));result.hoverLabels=depths();
+  highlightUnder('body:2');result.plainHover=[near(pixels(),base,middle(2)),depths()];
+  highlightUnder('body:3');result.atGroundHover=droppers().length;highlightUnder(null);
   showDepths=true;const data=pixels();result.drawn=[0,1,2].map(i=>near(data,base,middle(i)));result.labels=depths();
   // The weak body's dropper is labelled while the pointer is over it, while its details are open
   // and while Label everything is on, as its name is.
@@ -185,10 +191,18 @@ def test_every_shown_body_that_records_its_top_has_a_dropper_labelled_as_it_is_n
     ground (the owner's request of 9 December 2026). Each is labelled with that depth as the body
     is named, a deposit body's on its name: a body too weak to glow only while the pointer rests
     on it, while its details are open or while Label everything is on. A body whose top is at the
-    ground has none, as its dropper would be a point and its label would stand on its name."""
+    ground has none, as its dropper would be a point and its label would stand on its name.
+    With the droppers off, a deposit body has its dropper and its depth on its name while the
+    pointer is over it (the owner's approval of 14 December 2026)."""
 
     result = _one(tmp_path_factory, _dropper_view(), DROPPERS, "dropper-result")
     assert result["closed"] == [], result
+    weak, hovered, plain = result["hoverDrawn"]
+    assert hovered > 60 and weak <= 6 and plain <= 6, result
+    assert len(result["hoverLabels"]) == 1, result
+    assert result["hoverLabels"][0].endswith(" · top 240 m below ground"), result
+    assert result["plainHover"][0] <= 6 and result["plainHover"][1] == [], result
+    assert result["atGroundHover"] == 0, result
     assert all(drawn > 60 for drawn in result["drawn"]), result
     named = [label for label in result["labels"] if label != "240 m"]
     assert result["labels"].count("240 m") == 1 and len(named) == 1, result
