@@ -421,17 +421,52 @@ class VoxelUnits:
     bounds: tuple[float, float, float, float, float, float]
 
 
+def supported_rock(voxels) -> np.ndarray:
+    """Which cells of a geological model's voxel block hold rock the model supports: below the
+    ground, on supplied terrain and qualified cover (the block's ``geological_support``, see
+    ``geological_model.build_geological_model``). A filled ground elevation or an unqualified
+    cover thickness gives a cell a unit only as a numerical convenience, so no class is read
+    there. A block written without the field supports nothing."""
+
+    above = np.asarray(voxels.cell_data["above_ground"]).astype(bool)
+    if "geological_support" not in voxels.cell_data:
+        return np.zeros(above.shape, dtype=bool)
+    return ~above & np.asarray(voxels.cell_data["geological_support"]).astype(bool)
+
+
+def voxel_classes(voxels, field_name: str, flat, unit_class) -> np.ndarray:
+    """The rock class scenario ``field_name`` gives each located cell (``flat``, -1 for none),
+    ``OUTSIDE`` where no cell is located, the cell is not supported rock (:func:`supported_rock`)
+    or its unit has no class."""
+
+    from mining_pipeline.core.geology.scenario_weighting import OUTSIDE
+
+    flat = np.asarray(flat)
+    units = np.asarray(voxels.cell_data[field_name])
+    safe = np.maximum(flat, 0)
+    index = units[safe].astype(int)
+    value = np.where(
+        (index >= 0) & (index < len(unit_class)),
+        unit_class[np.clip(index, 0, len(unit_class) - 1)],
+        OUTSIDE,
+    )
+    return np.where((flat >= 0) & supported_rock(voxels)[safe], value, OUTSIDE)
+
+
 def _voxel_units(voxels, fields, dims, bounds, spacing, *, geology, reach) -> VoxelUnits:
     """The models' units as a magnetic mesh reads them (:class:`VoxelUnits`).
 
     The voxel block is stored in image order (x fastest). A magnetic cell's ground follows the
     terrain more coarsely than the block's, so a point of it above the block's ground takes the
-    rock at the top of that voxel column; ground beyond the map's reach is unknown rock, as the
-    ensemble's own classes call it (:func:`beyond_map`).
+    rock at the top of that voxel column (an explicit exception for the magnetic mesh, which the
+    drill likelihood and the target grid do not make); ground beyond the map's reach is unknown
+    rock, as the ensemble's own classes call it (:func:`beyond_map`), and so is a cell the model
+    does not support (:func:`supported_rock`).
     """
 
     nx, ny, nz = (int(n) for n in dims)
     above = np.asarray(voxels.cell_data["above_ground"]).astype(bool)
+    supported = supported_rock(voxels)
     rock = ~above.reshape(nz, ny, nx)
     top = np.where(rock.any(axis=0), nz - 1 - np.argmax(rock[::-1], axis=0), -1)
     units = np.stack([np.asarray(voxels.cell_data[name]).astype(np.int64) for name in fields])
@@ -442,7 +477,8 @@ def _voxel_units(voxels, fields, dims, bounds, spacing, *, geology, reach) -> Vo
         inside = ((ijk >= 0) & (ijk < np.array([nx, ny, nz]))).all(axis=1)
         i, j, k = (np.clip(ijk[:, axis], 0, size - 1) for axis, size in enumerate((nx, ny, nz)))
         k = np.where(above[(k * ny + j) * nx + i], top[j, i], k)
-        flat = np.where(inside & (k >= 0), (k * ny + j) * nx + i, -1)
+        cell = (np.maximum(k, 0) * ny + j) * nx + i
+        flat = np.where(inside & (k >= 0) & supported[cell], cell, -1)
         if reach is not None and (flat >= 0).any():
             known = np.flatnonzero(flat >= 0)
             flat[known[beyond_map(geology, points[known, :2], reach)]] = -1
@@ -784,16 +820,7 @@ def geology_ensemble(
         return np.where(inside, (ijk[:, 2] * dims[1] + ijk[:, 1]) * dims[0] + ijk[:, 0], -1)
 
     def classes_of(field_name, flat):
-        units = np.asarray(voxels.cell_data[field_name])
-        above = np.asarray(voxels.cell_data["above_ground"]).astype(bool)
-        safe = np.maximum(flat, 0)
-        index = units[safe].astype(int)
-        value = np.where(
-            (index >= 0) & (index < len(unit_class)),
-            unit_class[np.clip(index, 0, len(unit_class) - 1)],
-            OUTSIDE,
-        )
-        return np.where((flat >= 0) & ~above[safe], value, OUTSIDE)
+        return voxel_classes(voxels, field_name, flat, unit_class)
 
     # Logged classes sampled every step metres, each at many plausible positions.
     lik = spec["likelihood"]
@@ -889,6 +916,15 @@ def geology_ensemble(
     )
     target_flat = lookup(centres)
     target_classes = np.stack([classes_of(name, target_flat).astype(np.int8) for name in fields])
+    below = ~np.asarray(voxels.cell_data["above_ground"]).astype(bool)
+    located = np.maximum(target_flat, 0)
+    unsupported = (target_flat >= 0) & below[located] & ~supported_rock(voxels)[located]
+    if unsupported.any():
+        notes.append(
+            f"{float(unsupported.mean()):.0%} of the grid lies below the geological model's "
+            "ground where the model has no support (filled terrain or unqualified cover); its "
+            "rock class is unknown"
+        )
     if reach is not None:
         unmapped = beyond_map(geology, centres, reach)
         target_classes[:, unmapped] = OUTSIDE
@@ -927,6 +963,10 @@ def geology_ensemble(
         "structure_free_finding": held_out["finding"],
         "class_names": [rule.name for rule in rules],
         "logged_samples": len(sample_holes),
+        "cells_without_model_support": int(unsupported.sum()),
+        "model_support_basis": "a cell below the model's ground has a rock class only where the "
+        "model supports it (geological_support: supplied terrain and qualified cover); elsewhere "
+        "its class is unknown, in the drill likelihood, the target grid and the magnetic mesh",
         "holes": logged.holes,
         "mean_brier_skill": float(loo.brier_skill.mean()) if len(loo) else None,
         # A hole whose logged contacts shaped the models is not held out by reweighting alone;

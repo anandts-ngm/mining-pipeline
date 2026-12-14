@@ -401,6 +401,7 @@ def _magnetic_ensemble(tmp_path, monkeypatch, *, block, notes):
     for index, field in enumerate(_halves()):
         voxels.cell_data[f"scenario_{index:03d}"] = field
     voxels.cell_data["above_ground"] = np.zeros(voxels.n_cells, bool)
+    voxels.cell_data["geological_support"] = np.ones(voxels.n_cells, np.uint8)
     path = tmp_path / "model.vtu"
     voxels.cast_to_unstructured_grid().save(path)
     model = SimpleNamespace(

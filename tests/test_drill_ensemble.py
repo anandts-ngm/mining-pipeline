@@ -162,6 +162,7 @@ def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes):
     block.cell_data["scenario_000"] = np.zeros(block.n_cells, int)
     block.cell_data["scenario_001"] = np.ones(block.n_cells, int)
     block.cell_data["above_ground"] = np.zeros(block.n_cells, bool)
+    block.cell_data["geological_support"] = np.ones(block.n_cells, np.uint8)
     voxels = tmp_path / "model.vtu"
     block.cast_to_unstructured_grid().save(voxels)
     model = SimpleNamespace(
@@ -281,3 +282,48 @@ def test_a_scenario_set_no_better_than_the_logged_proportions_is_reported(tmp_pa
     assert summary["structure_free_finding"] in notes
     table = pd.read_csv(tmp_path / "geology" / "Geology_Leave_One_Hole_Out.csv")
     assert table["brier_null"].tolist() == pytest.approx([4 / 9, 4 / 9])
+
+
+def _support_block(support):
+    """A 5 x 1 x 2 voxel block: the lower layer rock of unit 0, the upper layer air, with the
+    model's per-column ``geological_support`` (``None`` writes a block without the field)."""
+
+    import pyvista as pv
+
+    block = pv.ImageData(dimensions=(6, 2, 3), spacing=(10.0, 10.0, 10.0), origin=(0.0, 0.0, 0.0))
+    block.cell_data["unit_index"] = np.zeros(10, dtype=int)
+    block.cell_data["scenario_01_unit_index"] = np.zeros(10, dtype=np.int16)
+    block.cell_data["above_ground"] = np.r_[np.zeros(5), np.ones(5)].astype(np.uint8)
+    if support is not None:
+        block.cell_data["geological_support"] = np.tile(np.asarray(support, np.uint8), 2)
+    return block.cast_to_unstructured_grid()
+
+
+def test_a_cell_the_model_does_not_support_gives_no_rock_class():
+    """STR-06: the class lookup read every below-ground cell, so a column on filled terrain or
+    unqualified cover gave the drill likelihood and the target grid a confident class. One
+    supported, one filled-terrain, one unqualified-cover column, air and a point outside."""
+
+    from mining_pipeline.core.geology import drill_ensemble as de
+    from mining_pipeline.core.geology.scenario_weighting import OUTSIDE
+
+    unit_class = np.array([3])
+    block = _support_block([1, 0, 0, 1, 1])
+    flat = np.array([0, 1, 2, 5, -1])  # cells 0-2 rock, cell 5 air above cell 0, outside
+    assert list(de.voxel_classes(block, "unit_index", flat, unit_class)) == [3] + [OUTSIDE] * 4
+    # The magnetic mesh's lookup takes the same support; its top-of-column rule stays explicit:
+    # a point above the ground reads the rock at the top of its column, where that is supported.
+    units = de._voxel_units(
+        block,
+        ["scenario_01_unit_index"],
+        (5, 1, 2),
+        (0.0, 50.0, 0.0, 10.0, 0.0, 20.0),
+        10.0,
+        geology=None,
+        reach=None,
+    )
+    points = np.array([[5.0, 5.0, 5.0], [15.0, 5.0, 5.0], [25.0, 5.0, 15.0], [5.0, 5.0, 15.0]])
+    assert list(units.locate(points)) == [0, -1, -1, 0]
+    # A block written without the support field supports nothing.
+    legacy = _support_block(None)
+    assert list(de.voxel_classes(legacy, "unit_index", flat, unit_class)) == [OUTSIDE] * 5
