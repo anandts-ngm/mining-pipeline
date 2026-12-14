@@ -3,11 +3,13 @@ shows above each column of the drill grid.
 
 The input is the folder an ``interpretation.mineral-systems`` run wrote
 (:mod:`~mining_pipeline.core.remote_sensing.mineral_systems`): ``systems/<system>.tif`` counts
-the system's groups anomalous per cell (255 where none is observed), ``groups/<group>.tif`` marks
-each group 0 observed and not anomalous, 1 anomalous and 255 not observed, and
-``Mineral_Systems.json`` names each system's groups. A column's support is the share of the
-declared groups anomalous at the surface above it, averaged over the mineral-systems cells it
-covers, and unknown where none of them observes anything.
+the system's groups anomalous per cell, groups anomalous only through one acquisition's feature
+counting once (255 where none is observed), and ``Mineral_Systems.json`` names each system's
+groups. A column's support is the share of the system's groups so counted at the surface above
+it, averaged over the mineral-systems cells it covers, and unknown where none of them observes
+anything. The ``groups/<group>.tif`` rasters mark each group anomalous without the acquisitions
+behind it, so they are never summed here: their sum would count one acquisition as several
+groups.
 """
 
 from __future__ import annotations
@@ -43,10 +45,10 @@ class SatelliteSource(Contract):
     """The ``targets.sources.satellite`` block of a drill specification.
 
     ``folder`` is the output folder of an ``interpretation.mineral-systems`` run. The assemblage
-    that stands for the drill hypothesis is either a ``system`` the run mapped, read from its
-    ``systems/`` raster, or an explicit list of ``groups``, read from their ``groups/``
-    rasters. A cell's support is the share of those groups anomalous there, or zero where fewer
-    than ``minimum_groups`` are. The reliability is always fitted on the drilled holes
+    that stands for the drill hypothesis is a system the run mapped, named as ``system`` or
+    listed by its ``groups`` in any order, and is read from that system's ``systems/`` raster.
+    A cell's support is the share of its groups anomalous there, counted independently, or zero
+    where fewer than ``minimum_groups`` are. The reliability is always fitted on the drilled holes
     (``fit_prior_count``), because nothing else measures whether a surface assemblage that is
     strong only relative to its area says anything about mineralisation below it.
     """
@@ -73,19 +75,47 @@ class SatelliteSource(Contract):
         return self
 
     def rasters(self, folder: Path) -> list[Path]:
-        if self.system is not None:
-            return [folder / "systems" / f"{self.system}.tif"]
-        return [folder / "groups" / f"{group}.tif" for group in self.groups or []]
+        system = self.system or _listed_system(self, _summary(folder), folder / SUMMARY_FILE)
+        return [folder / "systems" / f"{system}.tif"]
 
     def files(self, folder: Path) -> list[Path]:
-        """Every file the block reads in the mineral-systems folder."""
+        """Every file the block reads in the mineral-systems folder: the record, and the
+        system's raster where the block names a system or the record maps the listed groups."""
 
-        return [folder / SUMMARY_FILE, *self.rasters(folder)]
+        try:
+            return [folder / SUMMARY_FILE, *self.rasters(folder)]
+        except OSError, ValueError:
+            return [folder / SUMMARY_FILE]
+
+
+def _summary(folder: Path) -> dict[str, Any]:
+    return json.loads((Path(folder) / SUMMARY_FILE).read_text(encoding="utf-8"))
+
+
+def _listed_system(block: SatelliteSource, summary: dict[str, Any], record: Path) -> str:
+    """The mapped system whose groups are exactly the block's listed groups."""
+
+    listed = set(block.groups or [])
+    mapped = summary.get("systems", {})
+    matches = [name for name, item in mapped.items() if set(item.get("groups", [])) == listed]
+    if len(matches) != 1:
+        raise ValueError(
+            f"targets.sources.satellite.groups {sorted(listed)} are the groups of no system "
+            f"{record} maps; it maps "
+            + "; ".join(
+                f"{name}: {sorted(item.get('groups', []))}" for name, item in mapped.items()
+            )
+            + ". A group raster marks its group anomalous without the acquisitions behind it, "
+            "so a sum of group rasters can count one acquisition as several groups: declare the "
+            "assemblage as a system of the mineral-systems library, whose count holds only "
+            "independent responses"
+        )
+    return matches[0]
 
 
 def _declared_groups(block: SatelliteSource, summary: dict[str, Any], record: Path) -> list[str]:
+    mapped = summary.get("systems", {})
     if block.system is not None:
-        mapped = summary.get("systems", {})
         if block.system not in mapped:
             raise ValueError(
                 f"targets.sources.satellite.system {block.system!r} is not a system {record} "
@@ -93,12 +123,12 @@ def _declared_groups(block: SatelliteSource, summary: dict[str, Any], record: Pa
             )
         groups = list(mapped[block.system]["groups"])
     else:
-        groups = list(block.groups or [])
-        unknown = sorted(set(groups) - set(summary.get("groups", {})))
+        unknown = sorted(set(block.groups or []) - set(summary.get("groups", {})))
         if unknown:
             raise ValueError(
                 f"targets.sources.satellite.groups names {unknown}, which {record} does not map"
             )
+        groups = list(mapped[_listed_system(block, summary, record)]["groups"])
     if block.minimum_groups > len(groups):
         raise ValueError(
             f"targets.sources.satellite.minimum_groups {block.minimum_groups} exceeds the "
@@ -130,32 +160,21 @@ def read_assemblage(block: SatelliteSource, folder: Path) -> tuple[list[str], di
 
 
 def _anomalous_groups(block: SatelliteSource, folder: Path, groups: list[str]):
-    """Per mineral-systems cell, how many declared groups are anomalous and whether any is
-    observed, with the cells' transform and CRS."""
+    """Per mineral-systems cell, how many of the system's groups are anomalous, counted
+    independently, and whether any is observed, with the cells' transform and CRS."""
 
     import rasterio
 
     from mining_pipeline.core.spatial.raster_writers import UINT8_NODATA
 
-    frames = []
-    for path in block.rasters(folder):
-        with rasterio.open(path) as source:
-            frames.append((path, source.read(1), source.transform, source.crs))
-    _, first, transform, crs = frames[0]
-    for path, raw, other_transform, other_crs in frames[1:]:
-        if other_transform != transform or other_crs != crs or raw.shape != first.shape:
-            raise ValueError(f"{path} is not on the grid of the other group rasters")
-    stack = np.stack([raw for _, raw, _, _ in frames])
-    seen = stack != UINT8_NODATA
-    observed = seen.any(axis=0)
-    # A system raster holds the count itself; a group raster marks its group anomalous by 1.
-    if block.system is not None:
-        count = np.where(seen[0], stack[0], 0).astype(np.int16)
-    else:
-        count = (stack == 1).sum(axis=0).astype(np.int16)
+    (path,) = block.rasters(folder)
+    with rasterio.open(path) as source:
+        raw, transform, crs = source.read(1), source.transform, source.crs
+    observed = raw != UINT8_NODATA
+    count = np.where(observed, raw, 0).astype(np.int16)
     if (count > len(groups)).any():
         raise ValueError(
-            f"the {block.system} raster of {folder} counts more groups than the "
+            f"the {path.stem} raster of {folder} counts more groups than the "
             f"{len(groups)} its record names"
         )
     return count, observed, transform, crs
@@ -211,7 +230,8 @@ def assemblage_columns(
     record = {
         "folder": str(folder),
         "files": [str(path) for path in block.files(folder)],
-        "system": block.system,
+        "system": block.rasters(folder)[0].stem,
+        "declared_groups": block.groups,
         "groups": groups,
         "groups_not_observed": [
             group

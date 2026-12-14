@@ -33,9 +33,11 @@ GROUPS = ["sericite", "kaolinite", "ferric_oxide"]
 COLUMNS = VoxelGrid(origin=(X0, Y0, 0.0), cell=CELL, shape=(SIZE, SIZE, 4))
 
 
-def _mineral_systems(folder, anomalous, *, unobserved=()):
+def _mineral_systems(folder, anomalous, *, unobserved=(), independent=None):
     """A mineral-systems run's folder: ``anomalous`` maps each group to its anomalous cells as
-    (row, column) with rows north to south; every group is observed except at ``unobserved``."""
+    (row, column) with rows north to south; every group is observed except at ``unobserved``.
+    ``independent`` maps a cell to the independent count the system raster holds there, where
+    groups anomalous in one acquisition's feature count once."""
 
     profile = {
         "crs": CRS.from_epsg(EPSG),
@@ -53,6 +55,8 @@ def _mineral_systems(folder, anomalous, *, unobserved=()):
         write_index_raster(
             np.where(seen, flags, 255).astype(np.uint8), profile, folder / "groups" / f"{group}.tif"
         )
+    for cell, value in (independent or {}).items():
+        count[cell] = value
     write_index_raster(
         np.where(seen, count, 255).astype(np.uint8), profile, folder / "systems" / "porphyry.tif"
     )
@@ -97,22 +101,40 @@ def test_a_column_takes_the_share_of_its_assemblage_anomalous_and_none_where_uno
     assert record["groups"] == GROUPS
     assert record["columns_observed"] == SIZE * SIZE - 1
     assert record["columns_with_support"] == 2
-    # A declared minimum leaves a lone group out; an explicit list of groups is read from their
-    # own rasters, and its share counts only the groups it names.
+    # A declared minimum leaves a lone group out.
     support, _ = assemblage_columns(_block(folder, minimum_groups=2), folder, COLUMNS, epsg=EPSG)
     assert support[2, 8] == pytest.approx(2 / 3) and support[7, 3] == 0.0
-    pair = _block(folder, system=None, groups=["sericite", "kaolinite"])
-    support, record = assemblage_columns(pair, folder, COLUMNS, epsg=EPSG)
-    assert support[2, 8] == 1.0 and support[7, 3] == 0.0 and np.isnan(support[0, 0])
-    assert record["files"][1:] == [
-        str(folder / "groups" / "sericite.tif"),
-        str(folder / "groups" / "kaolinite.tif"),
-    ]
     # A column outside the analysis extent is not read.
     active = np.ones(COLUMNS.shape, bool)
     active[2, 8, :] = False
     support, _ = assemblage_columns(_block(folder), folder, COLUMNS, epsg=EPSG, active=active)
     assert np.isnan(support[2, 8]) and support[7, 3] == pytest.approx(1 / 3)
+
+
+def test_an_assemblage_counts_the_same_whether_named_or_listed(tmp_path):
+    """SAT-01: listing a system's groups summed the group rasters, which carry no acquisition,
+    so two groups anomalous in one acquisition's feature counted twice where the named system
+    counts them once (the audit: 149 against 717 epithermal cells at Buduunkhad). A listed
+    assemblage is now the mapped system with those groups, in any order, read from its own
+    count; a list that is no mapped system is refused."""
+
+    folder = _mineral_systems(
+        tmp_path / "ms", ANOMALOUS, unobserved=[(9, 0)], independent={(1, 2): 1}
+    )
+    named, named_record = assemblage_columns(_block(folder), folder, COLUMNS, epsg=EPSG)
+    assert named[2, 8] == pytest.approx(1 / 3)
+    for order in (GROUPS, GROUPS[::-1], [GROUPS[1], GROUPS[2], GROUPS[0]]):
+        listed, record = assemblage_columns(
+            _block(folder, system=None, groups=order), folder, COLUMNS, epsg=EPSG
+        )
+        np.testing.assert_array_equal(listed, named)
+        assert record["system"] == "porphyry" and record["declared_groups"] == order
+        assert record["groups"] == named_record["groups"]
+        assert record["files"] == named_record["files"]
+    pair = _block(folder, system=None, groups=["sericite", "kaolinite"])
+    with pytest.raises(ValueError, match="no system .* maps; .*declare the assemblage as a system"):
+        assemblage_columns(pair, folder, COLUMNS, epsg=EPSG)
+    assert pair.files(folder) == [folder / "Mineral_Systems.json"]
 
 
 def test_a_block_its_folder_cannot_answer_is_refused(tmp_path):
@@ -351,11 +373,11 @@ def test_the_stage_reads_the_folder_records_it_and_binds_its_files(tmp_path):
             "variants": [
                 {"name": "no_satellite", "overrides": {"targets.sources.satellite": None}},
                 {
-                    "name": "sericite_kaolinite",
+                    "name": "listed_groups",
                     "overrides": {
                         "targets.sources.satellite": {
                             **{key: value for key, value in block.items() if key != "system"},
-                            "groups": ["sericite", "kaolinite"],
+                            "groups": ["ferric_oxide", "kaolinite", "sericite"],
                         }
                     },
                 },
@@ -390,8 +412,7 @@ def test_the_stage_reads_the_folder_records_it_and_binds_its_files(tmp_path):
         folder / "Mineral_Systems.json",
         folder / "systems" / "porphyry.tif",
         folder / "Mineral_Systems.json",
-        folder / "groups" / "sericite.tif",
-        folder / "groups" / "kaolinite.tif",
+        folder / "systems" / "porphyry.tif",
     ]
     dropped = drill_targeting._with_overrides(spec, {"targets.sources.satellite": None})
     assert drill_targeting.satellite_evidence(dataclasses.replace(ctx, spec=dropped)) is None
