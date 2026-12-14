@@ -100,6 +100,50 @@ def test_co_located_readings_share_structure_but_not_noise():
     assert (table.kriging_variance > 0).all()
 
 
+@pytest.mark.parametrize("values", [[1.0, 3.0, 0.0, 0.5], [1.0, 1.0, 0.0, 0.5]],
+                         ids=["conflicting", "agreeing"])  # fmt: skip
+def test_exact_readings_at_one_place_without_noise_are_refused_not_returned_as_nan(values):
+    """STAT-03: two readings at one place with neither a nugget nor an error variance are one
+    row of the system twice; the solve gave NaN estimates and variances with a warning."""
+
+    points = np.array([[0.0, 0.0], [0.0, 0.0], [100.0, 0.0], [0.0, 120.0]])
+    model = CovarianceModel("spherical", sill=1.0, range_m=300.0)
+
+    with pytest.raises(ValueError, match="one place"):
+        krige(points, values, [[10.0, 10.0]], model)
+    with pytest.raises(ValueError, match="one place"):
+        cross_validate(points, values, model)
+    # Either reading's own error, or a nugget, makes the readings two observations again.
+    noisy = krige(points, values, [[10.0, 10.0]], model, error_variance=[0.0, 0.1, 0.0, 0.0])
+    assert np.isfinite(noisy.estimate).all() and np.isfinite(noisy.variance).all()
+    nugget = CovarianceModel("spherical", sill=1.0, range_m=300.0, nugget=0.1)
+    assert np.isfinite(krige(points, values, [[10.0, 10.0]], nugget).estimate).all()
+
+
+def test_nearly_coincident_exact_readings_still_give_the_analytic_answer():
+    points = np.array([[0.0, 0.0], [1e-6, 0.0], [100.0, 0.0]])
+    model = CovarianceModel("spherical", sill=1.0, range_m=300.0)
+
+    result = krige(points, [2.0, 2.0, 0.0], [[0.0, 0.0]], model)
+
+    assert result.estimate == pytest.approx([2.0], abs=1e-6)
+    assert result.variance == pytest.approx([0.0], abs=1e-6)
+
+
+def test_a_model_with_no_structured_sill_has_no_signal_to_estimate():
+    """STAT-03: under a pure nugget the noise-free signal is undefined, and its relative
+    variance divided zero by zero."""
+
+    points = np.array([[0.0, 0.0], [50.0, 0.0], [0.0, 70.0]])
+    model = CovarianceModel("spherical", sill=0.0, range_m=100.0, nugget=1.0)
+
+    with pytest.raises(ValueError, match="no structured sill"):
+        krige(points, [1.0, 2.0, 3.0], [[10.0, 10.0]], model)
+    unfiltered = krige(points, [1.0, 2.0, 3.0], [[10.0, 10.0]], model, filter_nugget=False)
+    assert unfiltered.estimate == pytest.approx([2.0])
+    assert unfiltered.relative_variance == pytest.approx([1.0 + 1.0 / 3.0])
+
+
 def test_weighted_fit_recovers_a_known_structure_and_respects_the_nugget_floor():
     rng = np.random.default_rng(11)
     points = rng.uniform(0, 1000, size=(500, 2))

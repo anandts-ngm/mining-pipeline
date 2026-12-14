@@ -456,6 +456,32 @@ class KrigingResult:
     propagated: dict[str, np.ndarray] = field(default_factory=dict)
 
 
+def _refuse_exact_replicates(points, values, model: CovarianceModel, errors) -> None:
+    """Refuse readings at one place that neither the nugget nor their own error variance tells
+    apart: they are one row of the kriging system twice, which no solve can invert, and agreeing
+    or not they would come back as NaN. Readings so placed with any noise are two observations
+    of one place (``_system`` puts the noise on the diagonal only)."""
+
+    if model.nugget > 0 or len(points) < 2:
+        return
+    _, place, count = np.unique(points, axis=0, return_inverse=True, return_counts=True)
+    place = place.reshape(-1)
+    exact = (count[place] > 1) & (True if errors is None else np.asarray(errors) == 0)
+    shared = np.bincount(place[exact], minlength=len(count)) > 1
+    if not shared.any():
+        return
+    first = int(np.flatnonzero(shared)[0])
+    members = np.flatnonzero(exact & (place == first))
+    agree = bool(np.all(values[members] == values[members[0]]))
+    raise ValueError(
+        f"{int(shared.sum())} places hold two or more readings with no nugget and no error "
+        f"variance (readings {members.tolist()} at {points[members[0]].tolist()} "
+        + ("agree" if agree else "contradict each other")
+        + "): the kriging system cannot be solved at one place twice; keep one reading of an "
+        "agreeing pair, or give the readings their measurement error"
+    )
+
+
 def _system(points, model: CovarianceModel, ordinary: bool, error_variance=None) -> np.ndarray:
     # Measurement error is independent between readings, so the nugget sits on the diagonal
     # only; two distinct readings at one location share the structured part, not the noise.
@@ -540,6 +566,13 @@ def krige(
         raise ValueError("kriging needs at least one finite observation")
     if not ordinary and mean is None:
         raise ValueError("simple kriging needs the supplied mean")
+    if filter_nugget and model.sill <= 0:
+        raise ValueError(
+            "the covariance model has no structured sill, so the noise-free signal kriging with "
+            "the nugget filtered estimates is undefined; krige the readings (filter_nugget "
+            "False) or say that the field has no spatial signal"
+        )
+    _refuse_exact_replicates(points, z, model, errors)
     n = len(z)
     factor = lu_factor(_system(points, model, ordinary, errors))
     estimate = np.empty(len(query))
@@ -571,6 +604,8 @@ def krige(
                 summed = members @ lam
                 term = np.maximum(np.sum((covariance @ summed) * summed, axis=0), 0.0)
             propagated[name][start : start + len(chunk)] = np.sqrt(term)
+    if not (np.isfinite(estimate).all() and np.isfinite(variance).all()):
+        raise ValueError("the kriging system could not be solved: its estimates are not finite")
     variance = np.maximum(variance, 0.0)
     return KrigingResult(estimate, variance, variance / signal, propagated)
 
@@ -818,6 +853,7 @@ def cross_validate(xy, values, model: CovarianceModel, *, groups=None, error_var
     points, z = points[keep], z[keep]
     if len(z) < 3:
         raise ValueError("cross-validation needs at least three finite observations")
+    _refuse_exact_replicates(points, z, model, errors)
     inverse = np.linalg.inv(_system(points, model, ordinary=True, error_variance=errors))
     n = len(z)
     if groups is None:
