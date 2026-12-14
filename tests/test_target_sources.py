@@ -184,10 +184,24 @@ def test_the_drill_calculation_marks_halo_ground_by_the_deposit_evidences_rule()
     assert grid[3, 3, 4] == 1.0 and grid[3, 3, 3] == 0.0
 
 
-def _halo(values, **levels):
+def _halo(
+    values,
+    *,
+    high_percentile: float = 95.0,
+    low_percentile: float = 50.0,
+    distance_m: float = 15.0,
+    ranked: bool = False,
+):
     member = GridMember("mag", np.asarray(values, float).ravel(), np.ones(GRID.count, bool))
-    settings = {"high_percentile": 95.0, "low_percentile": 50.0, "distance_m": 15.0, **levels}
-    return halo_values(member, GRID, **settings).values.reshape(GRID.shape)
+    found = halo_values(
+        member,
+        GRID,
+        high_percentile=high_percentile,
+        low_percentile=low_percentile,
+        distance_m=distance_m,
+        ranked=ranked,
+    )
+    return found.values.reshape(GRID.shape)
 
 
 def test_a_uniform_model_has_no_halo_however_its_levels_fall():
@@ -498,10 +512,13 @@ def test_each_geological_model_leaves_its_own_unclassified_cells_uncommitted():
 
 def test_a_declared_host_class_the_logs_do_not_name_is_refused():
     from types import SimpleNamespace
+    from typing import Any, cast
 
     from mining_pipeline.core.interpretation.evidence_sources import geology_source
 
-    holes = SimpleNamespace(rules=[SimpleNamespace(name="granite"), SimpleNamespace(name="skarn")])
+    holes = cast(
+        Any, SimpleNamespace(rules=[SimpleNamespace(name="granite"), SimpleNamespace(name="skarn")])
+    )
     geology = {"classes": np.zeros((1, GRID.count), dtype=np.int8), "weights": np.ones(1)}
     settings = {
         "below": np.ones(GRID.count, bool),
