@@ -224,10 +224,15 @@ class Row(Contract):
 
 
 class Cut(Contract):
-    """One value that turns a measurement into a level, and why it is that value."""
+    """One value that turns a measurement into a level, and why it is that value.
+
+    ``pinned`` marks a licence's value it means to keep whatever the catalogue later sets; an
+    unpinned licence value equal to the catalogue's shadows any change to the catalogue, which
+    the compiled cuts say (:func:`compile_hypotheses`)."""
 
     value: float
     basis: str = Field(min_length=1)
+    pinned: bool = False
 
     @field_validator("value")
     @classmethod
@@ -701,7 +706,19 @@ def compile_hypotheses(
             for name, cut in item.cuts.items()
         }
         for name, cut in licence.evidence.get(kind, {}).items():
-            cuts[kind][name] = {"value": cut.value, "basis": cut.basis, "set_by": "licence"}
+            shared = item.cuts.get(name)
+            found: dict[str, Any] = {"value": cut.value, "basis": cut.basis, "set_by": "licence"}
+            if cut.pinned:
+                found["relation"] = "pinned"
+            elif shared is None:
+                found["relation"] = "the licence's own"
+            elif shared.value == cut.value:
+                found["relation"] = "restates the catalogue, not pinned"
+            else:
+                found["relation"] = "departs from the catalogue"
+            if shared is not None:
+                found["catalogue_value"] = shared.value
+            cuts[kind][name] = found
         for name, cut in cuts[kind].items():
             value = float(cut["value"])
             if name in _PERCENTILES and not 0.0 < value < 100.0:

@@ -470,6 +470,40 @@ def test_a_prior_may_rest_only_on_evidence_the_scoring_does_not_read():
         _compiled({"greisen": 0.5, "porphyry_mo": 0.5})
 
 
+def test_a_licence_cut_that_restates_the_catalogue_says_whether_it_is_pinned():
+    """CFG-03: a licence value equal to the catalogue's shadows any later change to the
+    catalogue, so the compiled cuts say whether it was pinned on purpose, and show the
+    catalogue's value beside a licence value that departs from it."""
+
+    document = _document()
+    shared = document["evidence"]["magnetic"]["cuts"]["direct_from_percentile"]["value"]
+    restated = {"value": shared, "basis": "a historical reason"}
+    evidence = {
+        "magnetic": {
+            "direct_from_percentile": restated,
+            "halo_below_percentile": {"value": 20.0, "basis": "pinned", "pinned": True},
+        }
+    }
+    licence = _licence({"greisen": 0.5, "barren_lithology": 0.5}, evidence=evidence)
+    cuts = compile_hypotheses(Catalogue.model_validate(document), licence, _groups()).cuts
+    direct = cuts["magnetic"]["direct_from_percentile"]
+    assert direct["relation"] == "restates the catalogue, not pinned"
+    assert direct["catalogue_value"] == shared
+    assert cuts["magnetic"]["halo_below_percentile"]["relation"] == "pinned"
+    inherited = cuts["magnetic"]["halo_high_percentile"]
+    assert inherited["set_by"] == "catalogue" and "relation" not in inherited
+
+    # The catalogue moves: an inherited cut follows it, a licence's own value stays and its
+    # departure is visible.
+    document["evidence"]["magnetic"]["cuts"]["direct_from_percentile"]["value"] = shared - 1.0
+    document["evidence"]["magnetic"]["cuts"]["halo_high_percentile"]["value"] = 77.0
+    cuts = compile_hypotheses(Catalogue.model_validate(document), licence, _groups()).cuts
+    direct = cuts["magnetic"]["direct_from_percentile"]
+    assert direct["value"] == shared and direct["catalogue_value"] == shared - 1.0
+    assert direct["relation"] == "departs from the catalogue"
+    assert cuts["magnetic"]["halo_high_percentile"]["value"] == 77.0
+
+
 def test_a_licence_replaces_a_row_and_a_cut_and_says_it_did():
     row = {"direct": 0.1, "halo": 0.1, "adjacent": 0.1, "absent": 0.7}
     compiled = _compiled(
