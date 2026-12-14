@@ -278,6 +278,10 @@ class Structure(Contract):
 class SilicaTrend(Contract):
     minimum_length_m: float = Field(default=300.0, gt=0)
     minimum_elongation: float = Field(default=3.0, gt=1)
+    #: How a part's length and width are measured (:func:`mineral_features.elongate_parts`):
+    #: ``cell_centres``, the method of record, or ``cell_areas``, an alternative the owner has
+    #: not approved, which gives a filled rectangle its own length at any grid spacing.
+    moments: Literal["cell_centres", "cell_areas"] = "cell_centres"
 
 
 class MineralSystemsSpec(Contract):
@@ -962,6 +966,7 @@ def silica_trends(silica: GroupMap, grid: Grid, trend: SilicaTrend, limits: Limi
         silica.anomalous,
         *trend_limits(grid, trend, limits),
         pixel_weights(silica.pixel, grid.cell_area, silica.observed.shape),
+        moments=trend.moments,
     )
     size = abs(grid.transform.a)
     records: list[dict[str, Any]] = []
@@ -1231,6 +1236,7 @@ def silica_trend_chance(
         grid.cell_area,
         null.draws,
         null.seed,
+        moments=spec.silica_trend.moments,
     )
     if record["p_value"] is None:
         return record | {"reading": "No silica anomaly, so no elongate silica trend to test."}

@@ -1529,3 +1529,31 @@ def test_a_cell_counts_as_tested_only_where_enough_independent_groups_could_resp
     observable = np.sum([maps[g].observed for g in "abc"], axis=0)
     assert observable.tolist() == [[1, 3, 3]]
     assert capacity_support(list("abc"), maps, shape).tolist() == [[1, 1, 3]]
+
+
+@pytest.mark.parametrize(
+    ("moments", "lengths_m"),
+    [("cell_centres", (333.6, 315.9)), ("cell_areas", (300.0, 300.0))],
+)
+def test_a_bar_keeps_its_length_however_finely_it_is_sampled_only_by_cell_areas(moments, lengths_m):
+    """SAT-04: a 300 x 90 m bar measured on its cells' centres, with the sample covariance and
+    a cell added after the square root, is 333.6 m long at 30 m and 315.9 m at 15 m, and its
+    elongation crosses 3 between them. Measured by its cells' areas (each cell's own second
+    moment added to the population covariance) it is 300 x 90 m at any sampling, turned or
+    not; the default stays the method of record."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import Limits, elongate_parts
+
+    found = []
+    for cell, size in ((30.0, (3, 10)), (15.0, (6, 20))):
+        bar = np.zeros((size[0] + 4, size[1] + 4), bool)
+        bar[2 : 2 + size[0], 2 : 2 + size[1]] = True
+        _, (part,) = elongate_parts(bar, Limits(2, 0.0), 1.0, 1.0, moments=moments)
+        found.append((part.length * cell, part.width * cell))
+    assert [round(length, 1) for length, _ in found] == list(lengths_m)
+    if moments == "cell_areas":
+        assert all(width == pytest.approx(90.0) for _, width in found)
+        square = np.zeros((9, 9), bool)
+        square[2:7, 2:7] = True
+        _, (part,) = elongate_parts(square, Limits(2, 0.0), 1.0, 1.0, moments=moments)
+        assert part.length == pytest.approx(5.0) and part.width == pytest.approx(5.0)

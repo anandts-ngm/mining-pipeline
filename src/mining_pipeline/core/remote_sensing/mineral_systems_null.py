@@ -359,9 +359,12 @@ def trend_null(
     cell_area: float,
     draws: int,
     seed: int,
+    *,
+    moments: str = "cell_centres",
 ) -> dict[str, Any]:
     """The number of elongate silica trends against the numbers drawn by surrogates of the
-    silica map that keep how its anomalies cluster and lose their direction.
+    silica map that keep how its anomalies cluster and lose their direction; ``moments`` is how
+    the mapping measures a trend, so real and surrogate parts are measured alike.
 
     ``limits``, ``minimum_length`` (cells) and ``minimum_elongation`` are the trend limits
     (:func:`mineral_features.elongate_parts`), read in native pixels from the silica map's own
@@ -376,7 +379,9 @@ def trend_null(
 
     weights = pixel_weights(silica.pixel, cell_area, silica.observed.shape)
     count = len(
-        elongate_parts(silica.anomalous, limits, minimum_length, minimum_elongation, weights)[1]
+        elongate_parts(
+            silica.anomalous, limits, minimum_length, minimum_elongation, weights, moments=moments
+        )[1]
     )
     record: dict[str, Any] = {
         "trends": count,
@@ -399,7 +404,9 @@ def trend_null(
             np.fft.irfft2(amplitude * _phases(shape, rng), s=shape), silica.observed, anomalous
         )
         null[draw] = len(
-            elongate_parts(cells, limits, minimum_length, minimum_elongation, weights)[1]
+            elongate_parts(
+                cells, limits, minimum_length, minimum_elongation, weights, moments=moments
+            )[1]
         )
     return record | {
         "null_median": float(np.median(null)),

@@ -507,11 +507,20 @@ def elongate_parts(
     minimum_length: float,
     minimum_elongation: float,
     weights: np.ndarray | None = None,
+    *,
+    moments: str = "cell_centres",
 ) -> tuple[np.ndarray, list[ElongatePart]]:
     """The connected parts of ``anomalous`` (cells touching by a side or a corner) that reach
     ``limits`` (``weights`` the cells' native weights, one each where none are given) and whose
     principal-axis length reaches ``minimum_length`` cells and is at least
     ``minimum_elongation`` times their width; with the label of every cell.
+
+    ``moments`` says how a part's length and width are measured. ``cell_centres``, the method
+    of record, takes the sample covariance of the cells' centres and adds one cell to each
+    length, so a 300 x 90 m bar is 333.6 m long on 30 m cells and 315.9 m on 15 m cells.
+    ``cell_areas``, an alternative off by default (audit SAT-04), takes the second moments of
+    the cells' areas, the population covariance of their centres plus each unit cell's own
+    1/12, so a filled L x W rectangle is L x W at any sampling.
 
     Every part's second moments are summed at once, so the count is cheap enough to repeat on
     the surrogate maps of the chance test.
@@ -531,12 +540,23 @@ def elongate_parts(
     with np.errstate(invalid="ignore", divide="ignore"):
         centre_x, centre_y = summed(columns) / cells, summed(rows) / cells
         x, y = columns - centre_x[part], rows - centre_y[part]
-        # The sample covariance of the cells' centres, as numpy.cov gives it.
-        xx, yy, xy = (summed(w) / (cells - 1) for w in (x * x, y * y, x * y))
+        if moments == "cell_areas":
+            # A unit cell's own second moment, 1/12 along every direction, is added to the
+            # population covariance of the centres; a uniform bar of length L then has
+            # variance L^2/12 along it exactly.
+            xx, yy, xy = (summed(w) / cells for w in (x * x, y * y, x * y))
+            xx, yy = xx + 1.0 / 12.0, yy + 1.0 / 12.0
+            added = 0.0
+        elif moments == "cell_centres":
+            # The sample covariance of the cells' centres, as numpy.cov gives it.
+            xx, yy, xy = (summed(w) / (cells - 1) for w in (x * x, y * y, x * y))
+            added = 1.0
+        else:
+            raise ValueError(f"unknown elongation moments {moments!r}")
         mean, spread = (xx + yy) / 2.0, np.hypot((xx - yy) / 2.0, xy)
-        # A uniform bar of length L has variance L^2/12 along it; a cell adds its own width.
-        length = np.sqrt(12.0 * np.maximum(mean + spread, 0.0)) + 1.0
-        width = np.sqrt(12.0 * np.maximum(mean - spread, 0.0)) + 1.0
+        # A uniform bar of length L has variance L^2/12 along it.
+        length = np.sqrt(12.0 * np.maximum(mean + spread, 0.0)) + added
+        width = np.sqrt(12.0 * np.maximum(mean - spread, 0.0)) + added
         keep = (
             (cells >= max(2, limits.cells))
             & (pixels >= limits.pixels - 1e-9)
