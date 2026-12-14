@@ -46,17 +46,21 @@ include:
 | Deliverables | `interpretation.scene` (the 3-D view), `interpretation.licence-project` (the licence's QGIS project) |
 
 **Sealed runs.** Every operation runs as a run with its own id. A run records the hash of
-every input it read, the commit and environment of the code that made it, and its products;
-once it finishes it is sealed and never changed. A later run that reads it binds it by id and
-hash, so a result can always be traced back to the exact data and code behind it. A run
-folder holds:
+every input it read; a digest of the code that made it (the sources of every module the
+operation imports, and the files they load), with its software environment; hashes of its
+resolved configuration, input register and methodology files; and its products. Once it
+finishes it is sealed and never changed. A later run that reads it binds it by id and hash, so
+a result can be checked against the data and code a given source holds. The manifest names no
+commit: the code digest shows whether two runs ran the same code, not which commit it was, and
+the configuration and register are kept as hashes, not copies. A run made by a chain at a
+commit has that commit in the chain's state file (`<chain>.state.json`). A run folder holds:
 
 ```text
 <work root>/<licence>/work/runs/<run id>/
     run_manifest.json        inputs, code identity, settings, status
     phases/<phase>/scientific/   the products
     logs/                    what the run said while it ran
-    consumers/               a note from every run that reads this one
+    consumers/               a note from every run that binds this one or reads a file of it
 ```
 
 **Chains.** A chain is a JSON list of runs to make one after another, each step naming the
