@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
@@ -786,6 +786,24 @@ def _write_product(
         )
 
 
+def _support_mask_bands(product: str, read: Iterable[str]) -> list[str] | None:
+    """The spectral bands whose clear, resampled support masks a screened product: every band
+    read for the scene, not only its formula's, since the usable mask takes them all
+    (``_read_aligned``'s ``ResamplingSupport``). None for a product the mask does not reach."""
+
+    if product not in GEOLOGICAL_INDEX_PRODUCTS and product != "UsablePixelMask":
+        return None
+    return sorted(band for band in read if band != "SCL")
+
+
+#: Why a screened product names its support-mask bands, which its tags repeat.
+SUPPORT_MASK_BASIS = (
+    "A screened product is masked where any band read for the scene lacks clear, bare, "
+    "resampled support, including bands its formula does not use, so the products selected "
+    "with it can change its footprint; support_mask_bands names those bands."
+)
+
+
 def _product_inputs(product: str, available=REQUIRED_BANDS) -> tuple[str, ...]:
     inputs = _PRODUCT_INPUTS[product]
     if product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask":
@@ -989,6 +1007,14 @@ def _product_contract(
                         if band != "SCL"
                     },
                     "delivered_resolution_m": float(target_resolution_m),
+                    **(
+                        {}
+                        if (masked := _support_mask_bands(product, source.band_members)) is None
+                        else {
+                            "support_mask_bands": masked,
+                            "support_mask_basis": SUPPORT_MASK_BASIS,
+                        }
+                    ),
                     "access_use_terms": {
                         "status": "unrecorded",
                         "basis": "No source access/use declaration supplied in the selected SAFE metadata",
@@ -1167,6 +1193,11 @@ def process_safe_archive(
             "software_versions": json.dumps(software, sort_keys=True),
             "uncertainty_status": "not_quantified",
         }
+        masked = _support_mask_bands(product, source.band_members)
+        if masked is not None:
+            metadata.update(
+                support_mask_bands=json.dumps(masked), support_mask_basis=SUPPORT_MASK_BASIS
+            )
         _write_product(
             path,
             array,

@@ -144,3 +144,41 @@ def test_the_record_gives_the_extent_sampled_and_no_buffer_that_was_not_applied(
                 geometry=[box(300040, 5099920, 300080, 5099960)], crs=32647
             ),
         )
+
+
+def test_a_screened_index_names_every_band_whose_support_shaped_its_footprint(tmp_path: Path):
+    """SAT-11: a geological index is masked where any band read for the scene lacks clear,
+    resampled support, including bands its formula does not use, so another product's
+    selection can change its footprint. Its tags and contract now name those bands beside its
+    formula's own."""
+
+    import json
+
+    archive = _safe_zip(tmp_path)
+    aoi = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["AOI"]}, geometry=[box(300000, 5099880, 300120, 5100000)], crs="EPSG:32647"
+    )
+
+    def masked_by(products, name):
+        output = tmp_path / name
+        result = sentinel.process_safe_archive(
+            archive,
+            aoi,
+            {product: output / f"{product}.tif" for product in products},
+            output / "record.json",
+            source_run_id="source-run",
+            processing_run_id=name,
+            target_epsg=32647,
+            products=products,
+        )
+        with rasterio.open(output / "IronOxideIndex_B04B02.tif") as dataset:
+            tagged = json.loads(dataset.tags()["support_mask_bands"])
+        (item,) = [o for o in result.record.outputs if o.product == "IronOxideIndex_B04B02"]
+        recorded = json.loads(item.scientific_contract.provenance.parameters_json)
+        assert recorded["support_mask_bands"] == tagged
+        return tagged
+
+    alone = masked_by(["IronOxideIndex_B04B02"], "alone")
+    beside = masked_by(["IronOxideIndex_B04B02", "ClaySWIRIndex_B11B12"], "beside")
+    assert {"B02", "B04"} <= set(alone) <= set(beside)
+    assert {"B11", "B12"} <= set(beside)
