@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from mining_pipeline.core.terrain import dem, stack
 from tests.helpers.rasters import write_raster
@@ -48,6 +49,62 @@ def test_curvature_flat_is_zero():
     prof, plan = dem.curvature(z, 30.0, 30.0)
     assert prof.dtype == np.float32 and plan.dtype == np.float32
     assert np.allclose(prof, 0.0) and np.allclose(plan, 0.0)
+
+
+def _quadratic(xres: float, yres: float, n: int = 9) -> np.ndarray:
+    """z = 100 + 0.01x^2 + 0.02y^2 + 0.5x about the middle cell, north row first."""
+
+    half = n // 2
+    x = (np.arange(n) - half) * xres
+    y = (half - np.arange(n)) * yres
+    xx, yy = np.meshgrid(x, y)
+    return 100.0 + 0.01 * xx**2 + 0.02 * yy**2 + 0.5 * xx
+
+
+def test_curvature_on_square_cells_reads_the_surface_whatever_the_cell():
+    """The same analytic surface sampled on 10 m and 30 m square cells gives one curvature at
+    its middle: -0.02 profile and 0.04 plan per metre for this surface."""
+
+    for cell in (10.0, 30.0):
+        profile, plan = dem.curvature(_quadratic(cell, cell), cell, cell)
+        assert float(profile[4, 4]) == pytest.approx(-0.02, rel=1e-4)
+        assert float(plan[4, 4]) == pytest.approx(0.04, rel=1e-4)
+
+
+@pytest.mark.parametrize(("xres", "yres"), [(10.0, 30.0), (30.0, 10.0)])
+def test_curvature_refuses_cells_that_are_not_square(xres, yres):
+    """DEM-03: the operator divides both axes by one mean cell, so a 10 x 30 m cell read the
+    surface above as -0.005 and 0.09 per metre; it refuses such cells rather than skew them."""
+
+    with pytest.raises(ValueError, match="square cells"):
+        dem.curvature(_quadratic(xres, yres), xres, yres)
+
+
+@pytest.mark.parametrize(
+    ("key", "refused"),
+    [("curvature_plan", True), ("tpi", True), ("lrm_50m", True), ("slope", False)],
+)
+def test_the_terrain_stack_refuses_metric_windows_on_cells_that_are_not_square(
+    tmp_path, key, refused
+):
+    """Curvature and the relief windows read one cell size for both axes; slope, aspect and the
+    hillshades use each axis's own and are made on any north-up grid."""
+
+    from rasterio.transform import from_origin
+
+    dem_path = write_raster(
+        tmp_path / "dem.tif",
+        _quadratic(10.0, 30.0, n=40).astype("float32"),
+        dtype="float32",
+        crs="EPSG:32647",
+        transform=from_origin(300000.0, 5100000.0, 10.0, 30.0),
+    )
+    outs = {key: tmp_path / f"{key}.tif"}
+    if refused:
+        with pytest.raises(stack.TerrainStackError, match="square cells"):
+            stack.write_terrain_stack(dem_path, outs, workers=1)
+    else:
+        assert len(stack.write_terrain_stack(dem_path, outs, workers=1)) == 1
 
 
 def test_terrain_stack_remasks_nodata(tmp_path):

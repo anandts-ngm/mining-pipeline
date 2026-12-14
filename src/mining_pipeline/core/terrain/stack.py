@@ -306,6 +306,17 @@ def write_terrain_stack(
         keys = tuple(key for key in allowed if key in destinations)
         if not keys:
             return ()
+        # Curvature and the relief windows read one cell size for both axes (a window of
+        # radius r metres is r / cell pixels each way); slope, aspect and the hillshades use
+        # each axis's own size, so only the former need square cells.
+        windowed = sorted(
+            key for key in keys if key.startswith(("curvature_", "lrm_")) or key == "tpi"
+        )
+        if windowed and not math.isclose(xres, yres, rel_tol=1e-9):
+            raise TerrainStackError(
+                f"{', '.join(windowed)} need square cells; {source_dem.name} has "
+                f"{xres} x {yres} m cells"
+            )
         halo = terrain_stack_halo_cells(
             keys,
             cell,

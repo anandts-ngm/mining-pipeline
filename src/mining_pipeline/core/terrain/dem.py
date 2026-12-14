@@ -168,11 +168,21 @@ def roughness(z: np.ndarray) -> np.ma.MaskedArray:
     return np.ma.masked_invalid((stack.max(axis=0) - stack.min(axis=0)).astype("float32"))
 
 
+def _square(xres: float, yres: float) -> bool:
+    return math.isclose(abs(xres), abs(yres), rel_tol=1e-9)
+
+
 def curvature(
     z: np.ndarray, xres: float, yres: float
 ) -> tuple[np.ma.MaskedArray, np.ma.MaskedArray]:
-    """Zevenbergen-Thorne (1987) profile and plan curvature (float32, flat cells -> 0)."""
-    cell = (abs(xres) + abs(yres)) / 2.0
+    """Zevenbergen-Thorne (1987) profile and plan curvature (float32, flat cells -> 0).
+
+    The operator as written divides both axes by one cell size, so it is defined on square
+    cells only; on a 10 x 30 m cell one mean size would skew and rotate the curvature, so such
+    a grid is refused rather than read."""
+    if not _square(xres, yres):
+        raise ValueError(f"curvature needs square cells, not {abs(xres)} x {abs(yres)} m")
+    cell = abs(xres)
     z = _elevation(z)
     supported = neighborhood_support(np.isfinite(z), 1)
     zp = np.pad(z, 1, mode="constant", constant_values=np.nan)
