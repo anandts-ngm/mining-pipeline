@@ -29,6 +29,10 @@ STEM = "Test_licence_Deposit_Maps"
 #: soils and IP line near 5,400,000 N and the mineral systems near 5,402,000 N.
 SLAB = box(599_900, 4_999_900, 600_900, 5_000_700)
 SOILS = box(599_800, 5_399_800, 601_200, 5_402_600)
+#: The pages of the maps that read the deposit models apart from barren ground, in their order.
+BESIDE_BARREN = ("Deposit_Models_Against_Barren", "Leading_Deposit_Model", "Leading_Over_Second")
+#: Every page that draws a map: the summary, the coverage, those three and each model's.
+MAP_PAGES = ("_Summary", "_Coverage", *(f"_{name}" for name in BESIDE_BARREN), "_Model_")
 
 
 def _map_specification(tmp_path: Path, **changes) -> Path:
@@ -235,6 +239,133 @@ def test_the_bayes_factor_against_the_others_weighs_the_other_models_by_their_pr
     weights = scores.weights(total)[:, 0]
     assert weights.sum() == pytest.approx(1.0)
     assert weights[0] == pytest.approx(0.12 / (0.12 + 0.09 + 0.05))
+
+
+def _scores(priors, likelihoods, models=("a", "b", "barren")) -> maps.Scores:
+    """Scores of cells whose only evidence is the geology, with ``likelihoods`` (models by
+    cells) its likelihood under each model."""
+
+    likelihoods = np.asarray(likelihoods, dtype=float)
+    with np.errstate(divide="ignore"):
+        logged = np.log(likelihoods)
+    return maps.Scores(
+        models=tuple(models),
+        barren="barren",
+        priors=np.asarray(priors, dtype=float),
+        families={"geology": logged},
+        observed={name: np.full(likelihoods.shape[1], name == "geology") for name in maps.FAMILIES},
+    )
+
+
+def test_the_deposit_models_together_against_barren_ground_leave_out_the_prior_odds():
+    """The map of the deposit models together against barren ground is a Bayes factor: the
+    evidence's likelihood under the deposit models, each weighted by its share of their priors,
+    over its likelihood under barren ground. Moving the licence's prior odds of barren ground
+    leaves it where it is, while the odds under the priors (the weights) move; it is barren
+    ground's factor against the others turned over."""
+
+    values = _scores([0.2, 0.3, 0.5], [[0.6], [0.3], [0.1]]).maps()
+    expected = ((0.2 * 0.6 + 0.3 * 0.3) / 0.5) / 0.1
+    assert 10 ** values.deposits_against_barren[0] == pytest.approx(expected)
+    assert values.deposits_against_barren[0] == -values.against_others[2, 0]
+    # Barren ground's prior moved from 0.5 to 0.8, the deposit models keeping their ratio.
+    moved = _scores([0.08, 0.12, 0.8], [[0.6], [0.3], [0.1]]).maps()
+    assert moved.deposits_against_barren[0] == pytest.approx(values.deposits_against_barren[0])
+    odds = values.weights[:2, 0].sum() / values.weights[2, 0]
+    odds_moved = moved.weights[:2, 0].sum() / moved.weights[2, 0]
+    assert odds == pytest.approx(expected * 0.5 / 0.5)
+    assert odds_moved == pytest.approx(expected * 0.2 / 0.8)
+
+
+def test_under_uniform_priors_the_maps_are_the_evidences_alone():
+    """With every model at one prior, the deposit models together are their mean likelihood
+    over barren ground's, and the leading model's weight over the second's is the Bayes factor
+    between the two."""
+
+    values = _scores([1 / 3] * 3, [[0.6, 0.2], [0.3, 0.5], [0.1, 0.3]]).maps()
+    assert 10**values.deposits_against_barren == pytest.approx([4.5, 35 / 30])
+    assert list(values.leading_deposit) == [0, 1] and list(values.second_deposit) == [1, 0]
+    assert 10**values.leading_over_second == pytest.approx([2.0, 2.5])
+    between = values.against_barren[0] - values.against_barren[1]
+    assert values.leading_over_second == pytest.approx(np.abs(between))
+
+
+def test_the_leading_deposit_model_is_the_summarys_wherever_a_deposit_model_leads_it():
+    """Barren ground left out, the model ranked first is the summary's model ranked first
+    wherever that is a deposit model; the second is the next by weight, and the ratio is never
+    below one. Unequal priors among the deposit models enter the ratio as they enter the
+    weights."""
+
+    random = np.random.default_rng(0)
+    likelihoods = random.uniform(0.01, 1.0, size=(4, 500))
+    priors = np.array([0.1, 0.25, 0.15, 0.5])
+    scores = _scores(priors, likelihoods, models=("a", "b", "c", "barren"))
+    values = scores.maps()
+    deposit = values.leading != 3
+    assert deposit.any() and (~deposit).any()
+    assert (values.leading_deposit[deposit] == values.leading[deposit]).all()
+    weighted = priors[:3, None] * likelihoods[:3]
+    order = np.argsort(-weighted, axis=0, kind="stable")
+    assert (values.leading_deposit == order[0]).all()
+    assert (values.second_deposit == order[1]).all()
+    expected = np.log10(np.take_along_axis(weighted, order[:2], axis=0))
+    assert values.leading_over_second == pytest.approx(expected[0] - expected[1])
+    assert (values.leading_over_second >= 0).all()
+
+
+def test_tied_deposit_models_rank_in_the_licences_order_and_a_tie_separates_nothing():
+    values = _scores([0.25, 0.25, 0.5], [[0.4, 0.2], [0.4, 0.2], [0.2, 0.6]]).maps()
+    assert list(values.leading_deposit) == [0, 0] and list(values.second_deposit) == [1, 1]
+    assert list(values.leading_over_second) == [0.0, 0.0]
+    # Barren ground leads the second cell, and the deposit models are still ranked there.
+    assert list(values.leading) == [0, 2]
+
+
+def test_a_licence_of_one_deposit_model_has_no_second():
+    values = _scores([0.4, 0.6], [[0.3], [0.1]], models=("a", "barren")).maps()
+    assert values.deposits_against_barren == pytest.approx(values.against_barren[0])
+    assert list(values.leading_deposit) == [0] and list(values.second_deposit) == [-1]
+    assert np.isnan(values.leading_over_second).all()
+
+
+def test_evidence_ruling_out_deposit_models_ranks_none_of_them():
+    """Where the evidence rules out every deposit model (all barren), no deposit model ranks
+    first and the deposit models together are infinitely less likely than barren ground; where
+    it leaves one, that one has no second and stands infinitely above any."""
+
+    values = _scores([0.25, 0.25, 0.5], [[0.0, 0.3], [0.0, 0.0], [0.4, 0.4]]).maps()
+    assert values.deposits_against_barren[0] == -np.inf
+    assert list(values.leading_deposit) == [-1, 0] and list(values.second_deposit) == [-1, -1]
+    assert np.isnan(values.leading_over_second[0]) and values.leading_over_second[1] == np.inf
+    assert values.deposits_against_barren[1] == pytest.approx(np.log10(0.3 / 2 / 0.4))
+
+
+def test_a_cell_nothing_observes_holds_no_deposit_ranking():
+    scores = _scores([0.2, 0.3, 0.5], [[0.6, 0.6], [0.3, 0.3], [0.1, 0.1]])
+    scores.observed["geology"][1] = False
+    scores.families["geology"][:, 1] = 0.0
+    values = scores.maps()
+    assert np.isfinite(values.deposits_against_barren[0])
+    assert np.isnan(values.deposits_against_barren[1]) and np.isnan(values.leading_over_second[1])
+    assert values.leading_deposit[1] == -1 and values.second_deposit[1] == -1
+
+
+def test_a_maps_weak_band_is_the_bodies_weak_band():
+    """The deposit maps mark weak evidence by the bands the 3-D view glows bodies by: a factor
+    below 3, one at 3 up to rounding reaching it."""
+
+    from mining_pipeline.core.interpretation.deposit_bands import (
+        TIE,
+        WEAK_BAND,
+        WEAK_BELOW,
+        below_bands,
+        glow_band,
+    )
+
+    finite = [0.0, 0.5, 1.0, 2.9, 3.0 * (1 - 1e-6), 3.0 * (1 - TIE / 2), 3.0, 3.0001, 20.0, 1e6]
+    assert list(below_bands(finite)) == [glow_band(value) == WEAK_BAND for value in finite]
+    assert WEAK_BELOW == 3.0
+    assert list(below_bands([np.nan, np.inf, -np.inf, 0.0])) == [False, False, True, True]
 
 
 def test_a_family_that_observes_nothing_leaves_the_cell_unscored(tmp_path):
@@ -643,19 +774,19 @@ def test_the_test_sheet_names_each_model_in_its_own_sentence():
 
     from types import SimpleNamespace
 
-    from mining_pipeline.products import deposit_maps as product
+    from mining_pipeline.products import deposit_map_test_sheet as sheet
 
     tested = {
         score: {"auc": 0.46, "permutation_p_value": 0.6, "shift_p_value": 0.59,
                 "verdict": "undecided", "reaching": 3, "not_reaching": 13, "elements": ["Zn"]}
         for score in check.SCORES
     }  # fmt: skip
-    sentence = product._reading("Polymetallic vein", tested, "places")
+    sentence = sheet.model_sentence("Polymetallic vein", tested, "places")
     assert sentence.startswith("Polymetallic vein: AUC 0.46 against the other models (p 0.60")
     assert "over 3 places that reach the cut and 13 that do not" in sentence
     assert "cannot decide" in sentence
     untested = {score: {"auc": None, "reason": "why"} for score in check.SCORES}
-    assert product._reading("Greisen", untested, "places") == "Greisen is not tested: why."
+    assert sheet.model_sentence("Greisen", untested, "places") == "Greisen is not tested: why."
     compiled = SimpleNamespace(
         model=SimpleNamespace(hypotheses={"greisen": {"label": "Greisen Sn-W"},
                                           "gold": {"label": "Intrusion-related gold"}}),
@@ -663,7 +794,7 @@ def test_the_test_sheet_names_each_model_in_its_own_sentence():
                                           "gold": SimpleNamespace(commodities=("Au",))}),
     )  # fmt: skip
     context = {"compiled": compiled, "drilling": {"cuts": {"Cu": {}, "Pb": {}, "Zn": {}}}}
-    assert product._uncut(context, ["greisen", "gold"]) == (
+    assert sheet.uncut_sentence(context, ["greisen", "gold"]) == (
         "Not tested, since no cut is declared for any of their commodities: Greisen Sn-W, with "
         "Sn, W; Intrusion-related gold, with Au. Cuts are declared for Cu, Pb, Zn."
     )
@@ -797,7 +928,7 @@ def test_the_drilled_test_sheet_states_its_rule_and_names_models_and_places(tmp_
         if "_Model_" in name:
             assert not any(word.endswith("drilled holes: .") for word in words), name
             assert any(word.startswith(("Drilled test", "Not tested")) for word in words), name
-        if "_Model_" in name or name.endswith(("_Summary.png", "_Coverage.png")):
+        if any(part in name for part in MAP_PAGES):
             assert "Drilled hole tested: collar and straight trace in plan" in keys, name
 
 
@@ -805,7 +936,7 @@ def test_the_drilled_tests_counts_are_written_with_thousands_separators():
     """Nergui Undur's test sheet read "17 holes with 1762 2 m composites", the count running
     into the composites' length; a count is written with its thousands separated (N-L12)."""
 
-    from mining_pipeline.products.deposit_maps import _test_rules
+    from mining_pipeline.products.deposit_map_test_sheet import drilled_test_rules
 
     drilling = {
         "read": True, "run": "nu-drillholes-r1", "holes_with_intervals": 17, "intervals": 1762,
@@ -813,7 +944,7 @@ def test_the_drilled_tests_counts_are_written_with_thousands_separators():
         "intervals_in_intersections": 73, "cuts": {"Cu": {"ppm": 81.0}}, "depth_m": [0, 200],
     }  # fmt: skip
     validation = {"rule": "core pXRF reaches the cut", "minimum_intersection_m": 10.0}
-    text = " ".join(_test_rules({"validation": validation, "drilling": drilling}))
+    text = " ".join(drilled_test_rules({"validation": validation, "drilling": drilling}))
     assert "17 holes with 1,762 2 m composites" in text
     assert "1,243 of them reach a cut, 73 of them in runs of at least 10 m" in text
 
@@ -858,6 +989,116 @@ def test_the_maps_are_drawn_as_images_and_the_cells_stay_the_values(mapped):
         assert row["area_ranked_first_ha"] == pytest.approx(
             row["cells_ranked_first"] * cell**2 / 1e4
         )
+
+
+def test_the_maps_beside_barren_ground_are_columns_rasters_and_pages(mapped):
+    """The deposit models together against barren ground, the deposit model ranked first with
+    barren ground left out and how far it stands above the second are columns of the cells
+    table after every column written before them, rasters holding the same cells, and three
+    pages after the coverage; the run records which of its bound catalogue's models it did not
+    score."""
+
+    import rasterio
+
+    from mining_pipeline.products.deposit_maps import NO_EVIDENCE
+
+    result, out = mapped
+    summary = json.loads((out / "Deposit_Maps.json").read_text(encoding="utf-8"))
+    cells = pd.read_parquet(out / "Deposit_Maps_Cells.parquet")
+    added = [
+        "deposit_models_against_barren", "leading_deposit_model", "second_deposit_model",
+        "leading_over_second",
+    ]  # fmt: skip
+    assert list(cells.columns[-4:]) == added
+    together = cells["deposit_models_against_barren"].to_numpy()
+    assert np.array_equal(together, -cells["against_others:barren_lithology"], equal_nan=True)
+    records = summary["deposit_models_together"]
+    with rasterio.open(out / records["deposit_models_against_barren"]["path"]) as source:
+        rows, columns = rasterio.transform.rowcol(source.transform, cells.easting, cells.northing)
+        rows, columns = np.asarray(rows), np.asarray(columns)
+        assert source.read(1)[rows, columns] == pytest.approx(together, nan_ok=True)
+    with rasterio.open(out / records["leading_over_second"]["path"]) as source:
+        drawn = source.read(1)[rows, columns]
+    assert drawn == pytest.approx(cells["leading_over_second"].to_numpy(), nan_ok=True)
+    with rasterio.open(out / records["leading_deposit_model"]["path"]) as source:
+        codes = source.read(1)[rows, columns]
+    named = [result["models"][code - 1] if code != NO_EVIDENCE else None for code in codes]
+    assert named == list(cells["leading_deposit_model"])
+    assert "barren_lithology" not in set(cells["leading_deposit_model"])
+    assert records["cells_faint"] <= sum(records["cells_ranked_first"].values())
+    assert records["weak_below"] == 3.0
+    pages = [page.removeprefix(f"{STEM}_") for page in summary["pages"]]
+    assert pages[:5] == [
+        "01_Summary.png", "02_Coverage.png", *(f"{3 + n:02d}_{name}.png"
+                                              for n, name in enumerate(BESIDE_BARREN)),
+    ]  # fmt: skip
+    # The models the run scored are its result's; those it did not, its bound catalogue's rest.
+    catalogue = json.loads(Path(summary["catalogue"]["path"]).read_text(encoding="utf-8"))
+    unscored = [key for key in catalogue["models"] if key not in result["models"]]
+    assert [row["model"] for row in summary["models_not_scored"]] == unscored
+    assert {row["status"] for row in summary["models_not_scored"]} == {
+        "not scored for this licence"
+    }
+    index = json.loads((out / "package" / f"{STEM}_Index.json").read_text(encoding="utf-8"))
+    titles = {layer["title"] for layer in index["qgis_project"]["layers"]}
+    assert "Deposit model ranked first, barren ground left out" in titles
+
+
+def test_the_leading_deposit_map_keys_its_models_and_draws_weak_ground_faint(tmp_path, monkeypatch):
+    """The map of the deposit model ranked first with barren ground left out colours each point
+    as the summary does among the deposit models, faint where the evidence for the deposit
+    models together against barren ground is weak: two images that never colour one point, the
+    key naming the models they draw and the faint ground, and the notes saying it names the
+    relatively most plausible model, not that the ground is mineralised."""
+
+    from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import map_sheets, sheet_package
+    from mining_pipeline.products.deposit_maps import MAP_OPACITY, WEAK_OPACITY
+
+    seen: dict[str, Any] = {}
+    original = sheet_package.save_sheet
+
+    def saving(figure, destination, **kwargs):
+        if Path(destination).name.endswith("_Leading_Deposit_Model.png"):
+            (axes,) = [item for item in figure.axes if item.get_aspect() == 1.0]
+            images = [(image.get_alpha(), np.asarray(image.get_array())) for image in axes.images]
+            keys = [
+                (text.get_text(), handle)
+                for legend in figure.legends
+                for text, handle in zip(legend.get_texts(), legend.legend_handles, strict=True)
+            ]
+            seen.update(images=images, keys=keys, text=" ".join(t.get_text() for t in figure.texts))
+        return original(figure, destination, **kwargs)
+
+    monkeypatch.setattr(sheet_package, "save_sheet", saving)
+    runs = _runs(tmp_path)
+    execute(
+        _map_specification(tmp_path), tmp_path / "out",
+        mineral_systems_run=Path(runs["mineral_systems_run"]),
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+        magnetic_runs=[Path(p) for p in runs["magnetic_runs"]],
+    )  # fmt: skip
+    (strong, strong_image), (faint, faint_image) = seen["images"][-2:]
+    assert (strong, faint) == (MAP_OPACITY, WEAK_OPACITY)
+    assert not ((strong_image[..., 3] > 0) & (faint_image[..., 3] > 0)).any()
+
+    def colours(image) -> set[tuple[int, ...]]:
+        return {tuple(int(part) for part in pixel[:3]) for pixel in image[image[..., 3] > 0]}
+
+    drawn = colours(strong_image) | colours(faint_image)
+    outlines = (map_sheets.LICENCE_KEY, map_sheets.AREAS_KEY)
+    keyed = {
+        tuple(round(255 * part) for part in handle.get_facecolor()[:3])
+        for text, handle in seen["keys"]
+        if text not in outlines and not text.startswith(("Faint", "Drilled"))
+    }
+    assert drawn and keyed == drawn
+    assert [text for text, _ in seen["keys"] if text.startswith("Faint")]
+    summary = json.loads((tmp_path / "out" / "Deposit_Maps.json").read_text(encoding="utf-8"))
+    together = summary["deposit_models_together"]
+    assert f"Faint: {together['cells_faint']:,} of" in seen["text"]
+    assert "not that the ground is mineralised" in " ".join(seen["text"].split())
 
 
 def test_the_licence_project_files_the_maps_under_targeting(mapped):
@@ -1023,6 +1264,7 @@ def test_every_map_is_drawn_as_an_image_without_contours(tmp_path, monkeypatch):
     from matplotlib.patches import PathPatch
 
     from mining_pipeline.engine.workflows.deposit_maps import execute
+    from mining_pipeline.products import deposit_map_test_sheet as test_sheet
     from mining_pipeline.products import deposit_maps as product
     from mining_pipeline.products import map_sheets, sheet_package
 
@@ -1049,15 +1291,15 @@ def test_every_map_is_drawn_as_an_image_without_contours(tmp_path, monkeypatch):
     )  # fmt: skip
     maps = {
         name: page for name, page in seen.items()
-        if name.endswith(("_Summary.png", "_Coverage.png")) or "_Model_" in name
+        if any(part in name for part in MAP_PAGES)
     }  # fmt: skip
-    assert len(maps) > 2
+    assert len(maps) > 5
     for name, (keys, images, lines, areas) in maps.items():
         assert images >= 1 and lines == 0 and areas == 0, name
         assert not [key for key in keys if key.startswith(("Factor", "Relative weight", "Edge",
                                                             "Lines"))], name  # fmt: skip
         assert map_sheets.LICENCE_KEY in keys, name
-    assert product._p(None) == map_sheets.MISSING
+    assert test_sheet.p_text(None) == map_sheets.MISSING
     assert not hasattr(product, "EMPTY")
 
 
@@ -1098,9 +1340,9 @@ def test_the_map_sheets_write_no_keys_or_change_record(tmp_path, monkeypatch):
     pages = {
         name: text.split("Surface populations, read within:")[0]
         for name, text in words.items()
-        if any(part in name for part in ("_Summary", "_Coverage", "_Model_"))
+        if any(part in name for part in MAP_PAGES)
     }
-    assert len(pages) > 2
+    assert len(pages) > 5
     keys = {name: re.findall(r"\b[a-z]+_[a-z_]+\b|\b[a-z_]+\.[a-z_]+\b", text)
             for name, text in pages.items()}  # fmt: skip
     assert {name: found for name, found in keys.items() if found} == {}
@@ -1112,6 +1354,12 @@ def test_the_map_sheets_write_no_keys_or_change_record(tmp_path, monkeypatch):
     linked = {system for item in compiled.model.hypotheses.values()
               for system in item["mineral_systems"]}  # fmt: skip
     assert linked and all(compiled.system_label(system) in joined for system in linked)
+    # The Methods name the catalogue's models the licence does not score, and say only that.
+    methods = "".join(text for name, text in words.items() if "_Methods" in name).replace(" ", "")
+    unscored = [model.label for key, model in compiled.catalogue.models.items()
+                if key not in compiled.model.keys]  # fmt: skip
+    assert unscored and "modelsnotscoredforthislicence" in methods
+    assert all(label.replace(" ", "") in methods for label in unscored)
 
 
 def test_the_operation_binds_its_runs_and_specification(project, tmp_path):

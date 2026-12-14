@@ -9,6 +9,11 @@ first (:func:`evidence_band` reads it ``barren``) glows where its factor is 3 or
 as every body is, its label saying barren ground is first (``products.scene_deposits``); its hole
 is drilled on its evidence after the holes of the bodies whose run ranks a deposit model first,
 and flagged as such (the owner's decision of 8 December 2026).
+
+The deposit maps read the same bands for the same purpose, how strongly the evidence favours
+the deposit models over barren ground: their map of the deposit model ranked first is drawn
+faint where the factor of the deposit models together against barren ground falls below every
+band (:func:`below_bands`).
 """
 
 from __future__ import annotations
@@ -16,13 +21,17 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import numpy as np
+
 __all__ = [
     "BARREN_BAND",
     "EVIDENCE_BANDS",
     "GLOWING_BANDS",
     "TIE",
     "WEAK_BAND",
+    "WEAK_BELOW",
     "area_name",
+    "below_bands",
     "evidence_band",
     "factor_text",
     "glow_band",
@@ -41,6 +50,9 @@ GLOWING_BANDS = tuple(band for _, band in EVIDENCE_BANDS)
 BARREN_BAND = "barren"
 #: A body whose leading deposit model's factor is below every band, or not recorded.
 WEAK_BAND = "weak"
+#: The factor below which evidence falls below every band (3): not worth more than a bare
+#: mention.
+WEAK_BELOW = min(bound for bound, _band in EVIDENCE_BANDS)
 #: Two Bayes factors within a part in a billion are one: bodies whose evidence the run read at
 #: the same levels score the same factor up to rounding, and share a rank; a factor recorded at
 #: a band's bound up to rounding reaches it.
@@ -73,6 +85,18 @@ def glows_in_view(factor: float | None) -> bool:
     barren ground is at least 3, whatever its run ranks first."""
 
     return glow_band(factor) in GLOWING_BANDS
+
+
+def below_bands(factors) -> np.ndarray:
+    """Whether each Bayes factor of ``factors`` lies below every band (``WEAK_BELOW``), as
+    :func:`glow_band` reads a finite factor, one at the bound up to rounding (``TIE``) reaching
+    it: for a map of many cells at once. Unlike a body's factor, a map's has no 'not recorded':
+    NaN (a cell nothing observes) is not below the bands, nor is an unbounded factor."""
+
+    factors = np.asarray(factors, dtype=float)
+    with np.errstate(invalid="ignore"):
+        reaches = (factors >= WEAK_BELOW) | np.isclose(factors, WEAK_BELOW, rtol=TIE, atol=0.0)
+    return ~reaches & ~np.isnan(factors)
 
 
 def evidence_band(factor: float | None, barren_first: bool) -> str:

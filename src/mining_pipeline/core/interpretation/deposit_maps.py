@@ -55,6 +55,7 @@ from mining_pipeline.core.interpretation.evidence_inputs import AREA, EvidenceIn
 
 __all__ = [
     "FAMILIES",
+    "DepositRanking",
     "MapGrid",
     "MapValues",
     "Scores",
@@ -443,6 +444,49 @@ class Scores:
                 found[index] = log_likelihood[index] - (logsumexp(others, axis=0) - np.log(prior))
         return found / math.log(10.0)
 
+    def deposits_against_barren(self, log_likelihood: np.ndarray) -> np.ndarray:
+        """log10 of the Bayes factor of the licence's deposit models together against barren
+        ground: the evidence's likelihood under the deposit models, each weighted by its share of
+        their priors, over its likelihood under barren ground. It is barren ground's factor
+        against the others (:meth:`against_others`) turned over, so it reads on the scale of
+        every model's map, and it leaves out the prior odds of barren ground; the posterior odds
+        of the deposit models together are it times those prior odds."""
+
+        return -self.against_others(log_likelihood)[self.models.index(self.barren)]
+
+    def deposit_ranking(self, log_likelihood: np.ndarray) -> DepositRanking:
+        """The deposit models ranked first and second at each cell with barren ground left out,
+        as :meth:`weights` ranks the models (by prior times likelihood; a tie goes to the
+        earlier model, as ``numpy.argmax`` gives it), and log10 of the first's relative weight
+        over the second's. It is read from the logarithms of prior times likelihood, never from
+        the weights themselves, so two models far below barren ground are still told apart. A
+        deposit model the evidence or its prior rules out (a weight of exactly zero) is ranked
+        nowhere: the first is -1 where every deposit model is ruled out, the second -1 where at
+        most one is not; the ratio is NaN without a first and infinite without a second."""
+
+        deposits = np.array(
+            [index for index, model in enumerate(self.models) if model != self.barren],
+            dtype=np.int64,
+        )
+        cells = log_likelihood.shape[1]
+        first = np.full(cells, -1, dtype=np.int64)
+        second = np.full(cells, -1, dtype=np.int64)
+        ratio = np.full(cells, np.nan)
+        if not deposits.size:
+            return DepositRanking(first, second, ratio)
+        with np.errstate(divide="ignore"):
+            score = np.log(self.priors[deposits])[:, None] + log_likelihood[deposits]
+        # A stable sort of the negated scores keeps equal scores in the licence's order.
+        order = np.argsort(-score, axis=0, kind="stable")
+        top = np.take_along_axis(score, order[:1], axis=0)[0]
+        first = np.where(np.isfinite(top), deposits[order[0]], -1)
+        if deposits.size > 1:
+            runner = np.take_along_axis(score, order[1:2], axis=0)[0]
+            second = np.where(np.isfinite(runner), deposits[order[1]], -1)
+            with np.errstate(invalid="ignore"):
+                ratio = np.where(np.isfinite(top), (top - runner) / math.log(10.0), np.nan)
+        return DepositRanking(first, second, ratio)
+
     def maps(self) -> MapValues:
         """Every map of the scored cells. A cell no family scores holds no evidence: its scores
         are left empty (NaN) rather than drawn as a Bayes factor of one, and no model leads
@@ -458,6 +502,7 @@ class Scores:
         }
         weights = self.weights(total)
         empty = np.where(seen, 1.0, np.nan)
+        ranking = self.deposit_ranking(total)
         return MapValues(
             models=self.models,
             against_others=self.against_others(total) * empty,
@@ -467,6 +512,10 @@ class Scores:
             observed=observed,
             family_weight=dict(self.family_weight),
             contributions=contributions,
+            deposits_against_barren=self.deposits_against_barren(total) * empty,
+            leading_deposit=np.where(seen, ranking.first, -1),
+            second_deposit=np.where(seen, ranking.second, -1),
+            leading_over_second=ranking.ratio * empty,
         )
 
     def weights(self, log_likelihood: np.ndarray) -> np.ndarray:
@@ -480,13 +529,33 @@ class Scores:
 
 
 @dataclass(frozen=True)
+class DepositRanking:
+    """Per cell, the deposit models ranked first and second with barren ground left out
+    (indices of the models, -1 for none) and log10 of the first's relative weight over the
+    second's (:meth:`Scores.deposit_ranking`)."""
+
+    first: np.ndarray
+    second: np.ndarray
+    ratio: np.ndarray
+
+
+@dataclass(frozen=True)
 class MapValues:
     """The maps of the scored cells, models by cells: log10 of each model's Bayes factor
     against the other models together and against barren ground, its relative weight, the
     model ranked first (``leading``, an index of ``models``, -1 where nothing is observed),
     the cells each family scored, the weight each family carried there and its log10 factor
     against barren ground per model (``contributions``), whose sum over the families is the
-    map against barren ground."""
+    map against barren ground.
+
+    Beside them, per cell, the three maps that read the deposit models apart from barren
+    ground, from the same log-likelihoods and priors: log10 of the Bayes factor of the deposit
+    models together against barren ground (``deposits_against_barren``,
+    :meth:`Scores.deposits_against_barren`), the deposit models ranked first and second with
+    barren ground left out (``leading_deposit``, ``second_deposit``, -1 for none or where
+    nothing is observed) and log10 of the first's relative weight over the second's
+    (``leading_over_second``, :meth:`Scores.deposit_ranking`). None of them says a cell is
+    mineralised."""
 
     models: tuple[str, ...]
     against_others: np.ndarray
@@ -496,6 +565,10 @@ class MapValues:
     observed: dict[str, np.ndarray]
     family_weight: dict[str, np.ndarray]
     contributions: dict[str, np.ndarray]
+    deposits_against_barren: np.ndarray
+    leading_deposit: np.ndarray
+    second_deposit: np.ndarray
+    leading_over_second: np.ndarray
 
     @property
     def families_observed(self) -> np.ndarray:

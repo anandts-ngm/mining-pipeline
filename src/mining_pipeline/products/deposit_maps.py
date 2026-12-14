@@ -4,16 +4,22 @@ the test of each map on the drilled holes, and the package drawing them.
 
 Beside the run's summary (``Deposit_Maps.json``) and its cells (``Deposit_Maps_Cells.parquet``:
 every scored cell's levels, each family's weight and its factor against barren ground per
-model), ``package/`` holds, as every package does (``package_outputs``):
+model, each model's maps, and last the maps that read the deposit models apart from barren
+ground), ``package/`` holds, as every package does (``package_outputs``):
 
 - ``rasters/<model>_against_others.tif`` and ``<model>_against_barren.tif``: log10 of the
   model's Bayes factor against the licence's other models together and against barren ground;
   ``rasters/<model>_weight.tif``: its relative weight; ``rasters/leading_model.tif``: the model
   ranked first; ``rasters/families_observed.tif`` and ``rasters/coverage.tif`` (one band per
-  family): which families observed each cell. Float rasters hold NaN where no family observes
-  a cell and outside the licence; every raster is north-up in the licence's CRS;
-- the sheets (a summary with the leading model, the coverage, one map per model, the test on the
-  drilled holes, Methods and Sources) as PNGs and one PDF;
+  family): which families observed each cell; ``rasters/deposit_models_against_barren.tif``,
+  ``rasters/leading_deposit_model.tif`` and ``rasters/leading_over_second.tif``: log10 of the
+  Bayes factor of the deposit models together against barren ground, the deposit model ranked
+  first with barren ground left out, and log10 of its relative weight over the second's. Float
+  rasters hold NaN where no family observes a cell and outside the licence; every raster is
+  north-up in the licence's CRS;
+- the sheets (a summary with the leading model, the coverage, the three maps beside barren
+  ground, one map per model, the test on the drilled holes, drawn by
+  ``deposit_map_test_sheet``, Methods and Sources) as PNGs and one PDF;
 - the GeoPackage (licence, detail areas and the drilled holes tested), the tables, the QGIS
   project, the Facts, the Sources and the index.
 
@@ -23,7 +29,10 @@ drawn whole show the grid, not the evidence. Every map is a map page of the shar
 (``sheet_package.map_page``). Each model's map is drawn as an image interpolated bilinearly
 between the centres (``map_sheets.draw_surface``), the model ranked first as the model whose
 interpolated relative weight is the largest and the coverage as the interpolated count of
-families rounded (``map_sheets.draw_classes``), without contours. The 3-D view draws neither the
+families rounded (``map_sheets.draw_classes``), without contours; the deposit model ranked first
+with barren ground left out likewise among the deposit models, faint where the evidence for
+them together against barren ground falls below every band of ``deposit_bands`` (a factor
+below 3). The 3-D view draws neither the
 maps nor their outlines (the owner's decisions of 9 December 2026). Every page says so, and the
 rasters keep the cells, the values.
 
@@ -44,14 +53,15 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.interpretation.deposit_bands import WEAK_BELOW, below_bands, factor_text
 from mining_pipeline.products import (
     between_centres,
     color_ramps,
     map_sheets,
     package_outputs,
     sheet_package,
-    sheet_tables,
 )
+from mining_pipeline.products.deposit_map_test_sheet import drilled_test_sheet, drilled_test_text
 
 __all__ = [
     "FACTOR_LIMIT",
@@ -72,8 +82,6 @@ CELLS_FILE = "Deposit_Maps_Cells.parquet"
 FACTOR_LIMIT = 2.0
 #: Codes of the leading-model and coverage rasters beyond the models' own.
 NO_EVIDENCE, OUTSIDE = 254, 255
-#: The lowest a table on the test sheet reaches, in figure fractions: clear of the footer.
-PAGE_FLOOR = 0.07
 QUALIFICATION = (
     "Each cell is scored as the centre of a window treated as a detail area is: the evidence "
     "inside the window, judged by the deposit catalogue's rules against each run's ground "
@@ -102,6 +110,13 @@ _GROUP_WEIGHTS = "Relative weights"
 _GROUP_COVERAGE = "Coverage"
 #: How opaque the maps are drawn over the terrain's hillshade, so the relief reads through them.
 MAP_OPACITY = 0.85
+#: How faint the map of the deposit model ranked first draws ground where the evidence for the
+#: deposit models together against barren ground is weak (``deposit_bands.WEAK_BELOW``): as faint
+#: as the 3-D view draws what lies beyond a model's depth of investigation and the mineral-systems
+#: sheets draw cells short of a system's minimum. A display setting, not a scientific number.
+WEAK_OPACITY = 0.3
+#: The key's swatch for that faint ground, a neutral grey apart from every model's colour.
+WEAK_SWATCH = "#7f7f7f"
 #: How a drilled hole is drawn on the maps: its trace's width and its collar's size in points.
 HOLE_TRACE_WIDTH = 1.1
 HOLE_COLLAR_SIZE = 3.2
@@ -110,6 +125,13 @@ HOLE_COLLAR_SIZE = 3.2
 def _factor_scale(values) -> color_ramps.ColorScale:
     style = color_ramps.quantity_style("log10_bayes_factor", unit="log10", signed=True)
     return color_ramps.resolve_scale(style, values, limits=(-FACTOR_LIMIT, FACTOR_LIMIT))
+
+
+def _separation_scale(values) -> color_ramps.ColorScale:
+    # A ratio of the leading deposit model's weight over the second's is never below one, so it
+    # is drawn as a magnitude from a factor of 1 to the factor maps' limit of 100.
+    style = color_ramps.quantity_style("log10_weight_ratio", unit="log10")
+    return color_ramps.resolve_scale(style, values, limits=(0.0, FACTOR_LIMIT))
 
 
 def _weight_scale(values) -> color_ramps.ColorScale:
@@ -282,6 +304,61 @@ def _rasters(folder: Path, grid, values, compiled) -> tuple[list, dict[str, dict
     return project, records
 
 
+def _deposit_rasters(folder: Path, grid, values, compiled) -> tuple[list, dict[str, Any]]:
+    """The rasters of the maps that read the deposit models apart from barren ground in
+    ``folder/rasters``: their Bayes factor together against barren ground, the deposit model
+    ranked first with barren ground left out (coded as ``leading_model.tif`` codes each model)
+    and how far it stands above the second; with how the project lists each and what the
+    summary records of it."""
+
+    from mining_pipeline.products.qgis_project import style_from_scale
+
+    project: list[package_outputs.Raster] = []
+    records: dict[str, Any] = {}
+    for quantity, cells, scale_of, title in (
+        ("deposit_models_against_barren", values.deposits_against_barren, _factor_scale,
+         "Deposit models together against barren ground"),
+        ("leading_over_second", values.leading_over_second, _separation_scale,
+         "Leading deposit model over the second"),
+    ):  # fmt: skip
+        name = f"rasters/{quantity}.tif"
+        scale = scale_of(cells)
+        _write_raster(
+            folder / name, grid, [grid.spread(cells.astype(np.float32))], dtype="float32",
+            nodata=float("nan"),
+            tags={"quantity": quantity, "unit": "log10",
+                  "no_data": "NaN: outside the licence, or no family observes the cell"},
+        )  # fmt: skip
+        project.append(
+            package_outputs.Raster(
+                file=name, title=title, group="Summary",
+                style=style_from_scale(scale, opacity=MAP_OPACITY), visible=False,
+            )
+        )  # fmt: skip
+        records[quantity] = {"path": f"package/{name}", "colour_scale": scale.as_dict()}
+    classes = [
+        (code, "no family observes the cell, or the evidence rules out every deposit model", colour)
+        if code == NO_EVIDENCE
+        else (code, label, colour)
+        for code, label, colour in _leading_classes(compiled, values.models)
+        if code != 0
+    ]
+    codes = np.where(values.leading_deposit < 0, NO_EVIDENCE, values.leading_deposit + 1)
+    name = "rasters/leading_deposit_model.tif"
+    _write_raster(
+        folder / name, grid, [grid.spread(codes.astype(np.uint8), fill=OUTSIDE)], dtype="uint8",
+        nodata=OUTSIDE, tags={"classes": json.dumps(classes, ensure_ascii=False)},
+    )  # fmt: skip
+    project.append(
+        package_outputs.Raster(
+            file=name, title="Deposit model ranked first, barren ground left out",
+            group="Summary", style=_paletted(classes), visible=False,
+        )
+    )  # fmt: skip
+    records["leading_deposit_model"] = {"path": f"package/{name}", "classes": classes}
+    return project, records
+
+
 def _with_band(style, band: int):
     import dataclasses
 
@@ -348,17 +425,42 @@ def _hole_handles(context) -> list:
     ]  # fmt: skip
 
 
-def _model_sheet(context, model: str):
-    values, compiled = context["values"], context["compiled"]
-    index = values.models.index(model)
-    label = compiled.model.hypotheses[model]["label"]
-    page = _page(context, "Evidence against the other models", place=label)
-    cells = values.against_others[index]
-    scale = _factor_scale(cells)
+def _surface_sheet(
+    context,
+    title: str,
+    cells: np.ndarray,
+    scale: color_ramps.ColorScale,
+    *,
+    place: str | None = None,
+    scale_title: str,
+    scale_notes: Sequence[str],
+    notes: Sequence[str],
+):
+    """A map page of one value per cell (``cells``), drawn between the cell centres on
+    ``scale`` with its colour bar, the drilled holes keyed, and ``notes`` beside it."""
+
+    page = _page(context, title, place=place)
     map_sheets.draw_surface(
         page.axes, context["grid"].spread(cells), _extent(context), scale, frame=page.frame,
         alpha=MAP_OPACITY,
     )  # fmt: skip
+    sheet_package.side_column(
+        page,
+        colour_scale=scale,
+        scale_title=scale_title,
+        scale_notes=scale_notes,
+        key=_hole_handles(context),
+        notes=notes,
+    )
+    return page.figure
+
+
+def _model_sheet(context, model: str):
+    values, compiled = context["values"], context["compiled"]
+    index = values.models.index(model)
+    label = compiled.model.hypotheses[model]["label"]
+    cells = values.against_others[index]
+    scale = _factor_scale(cells)
     seen = np.isfinite(cells)
     test = [row for row in context["validation"].get("results", []) if row["model"] == model]
     notes = [
@@ -376,12 +478,15 @@ def _model_sheet(context, model: str):
     ]
     for row in test:
         if row["score"] == "against_others":
-            notes.append(_test_text(row, context["validation"].get("unit", "holes")))
+            notes.append(drilled_test_text(row, context["validation"].get("unit", "holes")))
     if not test:
         notes.append(f"Not yet tested on drilled holes: {context['validation_reason']}.")
-    sheet_package.side_column(
-        page,
-        colour_scale=scale,
+    return _surface_sheet(
+        context,
+        "Evidence against the other models",
+        cells,
+        scale,
+        place=label,
         scale_title="log10 Bayes factor against the others",
         scale_notes=[
             f"Bayes factor of the evidence within {context['window']:g} m of each cell under "
@@ -391,57 +496,8 @@ def _model_sheet(context, model: str):
             f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; factor above 1 in "
             f"{int((cells[seen] > 0).sum()):,}, above 10 in {int((cells[seen] > 1).sum()):,}.",
         ],
-        key=_hole_handles(context),
         notes=notes,
     )
-    return page.figure
-
-
-def _test_text(row: Mapping[str, Any], unit: str) -> str:
-    """What the drilled test found for one model and score, in a sentence or two."""
-
-    if row.get("auc") is None:
-        return f"Not tested on the drilled holes: {row.get('reason', 'no reason recorded')}."
-    span = _interval(row)
-    return (
-        f"Drilled test, each of the {row['places']} {unit} held out (see the test sheet): AUC "
-        f"{row['auc']:.2f} over {row['reaching']} that reach the cut and {row['not_reaching']} "
-        f"that do not ({f'95 % interval {span}' if span else 'no 95 % interval'}), p "
-        f"{_p(row.get('permutation_p_value'))} against permuted labels and "
-        f"{_p(row.get('shift_p_value'))} against the map shifted. "
-        f"{VERDICTS.get(row.get('verdict'), VERDICTS['undecided'])}"
-    )
-
-
-#: What each verdict of the drilled test (``deposit_map_validation._auc_test``) says, plainly.
-VERDICTS = {
-    "above chance": "Those that reach the cut score higher, more than chance explains.",
-    "below chance": (
-        "Those that reach the cut score lower, more than chance explains: the map points away "
-        "from them."
-    ),
-    "undecided": (
-        "Chance ranks them as well, so the test cannot decide: the drilling neither supports "
-        "nor contradicts this map."
-    ),
-}
-
-
-def _p(value) -> str:
-    """A p-value to two places, or to three below 0.01 (999 draws resolve 0.001)."""
-
-    if value is None:
-        return map_sheets.MISSING
-    return f"{float(value):.3f}" if float(value) < 0.01 else f"{float(value):.2f}"
-
-
-def _interval(row: Mapping[str, Any]) -> str | None:
-    """An AUC's 95 % interval as 'low to high', or ``None`` where no resample gave one."""
-
-    low, high = row.get("interval") or [None, None]
-    if low is None or high is None:
-        return None
-    return f"{float(low):.2f} to {float(high):.2f}"
 
 
 def _summary_sheet(context):
@@ -539,218 +595,189 @@ def _coverage_sheet(context):
     return page.figure
 
 
-def _validation_sheet(context):
-    from mining_pipeline.core.interpretation.deposit_map_validation import SCORES
+def _deposit_priors(compiled) -> tuple[float, float, bool]:
+    """The licence's prior of barren ground, that of its deposit models together, and whether
+    it gives every deposit model the same prior."""
 
-    figure = map_sheets.new_sheet()
-    map_sheets.titles(figure, context["project"], "The maps against the drilled holes")
-    validation = context["validation"]
-    results = validation.get("results", [])
-    if not results:
-        map_sheets.wrapped(
-            figure, [f"Not yet tested on drilled holes: {context['validation_reason']}."],
-            x=0.04, y=0.85, width=150, bottom=0.07, size=8,
-        )  # fmt: skip
-        return figure
-    label = context["compiled"].model.hypotheses
-    unit = validation.get("unit", "holes")
-    y = _notes_down(figure, _test_rules(context), x=0.04, y=0.86, width=200, size=6.8)
-    by_model: dict[str, dict[str, Mapping[str, Any]]] = {}
-    for row in results:
-        by_model.setdefault(row["model"], {})[row["score"]] = row
-    rows = [[
-        "Model", f"{unit.capitalize()} that reach the cut", f"{unit.capitalize()} that do not",
-        "AUC against the other models", "p, labels permuted", "p, map shifted", "95 % interval",
-        "AUC against barren ground", "p, labels permuted", "p, map shifted", "95 % interval",
-    ]]  # fmt: skip
-    for model, scored in by_model.items():
-        first = next(iter(scored.values()))
-        cut = bool(first.get("elements"))
-        cells = [
-            label[model]["label"],
-            str(first["reaching"]) if cut else map_sheets.MISSING,
-            str(first["not_reaching"]) if cut else map_sheets.MISSING,
-        ]
-        for name in SCORES:
-            row = scored.get(name, {})
-            if row.get("auc") is None:
-                cells += ["not tested", *[map_sheets.MISSING] * 3]
-                continue
-            cells += [
-                f"{row['auc']:.2f}", _p(row.get("permutation_p_value")),
-                _p(row.get("shift_p_value")), _interval(row) or map_sheets.MISSING,
-            ]  # fmt: skip
-        rows.append(cells)
-    y = sheet_tables.table(
-        figure, rows, x=0.04, y=y - 0.005,
-        widths=(0.255, 0.07, 0.075, 0.075, 0.055, 0.055, 0.07, 0.075, 0.055, 0.055, 0.07), size=6.8,
-    )  # fmt: skip
-    uncut = [model for model, scored in by_model.items()
-             if not next(iter(scored.values())).get("elements")]  # fmt: skip
-    sentences = [
-        _reading(label[model]["label"], scored, unit)
-        for model, scored in by_model.items()
-        if model not in uncut
-    ]
-    if uncut:
-        sentences.append(_uncut(context, uncut))
-    one = unit.removesuffix("s")
-    sentences.append(
-        f"Each {one} is scored by the mean of a model's map over its scored composites; the "
-        f"map fits nothing on the holes. AUC: how often a {one} that reaches "
-        f"the cut scores above one that does not (0.5 is chance, ties count half); its 95 % "
-        f"interval resamples whole {unit}. p: the share of {validation.get('draws')} references "
-        f"doing at least as well, the {unit}' labels permuted among them and the map shifted on "
-        f"a torus off them; the test decides where both fall to "
-        f"{validation.get('significance', 0.05):g} or below on the same side."
-    )
-    y = _notes_down(figure, sentences, x=0.04, y=y - 0.012, width=200, size=6.6)
-    _place_table(figure, context, by_model, y=y - 0.005)
-    return figure
+    priors = compiled.model.priors
+    deposits = [float(priors[key]) for key in compiled.model.keys if key != compiled.barren]
+    same = len(set(deposits)) == 1
+    return float(priors[compiled.barren]), float(sum(deposits)), same
 
 
-def _notes_down(figure, notes: Sequence[str], *, x: float, y: float, width: int,
-                size: float) -> float:  # fmt: skip
-    """``notes`` from ``y`` down, wrapped to ``width`` characters, half a line apart, as
-    ``map_sheets.wrapped`` sets them; returns the ``y`` below the last."""
+def _weak(log10_factors) -> np.ndarray:
+    """Whether each Bayes factor, given by its log10 as the maps hold it, lies below every band
+    of evidence (``deposit_bands.below_bands``); a cell without a value is not."""
 
-    step = size * 1.45 / (map_sheets.SHEET_SIZE_IN[1] * 72)
-    for note in notes:
-        for line in map_sheets.wrap_note(note, width):
-            figure.text(x, y, line, fontsize=size, va="top", color="#222222")
-            y -= step
-        y -= step * 0.5
-    return y
+    with np.errstate(over="ignore"):
+        return below_bands(np.power(10.0, log10_factors))
 
 
-def _test_rules(context) -> list[str]:
-    """The test sheet's opening notes: what reaching the cut means, the cuts, the drilling read
-    and the holes counted as one place."""
+def _weak_words() -> str:
+    """What the weak band is, as the sheets say it."""
 
-    validation, drilling = context["validation"], context["drilling"]
-    cuts = drilling.get("cuts") or {}
-    depth = drilling.get("depth_m") or list(context["depth"])
-    minimum = float(validation.get("minimum_intersection_m") or 0.0)
-    rules = [
-        f"A hole reaches the cut for a model where {validation.get('rule')}, between "
-        f"{depth[0]:g} and {depth[1]:g} m below its collar (the depth the maps' geophysical "
-        "evidence reads). Cuts: "
-        + ", ".join(f"{element} {item['ppm']:g} ppm" for element, item in cuts.items())
-        + ". This says only that core pXRF read the metal above a background fence; it is not "
-        "an assayed intercept and implies no grade or tonnage (JORC Code)."
-    ]
-    if drilling.get("read"):
-        length = drilling.get("composite_m")
-
-        def count(key: str) -> str:
-            value = drilling.get(key)
-            return f"{value:,}" if isinstance(value, int) else str(value)
-
-        line = (
-            f"Drilling: {drilling.get('run')}, {count('holes_with_intervals')} holes with "
-            f"{count('intervals')} {f'{length:g} m ' if length else ''}composites of core "
-            f"pXRF in that depth on the {drilling.get('reference_scale')} scale, made as the drill "
-            f"calculation composites its analyses; {count('intervals_reaching_cut')} of "
-            "them reach a cut"
-        )
-        if minimum > 0:
-            line += (
-                f", {count('intervals_in_intersections')} of them in runs of at least "
-                f"{minimum:g} m without a break"
-            )
-        rules.append(f"{line}. {drilling.get('basis') or ''}".strip())
-    places = validation.get("places", [])
-    merged = [row["place"] for row in places if len(row["holes"]) > 1]
-    if merged:
-        rules.append(
-            "Holes whose scored composites lie mostly in the same cells of the map (at least "
-            f"{validation.get('place_overlap', 0.5):.0%} of each one's score) count as one "
-            f"place, scored once and reaching the cut where any of them does: "
-            f"{'; '.join(merged)}. The {sum(len(row['holes']) for row in places)} holes are "
-            f"{len(places)} places."
-        )
-    return rules
-
-
-def _uncut(context, models: Sequence[str]) -> str:
-    """One sentence for every model none of whose commodities has a declared cut, naming each
-    model's commodities, rather than a sentence each that repeats the cuts."""
-
-    compiled = context["compiled"]
-    label = compiled.model.hypotheses
-    named = "; ".join(
-        f"{label[model]['label']}, with {', '.join(compiled.catalogue.models[model].commodities)}"
-        for model in models
-    )
-    cuts = ", ".join(context["drilling"].get("cuts") or {})
     return (
-        f"Not tested, since no cut is declared for any of their commodities: {named}. Cuts are "
-        f"declared for {cuts}."
+        "not worth more than a bare mention on the scale of Kass and Raftery (1995), by which "
+        "the 3-D view glows its bodies"
     )
 
 
-def _reading(name: str, scored: Mapping[str, Mapping[str, Any]], unit: str) -> str:
-    """One model's result in words: why it is not tested, or its AUCs with their p-values and
-    what they decide."""
+def _deposits_sheet(context):
+    """The deposit models together against barren ground: log10 of their Bayes factor."""
 
-    first = next(iter(scored.values()))
-    if first.get("auc") is None:
-        return f"{name} is not tested: {first.get('reason', 'no reason recorded')}."
-    parts = []
-    for score, title in (("against_others", "against the other models"),
-                         ("against_barren", "against barren ground")):  # fmt: skip
-        row = scored.get(score)
-        if row is not None and row.get("auc") is not None:
-            parts.append(
-                f"AUC {row['auc']:.2f} {title} (p {_p(row.get('permutation_p_value'))} and "
-                f"{_p(row.get('shift_p_value'))})"
-            )
-    verdicts = {row.get("verdict", "undecided") for row in scored.values()}
-    verdict = verdicts.pop() if len(verdicts) == 1 else "undecided"
-    return (
-        f"{name}: {' and '.join(parts)} over {first['reaching']} {unit} that reach the cut and "
-        f"{first['not_reaching']} that do not. {VERDICTS.get(verdict, VERDICTS['undecided'])}"
+    values, compiled = context["values"], context["compiled"]
+    cells = values.deposits_against_barren
+    seen = ~np.isnan(cells)
+    weak = _weak(cells)
+    barren, deposits, _same = _deposit_priors(compiled)
+    label = compiled.model.hypotheses[compiled.barren]["label"]
+    return _surface_sheet(
+        context,
+        "Evidence for the deposit models together against barren ground",
+        cells,
+        _factor_scale(cells),
+        scale_title="log10 Bayes factor against barren ground",
+        scale_notes=[
+            f"Bayes factor of the evidence within {context['window']:g} m of each cell under the "
+            "licence's deposit models together, each weighted by its prior, against barren "
+            f"ground ({label}): above 1 (red) the window's evidence is likelier under the "
+            "deposit models, below 1 (blue) under barren ground. 2 on the scale is a factor of "
+            "100, -2 one of 1/100.",
+            f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; factor above 1 in "
+            f"{int((cells[seen] > 0).sum()):,}, {factor_text(WEAK_BELOW)} or more in "
+            f"{int((seen & ~weak).sum()):,}, above 10 in {int((cells[seen] > 1).sum()):,}.",
+        ],
+        notes=[
+            "A Bayes factor, not the odds under the priors: the licence's prior odds of the "
+            f"deposit models against barren ground ({deposits:.2f} to {barren:.2f}) are left "
+            "out, so the map reads on the scale of each model's own map; the odds under the "
+            f"priors are the factor times {deposits / barren:.2f}. It is barren ground's factor "
+            "against the other models turned over.",
+            "It says how much better the deposit models explain the window's evidence than "
+            "barren ground does, by the catalogue's drafted likelihoods; it is not the "
+            "probability of a deposit, and a geophysical or geochemical response is not "
+            "mineralisation.",
+            between_centres_note(context["cell"]),
+        ],
     )
 
 
-def _place_table(figure, context, by_model, *, y: float) -> None:
-    """Each place's holes, composites scored and, per model with a cut, whether it reaches the
-    cut and its map's score against the other models, as many as the sheet holds."""
+def _leading_deposit_sheet(context):
+    """The deposit model ranked first with barren ground left out, faint where the evidence for
+    the deposit models together against barren ground is weak."""
 
-    validation = context["validation"]
-    places = validation.get("places", [])
-    models = [model for model, scored in by_model.items()
-              if next(iter(scored.values())).get("elements")]  # fmt: skip
-    if not places or not models:
-        return
-    label = context["compiled"].model.hypotheses
-    unit = validation.get("unit", "holes")
-    rows = [[
-        unit.removesuffix("s").capitalize(), "Composites scored",
-        *(f"{label[model]['label']}: reaches the cut; log10 Bayes factor against the others"
-          for model in models),
-    ]]  # fmt: skip
-    for place in places:
-        cells = [place["place"], str(place["intervals_scored"])]
-        for model in models:
-            reached = place.get(f"reaches:{model}")
-            word = map_sheets.MISSING if reached is None else ("reaches" if reached else "does not")
-            cells.append(f"{word}; {place[f'against_others:{model}']:+.2f}")
-        rows.append(cells)
-    size = 6.4
-    widths = (0.14, 0.07, *([min(0.2, 0.72 / len(models))] * len(models)))
-    # A line is kept under the table for the word on the places it leaves out.
-    room = y - PAGE_FLOOR - sheet_tables.table_line(size)
-    heading = sheet_tables.table_rows(rows[:1], widths=widths, size=size)
-    shown = sheet_tables.table_pages(rows, widths=widths, size=size, room=room)[0]
-    if shown and sheet_tables.table_height([*heading, shown[0]], size=size) > room:
-        shown = []
-    bottom = sheet_tables.table(figure, [*heading, *shown], x=0.04, y=y, widths=widths, size=size)
-    if len(rows) - 1 > len(shown):
-        figure.text(
-            0.04, bottom, f"and {len(rows) - 1 - len(shown)} more {unit} in the drilled test's "
-            "table that comes with the package", fontsize=size, va="top", style="italic",
+    from matplotlib.patches import Patch
+
+    values, compiled = context["values"], context["compiled"]
+    labels = compiled.model.hypotheses
+    deposits = [index for index, model in enumerate(values.models) if model != compiled.barren]
+    colours = {
+        place: color_ramps.deposit_colour(values.models[index])
+        for place, index in enumerate(deposits)
+    }
+    page = _page(context, "The deposit model ranked first, barren ground left out")
+    grid = context["grid"]
+    layers = [grid.spread(values.weights[index]) for index in deposits]
+    layers.append(grid.spread(values.deposits_against_barren))
+
+    def classes(weak: bool):
+        # Each square takes the deposit model whose interpolated relative weight is the largest,
+        # as the summary map ranks every model, and is drawn in this pass only where the
+        # interpolated factor of the deposit models together is (or is not) weak.
+        def chosen(drawn):
+            weights = drawn[:-1]
+            first = np.argmax(np.where(np.isfinite(weights), weights, -np.inf), axis=0)
+            return np.where(_weak(drawn[-1]) == weak, first, -1)
+
+        return chosen
+
+    drawn: set[int] = set()
+    for weak, alpha in ((False, MAP_OPACITY), (True, WEAK_OPACITY)):
+        _image, found = map_sheets.draw_classes(
+            page.axes, layers, _extent(context), colours, classify=classes(weak),
+            frame=page.frame, alpha=alpha,
         )  # fmt: skip
+        drawn.update(found)
+    key = [
+        Patch(facecolor=colours[place], alpha=MAP_OPACITY,
+              label=labels[values.models[deposits[place]]]["label"])
+        for place in sorted(drawn)
+    ]  # fmt: skip
+    if drawn:
+        key.append(
+            Patch(facecolor=WEAK_SWATCH, alpha=WEAK_OPACITY,
+                  label=f"Faint: below {factor_text(WEAK_BELOW)} against barren ground")
+        )  # fmt: skip
+    seen = values.leading_deposit >= 0
+    weak = _weak(values.deposits_against_barren) & seen
+    counts = "; ".join(
+        f"{labels[values.models[index]]['label']} {int(ranked.sum()):,}"
+        f" ({int((ranked & weak).sum()):,} faint)"
+        for index in deposits
+        if (ranked := values.leading_deposit == index).any()
+    )
+    sheet_package.side_column(
+        page,
+        key=[*key, *_hole_handles(context)],
+        notes=[
+            "Each point is in the colour of the deposit model with the largest relative weight "
+            "under the licence's priors there, barren ground left out. It names the relatively "
+            "most plausible deposit model, not that the ground is mineralised: read it with the "
+            "map of the deposit models together against barren ground and the coverage.",
+            "Drawn faint where the Bayes factor of the deposit models together against barren "
+            f"ground is below {factor_text(WEAK_BELOW)} ({_weak_words()}): there the evidence "
+            "barely favours, or does not favour, any deposit model over barren ground. Faint: "
+            f"{int(weak.sum()):,} of {int(seen.sum()):,} cells.",
+            f"Cells where each model ranks first: {counts}." if counts else "",
+            between_centres_note(context["cell"]),
+        ],
+    )
+    return page.figure
+
+
+def _separation_sheet(context):
+    """How far the leading deposit model stands above the second: log10 of their weights'
+    ratio."""
+
+    values, compiled = context["values"], context["compiled"]
+    cells = values.leading_over_second
+    seen = ~np.isnan(cells)
+    weak = _weak(cells) & seen
+    _barren, _deposits, same = _deposit_priors(compiled)
+    priors = (
+        "The licence gives its deposit models one prior, so the ratio is the Bayes factor "
+        "between the two, the evidence's alone."
+        if same
+        else "The licence's priors differ among its deposit models, so the ratio is the Bayes "
+        "factor between the two times the ratio of their priors."
+    )
+    return _surface_sheet(
+        context,
+        "How far the leading deposit model stands above the second",
+        cells,
+        _separation_scale(cells),
+        scale_title="log10 weight of the first over the second",
+        scale_notes=[
+            "Relative weight of the deposit model ranked first at each cell, barren ground left "
+            "out, over that of the second, under the licence's priors: 0 where the two weigh "
+            "the same, 1 where the first weighs 10 times the second; 2, a factor of 100, and "
+            "more are drawn alike.",
+            f"Cells with a second deposit model: {int(seen.sum()):,} of {seen.size:,}; the "
+            f"first less than {factor_text(WEAK_BELOW)} times the second in "
+            f"{int(weak.sum()):,} ({_weak_words()}), 10 times or more in "
+            f"{int((cells[seen] >= 1).sum()):,}.",
+        ],
+        notes=[
+            "A small value says the evidence does not separate the two: the map of the deposit "
+            "model ranked first then names the first with little more support than the second.",
+            priors,
+            ""
+            if seen.any()
+            else "No cell holds a second deposit model the evidence leaves possible, so the map "
+            "is empty.",
+            between_centres_note(context["cell"]),
+        ],
+    )
 
 
 def _methods(context) -> list[str]:
@@ -779,6 +806,7 @@ def _methods(context) -> list[str]:
         "independent given the model. A model's map is its Bayes factor against the others "
         "together (each by its prior) and against barren ground, with its relative weight "
         "under the licence's priors.",
+        *_deposit_methods(context),
         "Where no inverted magnetic model covers a window, the magnetic family does not "
         "observe it: a 2-D grid is not read in its place, since no grid of a licence is "
         "qualified to score.",
@@ -796,8 +824,55 @@ def _methods(context) -> list[str]:
         "sheets draw each map as an image interpolated bilinearly between the cell centres, its "
         "weights taken over the centres that hold a value, never into a cell nothing observes; "
         "the model ranked first is the model whose interpolated relative weight is the largest, "
+        "the deposit model ranked first likewise among the deposit models, faint where the "
+        "interpolated factor of the deposit models together against barren ground is below "
+        f"{factor_text(WEAK_BELOW)}, "
         "and the coverage the interpolated count of families rounded. Nothing is contoured. The "
         "rasters keep the cells, the values every number is read from.",
+    ]
+
+
+def _deposit_methods(context) -> list[str]:
+    """What the three maps that read the deposit models apart from barren ground are, and which
+    of the catalogue's models the run scored."""
+
+    compiled, values = context["compiled"], context["values"]
+    labels = compiled.model.hypotheses
+    barren, deposits, same = _deposit_priors(compiled)
+    scored = [labels[model]["label"] for model in values.models if model != compiled.barren]
+    others = "; ".join(context["not_scored"][key] for key in context["not_scored"])
+    return [
+        "The deposit models together against barren ground: log10 of the Bayes factor of the "
+        "window's evidence under the licence's deposit models, each weighted by its share of "
+        "their priors, against barren ground, which is barren ground's factor against the "
+        "other models turned over. It is a Bayes factor rather than the odds under the priors "
+        "(the deposit models' relative weights over barren ground's), so the prior odds "
+        f"({deposits:.2f} to {barren:.2f}) do not enter it and it reads on the scale of each "
+        "model's own map; the odds under the priors are the factor times those prior odds.",
+        "The deposit model ranked first, barren ground left out: the deposit model of the "
+        "largest relative weight under the licence's priors, ties to the model listed first. It "
+        "names the relatively most plausible deposit model, never that a cell is mineralised, "
+        "and is read with the map of the deposit models together against barren ground and the "
+        "coverage. It is drawn faint where that factor is below "
+        f"{factor_text(WEAK_BELOW)} ({_weak_words()}).",
+        "How far the leading deposit model stands above the second: log10 of its relative "
+        "weight over the second's, 0 where they weigh the same; a small value says the evidence "
+        "does not separate them. "
+        + (
+            "The licence gives its deposit models one prior, so it is the Bayes factor between "
+            "the two."
+            if same
+            else "The licence's priors differ among its deposit models, so it is the Bayes "
+            "factor between the two times the ratio of their priors."
+        ),
+        f"Deposit models scored for this licence: {'; '.join(scored)}; and barren ground, "
+        f"{labels[compiled.barren]['label']}. "
+        + (
+            f"Deposit-model catalogue version {compiled.catalogue.version}, models not scored "
+            f"for this licence: {others}."
+            if others
+            else "The licence scores every model of the catalogue."
+        ),
     ]
 
 
@@ -886,6 +961,13 @@ def _cells_table(grid, scores, values) -> pd.DataFrame:
         frame[f"against_others:{model}"] = values.against_others[index]
         frame[f"against_barren:{model}"] = values.against_barren[index]
         frame[f"weight:{model}"] = values.weights[index]
+    # The maps that read the deposit models apart from barren ground come last, so every column
+    # written before them keeps its place.
+    frame["deposit_models_against_barren"] = values.deposits_against_barren
+    for column, ranked in (("leading_deposit_model", values.leading_deposit),
+                           ("second_deposit_model", values.second_deposit)):  # fmt: skip
+        frame[column] = [values.models[index] if index >= 0 else None for index in ranked]
+    frame["leading_over_second"] = values.leading_over_second
     return pd.DataFrame(frame)
 
 
@@ -996,6 +1078,54 @@ def _holes(collars: pd.DataFrame | None, validation: Mapping[str, Any]) -> pd.Da
     return holes.rename(columns=lambda column: str(column).replace(":", "__"))
 
 
+def _deposit_facts(values, compiled, records: Mapping[str, Any]) -> dict[str, Any]:
+    """What the summary records of the maps that read the deposit models apart from barren
+    ground: their rasters, the weak band's bound and basis, and the cells each counts."""
+
+    together = values.deposits_against_barren
+    seen = ~np.isnan(together)
+    weak = _weak(together) & seen
+    close = _weak(values.leading_over_second)
+    ranked = values.leading_deposit >= 0
+    return {
+        **records,
+        "definitions": {
+            "deposit_models_against_barren": (
+                "log10 Bayes factor of the deposit models together, each weighted by its share "
+                "of their priors, against barren ground; barren ground's factor against the "
+                "others turned over; the prior odds are left out"
+            ),
+            "leading_deposit_model": (
+                "the deposit model of the largest relative weight under the licence's priors, "
+                "barren ground left out, ties to the model listed first; not a statement that "
+                "the cell is mineralised"
+            ),
+            "leading_over_second": (
+                "log10 of the leading deposit model's relative weight over the second's"
+            ),
+        },
+        "weak_below": WEAK_BELOW,
+        "weak_basis": (
+            "Kass and Raftery (1995, section 3.2): a Bayes factor below 3 is not worth more than "
+            "a bare mention; the lowest band of deposit_bands.EVIDENCE_BANDS, by which the 3-D "
+            "view glows its bodies"
+        ),
+        "cells_observed": int(seen.sum()),
+        "cells_above_1": int((together[seen] > 0).sum()),
+        "cells_weak": int(weak.sum()),
+        "cells_ranked_first": {
+            model: int((values.leading_deposit == index).sum())
+            for index, model in enumerate(values.models)
+            if model != compiled.barren
+        },
+        "cells_faint": int((weak & ranked).sum()),
+        "cells_with_second": int((values.second_deposit >= 0).sum()),
+        # The cells where the leading deposit model's weight is less than ``weak_below`` times
+        # the second's.
+        "cells_separation_weak": int(close.sum()),
+    }
+
+
 def write_maps(
     output: Path,
     *,
@@ -1026,6 +1156,9 @@ def write_maps(
     values = scores.maps()
     stem = f"{sheet_package.safe_name(spec.project, 'Licence')}_Deposit_Maps"
     project_rasters, raster_records = _rasters(folder, grid, values, compiled)
+    deposit_rasters, deposit_records = _deposit_rasters(folder, grid, values, compiled)
+    # Listed in the project after the model ranked first, ahead of the models' own maps.
+    project_rasters[1:1] = deposit_rasters
     cells = _cells_table(grid, scores, values)
     atomic_bytes(output / CELLS_FILE, cells.to_parquet(index=False))
     holes = _holes(collars, validation)
@@ -1045,16 +1178,24 @@ def write_maps(
         "surface_reach": list(record.get("surface_reach") or []),
         "populations": list(record.get("populations") or []),
         "drilling": dict(record.get("drilling") or {}),
+        # The catalogue's models the run did not score, read from the catalogue it was bound to.
+        "not_scored": {
+            key: model.label for key, model in compiled.catalogue.models.items()
+            if key not in values.models
+        },
     }  # fmt: skip
     deposit_models = [model for model in values.models if model != compiled.barren]
     sheets = [
         sheet_package.Sheet("Summary", lambda: _summary_sheet(context)),
         sheet_package.Sheet("Coverage", lambda: _coverage_sheet(context)),
+        sheet_package.Sheet("Deposit_Models_Against_Barren", lambda: _deposits_sheet(context)),
+        sheet_package.Sheet("Leading_Deposit_Model", lambda: _leading_deposit_sheet(context)),
+        sheet_package.Sheet("Leading_Over_Second", lambda: _separation_sheet(context)),
         *(
             sheet_package.Sheet(f"Model_{model}", lambda model=model: _model_sheet(context, model))
             for model in deposit_models
         ),
-        sheet_package.Sheet("Drilled_Test", lambda: _validation_sheet(context)),
+        sheet_package.Sheet("Drilled_Test", lambda: drilled_test_sheet(context)),
     ]
     runs, files = provenance
     sources_name = f"{stem}_Sources.csv"
@@ -1161,6 +1302,11 @@ def write_maps(
         "families": family_rows,
         "models": model_rows,
         "rasters": raster_records,
+        "deposit_models_together": _deposit_facts(values, compiled, deposit_records),
+        "models_not_scored": [
+            {"model": key, "label": label, "status": "not scored for this licence"}
+            for key, label in context["not_scored"].items()
+        ],
         "factor_limit_log10": FACTOR_LIMIT,
         "between_centres": {
             "rule": between_centres.display_standard().interpolation,
