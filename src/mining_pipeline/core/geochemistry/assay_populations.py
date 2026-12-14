@@ -964,7 +964,7 @@ def unit_composites(observations: pd.DataFrame, *, minimum_coverage: float) -> p
     result below that bound (``censored``, ``detection_limit_ppm``), as a laboratory's ``<x``
     is; where part is over range its value is at least its lower bound (``over_limit``). Its
     ``low_ppm`` and ``high_ppm`` give the range either way (``high_ppm`` empty where a limit is
-    unknown)."""
+    unknown or part is over range, since nothing bounds a result above its ceiling)."""
 
     from mining_pipeline.core.drilling.hole_analyses import censored_composites, composite_range
 
@@ -1023,7 +1023,9 @@ def unit_composites(observations: pd.DataFrame, *, minimum_coverage: float) -> p
                 "detection_limit_ppm": float(high[0]) if share > 0 and not over else math.nan,
                 "over_limit": over,
                 "low_ppm": float(low[0]),
-                "high_ppm": float(high[0]),
+                # A result over range lies somewhere above its ceiling, so no finite upper bound
+                # is known for a composite holding one.
+                "high_ppm": math.nan if over else float(high[0]),
                 "censored_share": share,
                 "coverage": float(table.value_coverage.iloc[0]),
                 "easting": float(np.average(block.easting.to_numpy(float), weights=weight)),

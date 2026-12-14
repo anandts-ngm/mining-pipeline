@@ -781,3 +781,61 @@ def test_an_interval_register_names_its_unit_from_and_to_together(tmp_path):
     path.write_text(json.dumps(spec), encoding="utf-8")
     with pytest.raises(ValidationError, match="names all of"):
         load_assay_spec(path)
+
+
+def _intervals(*rows):
+    """Interval results of one unit: (from, to, value, censored, limit, over)."""
+
+    return pd.DataFrame(
+        [
+            {
+                "unit_id": "TR1",
+                "sample_id": f"S{n}",
+                "element": "Cu",
+                "method": "IC40A",
+                "from_m": start,
+                "to_m": end,
+                "value_ppm": value,
+                "censored": censored,
+                "detection_limit_ppm": limit,
+                "over_limit": over,
+                "easting": 0.0,
+                "northing": 0.0,
+            }
+            for n, (start, end, value, censored, limit, over) in enumerate(rows)
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "low", "high", "censored", "over"),
+    [
+        # Fully measured: one value, both bounds on it.
+        ([(0, 2, 4.0, False, 0.5, False), (2, 4, 8.0, False, 0.5, False)], 6.0, 6.0, False, False),
+        # Below detection in part: between 1 and 1 + 2/2.
+        ([(0, 2, 2.0, False, 0.5, False), (2, 4, 0.0, True, 2.0, False)], 1.0, 2.0, True, False),
+        # Over range in part: at least (2 + 10) / 2, with no finite upper bound.
+        ([(0, 2, 2.0, False, 0.5, False), (2, 4, 10.0, False, 0.5, True)], 6.0, None, False, True),
+        # Both: at least (0 + 10) / 2, still open above.
+        ([(0, 2, 0.0, True, 2.0, False), (2, 4, 10.0, False, 0.5, True)], 5.0, None, False, True),
+        # Unequal lengths: (1 x 2 + 3 x 10) / 4.
+        ([(0, 1, 2.0, False, 0.5, False), (1, 4, 10.0, False, 0.5, True)], 8.0, None, False, True),
+    ],
+)
+def test_a_unit_composite_carries_the_bounds_its_intervals_leave_open(
+    rows, low, high, censored, over
+):
+    """CHEM-11: a result over range is known only to lie above its ceiling, so a composite
+    holding one has a lower bound and no finite upper bound."""
+
+    from mining_pipeline.core.geochemistry.assay_populations import unit_composites
+
+    composite = unit_composites(_intervals(*rows), minimum_coverage=0.5).iloc[0]
+    assert composite.low_ppm == pytest.approx(low)
+    if high is None:
+        assert np.isnan(composite.high_ppm)
+    else:
+        assert composite.high_ppm == pytest.approx(high)
+    assert bool(composite.censored) is censored and bool(composite.over_limit) is over
+    if over:
+        assert composite.value_ppm == pytest.approx(low)
