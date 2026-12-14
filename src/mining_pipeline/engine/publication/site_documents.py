@@ -109,6 +109,17 @@ class _Deliverable(BaseModel):
     #: Why a deliverable is kept beside the current set on purpose (``release_set``): it stays a
     #: deliverable but offers no document, so no superseded design is handed out as current.
     historical: str | None = None
+    #: The run ``what`` was written for, where an update moved the entry to a later run and its
+    #: words were not written again (``update_record.repoint``).
+    what_written_for: str | None = None
+
+    @property
+    def described(self) -> str:
+        """``what`` as the site shows it: said to be written for an earlier run where it was."""
+
+        if not self.what or self.what_written_for in (None, self.run_id):
+            return self.what
+        return f"Written for run {self.what_written_for}, not yet for this run: {self.what}"
 
 
 class _DeliverablesFile(BaseModel):
@@ -318,7 +329,7 @@ def _run_documents(entry: _Deliverable, workspace: Path) -> list[SiteDocument]:
                 kind=PROJECT,
                 group=PROJECT_GROUP,
                 title=f"{_readable(stem)} QGIS project",
-                what=entry.what,
+                what=entry.described,
                 run_id=layout.run_id,
                 run=layout.run_dir,
                 manifest_sha256=manifest_sha256,
@@ -336,7 +347,7 @@ def _run_documents(entry: _Deliverable, workspace: Path) -> list[SiteDocument]:
                 kind=PDF,
                 group=PACKAGE_SUBJECTS.get(package, OTHER),
                 title=_readable(PurePosixPath(relative).stem),
-                what=entry.what,
+                what=entry.described,
                 run_id=layout.run_id,
                 run=layout.run_dir,
                 manifest_sha256=manifest_sha256,

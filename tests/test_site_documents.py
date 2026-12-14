@@ -568,3 +568,25 @@ def test_the_site_command_publishes_rolls_back_and_reports_documents(
     back = runner.invoke(app, ["site", "rollback", "--documents", *site])
     assert back.exit_code == 0, back.output
     assert server.documents.current[LICENCE] == earlier
+
+
+def test_a_description_written_for_an_earlier_run_says_so_on_the_site(tmp_path):
+    """REL-03: an entry an update moved to a later run keeps words written for the earlier one;
+    the documents page and manifest say which run they were written for, until the words are
+    written again for the run the entry names."""
+
+    path = tmp_path / "test_licence.json"
+    entries = [
+        {"run_id": "hyp-72-r1", "what": "Catalogue 1.4.0: 21 bodies", "run": "a",
+         "what_written_for": "hyp-21-r1"},
+        {"run_id": "hyp-80-r1", "what": "Catalogue 1.6.0: 80 bodies", "run": "b",
+         "what_written_for": "hyp-80-r1"},
+        {"run_id": "hyp-90-r1", "what": "Catalogue 1.6.0: 90 bodies", "run": "c"},
+    ]  # fmt: skip
+    path.write_text(json.dumps({"licence": "Test", "deliverables": entries}), encoding="utf-8")
+    moved, current, plain = load_deliverables(path, "test-licence").entries
+    assert moved.described == (
+        "Written for run hyp-21-r1, not yet for this run: Catalogue 1.4.0: 21 bodies"
+    )
+    assert current.described == "Catalogue 1.6.0: 80 bodies"
+    assert plain.described == "Catalogue 1.6.0: 90 bodies"

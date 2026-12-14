@@ -120,7 +120,11 @@ def _folder_key(text: object) -> str:
 def repoint(entries: list[dict[str, Any]], replacement: dict[str, RunFolder]) -> dict[str, Any]:
     """``entries`` with each one naming a superseded run moved to its new run, and the moves.
 
-    An entry marked historical is kept on purpose beside the current set and stays on its run."""
+    An entry marked historical is kept on purpose beside the current set and stays on its run.
+    A moved entry keeps its ``what``, words written for the run it named, so it records that run
+    as ``what_written_for`` (the first one, through later moves) until the words are written
+    again for the run it names and the mark is removed; ``descriptions_to_review`` lists every
+    entry so marked (REL-03)."""
 
     kept: list[dict[str, Any]] = []
     where: dict[str, int] = {}
@@ -130,7 +134,13 @@ def repoint(entries: list[dict[str, Any]], replacement: dict[str, RunFolder]) ->
         new = None if "historical" in entry else replacement.get(_folder_key(entry.get("run", "")))
         if new is not None:
             moved.append({"from": str(entry.get("run_id")), "to": new.run_id})
-            entry = {**entry, "run_id": new.run_id, "run": new.path.as_posix()}
+            written_for = str(entry.get("what_written_for") or entry.get("run_id"))
+            entry = {
+                **entry,
+                "run_id": new.run_id,
+                "run": new.path.as_posix(),
+                "what_written_for": written_for,
+            }
         key = _folder_key(entry.get("run", ""))
         if key not in where:
             where[key] = len(kept)
@@ -147,7 +157,12 @@ def repoint(entries: list[dict[str, Any]], replacement: dict[str, RunFolder]) ->
                 "dropped": str(entry.get("what", "")),
             }
         )
-    return {"entries": kept, "repointed": moved, "merged": merged}
+    review = [
+        {"run_id": str(entry.get("run_id")), "what_written_for": str(entry["what_written_for"])}
+        for entry in kept
+        if entry.get("what_written_for") not in (None, entry.get("run_id"))
+    ]
+    return {"entries": kept, "repointed": moved, "merged": merged, "descriptions_to_review": review}
 
 
 def record_update(
@@ -202,6 +217,7 @@ def record_update(
         "backups": backups,
         "repointed": result["repointed"],
         "merged": result["merged"],
+        "descriptions_to_review": result["descriptions_to_review"],
         "runs": {name: run.path.as_posix() for name, run in runs.items()},
         "left": sorted(left),
         "next": next_steps(graph, chain, runs),

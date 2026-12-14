@@ -842,7 +842,41 @@ def test_an_entry_marked_historical_stays_on_its_run(tmp_path):
 
     result = repoint([entry], replacement)
 
-    assert result == {"entries": [entry], "repointed": [], "merged": []}
+    assert result == {
+        "entries": [entry], "repointed": [], "merged": [], "descriptions_to_review": []
+    }  # fmt: skip
+
+
+def test_a_repointed_description_stays_attached_to_the_run_it_was_written_for(tmp_path):
+    """REL-03: repointing moves an entry's run but not its words, which describe the earlier
+    run (its catalogue, its body count). The entry records the run its words were written for,
+    kept through later repoints, and the moves list it for review."""
+
+    entry = {
+        "run_id": "hyp-21-r1",
+        "what": "Deposit hypotheses on catalogue 1.4.0: 21 bodies",
+        "run": (tmp_path / "hyp-21-r1").as_posix(),
+    }
+    first = {str(comparison_key(str(tmp_path / "hyp-21-r1"))): RunFolder(tmp_path, "hyp-72-r1")}
+
+    moved = repoint([entry], first)
+
+    (once,) = moved["entries"]
+    assert once["run_id"] == "hyp-72-r1" and once["what"] == entry["what"]
+    assert once["what_written_for"] == "hyp-21-r1"
+    assert moved["repointed"] == [{"from": "hyp-21-r1", "to": "hyp-72-r1"}]
+    assert moved["descriptions_to_review"] == [
+        {"run_id": "hyp-72-r1", "what_written_for": "hyp-21-r1"}
+    ]
+    second = {str(comparison_key(str(tmp_path / "hyp-72-r1"))): RunFolder(tmp_path, "hyp-73-r1")}
+    (twice,) = repoint([once], second)["entries"]
+    assert twice["run_id"] == "hyp-73-r1" and twice["what_written_for"] == "hyp-21-r1"
+    # Words rewritten for the run they name drop the mark, and a later move marks them again.
+    rewritten = {**twice, "what": "Deposit hypotheses on catalogue 1.6.0: 72 bodies"}
+    rewritten.pop("what_written_for")
+    third = {str(comparison_key(str(tmp_path / "hyp-73-r1"))): RunFolder(tmp_path, "hyp-74-r1")}
+    (again,) = repoint([rewritten], third)["entries"]
+    assert again["what_written_for"] == "hyp-73-r1"
 
 
 def test_two_entries_on_one_new_run_keep_the_one_that_offers_documents(tmp_path):
