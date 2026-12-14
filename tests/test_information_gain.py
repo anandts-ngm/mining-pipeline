@@ -464,33 +464,51 @@ def test_the_declared_target_reading_is_the_standard_s_and_says_it_is_a_judgemen
         TrajectorySearch(mineralised_base_rate=1.0)
 
 
-def test_an_information_gain_is_said_in_plain_words_with_its_number():
-    """The drill design pages and the trench Methods said "information 2.363 nats", which reads
-    as jargon (documents audit of 5 December 2026, N-L11): a gain is said as how far the logging
-    narrows the competing interpretations, by 1 - e^-g, with its number in nats beside it."""
+def test_an_information_gain_is_said_in_nats_and_never_as_a_share_narrowed():
+    """Gains were worded "expected to narrow the competing interpretations by about 92%", from
+    1 - e^-g, a share the gain does not define (review of the Nudengiin Khar packages, approved
+    14 December 2026). A gain is said in nats, how much the logging is expected to tell, and
+    one that rounds to nought tells nothing."""
 
-    from mining_pipeline.core.drilling.information import information_words
+    from mining_pipeline.core.drilling import information
+    from mining_pipeline.core.drilling.information import information_cell, information_words
 
     assert information_words(np.log(2.0)) == (
-        "expected to narrow the competing interpretations by about 50% "
-        "(information gain 0.693 nats)"
+        "expected to give 0.693 nats of information about the competing interpretations"
     )
-    assert "by about 91% (information gain 2.363 nats)" in information_words(2.363)
-    assert "by under 1%" in information_words(0.004)
-    assert information_words(0.00004, ".4f").startswith(
-        "not expected to narrow the competing interpretations (information gain 0.0000 nats)"
+    assert information_words(2.363, what="them") == (
+        "expected to give 2.363 nats of information about them"
+    )
+    assert information_words(0.5, ".2f", error=0.01) == (
+        "expected to give 0.50 nats of information about the competing interpretations "
+        "(standard error 0.01 nats)"
+    )
+    assert information_words(0.00004, ".4f", error=0.0) == (
+        "expected to tell nothing about the competing interpretations (information gain 0.0000 "
+        "nats, standard error 0.0000 nats)"
     )
     assert information_words(None) == "information gain not recorded"
-    assert "over 99%" in information_words(6.0)
+    assert information_cell(2.584) == "2.584 nats"
+    assert information_cell(0.0) == "none (0.000 nats)"
+    assert information_cell(float("nan")) == "-"
+    for words in (
+        information_words(6.0),
+        information_words(0.004),
+        information.INFORMATION_MEANING,
+    ):
+        assert "narrow" not in words and "%" not in words and "e^" not in words
+    assert not hasattr(information, "narrowed")
 
 
-def test_a_gain_is_said_against_the_uncertainty_it_could_remove():
-    """The share narrowed (1 - e^-g) reads as larger than the uncertainty removed: Altan Jim's
-    2.50 nats narrowed its interpretations "by about 92%" while removing 37% of their 6.83 nats
-    (the review of 9 December 2026). Given the groups' prior entropy, the words give both, and
-    the equally likely interpretations before and after."""
+def test_a_gain_is_said_as_its_share_of_the_uncertainty_it_could_remove():
+    """Given the interpretation groups' prior entropy H, a gain I is also said as I/H, the part of
+    all their uncertainty the logging is expected to remove. Altan Jim's best trench (run
+    nkh-drill-altan-jim-reviews-20261210-r1) gives 2.584 nats against the run's 6.8136 nats over
+    1,078 groups: 38%, where the retired wording said it narrowed them by about 92%."""
 
     from mining_pipeline.core.drilling.information import (
+        entropy_share,
+        information_cell,
         information_words,
         interpretation_entropy,
     )
@@ -500,11 +518,19 @@ def test_a_gain_is_said_against_the_uncertainty_it_could_remove():
     assert interpretation_entropy([3.0, 1.0], None) == pytest.approx(
         -(0.75 * np.log(0.75) + 0.25 * np.log(0.25))
     )
-    words = information_words(2.50, ".2f", entropy=6.83, groups=1099)
-    assert words == (
-        "expected to narrow the competing interpretations by about 92% (information gain 2.50 "
-        "nats): 37% of the 6.83 nats of uncertainty among 1,099 interpretation groups, from "
-        "about 925 equally likely interpretations to about 76"
+    assert pytest.approx(0.37924, abs=1e-5) == 2.584 / 6.8136
+    assert information_words(2.584, entropy=6.8136, groups=1078) == (
+        "expected to give 2.584 nats of information about the competing interpretations, 38% of "
+        "the 6.81 nats of uncertainty among 1,078 interpretation groups"
     )
-    # A run that records no entropy keeps the words without it.
-    assert information_words(2.50, ".2f", entropy=None, groups=1099).endswith("2.50 nats)")
+    assert information_cell(2.584, entropy=6.8136) == "2.584 nats; 38% of 6.81"
+    # Half of log 4 nats is half the uncertainty of four equal groups.
+    assert entropy_share(np.log(4) / 2, np.log(4)) == "50%"
+    assert entropy_share(0.001, 6.8) == "under 1%"
+    # Sampling error may put a gain past the entropy it is about; no more than all is removed.
+    assert entropy_share(7.0, 6.8) == "100%"
+    # Without a recorded entropy the gain is said in nats alone.
+    assert entropy_share(2.5, None) is None and entropy_share(2.5, 0.0) is None
+    assert information_words(2.50, ".2f", entropy=None, groups=1099) == (
+        "expected to give 2.50 nats of information about the competing interpretations"
+    )

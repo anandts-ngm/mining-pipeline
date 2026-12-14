@@ -32,17 +32,20 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.values import optional_finite
+
 __all__ = [
     "INFORMATION_MEANING",
     "InformationGain",
     "LoggingChannel",
     "expected_information_gain",
     "information_words",
+    "entropy_share",
+    "information_cell",
     "interpretation_entropy",
     "joint_predictions",
     "log_likelihoods",
     "logging_channel",
-    "narrowed",
     "read_logs",
     "reading_note",
     "realised_information",
@@ -464,8 +467,11 @@ def logging_channel(
 
 #: What a gain in nats means, said once where a sheet gives several (:func:`information_words`).
 INFORMATION_MEANING = (
-    "an expected information gain of g nats narrows the competing interpretations by about "
-    "1 - e^-g: by half at 0.69 nats, by nine tenths at 2.3 nats, and not at all at 0"
+    "the expected information gain is how much the logging is expected to lower the uncertainty "
+    "among the competing interpretations, measured as the entropy of their weights in nats "
+    "(natural-logarithm units; Lindley 1956): 0 nats tells nothing about them, and a gain as "
+    "large as their whole entropy would settle them; where a run records that entropy, the "
+    "gain's share of it is the part of the uncertainty the logging is expected to remove"
 )
 
 
@@ -492,57 +498,61 @@ def information_words(
     entropy: Any = None,
     groups: Any = None,
 ) -> str:
-    """An expected information gain in words a geologist reads, its number kept beside them,
-    with its standard ``error`` where given: how far a hole's or a trench's logging is expected
-    to narrow the competing interpretations (``what``, "them" where the sentence has named
-    them).
+    """An expected information gain in words a geologist reads: how many nats of information a
+    hole's or a trench's logging is expected to give about the competing interpretations
+    (``what``, "them" where the sentence has named them), with its standard ``error`` where
+    given. A gain that rounds to nought at ``spec`` tells nothing about them.
 
-    The gain is the expected fall in the interpretations' entropy in natural logarithms, and the
-    entropy's exponential is the number of equally likely interpretations a set of weights
-    amounts to, so a gain of g nats leaves about e^g times fewer (geometrically averaged over
-    what the logging may read): it narrows them by about 1 - e^-g. A gain that rounds to nought
-    at ``spec`` narrows them not at all. Given the interpretations' prior ``entropy``
-    (:func:`interpretation_entropy`) over their number of ``groups``, the words also give the
-    share of that entropy the gain removes and the equally likely interpretations before and
-    after, because the share narrowed alone reads as larger than the uncertainty removed (the
-    review of 9 December 2026: 2.50 nats narrows by 92% yet removes 37% of 6.83 nats)."""
+    Given the interpretations' prior ``entropy`` (:func:`interpretation_entropy`) over their
+    number of ``groups``, the words also give the gain's share of that entropy, I/H, the part of
+    all the uncertainty among them that the logging is expected to remove (:func:`entropy_share`).
+    The gain is stated in nats and as that share only: no other share of the interpretations is
+    defined by it."""
 
-    try:
-        value = float(nats)
-    except TypeError, ValueError:
-        value = math.nan
-    if not math.isfinite(value):
+    value = optional_finite(nats)
+    if value is None:
         return "information gain not recorded"
-    number = f"information gain {value:{spec}} nats"
-    try:
-        spread = float(error)
-    except TypeError, ValueError:
-        spread = math.nan
-    if math.isfinite(spread):
-        number += f", standard error {spread:{spec}}"
+    spread = optional_finite(error)
+    error_words = f"standard error {spread:{spec}} nats" if spread is not None else ""
     if float(format(value, spec)) <= 0.0:
-        return f"not expected to narrow {what} ({number})"
-    words = f"expected to narrow {what} by {narrowed(value)} ({number})"
-    try:
-        prior = float(entropy)
-    except TypeError, ValueError:
-        prior = math.nan
-    if not (math.isfinite(prior) and prior > 0.0):
+        return f"expected to tell nothing about {what} (information gain {value:{spec}} nats" + (
+            f", {error_words})" if error_words else ")"
+        )
+    words = f"expected to give {value:{spec}} nats of information about {what}" + (
+        f" ({error_words})" if error_words else ""
+    )
+    share = entropy_share(value, entropy)
+    if share is None:
         return words
     counted = f" among {int(groups):,} interpretation groups" if groups else ""
-    return (
-        f"{words}: {min(value / prior, 1.0):.0%} of the {prior:.2f} nats of uncertainty"
-        f"{counted}, from about {math.exp(prior):,.0f} equally likely interpretations to about "
-        f"{math.exp(max(prior - value, 0.0)):,.0f}"
-    )
+    return f"{words}, {share} of the {float(entropy):.2f} nats of uncertainty{counted}"
 
 
-def narrowed(nats: float) -> str:
-    """How far an expected information gain of ``nats`` narrows the competing interpretations,
-    as a share: 1 - e^-nats (:func:`information_words`)."""
+def information_cell(nats: Any, spec: str = ".3f", *, entropy: Any = None) -> str:
+    """A table's cell for an expected information gain, as :func:`information_words` states
+    it: its nats, with its share of the interpretations' prior ``entropy`` where given
+    ("2.584 nats; 38% of 6.81"), "none (0.000 nats)" where it rounds to nought at ``spec``,
+    and a dash where it is not recorded."""
 
-    share = 1.0 - math.exp(-nats)
-    return "under 1%" if share < 0.01 else "over 99%" if share > 0.99 else f"about {share:.0%}"
+    value = optional_finite(nats)
+    if value is None:
+        return "-"
+    if float(format(value, spec)) <= 0.0:
+        return f"none ({value:{spec}} nats)"
+    share = entropy_share(value, entropy)
+    return f"{value:{spec}} nats" + (f"; {share} of {float(entropy):.2f}" if share else "")
+
+
+def entropy_share(nats: float, entropy: Any) -> str | None:
+    """An expected information gain's share of the interpretations' prior ``entropy``, I/H, as a
+    percentage ("38%", "under 1%"); ``None`` where no positive entropy is given. A gain cannot
+    exceed the entropy it is about, so a share past one (sampling error) is stated as 100%."""
+
+    prior = optional_finite(entropy)
+    if prior is None or prior <= 0.0:
+        return None
+    share = min(nats / prior, 1.0)
+    return "under 1%" if 0.0 < share < 0.005 else f"{share:.0%}"
 
 
 def reading_note(reading: dict[str, Any]) -> str:

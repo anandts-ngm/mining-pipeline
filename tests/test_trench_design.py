@@ -872,8 +872,8 @@ def test_a_trench_that_would_settle_nothing_is_considered_and_not_proposed():
     assert shared_record["status"] == CONSIDERED and not shared_record["programme_trench"]
     assert "would settle nothing in the models" in shared_record["reason"]
     assert (
-        "not expected to narrow the competing interpretations (information gain 0.0000 nats"
-        in shared_record["reason"]
+        "expected to tell nothing about the competing interpretations (information gain "
+        "0.0000 nats" in shared_record["reason"]
     )
     assert "crosses target in 0.00 of the plausible models" in shared_record["reason"]
     # Its lines stay in the table, none of them in the programme, with the reason.

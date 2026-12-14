@@ -34,7 +34,8 @@ from mining_pipeline.core.drilling.information import INFORMATION_MEANING, infor
 from mining_pipeline.core.drilling.package_scene import PackageScene
 from mining_pipeline.core.drilling.package_tiers import expected_target, unsited_note
 from mining_pipeline.core.drilling.package_trenches import trench_view, why_no_trench
-from mining_pipeline.core.drilling.trench_words import along_strike_words
+from mining_pipeline.core.drilling.trench_settings import PROTECTIVE_DEPTH_M
+from mining_pipeline.core.drilling.trench_words import along_strike_words, purpose
 from mining_pipeline.core.interpretation.body_dimensions import dimension_words
 from mining_pipeline.products import (
     color_ramps,
@@ -412,6 +413,21 @@ def _regions(S: PackageScene) -> dict[str, dict[str, Any]]:
     return {str(r["region_id"]): r for r in S.trench_record.get("regions") or []}
 
 
+def _statement(S: PackageScene, t: dict) -> str:
+    """A programme trench's statement of what it tests and would settle, worded from the run's
+    own trench row and ground record (``trench_words.purpose``) so that its information gain
+    reads as every other gain in the package does; where the ground record lacks what those
+    words read (a run written before the records held them), the statement the run wrote."""
+
+    record = _regions(S).get(t["region_id"], {})
+    if record.get("ground_kind") and record.get("ground_id"):
+        return " Its statement, from the run's records: " + purpose(
+            t["row"], record, S.interpretations
+        )
+    stored = t["row"].get("purpose")
+    return f" The run's statement: {stored}" if isinstance(stored, str) else ""
+
+
 def why_trenched(S: PackageScene, t: dict) -> str:
     """Why a programme trench is proposed, in the run's own measures, for the facts and the
     Methods sheet: a target volume or near miss reaches the ground within a trench's reach,
@@ -496,7 +512,7 @@ def why_trenched(S: PackageScene, t: dict) -> str:
             f"strike {strike:.0f} that the {t['row'].get('strike_source')} give"
         )
     nats = finite_float(t["row"].get("information_gain_nats"))
-    along = along_strike_words(t["row"], record)
+    along = along_strike_words(t["row"], record, S.interpretations)
     if finite_float(t["row"].get("ground_trench")) > 1:
         # A further trench along the ground's strike is chosen for what it adds to the trenches
         # before it there, which its own sentence says, not as the best line across the ground.
@@ -507,7 +523,7 @@ def why_trenched(S: PackageScene, t: dict) -> str:
         parts.append(
             "of the trenches across it, its channel samples would tell the most about the "
             "competing interpretations, then it crosses the most target; they are "
-            + information_words(nats, what="them")
+            + information_words(nats, what="them", **S.interpretations)
         )
     else:
         parts.append(
@@ -581,6 +597,11 @@ def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list
     if footnote:
         out += _wrap(footnote)
     out += totals_lines(S)
+    caveats = trench_caveats(S)
+    if caveats:
+        out += ["", "WHAT THE TRENCH DESIGNS DO NOT SHOW"]
+        for caveat in caveats:
+            out += _wrap(caveat)
     options = [t for t in S.trench_designs if not t["programme"]]
     if options:
         out += ["", "OTHER OPTIONS (drawn dashed in their ground's trench colour)"]
@@ -593,6 +614,55 @@ def programme_lines(S: PackageScene, logs: dict[str, Any] | None = None) -> list
             + "."
         )
     return out + unproposed_lines(S)
+
+
+def trench_caveats(S: PackageScene) -> list[str]:
+    """What the programme's designs do not show, in the run's own numbers, for the summary and
+    the Methods sheet: that ground reaching the surface in a model of cells far taller than the
+    trench is deep does not put anomalous material within the trench's depth, and that the
+    trench shapes are for the volumes, not for the safety of the excavation."""
+
+    programme = [t for t in S.trench_designs if t["programme"]]
+    settings = S.trench_record.get("settings") or {}
+    reach = finite_float(settings.get("reach_m"))
+    if not programme or not np.isfinite(reach):
+        return []
+    cells = sorted({cell for t in programme if np.isfinite(cell := _model_cell(S, t))})
+    out = []
+    if cells:
+        sizes = " and ".join(f"{cell:g} m" for cell in cells)
+        out.append(
+            f"The ground a trench tests reaches the surface in a model of {sizes} cells, and "
+            f"each cell holds one value over its whole height, so it does not show that "
+            f"anomalous material lies within the trench's {reach:g} m depth; the channel samples "
+            "are what test that."
+        )
+    shape = [f"dug {reach:g} m deep"]
+    wall = finite_float(settings.get("wall_slope_h_per_v"))
+    if np.isfinite(wall) and reach > PROTECTIVE_DEPTH_M:
+        shape.append(
+            f"walls sloped {wall:g} horizontal to 1 vertical below {PROTECTIVE_DEPTH_M:g} m"
+        )
+    steps = finite_float(settings.get("stepped_slope_deg"))
+    flat = finite_float(settings.get("maximum_slope_deg"))
+    if np.isfinite(steps) and np.isfinite(flat):
+        shape.append(f"stepped on ground steeper than {flat:g} degrees")
+    out.append(
+        f"The trench shapes ({', '.join(shape)}) serve the volume estimates only; they are not "
+        "an excavation-safety assessment."
+    )
+    return out
+
+
+def _model_cell(S: PackageScene, t: dict) -> float:
+    """The cell size of the model whose ground trench ``t`` tests: a deposit-hypothesis body's
+    own model where its dimensions are given, else the calculation's grid."""
+
+    if t["kind"] == "deposit body":
+        size = drill_package_bodies.body_size(S, t["row"].get("body_target"))
+        if size is not None and np.isfinite(cell := finite_float(size.get("cell_m"))):
+            return cell
+    return float(S.grid.cell)
 
 
 def unproposed_lines(S: PackageScene) -> list[str]:
@@ -742,7 +812,8 @@ def methods(
             "where steeper; an end in background that cannot be dug is cut short. Volume: the "
             f"trench {settings['width_m']:g} m wide at its floor and dug to its reach of "
             f"{settings['reach_m']:g} m, its walls sloped {settings['wall_slope_h_per_v']:g} "
-            f"horizontal to 1 vertical below 1.52 m ({settings['section_m2']:g} m2 a metre, on "
+            f"horizontal to 1 vertical below {PROTECTIVE_DEPTH_M:g} m ({settings['section_m2']:g} "
+            "m2 a metre, on "
             f"its ground length), each pit {settings['pit_width_m']:g} m square and "
             f"{settings['pit_depth_m']:g} m deep; an upper bound. Channel samples "
             f"{settings['sample_in_ground_m']:g} m long across the ground tested and "
@@ -757,9 +828,9 @@ def methods(
     statements += [
         "Programme: the best trench of each ground that reaches the surface (target volumes, "
         "near misses and undecided volumes, glowing deposit-hypothesis bodies and shared surface "
-        "anomalies), ranked by how far its channel samples are expected to narrow the competing "
-        "interpretations (the expected information gain in nats, as the trench table gives it: "
-        f"{INFORMATION_MEANING}), then by its expected target metres; a ground whose best "
+        "anomalies), ranked by how much its channel samples are expected to tell about the "
+        "competing interpretations (the expected information gain in nats, as the trench table "
+        f"gives it: {INFORMATION_MEANING}), then by its expected target metres; a ground whose best "
         "trench is one already chosen shares it. A ground with a strike adds trenches along it, "
         "laid parallel to its best at the spacing of the stage of work (designs.trenches."
         "exploration_stage and stage_spacing_m, the processing standard's), each the one whose "
@@ -797,13 +868,10 @@ def methods(
             f"No trench: {why['statement']} From the run's own records (Trench_Designs.csv, "
             "Designs_Summary.json, Target_Regions.csv, Target_Model.npz)."
         )
+    statements += [f"Caveats: {caveat}" for caveat in trench_caveats(S)]
     statements += [
         f"{t['shown']}, as the run records why it is proposed. {why_trenched(S, t)}"
-        + (
-            f" The run's statement: {t['row']['purpose']}"
-            if isinstance(t["row"].get("purpose"), str)
-            else ""
-        )
+        + _statement(S, t)
         for t in S.trench_designs
         if t["programme"]
     ]

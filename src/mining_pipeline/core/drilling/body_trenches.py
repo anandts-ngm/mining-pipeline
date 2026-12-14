@@ -265,9 +265,15 @@ def body_grounds(
     return grounds, record
 
 
-def body_purpose(row: dict[str, Any], record: dict[str, Any], across: str) -> str:
+def body_purpose(
+    row: dict[str, Any],
+    record: dict[str, Any],
+    across: str,
+    interpretations: dict[str, Any] | None = None,
+) -> str:
     """Why a deposit-body trench is proposed and what it tests, in plain words; ``across`` is how
-    it is laid."""
+    it is laid, and ``interpretations`` what its information gain is worded against
+    (``trench_words.purpose``)."""
 
     from mining_pipeline.core.drilling.body_holes import evidence_words
     from mining_pipeline.core.interpretation.deposit_bands import factor_text
@@ -291,7 +297,9 @@ def body_purpose(row: dict[str, Any], record: dict[str, Any], across: str) -> st
         f"{beside}; {across}; it exposes {float(row['body_m']):.0f} m across the body's own "
         "columns, and its channel samples are "
         + information_words(
-            row["information_gain_nats"], what="the calculation's competing interpretations"
+            row["information_gain_nats"],
+            what="the calculation's competing interpretations",
+            **(interpretations or {}),
         )
         + "; what they would tell about the body is valued by drilling.hole-value."
     )

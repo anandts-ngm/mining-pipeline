@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.collections import PatchCollection
 
-from mining_pipeline.core.drilling.information import narrowed
+from mining_pipeline.core.drilling.information import information_cell
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
 from mining_pipeline.core.drilling.package_tiers import expected_target, unsited_note
 from mining_pipeline.products import color_ramps, sheet_labels
@@ -383,16 +383,6 @@ def _crossed(row: dict) -> str:
     return value if isinstance(value, str) and value else "-"
 
 
-def _narrowing(nats) -> str:
-    """A trench table's cell for how far a trench's samples narrow the competing
-    interpretations, with its expected information gain."""
-
-    value = _number({"nats": nats}, "nats")
-    if not math.isfinite(value):
-        return "-"
-    return f"{narrowed(value) if round(value, 3) > 0 else 'nothing'} ({value:.3f} nats)"
-
-
 def trench_package_name(S: PackageScene) -> str:
     """The stem of the area's trench package's files, which its drill package names."""
 
@@ -511,7 +501,9 @@ TRENCH_TABLE_NOTE = (
     "surface anomaly) and runs into background at both ends where the ground allows. A ground "
     "with a strike may have several, laid parallel along it at the spacing of the stage of work "
     "and named after its first (-2, -3, ... along the strike); each further one is ranked by what "
-    "it adds to those chosen before it on its ground. Expected "
+    "it adds to those chosen before it on its ground. What a trench settles is its channel "
+    "samples' expected information gain about the competing interpretations, in nats, with its "
+    "share of their whole uncertainty (their entropy in nats) where the run records it. Expected "
     "target metres are over the calculation's plausible models, with their P10/P50/P90. Volumes "
     "are dug to the trench's reach with sloped walls; a cost is given where the specification "
     "declares prices. The Methods sheet says how each number is read. Ends with WGS 84 longitude "
@@ -526,6 +518,7 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
 
     rows = []
     programme = sum(1 for t in S.trench_designs if t["programme"])
+    entropy = S.interpretations.get("entropy")
     for t in S.trench_designs:
         row = t["row"]
         strike = _number(row, "strike_deg")
@@ -548,9 +541,9 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
                 "cost": f"{cost:,.0f}" if math.isfinite(cost) else "not costed",
                 "information": (f"{t['rank']} of {programme}; " if t["programme"] else "")
                 + (
-                    "adds " + _narrowing(row.get("added_information_nats"))
+                    "adds " + information_cell(row.get("added_information_nats"), entropy=entropy)
                     if _number(row, "ground_trench") > 1
-                    else _narrowing(row.get("information_gain_nats"))
+                    else information_cell(row.get("information_gain_nats"), entropy=entropy)
                 ),
                 "target": f"{float(row['expected_target_m']):.1f}; "
                 f"{_fmt(row['target_m_p10'], '.0f')}/{_fmt(row['target_m_p50'], '.0f')}/"
@@ -558,8 +551,8 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
                 "crossing": f"{float(row['crossing_fraction']):.2f}",
             }
         )  # fmt: skip
-    # The settling column is wide enough for "interpretations" whole and for its cell's share
-    # and nats on two lines ("1 of 9; about 95%", "(2.991 nats)").
+    # The settling column is wide enough for "interpretations" whole and for its cell's rank,
+    # nats and share on two lines ("1 of 9; 2.991 nats;", "44% of 6.81").
     columns = [
         ("Trench", 0.07, "trench"),
         ("Ground tested; grounds crossed", 0.11, "region"),
@@ -569,7 +562,7 @@ def trench_table(S: PackageScene, stem: str) -> tuple[str, list, list[dict], str
         ("How dug", 0.13, "dug"),
         ("Volume (m3); samples", 0.07, "volume"),
         ("Cost (USD)", 0.06, "cost"),
-        ("Settles: rank; narrows the interpretations by", 0.09, "information"),
+        ("Settles: rank; information gain; share of the uncertainty", 0.09, "information"),
         ("Expected target m; P10/P50/P90", 0.09, "target"),
         ("Share crossing target", 0.06, "crossing"),
     ]

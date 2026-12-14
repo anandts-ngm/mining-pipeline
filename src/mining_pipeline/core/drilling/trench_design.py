@@ -811,7 +811,7 @@ def design_trenches(
     ``traces`` (mapped lines) are the specification's ``geology.structures``, which give a
     ground the strike its trenches are laid across."""
 
-    from mining_pipeline.core.drilling.information import LoggingChannel
+    from mining_pipeline.core.drilling.information import LoggingChannel, interpretation_entropy
 
     cell = float(layer.cell)
     footprints = {
@@ -915,7 +915,18 @@ def design_trenches(
             record["status"] = "no feasible trench"
             record["reason"] = _infeasible_reason(record, search, access, reach)
         rows += kept
-    return _programme(rows, records, grounds, search, cell, following), records
+    # The interpretations the gains are about, so each trench's words give its gain's share of
+    # their uncertainty, as the drill package words a hole's against the run's record of them.
+    interpretations = (
+        {
+            "entropy": interpretation_entropy(layer.weights, layer.groups),
+            "groups": len(layer.group_names),
+        }
+        if len(layer.weights)
+        else None
+    )
+    programme = _programme(rows, records, grounds, search, cell, following, interpretations)
+    return programme, records
 
 
 def _line_row(ground: TrenchGround, line, strike, source, scored: dict) -> dict[str, Any]:
@@ -1193,7 +1204,7 @@ def _infeasible_reason(record: dict, search: TrenchSearch, access=None, reach=No
 
 
 def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSearch, cell: float,
-               following: dict[str, list[dict]]):  # fmt: skip
+               following: dict[str, list[dict]], interpretations: dict | None = None):  # fmt: skip
     """The options with the programme marked: the best option of each ground as its first
     trench, a ground whose best trench is one already chosen sharing it, and the trenches each
     ground adds along its strike (``following``, :func:`_along_strike`), ranked by the
@@ -1203,7 +1214,8 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
     proposed, except a deposit body's, whose samples read the body its deposit models are about
     (``body_trenches.BODY_TRENCH_BASES``). A further trench within a grid cell of a trench
     already chosen is that trench and ends its ground's count; one that would take the
-    programme past ``budget_usd`` ends it too."""
+    programme past ``budget_usd`` ends it too. Each trench's purpose words its gain against the
+    ``interpretations`` (``trench_words.purpose``)."""
 
     kind_order = {kind: k for k, kind in enumerate(GROUND_KINDS)}
     kinds = {g.ground_id: g.kind for g in grounds}
@@ -1270,7 +1282,9 @@ def _programme(rows: list[dict], records: list[dict], grounds, search: TrenchSea
         if not considered and flagged(row):
             row["status"] += UNSITED
         row["purpose"] = (
-            f"Considered, not proposed: {record['reason']}." if considered else purpose(row, record)
+            f"Considered, not proposed: {record['reason']}."
+            if considered
+            else purpose(row, record, interpretations)
         )
     columns = trench_columns(rows)
     table = pd.DataFrame([{key: row.get(key) for key in columns} for row in rows], columns=columns)

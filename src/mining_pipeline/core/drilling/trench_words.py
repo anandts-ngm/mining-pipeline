@@ -176,8 +176,10 @@ def settles_nothing(row: dict, search: TrenchSearch) -> str:
     )
 
 
-def purpose(row: dict, record: dict) -> str:
-    """Why a trench is proposed and what it would settle, in plain words."""
+def purpose(row: dict, record: dict, interpretations: dict | None = None) -> str:
+    """Why a trench is proposed and what it would settle, in plain words; its information gain
+    is worded against the ``interpretations`` (their prior ``entropy`` and number of ``groups``,
+    ``information.information_words``) where given."""
 
     kind, ground = record["ground_kind"], record["ground_id"]
     top = record.get("persistence_max_in_reach") or 0.0
@@ -209,24 +211,25 @@ def purpose(row: dict, record: dict) -> str:
         if strike is not None and np.isfinite(float(strike))
         else f"laid at azimuth {row['azimuth_deg']:.0f} ({row['orientation']}; no strike is known)"
     )
-    along = along_strike_words(row, record)
+    along = along_strike_words(row, record, interpretations)
     if kind == DEPOSIT_BODY_GROUND:
         from mining_pipeline.core.drilling.body_trenches import body_purpose
 
-        return body_purpose(row, record, across) + (f" {along}" if along else "")
+        return body_purpose(row, record, across, interpretations) + (f" {along}" if along else "")
     settle = (
         f"it crosses target in {row['crossing_fraction']:.2f} of the plausible models (expected "
         f"{row['expected_target_m']:.1f} m of target) and its channel samples are "
-        + information_words(row["information_gain_nats"])
+        + information_words(row["information_gain_nats"], **(interpretations or {}))
     )
     return f"Tests {what}; {across}; {settle}." + (f" {along}" if along else "")
 
 
-def along_strike_words(row: dict, record: dict) -> str:
+def along_strike_words(row: dict, record: dict, interpretations: dict | None = None) -> str:
     """Where a programme trench stands among its ground's trenches along the strike, and what it
     adds to those chosen before it, in plain words; nothing for a ground with one trench.
     ``row`` is its row of ``Trench_Designs.csv`` and ``record`` its ground's of
-    ``Trench_Grounds.csv``, as written or as read back."""
+    ``Trench_Grounds.csv``, as written or as read back; ``interpretations`` as :func:`purpose`
+    takes them."""
 
     ids = [name for name in str(record.get("programme_trenches") or "").split("; ") if name]
     place = as_float(row.get("ground_trench"))
@@ -243,7 +246,8 @@ def along_strike_words(row: dict, record: dict) -> str:
     added = information_words(
         row.get("added_information_nats"),
         error=row.get("added_information_se_nats"),
-        what="the competing interpretations further",
+        what="the competing interpretations beyond what those trenches give",
+        **(interpretations or {}),
     )
     return (
         f"It is trench {number} of the {len(ids)} across {ground} along its strike, laid parallel "

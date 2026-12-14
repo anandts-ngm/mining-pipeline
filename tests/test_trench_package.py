@@ -234,9 +234,10 @@ def test_the_summary_gives_each_trench_how_it_is_dug_its_volume_samples_and_what
 
 
 def test_the_trench_table_says_what_a_trench_settles_in_whole_words_on_two_lines(tmp_path):
-    """Once the trench table said how far a trench narrows the interpretations in words, its
-    column broke "interpretations" in two and took four lines a row, which ran Altan Jim's table
-    onto a third page for one row (the documents re-audit of 5 December 2026)."""
+    """Once the trench table said what a trench settles in words, its column broke a word in two
+    and took four lines a row, which ran Altan Jim's table onto a third page for one row (the
+    documents re-audit of 5 December 2026). Its cell gives the rank, the gain in nats and the
+    gain's share of the interpretations' entropy, on two lines."""
 
     import matplotlib.pyplot as plt
 
@@ -251,15 +252,86 @@ def test_the_trench_table_says_what_a_trench_settles_in_whole_words_on_two_lines
         load_scene(spec, run, PackageSettings(area=AREA, declination_date=DATE), tmp_path / "c")
     )
     title, columns, rows, note = drill_package_trenches.trench_table(scene, "Area")
-    rows = [row | {"information": "1 of 9; about 95% (2.991 nats)"} for row in rows]
+    rows = [row | {"information": "1 of 9; 2.991 nats; 44% of 6.81"} for row in rows]
     (figure,) = table_pages(title, columns, rows, size=6.0, subtitle=note)
     try:
         texts = [text.get_text() for text in figure.texts]
         header = next(text for text in texts if text.startswith("Settles:"))
-        assert "interpretations" in header.split()
-        assert "1 of 9; about 95%\n(2.991 nats)" in texts
+        assert {"information", "uncertainty"} <= set(header.split())
+        cells = [text for text in texts if text.startswith("1 of 9;")]
+        assert cells and all(cell.count("\n") == 1 for cell in cells)
+        assert {" ".join(cell.split()) for cell in cells} == {"1 of 9; 2.991 nats; 44% of 6.81"}
     finally:
         plt.close(figure)
+
+
+def test_the_package_says_what_its_trench_designs_do_not_show_and_each_gain_s_share(tmp_path):
+    """A ground reaching the surface in a model of 25 m cells was read as anomalous material
+    within a 3 m trench, the trench shapes as if they were an excavation design, and a gain as
+    "expected to narrow the interpretations by about 92%" (review of the Nudengiin Khar
+    packages, approved 14 December 2026). The package says the first two are not shown, in the
+    run's own numbers, and gives each gain in nats with its share of the run's entropy."""
+
+    from mining_pipeline.products import drill_package_trenches
+    from mining_pipeline.products.drill_package_sections import prepare_drawing
+    from mining_pipeline.products.trench_package import methods, trench_caveats
+    from tests.test_drill_package import DUG
+
+    spec, run = _synthetic_run(tmp_path)
+    _with_trenches(run, dug=DUG)
+    designs = run / "06_designs"
+    table = pd.read_csv(designs / "Trench_Designs.csv", dtype={"trench_id": str})
+    table["information_gain_nats"] = [2.584, 1.2]
+    table.to_csv(designs / "Trench_Designs.csv", index=False)
+    _searched(run)
+    summary = json.loads((designs / "Designs_Summary.json").read_text(encoding="utf-8"))
+    # As Altan Jim's run recorded them (nkh-drill-altan-jim-reviews-20261210-r1).
+    summary["trenches"]["settings"] |= {
+        "wall_slope_h_per_v": 1.0, "maximum_slope_deg": 20.0, "stepped_slope_deg": 30.0,
+        "pit_slope_deg": 34.0, "pit_spacing_m": 10.0, "pit_width_m": 1.0, "pit_depth_m": 1.5,
+        "width_m": 1.0, "section_m2": 12.0, "sample_in_ground_m": 1.0,
+        "sample_background_m": 2.0,
+    }  # fmt: skip
+    summary["trenches"]["regions"][0] |= {"ground_id": "TV01", "ground_kind": "target"}
+    (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    view = trench_view(
+        load_scene(spec, run, PackageSettings(area=AREA, declination_date=DATE), tmp_path / "c")
+    )
+    view.interpretations = {"entropy": 6.8136, "groups": 1078}
+    cell = float(view.grid.cell)
+    caveats = trench_caveats(view)
+    assert caveats == [
+        f"The ground a trench tests reaches the surface in a model of {cell:g} m cells, and each "
+        "cell holds one value over its whole height, so it does not show that anomalous "
+        "material lies within the trench's 3 m depth; the channel samples are what test that.",
+        "The trench shapes (dug 3 m deep, walls sloped 1 horizontal to 1 vertical below 1.52 m, "
+        "stepped on ground steeper than 20 degrees) serve the volume estimates only; they are "
+        "not an excavation-safety assessment.",
+    ]
+    words = " ".join(" ".join(summary_lines(view, None, [])).split())
+    assert "WHAT THE TRENCH DESIGNS DO NOT SHOW" in words
+    assert all(caveat in words for caveat in caveats)
+    statements = " ".join(" ".join(methods(prepare_drawing(view), None)).split())
+    assert all(f"Caveats: {caveat}" in statements for caveat in caveats)
+    # Each gain in nats and as its share of the run's 6.81 nats, I/H, never as a share narrowed.
+    _, _, rows, _ = drill_package_trenches.trench_table(view, "Area")
+    assert rows[0]["information"] == "1 of 1; 2.584 nats; 38% of 6.81"
+    assert rows[1]["information"] == "1.200 nats; 18% of 6.81"
+    assert (
+        "Its statement, from the run's records: Tests target volume TV01, which reaches the ground"
+    ) in statements
+    assert (
+        "its channel samples are expected to give 2.584 nats of information about the competing "
+        "interpretations, 38% of the 6.81 nats of uncertainty among 1,078 interpretation groups."
+    ) in statements
+    assert "narrow" not in statements and "about 92%" not in statements
+    # Without a reach recorded the package says nothing it cannot ground in the run's numbers.
+    summary["trenches"]["settings"].pop("reach_m")
+    (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    bare = trench_view(
+        load_scene(spec, run, PackageSettings(area=AREA, declination_date=DATE), tmp_path / "d")
+    )
+    assert trench_caveats(bare) == []
 
 
 def _along_strike(run) -> None:
@@ -329,9 +401,7 @@ def test_a_ground_s_trenches_along_its_strike_are_each_drawn_and_say_their_place
     # The trench table ranks the further trench by what it adds to the first.
     _, _, rows, note = drill_package_trenches.trench_table(view, "Area")
     cells = {row["trench"]: row["information"] for row in rows}
-    assert (
-        cells["TR-01-2"].startswith("2 of 2; adds about 11%") and "(0.120 nats)" in cells["TR-01-2"]
-    )
+    assert cells["TR-01-2"] == "2 of 2; adds 0.120 nats"
     assert "named after its first (-2, -3, ... along the strike)" in note
     # The drill package's line names both, and the plan draws both as programme trenches.
     lines = " ".join(drill_package_trenches.trench_package_line(view, lambda text, *_: [text]))

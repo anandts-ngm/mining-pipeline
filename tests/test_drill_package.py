@@ -3165,8 +3165,9 @@ def test_a_best_exploration_hole_is_drawn_as_no_target_and_no_survey_is_presente
     import re
 
     assert re.search(
-        r"0\.00\); (not )?expected to narrow the competing interpretations( by [^(]+)? "
-        r"\(information gain [0-9.]+ nats\)",
+        r"0\.00\); expected to (tell nothing about the competing interpretations "
+        r"\(information gain [0-9.]+ nats\)|give [0-9.]+ nats of information about the "
+        r"competing interpretations)",
         text,
     )
     assert "Values along the hole" not in text and "Design_Along_Hole" not in text
