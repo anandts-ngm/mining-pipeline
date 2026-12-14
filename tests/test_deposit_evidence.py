@@ -643,7 +643,12 @@ def test_each_result_is_judged_against_the_fence_its_run_drew_or_the_fallback():
     fences = _fences(
         ("Cu", "IC40A", 10.0, ""),
         ("Ag", "IC40A", 10.0, ""),
-        ("Mo", "IC40M", np.nan, "fence 9,999 ppm is at or above the observed maximum 500 ppm"),
+        (
+            "Mo",
+            "IC40M",
+            np.nan,
+            "fence 9,999 ppm is at or above the observed maximum 500 ppm; no reading could exceed it",
+        ),
         ("Au", "FAE303", np.nan, "background quartiles are below detection limits"),
         ("Sb", "IC40M", np.nan, "only 10 detection(s); too few"),
         ("Zn", "IC40A", 100.0, ""),
@@ -932,6 +937,72 @@ def test_a_rock_chip_population_too_small_for_its_percentiles_judges_nothing():
     flags = sources.judged_rocks([("assay/rock_chip", many, _fences())], cuts).strong
     # A result below a detection limit under the percentile is below it.
     assert not pd.isna(flags.iloc[0]) and not bool(flags.iloc[0])
+
+
+def _above_maximum_population():
+    """A hundred detections from 1 to 5 ppm, with a result below a limit of 80 ppm, one over a
+    ceiling of 4, one never read, and one below a limit of 3, and the fence background_fence
+    suppresses for lying above every detection."""
+
+    from mining_pipeline.core.geochemistry import geochem
+
+    detected = np.linspace(1.0, 5.0, 100)
+    values = _population("Sn", [*detected, 0.0, 4.0, np.nan, 0.0], censored=(100, 103))
+    values.loc[100, "limit_ppm"] = 80.0
+    values.loc[103, "limit_ppm"] = 3.0
+    values["over_range"] = [*([False] * 101), True, False, False]
+    fence, reason = geochem.background_fence(
+        detected, detection_limits=[80.0, 3.0], rule=geochem.FenceRule(iqr_multiple=4.0)
+    )
+    assert fence is None and geochem.fence_status(reason) == geochem.ABOVE_MAXIMUM
+    return values, reason
+
+
+def _states(judged) -> list[bool | None]:
+    return [None if pd.isna(value) else bool(value) for value in judged.anomalous]
+
+
+def test_a_fence_above_every_detection_clears_only_what_its_results_settle():
+    """CHEM-10: a fence above every detection says no detection exceeds it. It says nothing of a
+    result below a limit above the detections, over a ceiling, or never read, so those stay
+    unknown rather than becoming negative evidence."""
+
+    cuts = CUTS.kind_cuts("geochemistry")
+    values, reason = _above_maximum_population()
+    judged = sources.judged_samples(
+        [("assay/soil", values, _fences(("Sn", "IC40A", np.nan, reason)))], cuts
+    )
+    assert set(judged.fence_rule) == {"above_maximum"}
+    states = _states(judged)
+    assert states[:100] == [False] * 100
+    assert states[100:] == [None, None, None, False]
+
+
+def test_an_above_maximum_status_is_read_from_its_template_not_from_any_prose():
+    from mining_pipeline.core.geochemistry import geochem
+
+    cuts = CUTS.kind_cuts("geochemistry")
+    values, reason = _above_maximum_population()
+    other = "too few detections; not at or above the observed maximum of anything"
+    assert geochem.fence_status(other) is None
+    judged = sources.judged_samples(
+        [("assay/soil", values, _fences(("Sn", "IC40A", np.nan, other)))], cuts
+    )
+    assert "above_maximum" not in set(judged.fence_rule)
+
+
+def test_one_methods_fence_above_its_detections_does_not_judge_another_methods_results():
+    cuts = CUTS.kind_cuts("geochemistry")
+    values, reason = _above_maximum_population()
+    fences = _fences(("Sn", "IC40A", np.nan, reason), ("Sn", "XRF15B", np.nan, "1 detection(s)"))
+    judged = sources.judged_samples([("assay/soil", values, fences)], cuts)
+    assert "above_maximum" not in set(judged.fence_rule)
+    both = _fences(("Sn", "IC40A", np.nan, reason), ("Sn", "XRF15B", np.nan, reason))
+    judged = sources.judged_samples([("assay/soil", values, both)], cuts)
+    states = _states(judged)
+    # Each detection is at most its own method's maximum, so under its own method's fence;
+    # which method a result below a limit belongs to is not known here, so it stays unknown.
+    assert states[:100] == [False] * 100 and states[100:] == [None] * 4
 
 
 def test_an_over_range_chip_is_judged_by_what_its_ceiling_settles():

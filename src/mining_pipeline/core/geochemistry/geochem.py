@@ -22,12 +22,14 @@ if TYPE_CHECKING:
     from mining_pipeline.core.geostatistics import NormalScore
 
 __all__ = [
+    "ABOVE_MAXIMUM",
     "PHYSICAL_CEILING_PPM",
     "CensoredDistribution",
     "RatioConversion",
     "background_fence",
     "censored_normal_score",
     "element_thresholds",
+    "fence_status",
     "median_ratio_conversion",
     "reverse_km_distribution",
     "reverse_km_quantiles",
@@ -50,6 +52,40 @@ class FenceRule:
 
     minimum_detections: int = MIN_DETECTIONS_FOR_FENCE
     iqr_multiple: float = FENCE_IQR_MULTIPLE
+
+
+#: The status of a fence that lies at or above every detection of its population
+#: (``fence_status``): no detection can exceed it.
+ABOVE_MAXIMUM = "above_maximum"
+#: How ``background_fence`` states that status. Its reader (``fence_status``) is built from this
+#: one template, so the wording can change without changing what any run's reason is read as.
+_ABOVE_MAXIMUM_REASON = (
+    "fence {fence:,.0f} ppm is at or above the observed maximum {maximum:,.0f} ppm; "
+    "no reading could exceed it"
+)
+#: Every wording a run has recorded the status in, the current one first; a sealed run's tables
+#: keep the wording of their day.
+_ABOVE_MAXIMUM_REASONS = (_ABOVE_MAXIMUM_REASON,)
+
+
+def _template_pattern(template: str):
+    import re
+
+    parts = re.split(r"\{[^}]*\}", template)
+    return re.compile(r"[0-9][0-9,.]*".join(re.escape(part) for part in parts))
+
+
+def fence_status(reason) -> str | None:
+    """The status ``background_fence`` stated in ``reason`` when it drew no fence:
+    :data:`ABOVE_MAXIMUM` where the fence lay at or above every detection, None otherwise.
+
+    The status is read by the whole template that writes it, numbers and all, not by a phrase,
+    so another reason that merely mentions the words is not taken for it."""
+
+    text = "" if reason is None else str(reason)
+    if any(_template_pattern(template).search(text) for template in _ABOVE_MAXIMUM_REASONS):
+        return ABOVE_MAXIMUM
+    return None
 
 
 @dataclass(frozen=True)
@@ -146,10 +182,7 @@ def background_fence(
     if fence > ceiling_ppm:
         return None, f"fence {fence:,.0f} ppm exceeds {ceiling_ppm:,.0f} ppm (100 wt%)"
     if fence >= observed_max:
-        return None, (
-            f"fence {fence:,.0f} ppm is at or above the observed maximum {observed_max:,.0f} ppm; "
-            "no reading could exceed it"
-        )
+        return None, _ABOVE_MAXIMUM_REASON.format(fence=fence, maximum=observed_max)
     return fence, ""
 
 

@@ -41,6 +41,7 @@ from typing import Any
 import numpy as np
 from pydantic import Field, field_validator
 
+from mining_pipeline.core.geochemistry.geochem import ABOVE_MAXIMUM, fence_status
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.interpretation.deposit_models import LEVELS
 from mining_pipeline.core.interpretation.evidence_inputs import (
@@ -74,10 +75,6 @@ __all__ = [
     "system_rasters",
     "unjudged",
 ]
-
-#: The text ``geochem.background_fence`` gives where its fence lies at or above every result: the
-#: run's statement that no result of the population can exceed its fence.
-ABOVE_MAXIMUM = "at or above the observed maximum"
 
 
 def lattice_cells(
@@ -419,8 +416,9 @@ def _fence_rule(fences, element: str, values, cuts: Mapping[str, float]) -> tupl
     ``run_per_method`` by the run's own verdicts where it analysed the element by more than one
     method and fenced any of them (each method's results against that method's fence, unjudged
     where it has none: the results are not told apart by method here, so one method's fence
-    never judges another's), ``above_maximum`` (nothing anomalous), ``percentile`` against the
-    fallback percentile, or ``none`` (nothing can be judged)."""
+    never judges another's), ``above_maximum`` where the run found every method's fence at or
+    above all its detections (``geochem.fence_status``; see :func:`_under_maximum`),
+    ``percentile`` against the fallback percentile, or ``none`` (nothing can be judged)."""
 
     rows = fences[fences["element"] == element]
     thresholds = rows["threshold_ppm"].astype(float)
@@ -429,8 +427,8 @@ def _fence_rule(fences, element: str, values, cuts: Mapping[str, float]) -> tupl
         return "run_per_method", float(finite.min())
     if len(finite) == 1:
         return "run", float(finite.iloc[0])
-    reasons = " ".join(str(reason) for reason in rows["reason"].fillna(""))
-    if ABOVE_MAXIMUM in reasons:
+    statuses = [fence_status(reason) for reason in rows["reason"]]
+    if statuses and all(status == ABOVE_MAXIMUM for status in statuses):
         return "above_maximum", math.inf
     measured = np.where(
         values["censored"].to_numpy(bool),
@@ -448,6 +446,30 @@ def _fence_rule(fences, element: str, values, cuts: Mapping[str, float]) -> tupl
     if limits.size and limits.max() >= fence:
         return "none", math.nan
     return "percentile", fence
+
+
+def _under_maximum(value, censored, limit, over, *, methods: int):
+    """The verdicts a fence lying at or above every detection settles: none above it, and not
+    above it each detection, and a result below a limit no higher than the detections.
+
+    The fence is not recorded, only that it is at least the largest detection, so a result
+    below a higher limit, over a ceiling, or never read may lie on either side of it and stays
+    unknown: a fence that could not fire is no evidence that the ground is quiet there. Where
+    the element was analysed by several ``methods``, each detection lies under its own method's
+    fence, but which method a result below a limit belongs to is not told here, so none of
+    those is settled."""
+
+    import pandas as pd
+
+    detected = ~censored & ~over & np.isfinite(value)
+    judged = pd.array([pd.NA] * len(value), dtype="boolean")
+    if not detected.any():
+        return judged
+    judged[detected] = False
+    if methods == 1:
+        highest = float(value[detected].max())
+        judged[censored & np.isfinite(limit) & (limit <= highest)] = False
+    return judged
 
 
 def _reliability(reliability, key: str, element: str) -> float:
@@ -486,7 +508,13 @@ def judged_samples(
             limit = group["limit_ppm"].to_numpy(float)
             judged = pd.array([pd.NA] * len(group), dtype="boolean")
             if rule == "above_maximum":
-                judged[:] = False
+                over = (
+                    group["over_range"].to_numpy(bool)
+                    if "over_range" in group
+                    else np.zeros(len(group), bool)
+                )
+                methods = int((fences["element"] == str(element)).sum())
+                judged = _under_maximum(value, censored, limit, over, methods=methods)
             elif rule == "run_per_method":
                 judged = group["anomalous"].astype("boolean").array.copy()
             elif rule in ("run", "percentile"):
