@@ -370,11 +370,12 @@ def test_models_built_by_other_code_or_software_are_refused(built, tmp_path, mon
     assert "the code that builds the model: mining_pipeline/core/geology/gempy_solve.py " in str(
         error.value
     )
-    environment = environment_identity.execution_environment()
+    installed = environment_identity.execution_environment
+    environment = installed()
     monkeypatch.setattr(
         environment_identity,
         "execution_environment",
-        lambda: {**environment, "package:gempy": "2099.1.0"},
+        lambda *extra: {**installed(*extra), "package:gempy": "2099.1.0"},
     )
     with pytest.raises(ModelNotReusable) as error:
         _ensemble(

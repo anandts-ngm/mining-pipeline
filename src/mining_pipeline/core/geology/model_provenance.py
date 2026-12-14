@@ -85,6 +85,11 @@ def implementation_identity() -> dict:
     return identities
 
 
+#: The installed distributions that compute a GemPy model (its ``pytorch`` backend): their
+#: version, build tag included (``2.14.0+cpu``), is part of what a reused model must match.
+MODEL_BACKENDS = ("torch",)
+
+
 def software_identity() -> dict:
     versions = {"python": platform.python_version()}
     for name in (
@@ -100,6 +105,7 @@ def software_identity() -> dict:
         "vtk",
         "pyproj",
         "pyogrio",
+        *MODEL_BACKENDS,
     ):
         try:
             versions[name] = importlib.metadata.version(name)
@@ -168,7 +174,10 @@ MODEL_CODE_SEEDS = (
     "mining_pipeline.core.geology.structural_model",
     "mining_pipeline.core.terrain.terrain_sampling",
 )
-REQUESTED_INPUTS_VERSION = "1.0.0"
+#: 1.1.0 records the numerical backend GemPy computes with (:data:`MODEL_BACKENDS`); a model
+#: recorded in 1.0.0 named the backend it asked for but not the installed one, so it is built
+#: again rather than reused under a backend nobody recorded.
+REQUESTED_INPUTS_VERSION = "1.1.0"
 
 #: What each part of the requested inputs is, in the words a refusal uses.
 REQUESTED_INPUT_PARTS = {
@@ -253,7 +262,7 @@ def requested_inputs(
         "code": {
             record.path: record.sha256 for record in static_dependency_records(MODEL_CODE_SEEDS)
         },
-        "environment": execution_environment(),
+        "environment": execution_environment(MODEL_BACKENDS),
     }
     return {
         "version": REQUESTED_INPUTS_VERSION,

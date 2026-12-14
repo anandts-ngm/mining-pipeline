@@ -189,3 +189,27 @@ def test_a_saved_model_is_reused_only_for_the_attitudes_and_settings_it_was_buil
     ]
     (dropped,) = requested_input_differences(built, _requested(None, settings))
     assert dropped.endswith("now none")
+
+
+def test_a_saved_model_records_the_backend_that_computed_it(monkeypatch):
+    """GemPy is asked for pytorch; the installed torch, build tag and all, is what computes the
+    model, so a model built under another torch is not reused (REP-11)."""
+
+    from mining_pipeline.core.datasets import environment_identity
+    from mining_pipeline.core.geology import model_provenance
+
+    settings = gm.ModelSettings()
+    built = _requested(None, settings)
+    assert built["version"] == "1.1.0"
+    assert "package:torch" in built["parts"]["environment"]
+    assert "torch" in model_provenance.software_identity()
+    recorded = environment_identity._distribution_version
+    monkeypatch.setattr(
+        environment_identity,
+        "_distribution_version",
+        lambda name: "9.9.9+other" if name == "torch" else recorded(name),
+    )
+
+    (difference,) = model_provenance.requested_input_differences(built, _requested(None, settings))
+
+    assert "torch" in difference
