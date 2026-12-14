@@ -256,6 +256,28 @@ def _chain_runs(path: Path) -> list[RunFolder]:
     return found
 
 
+def _names_a_chain(path: Path) -> bool:
+    """Whether ``path`` is meant as a chain file: a ``*_chain.json`` (as ``update`` writes them),
+    or a JSON object whose ``steps`` are objects with a ``run_id_stem``. Any other JSON file,
+    a settings file or catalogue a step read, is a changed input like any other file; one meant
+    as a chain that does not load as one is refused by :func:`_chain_runs` with its reason."""
+
+    if path.suffix.casefold() != ".json" or not path.is_file():
+        return False
+    if path.name.casefold().endswith("_chain.json"):
+        return True
+    try:
+        document = load_json(path, label="changed file")
+    except StrictJSONError:
+        return False
+    steps = document.get("steps") if isinstance(document, dict) else None
+    return (
+        isinstance(steps, list)
+        and bool(steps)
+        and all(isinstance(step, dict) and "run_id_stem" in step for step in steps)
+    )
+
+
 def _run_folder(path: Path) -> RunFolder:
     return RunFolder(Path(os.path.abspath(path)).parent, path.name)
 
@@ -298,7 +320,7 @@ def _resolve_changes(named: Sequence[str], steps: dict[str, _Step], runs: _Runs)
             changes.steps[change] = "named as changed"
             continue
         path = Path(change)
-        if path.suffix.casefold() == ".json" and path.is_file():
+        if _names_a_chain(path):
             found = _chain_runs(path)
         elif is_run_folder(path):
             found = [_run_folder(path)]

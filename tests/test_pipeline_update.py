@@ -542,6 +542,22 @@ def test_a_raw_input_reaches_the_steps_whose_runs_read_a_file_under_it(licence):
     assert f"steps read files under {licence.work / 'inputs'}" in str(refused.value)
 
 
+def test_a_changed_json_file_that_is_no_chain_reaches_its_readers_as_an_input(licence):
+    """A settings file or catalogue is JSON too: it was read as a chain and refused (REP-12)."""
+
+    # The invocation the side step ran from as it is; the others ran from copies binding their
+    # chain inputs.
+    invocation = licence.literal
+
+    plan = licence.plan([str(invocation)])
+
+    assert plan.affected["side"] == f"read files under {invocation}"
+    meant = licence.work / "broken_chain.json"
+    meant.write_text(json.dumps({"steps": "none"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="steps"):
+        licence.plan([str(meant)])
+
+
 def test_updates_are_refused_with_their_reasons(licence):
     graph = licence.graph()
 
