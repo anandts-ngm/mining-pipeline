@@ -4,30 +4,36 @@ Every area shows its relatively strongest responses, so a system's candidate cel
 best match exist whether or not the groups' anomalies belong together. Rock units make several
 indicators high or low together (at Nudengiin Khar the ferric and silica anomalies meet five
 times as often as independent maps would), so a null that moves each feature on its own counts
-the rock units' co-occurrence as evidence. The null here keeps it: every indicator's values are
-replaced by a surrogate that keeps the values themselves, the indicator's spatial
-autocorrelation and its correlation with every other indicator at every distance, and loses only
-where the values lie (multivariate amplitude-adjusted Fourier-transform surrogates: Theiler et
-al. 1992, Prichard and Theiler 1994, Schreiber and Schmitz 2000).
+the rock units' co-occurrence as evidence. The null here keeps more of it: every indicator's
+normal scores, continued over its unseen cells, are replaced by a surrogate that keeps their
+spectrum and their cross-spectrum with every other indicator's, and loses where the values lie
+(multivariate Fourier-transform surrogates of rank-normalised fields: Theiler et al. 1992,
+Prichard and Theiler 1994, Schreiber and Schmitz 2000).
 
 Each date of each indicator is ranked over the cells it sees and its ranks turned into normal
 scores; the scores are continued over the cells it does not see by mirroring them across the
 nearest seen cell, and Fourier-transformed. A surrogate set adds one set of random phases to
-every date's transform at once, which keeps every amplitude (each map's autocorrelation) and
-every difference of phase between two maps (their cross-correlation at every lag), and moves the
-features of all maps together in a new, random arrangement. Back on the grid, each date's
-surrogate calls anomalous as many of its seen cells as the date itself does, its highest, so
-each date keeps its own count of anomalies inside its own footprint. The dates are then combined
-and made into groups by the rule the mapping's own are (``mineral_features.Reading``,
-``GroupMap.of``). What the null cannot keep is a rock unit's sharp edge: a small unit high in two
-indicators makes their joint extremes more common than a correlation of the whole area implies,
-so a system above this null is not proof of alteration.
+every date's transform at once, which keeps every amplitude (the continued scores'
+autocorrelation) and every difference of phase between two of them (their cross-correlation at
+every lag, exactly, on the continued scores), and moves the features of all maps together in a
+new, random arrangement. What is preserved is that transformed quantity, not the indicators'
+own values or their anomaly maps: back on the grid each date's surrogate is masked to its own
+footprint and calls anomalous as many of its seen cells as the date itself does, its highest,
+so each date keeps its count of anomalies inside its footprint, but the masking, the threshold,
+the combination of dates and the groups' choice of indicator (``mineral_features.Reading``,
+``GroupMap.of``, the rule the mapping's own groups follow) need not keep the binary maps'
+correlations: on paired synthetic fields an overlap of 108 anomalous cells became 5 to 103 in
+the surrogates (audit SAT-08). A p-value here is relative to this surrogate model alone. What
+the null cannot keep either is a rock unit's sharp edge: a small unit high in two indicators
+makes their joint extremes more common than a correlation of the whole area implies, so a
+system above this null is not proof of alteration, and none of it is proof of a deposit.
 
 On every surrogate set the whole mapping is repeated: each system's coverage (the share of the
 area's observed cells where it reaches its minimum), and the ranked zones with each zone's best
 share. A real zone is compared with the zones chance draws, pooled over the surrogate sets, not
 with chance inside its own outline: the outline was drawn where the anomalies met, so chance
-inside it would always look poor. Each observed value is reported with the null's median, its
+inside it would always look poor. Pooling weighs a surrogate set by the number of zones it
+draws, and the zones of one set are not independent of each other. Each observed value is reported with the null's median, its
 95th percentile, where the observed value falls in it, and a p-value beside its
 Benjamini-Hochberg adjusted value, because several systems and many zones are tested at once.
 

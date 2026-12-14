@@ -25,8 +25,8 @@ area and span at least the declared number of their coarsest sensor's own pixels
 The anomaly is relative to the area, so every area shows its relatively strongest responses: a
 map says where in the area an assemblage is best expressed, never that a deposit exists. How far
 each system's coverage and each zone's ranking exceed chance is measured against surrogate maps
-that keep every indicator's values, autocorrelation and correlation with the others
-(``core.remote_sensing.mineral_systems_null``), and the count of elongate silica trends against
+that keep the spectra and cross-spectra of the indicators' rank-normalised values, though not
+their anomaly maps' overlaps (``core.remote_sensing.mineral_systems_null``), and the count of elongate silica trends against
 surrogates of the silica map without a preferred direction. The mapping is descriptive: neither
 the deposit maps nor the deposit hypotheses score it (the evidence contract sets the satellite
 systems aside, ``core.interpretation.evidence_contract.SATELLITE_SET_ASIDE``).
