@@ -12,7 +12,7 @@ Each finding is verified against current main and resolved in its own worktree, 
 
 | Group | Findings | Status |
 |---|---|---|
-| Retention and run safety (REP) | 17 | 8 merged (af8f61cb: retention fails closed, record checks, no deletion through links); 8 in progress; 1 waits on the owner (REP-17) |
+| Retention and run safety (REP) | 17 | 8 merged (af8f61cb: retention fails closed, record checks, no deletion through links); 8 corrected on the retention branch, to merge (checkpoints bound to their request, caches computed once and handed out as copies, datasets bound to their tables, declarations read once, inherited qualifications recorded, `runs impact`); waiting on the owner: REP-17, and the dispositions REP-10 and REP-13 leave open |
 | Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | merged: 14 corrected (the release check refuses a set mixing designs), TRN-02 needs surveyed ground |
 | Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | merged: 21 corrected (assay acceptances bound to their jobs, results resting on an accepted failure counted, collar heights against the drawn ground; the licence configs updated to match, no value changed); CHEM-02 and CHEM-04 built behind settings that are off, awaiting the owner; CHEM-01 needs the geologist's sample reconciliation |
 | Geophysics (IP, MAG, RAD) | 26 | merged: 20 corrected (IP-01 first; electrode heights, class names, trade-off acceptance at the iteration cap, magnetic records and declaration scopes, radiometric bins); MAG-05 and RAD-03 built behind settings that are off; IP-03, MAG-01, MAG-03 and RAD-04 described for the owner; no inversion needs refitting |
