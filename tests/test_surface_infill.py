@@ -93,6 +93,28 @@ def test_a_reading_is_converted_by_the_samples_both_measured_and_fills_only_the_
         calibrated_infill(stations, [(_fill("first", minimum_pairs=40), first)])
 
 
+def test_a_pair_by_distance_says_whether_it_is_the_same_sample_and_whether_its_station_repeats():
+    """CHEM-13: a reading paired with a station by distance alone is a neighbour, not the same
+    specimen, and a station paired twice is one comparison, not two."""
+
+    laboratory_xy = _grid(4, 3)
+    stations = _observations(
+        laboratory_xy, np.linspace(20.0, 80.0, 12), [f"NK26-{k:03d}SS" for k in range(12)]
+    )
+    readings_xy = [*laboratory_xy, (laboratory_xy[0][0] + 2.0, laboratory_xy[0][1])]
+    ids = [f"nk26-{k:03d}ss" for k in range(12)] + ["NK26-900SS"]
+    ids[5] = "NK26-311SS"
+    readings = _observations(readings_xy, np.linspace(40.0, 160.0, 13), ids)
+    infill = calibrated_infill(stations, [(_fill("first"), readings)])
+    pairs = infill["pairs"].set_index("sample_id")
+    assert pairs.same_sample["nk26-000ss"] and not pairs.same_sample["NK26-311SS"]
+    assert not pairs.same_sample["NK26-900SS"]
+    assert pairs.shared_station["nk26-000ss"] and pairs.shared_station["NK26-900SS"]
+    assert not pairs.shared_station["nk26-001ss"]
+    (record,) = infill["records"]
+    assert (record["pairs"], record["stations_paired"], record["pairs_same_sample"]) == (13, 12, 11)
+
+
 def test_converted_readings_enter_as_chances_above_the_laboratorys_own_fence():
     rng = np.random.default_rng(5)
     laboratory_xy = _grid(8, 6)

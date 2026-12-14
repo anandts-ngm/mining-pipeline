@@ -406,15 +406,21 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
     order. Only detected readings are converted: a pXRF result below detection carries no limit
     here, so it could lie on either side of the fence.
 
-    A reading within ``pair_distance_m`` of a station with a detected value measured the same
-    sample. The conversion factor is the median ratio of station to reading over those pairs,
-    and its scatter (``log_sd``, in log10 units) the median absolute deviation of the log ratio
-    scaled to a standard deviation. Returns ``stations`` (sample_id, easting, northing,
-    population, value_ppm as read, converted_ppm, log_sd), ``pairs`` and per population a
-    ``records`` entry.
+    A reading is paired with the nearest station with a detected value within
+    ``pair_distance_m``: a neighbour on the ground, which may or may not be the same sample.
+    Each pair says whether the two ids name the same sample (``same_sample``, by
+    ``sample_ids.normalise``) and whether its station is paired with more than one reading
+    (``shared_station``), and each record counts its distinct stations, since a station paired
+    twice is one comparison, not two. The conversion factor is the median ratio of station to
+    reading over the pairs, and its scatter (``log_sd``, in log10 units) the median absolute
+    deviation of the log ratio scaled to a standard deviation. Returns ``stations`` (sample_id,
+    easting, northing, population, value_ppm as read, converted_ppm, log_sd), ``pairs`` and per
+    population a ``records`` entry.
     """
 
     from scipy.spatial import KDTree
+
+    from mining_pipeline.core.geochemistry.sample_ids import normalise
 
     located = np.isfinite(stations.easting) & np.isfinite(stations.northing)
     own_xy = stations.loc[located, ["easting", "northing"]].to_numpy(float)
@@ -451,6 +457,13 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
                 "distance_m": distance[paired],
             }
         )
+        pair = pair.assign(
+            same_sample=[
+                normalise(str(a)) == normalise(str(b))
+                for a, b in zip(pair.sample_id, pair.station_id, strict=True)
+            ],
+            shared_station=pair.station_id.duplicated(keep=False).to_numpy(),
+        )
         if len(pair) < fill.minimum_pairs:
             raise ValueError(
                 f"infill {fill.population}: {len(pair)} paired samples, fewer than the "
@@ -485,6 +498,8 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
             {
                 "population": fill.population,
                 "pairs": len(pair),
+                "stations_paired": int(pair.station_id.nunique()),
+                "pairs_same_sample": int(pair.same_sample.sum()),
                 "factor": 10**centre,
                 "scatter_factor": 10**log_sd,
                 "detected_readings": len(readings),
