@@ -1357,6 +1357,52 @@ def test_the_pass_rule_resamples_lines_and_says_when_it_cannot_tell():
     assert better["lines"] == 40
 
 
+def test_the_pass_rule_keeps_its_sign_below_a_negative_mean_and_names_an_unresolved_difference():
+    """RAD-03: the difference is scaled by the size of the readings' mean, so readings with a
+    negative mean do not turn a worse fit into a better one; an interval across zero is
+    unresolved, not shown no worse; with no draws nothing is tested."""
+
+    rng = np.random.default_rng(0)
+    lines = np.repeat(np.arange(40), 50)
+    observed = -10.0 + rng.normal(0, 1, len(lines))
+    near = observed + rng.normal(0, 1.0, len(lines))
+    far = observed + rng.normal(0, 1.5, len(lines))
+    twin = observed + rng.normal(0, 1.0, len(lines))
+
+    def compared(first, second, **kwargs):
+        return inversion_checks.paired_bootstrap(
+            observed, first, second, lines, samples=200, seed=0, **kwargs
+        )
+
+    worse = compared(far, near)
+    assert worse["verdict"] == "worse" and worse["outcome"] == "worse"
+    assert worse["difference_pct_of_mean"] == pytest.approx(5.0, abs=1.0)
+    assert compared(near, far)["outcome"] == "better"
+    tied = compared(twin, near)
+    assert tied["verdict"] == "indistinguishable" and tied["outcome"] == "unresolved"
+    assert tied["non_inferiority_margin_pct"] is None and tied["non_inferiority_shown"] is None
+    assert not inversion_checks.block_passed(worse, None)
+    # The method of record fails only a fit shown worse.
+    assert inversion_checks.block_passed(tied, None)
+    untested = inversion_checks.paired_bootstrap(observed, near, twin, lines, samples=0, seed=0)
+    assert untested["outcome"] == "not_tested" and untested["verdict"] is None
+
+    # A non-inferiority margin, off unless a specification names one, passes a block only where
+    # the interval's upper end lies below it.
+    wide = compared(twin, near, margin_pct=10.0)
+    assert wide["outcome"] == "within_margin" and wide["non_inferiority_shown"] is True
+    assert inversion_checks.block_passed(wide, 10.0)
+    narrow = compared(twin, near, margin_pct=0.3)
+    assert narrow["outcome"] == "unresolved" and narrow["non_inferiority_shown"] is False
+    assert not inversion_checks.block_passed(narrow, 0.3)
+    assert compared(near, far, margin_pct=0.3)["outcome"] == "better"
+
+    scores = inversion_checks.held_out_scores(
+        observed, far, np.ones(len(lines)), np.ones(len(lines))
+    )
+    assert scores["rms_error_relative_to_mean"] == pytest.approx(1.5 / 10.0, rel=0.1)
+
+
 def test_readings_inside_another_block_reach_are_counted():
     import geopandas as gpd
     from shapely.geometry import box

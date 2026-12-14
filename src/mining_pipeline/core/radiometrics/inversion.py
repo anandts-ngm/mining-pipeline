@@ -38,6 +38,7 @@ from mining_pipeline.core.radiometrics.inversion_checks import (
     SHARED_BY_FOLDS,
     acceptance,
     block_overlap,
+    block_passed,
     compare_spots,
     held_out_scores,
     kriging_held_out,
@@ -556,8 +557,11 @@ def _leave_lines_out(
                 frame_rows.line_id.to_numpy()[chosen],
                 samples=settings.bootstrap_samples,
                 seed=settings.seed,
+                margin_pct=settings.inversion_non_inferiority_margin_pct,
             )
-            entry["passed"] = entry["terrain_minus_kriging"]["verdict"] != "worse"
+            entry["passed"] = block_passed(
+                entry["terrain_minus_kriging"], settings.inversion_non_inferiority_margin_pct
+            )
         validation.setdefault("blocks", {})[str(block_id)] = entry
     return validation
 
@@ -830,7 +834,7 @@ def invert_survey(
         },
         "attenuation": attenuation,
         "quantities": quantities,
-        "acceptance": acceptance(quantities),
+        "acceptance": acceptance(quantities, settings.inversion_non_inferiority_margin_pct),
         "limitations": list(limitations(attenuation)),
         "seconds": clock,
     }
