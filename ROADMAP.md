@@ -14,12 +14,12 @@ Each finding is verified against current main and resolved in its own worktree, 
 |---|---|---|
 | Retention and run safety (REP) | 17 | 8 merged (af8f61cb: retention fails closed, record checks, no deletion through links); 8 in progress; 1 waits on the owner (REP-17) |
 | Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | merged: 14 corrected (the release check refuses a set mixing designs), TRN-02 needs surveyed ground |
-| Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | in progress |
-| Geophysics (IP, MAG, RAD) | 26 | next, once the first three are merged |
-| Satellite and structure (SAT, STR) | 29 | next |
-| Numerics, geometry, statistics, performance and documents (NUM, GEO, STAT, PER, DOC) | 22 | next |
-| Evidence and drilling (HYP, MAP, DRL, ML, RNK) | 31 | next |
-| Validation and economics (VAL, ECO) | 23 | next |
+| Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | 20 merged (assay acceptances bound to their jobs, provenance and unit fixes; the licence configs updated to match, no value changed); CHEM-01 needs the geologist's sample reconciliation; 3 in progress |
+| Geophysics (IP, MAG, RAD) | 26 | in progress |
+| Satellite and structure (SAT, STR) | 29 | in progress |
+| Numerics, geometry, statistics, performance and documents (NUM, GEO, STAT, PER, DOC) | 22 | in progress |
+| Evidence and drilling (HYP, MAP, DRL, ML, RNK) | 31 | next, as capacity frees |
+| Validation and economics (VAL, ECO) | 23 | next, as capacity frees |
 
 When every group is merged and the full suite passes, the code is committed, pushed and published to GitHub and GitLab (the owner's word of 14 December 2026).
 
@@ -45,7 +45,7 @@ The choices are to leave it marked incomplete, to delete it as superseded, or to
 
 ### 5. A glossary of terms
 
-*Stage 1 in progress.* The owner's decision of 14 December 2026.
+*Stage 1 merged (43133ef1: 64 draft terms, loader and coverage test); stage 2, the view and packages, in progress.* The owner's decision of 14 December 2026.
 
 One source, in English and Mongolian, covers the terms the 3-D view and the packages show: for each, what it is, why it matters and what it does not mean.
 - Stage 1: the content, its loader and a test that keeps the glossary in step with the screen.

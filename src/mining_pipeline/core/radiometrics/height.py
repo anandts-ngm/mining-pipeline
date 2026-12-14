@@ -52,6 +52,43 @@ def air_density(pressure_hpa, temperature_c) -> np.ndarray:
 #: Dry-air density at STP (0 degC, 1013.25 hPa).
 STP_DENSITY = float(air_density(1013.25, 0.0))
 
+#: Where a height or attenuation coefficient came from. Each coefficient's record carries one of
+#: these as ``source`` (an interpolated one also ``derived_from``, the quantities, weights and
+#: sources it borrows), and every note, raster tag and limitation names a coefficient's origin
+#: through ``describe_source``, so a coefficient that was declared, borrowed from other
+#: quantities or only checked is never described as fitted.
+COEFFICIENT_SOURCES = {
+    "declared": "declared in the campaign settings",
+    "repeated_passes": "fitted on repeated passes over the same ground",
+    "climbs": "fitted on the climbs over the take-off pads",
+    "interpolated": "interpolated by narrow-beam air attenuation",
+    "none": "not estimated",
+}
+
+
+def describe_source(record) -> str:
+    """A coefficient's origin in words, from its record's ``source`` and ``derived_from``."""
+
+    source = record.get("source")
+    if source is None:
+        return "source not recorded"
+    words = COEFFICIENT_SOURCES[source]
+    parts = record.get("derived_from") or ()
+    if parts:
+        words += " as " + " + ".join(
+            f"{part['weight']:.2f} x {part['quantity']}'s ({COEFFICIENT_SOURCES[part['source']]})"
+            for part in parts
+        )
+    return words
+
+
+def sources_sentence(records) -> str:
+    """Each quantity's coefficient origin, ``quantity words``, joined by semicolons."""
+
+    return "; ".join(
+        f"{quantity} {describe_source(record)}" for quantity, record in records.items()
+    )
+
 
 @dataclass(frozen=True)
 class HeightResponse:
@@ -74,6 +111,10 @@ class HeightResponse:
     climbs: int = 0
     #: Mean climb readings relative to the ground below, by clearance bin, against the fitted law.
     climb_bins: tuple[dict, ...] = ()
+    #: Where ``mu_per_m`` came from, a key of ``COEFFICIENT_SOURCES``.
+    source: str = "none"
+    #: For an interpolated coefficient, the quantities, weights and sources it borrows.
+    derived_from: tuple[dict, ...] = ()
 
     def as_dict(self) -> dict:
         """Plain values, with an unknown number (a fit that could not be made) as None."""
@@ -340,23 +381,27 @@ def response(
     low, high = fit["interval"]
     if declared_stp is not None:
         mu = float(declared_stp) * reference_density / STP_DENSITY
+        source = "declared"
         basis = (
             "declared at STP in the campaign settings and scaled to the reference air density; "
             "fits reported beside it"
         )
     elif np.isfinite(fit["mu"]):
         mu = fit["mu"]
+        source = "repeated_passes"
         basis = (
             "repeated passes over the same ground cells inside the normalisation window; "
             "climbs reported as a check"
         )
     elif np.isfinite(climb["mu"]):
         mu, (low, high) = climb["mu"], climb["interval"]
+        source = "climbs"
         basis = (
             "climbs over take-off and landing spots; no ground cell was crossed at enough heights"
         )
     else:
         mu, basis = float("nan"), "no repeated passes or climbs to fit; height not normalised"
+        source = "none"
     spread = [floor_per_m]
     if np.isfinite(low) and np.isfinite(high):
         spread.append((high - low) / (2 * _Z90))
@@ -377,6 +422,7 @@ def response(
         within_cell_variance_explained=float(fit.get("variance_explained", float("nan"))),
         climbs=int(climb.get("climbs", 0)),
         climb_bins=bins,
+        source=source,
     )
 
 

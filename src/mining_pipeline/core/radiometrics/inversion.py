@@ -38,6 +38,7 @@ from mining_pipeline.core.radiometrics.inversion_checks import (
     SHARED_BY_FOLDS,
     acceptance,
     block_overlap,
+    block_passed,
     compare_spots,
     held_out_scores,
     kriging_held_out,
@@ -259,6 +260,7 @@ def _attenuation(
             entry = {
                 "mu_per_m": fitted["mu_per_m"],
                 "interval": fitted["interval"],
+                "source": "repeated_passes",
                 "basis": "repeated passes over the same ground cells, through the terrain kernel",
             }
         else:
@@ -266,6 +268,7 @@ def _attenuation(
             entry = {
                 "mu_per_m": check.get("mu_per_m"),
                 "interval": check.get("interval", [None, None]),
+                "source": "climbs" if check.get("mu_per_m") else "none",
                 "basis": "climbs over the take-off pads: too few repeated passes",
             }
         entry["passes"] = fitted
@@ -283,6 +286,11 @@ def _attenuation(
             "interval": [between(a, b) for a, b in zip(k["interval"], th["interval"], strict=True)]
             if None not in k["interval"] and None not in th["interval"]
             else [None, None],
+            "source": "interpolated",
+            "derived_from": [
+                {"quantity": "k_pct", "weight": U_FROM_K_WEIGHT, "source": k["source"]},
+                {"quantity": "eth_ppm", "weight": 1 - U_FROM_K_WEIGHT, "source": th["source"]},
+            ],
             "basis": "interpolated between K-40 and Th-232 by narrow-beam air attenuation, as "
             "the height coefficient is; the onboard U-238 is too noisy to calibrate alone",
             "climbs": climbs("u238_bq_kg", mu),
@@ -549,8 +557,11 @@ def _leave_lines_out(
                 frame_rows.line_id.to_numpy()[chosen],
                 samples=settings.bootstrap_samples,
                 seed=settings.seed,
+                margin_pct=settings.inversion_non_inferiority_margin_pct,
             )
-            entry["passed"] = entry["terrain_minus_kriging"]["verdict"] != "worse"
+            entry["passed"] = block_passed(
+                entry["terrain_minus_kriging"], settings.inversion_non_inferiority_margin_pct
+            )
         validation.setdefault("blocks", {})[str(block_id)] = entry
     return validation
 
@@ -823,21 +834,34 @@ def invert_survey(
         },
         "attenuation": attenuation,
         "quantities": quantities,
-        "acceptance": acceptance(quantities),
-        "limitations": list(LIMITATIONS),
+        "acceptance": acceptance(quantities, settings.inversion_non_inferiority_margin_pct),
+        "limitations": list(limitations(attenuation)),
         "seconds": clock,
     }
     return InversionResult(frame, layers, report, clock)
 
 
+def limitations(attenuation: dict) -> tuple[str, ...]:
+    """The run's limitations, with each quantity's attenuation named by where it came from."""
+
+    return (
+        *LIMITATIONS[:3],
+        "The attenuation is an effective coefficient, so scattered photons are folded into it; "
+        "spectral shape changes with height are not modelled. By quantity: "
+        + height.sources_sentence(attenuation)
+        + ". Where the repeated passes gave it, the climbs over the take-off pads are fitted "
+        "beside it as a check.",
+        *LIMITATIONS[3:],
+    )
+
+
+#: The limitations that hold whatever the attenuation's source (``limitations`` adds it).
 LIMITATIONS = (
     "Ground values are in the onboard calibration's units (a detector 80 cm above flat ground), "
     "which are unverified for this unit: they are relative.",
     "Gamma rays come from the top 30-50 cm, so the model is a surface; it says nothing of depth.",
     "The terrain is the 30 m registered model: relief and gullies finer than it are not modelled, "
     "and its errors under the detector move the modelled clearance.",
-    "The attenuation is an effective coefficient fitted on the climbs over the take-off pads, so "
-    "scattered photons are folded into it; spectral shape changes with height are not modelled.",
     "The sigmas are linearised about the fit with the zero bound ignored. The posterior sigma "
     "holds the readings' noise and the regulariser read as a prior (the expected smoothing "
     "error); the anomaly sigma adds the flights' level errors and the part of the attenuation's "

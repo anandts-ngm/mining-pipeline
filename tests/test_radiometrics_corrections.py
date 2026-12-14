@@ -267,6 +267,18 @@ def test_processing_flags_converts_and_prepares_log_levelling():
         weight * k.mu_per_m + (1 - weight) * th.mu_per_m
     )
     assert k.basis.startswith("declared at STP")
+    # RAD-05: a declared coefficient is not called fitted, and U-238's names what it borrows.
+    assert k.source == "declared" and th.source == "declared"
+    u = processed.responses["u238"]
+    assert u.source == "interpolated"
+    assert [(part["quantity"], part["source"]) for part in u.derived_from] == [
+        ("k40", "declared"),
+        ("th232", "declared"),
+    ]
+    basis = next(item["basis"] for item in processed.ledger if item["step"] == "height")
+    assert "fitted on repeated passes" not in basis
+    assert "k40 declared in the campaign settings" in basis
+    assert "u238 interpolated" in basis
 
 
 def test_mdos_unit_factors_are_a_declared_alternative():
@@ -465,6 +477,25 @@ def test_the_carried_coefficient_uncertainty_is_one_sigma(interval, climb_mu, fl
     result = height.response("k40", fit, climb, floor_per_m=floor, reference_density=0.95)
 
     assert result.delta_mu_per_m == pytest.approx(expected)
+
+
+def test_a_height_coefficient_records_whether_it_was_declared_fitted_or_missing():
+    """RAD-05: one source per coefficient, from the branch that gave it."""
+
+    nan = float("nan")
+    passes = {"mu": 0.008, "interval": (0.007, 0.009)}
+    climb = {"mu": 0.006, "interval": (0.005, 0.007), "climbs": 5}
+    unfitted = {"mu": nan, "interval": (nan, nan), "climbs": 0}
+
+    def source(fit, climb, declared=None) -> str:
+        return height.response(
+            "k40", fit, climb, floor_per_m=0.0, reference_density=0.95, declared_stp=declared
+        ).source
+
+    assert source(passes, climb, 0.007) == "declared"
+    assert source(passes, climb) == "repeated_passes"
+    assert source(unfitted, climb) == "climbs"
+    assert source(unfitted, unfitted) == "none"
 
 
 def _peaks_spectrum(shift_kev: float) -> np.ndarray:

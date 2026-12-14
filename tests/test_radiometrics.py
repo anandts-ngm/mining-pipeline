@@ -155,6 +155,48 @@ def test_operator_recovers_a_known_linear_analysis():
     assert np.sqrt(covariance[0, 0]) == pytest.approx(frame.k40_sigma_bq_kg.iloc[0], rel=1e-6)
 
 
+def test_a_held_out_offset_fails_the_operator_r2_however_broad_the_sigmas():
+    """RAD-02: the held-out R2 is one less the residual sum of squares over the observed spread,
+    so a test half offset from the training half fails it, though the offset explains no variance
+    away and broad sigmas keep the median residual small. The explained variance and the signed
+    bias are reported beside it."""
+
+    tables, _, _ = operator_tables()
+    test_names = {name for index, (name, _frame) in enumerate(tables) if index % 2 == 1}
+    observed = pd.concat([frame for name, frame in tables if name in test_names])
+    offsets = {
+        output: 0.5 * float(observed[output].std(ddof=0)) for output in fsa_operator.ONBOARD_OUTPUTS
+    }
+    shifted = []
+    for name, frame in tables:
+        frame = frame.copy()
+        for output, sigma in fsa_operator.ONBOARD_OUTPUTS.items():
+            frame[sigma] = 100.0 * offsets[output]
+            if name in test_names:
+                frame[output] += offsets[output]
+        shifted.append((name, frame))
+
+    fit = fsa_operator.fit_operator(shifted, min_records=500)
+
+    assert fit.status == "not reproduced"
+    for output, metrics in fit.metrics.items():
+        assert metrics["test_r2"] == pytest.approx(0.75, abs=1e-6)
+        assert metrics["test_explained_variance"] == pytest.approx(1.0, abs=1e-9)
+        assert metrics["test_mean_bias"] == pytest.approx(offsets[output], rel=1e-6)
+        assert metrics["median_abs_residual_over_sigma"] < 0.1
+
+    # A test half equal to its prediction keeps R2 one, and a constant observed output has none.
+    exact = fsa_operator.fit_operator(tables, min_records=500)
+    assert all(
+        metrics["test_mean_bias"] == pytest.approx(0.0, abs=1e-6)
+        for metrics in exact.metrics.values()
+    )
+    constant = [(name, frame.assign(k40_bq_kg=7.0)) for name, frame in tables]
+    assert np.isnan(
+        fsa_operator.fit_operator(constant, min_records=500).metrics["k40_bq_kg"]["test_r2"]
+    )
+
+
 def test_operator_separates_a_reported_variance_floor_from_counting_noise():
     tables, _, _ = operator_tables()
     floors = {"k40_bq_kg": 600.0, "u238_bq_kg": 50.0, "th232_bq_kg": 30.0, "cs137_bq_kg": 0.0}

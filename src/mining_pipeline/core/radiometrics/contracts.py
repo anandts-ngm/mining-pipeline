@@ -174,6 +174,12 @@ class RadiometricSettings(BaseModel):
     #: fold's fit runs at the full fit's beta per datum for at most this many iterations.
     inversion_folds: int = Field(default=10, ge=0)
     inversion_fold_max_iterations: int = Field(default=15, ge=1)
+    #: Non-inferiority margin of the leave-lines-out check against the Stage 2 kriging, in
+    #: percent of the readings' mean. None, the method of record, fails a block only where the
+    #: terrain fit is shown worse, so an unresolved difference passes. A margin passes a block
+    #: only where the 90% interval's upper end lies below it; it is a scientific setting that
+    #: needs its basis and the owner's approval before a specification names one.
+    inversion_non_inferiority_margin_pct: float | None = Field(default=None, gt=0)
     #: Posterior probing: cells of one probe lie this many cells apart in both directions, and
     #: this many cells are also solved exactly to measure the probing error. On a synthetic
     #: survey (15 m cells, lines 40 m apart at 30 m) 8 cells left resolution errors of up to a
