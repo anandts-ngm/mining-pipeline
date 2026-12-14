@@ -22,6 +22,11 @@ class FitResult:
 
 
 def fit_metrics(observed, predicted, uncertainty, *, iterations, limit, settings):
+    """A fit's misfit and status. A fit that spent its iteration budget is ``ITERATION_LIMIT``
+    whatever its misfit, as a magnetic fit is (``magnetics.model_quality.fit_status``): a
+    misfit within the tolerance does not show that the fit stopped changing, so only a fit that
+    ended within its budget and within the tolerance is ``FIT_TARGET_REACHED``."""
+
     residual = (np.asarray(predicted) - np.asarray(observed)) / np.asarray(uncertainty)
     valid = (
         residual.size > 0 and np.isfinite(residual).all() and (np.asarray(uncertainty) > 0).all()
@@ -39,10 +44,10 @@ def fit_metrics(observed, predicted, uncertainty, *, iterations, limit, settings
     status = (
         "INVALID_NUMERICS"
         if not valid
-        else "FIT_TARGET_REACHED"
-        if fit
         else "ITERATION_LIMIT"
         if iterations >= limit
+        else "FIT_TARGET_REACHED"
+        if fit
         else "MISFIT_ABOVE_TARGET"
     )
     return {
