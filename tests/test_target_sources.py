@@ -184,6 +184,44 @@ def test_the_drill_calculation_marks_halo_ground_by_the_deposit_evidences_rule()
     assert grid[3, 3, 4] == 1.0 and grid[3, 3, 3] == 0.0
 
 
+@pytest.mark.parametrize(
+    ("point", "box_distance"),
+    [
+        ((112.5, 0.0, 0.0), 100.0),  # off a face, along its normal
+        ((80.0, 80.0, 0.0), 67.5 * 2**0.5),  # off an edge (the audit's counterexample)
+        ((12.5 + 100 / 3**0.5,) * 3, 100.0),  # off a corner
+        ((5.0, -3.0, 12.5), 0.0),  # on a face: inside the cell
+    ],
+)
+def test_nearness_to_a_body_cell_by_its_centre_or_by_its_cube(point, box_distance):
+    """GEO-06: the rule of record counts a centre within ``distance`` plus half a cell of a body
+    cell's centre, a sphere exact along a face's normal and short of the cube's neighbourhood
+    off its edges and corners; ``within_cubes``, off by default, measures to the cube itself."""
+
+    from mining_pipeline.core.interpretation.proximity import within, within_cubes
+
+    body = np.zeros((1, 3))
+    target = np.asarray([point], float)
+    # The distance included, and nothing short of it.
+    assert within_cubes(target, body, 12.5, box_distance)[0]
+    if box_distance > 0:
+        assert not within_cubes(target, body, 12.5, box_distance - 1e-6)[0]
+    # Off a face along its normal the two agree; off an edge or a corner, or at the corner of a
+    # face, the sphere falls short of the cube, even of a point the cell contains.
+    sphere = within(target, body, box_distance + 12.5)[0]
+    assert sphere == (point == (112.5, 0.0, 0.0))
+    if point == (80.0, 80.0, 0.0):
+        assert not within(target, body, 100.0 + 12.5)[0]
+        assert within_cubes(target, body, 12.5, 100.0)[0]
+    # A lattice of cells reads as the nearest of its cubes, wherever the lattice lies.
+    lattice = np.array([(x, y, z) for x in (0.0, 25.0) for y in (0.0, 25.0) for z in (0.0,)])
+    moved = np.array([1e5, 2e5, 1e3])
+    assert np.array_equal(
+        within_cubes(target, lattice, 12.5, box_distance),
+        within_cubes(target + moved, lattice + moved, 12.5, box_distance),
+    )
+
+
 MAGNETIC_SPEC = {
     "reliability": 0.4,
     "threshold_percentiles": [85.0, 90.0, 95.0],

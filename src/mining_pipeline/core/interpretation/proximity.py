@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["halo", "within"]
+__all__ = ["halo", "within", "within_cubes"]
 
 #: How far past a distance a centre may lie and still count as within it: a lattice puts centres
 #: at exact multiples of its cell, which floating point need not reproduce exactly.
@@ -35,6 +35,46 @@ def within(points: np.ndarray, sources: np.ndarray, distance_m: float) -> np.nda
     reach = float(distance_m) * (1.0 + _TOLERANCE) + _TOLERANCE
     distance, _ = KDTree(sources).query(points, k=1, distance_upper_bound=reach)
     return np.isfinite(distance)
+
+
+def within_cubes(
+    points: np.ndarray, centres: np.ndarray, half_side: float, distance_m: float
+) -> np.ndarray:
+    """Which of ``points`` (n, 3) lie within ``distance_m`` of any of the cubes, square to the
+    axes with half side ``half_side``, centred at ``centres`` (m, 3), the distance included and
+    measured to the cube itself (``|max(|p - c| - h, 0)|``).
+
+    The rule of record for nearness to a body (``geophysical_levels._near``) instead counts a
+    point within ``distance_m`` plus half a cell of a cell's centre, a sphere about each centre:
+    exact along a face's normal, it falls short of the cube's neighbourhood off its edges and
+    corners by up to ``(sqrt(3) - 1)`` half sides (audit finding GEO-06). This is the exact
+    alternative, a method change off until the owner approves it. A cube holds the ball of
+    radius ``h`` about its centre and lies inside the ball of radius ``h * sqrt(3)``, so a point
+    whose nearest centre lies within ``distance_m + h`` is within, one farther than
+    ``distance_m + h * sqrt(3)`` from every centre is not, and only those between are measured.
+    """
+
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    centres = np.asarray(centres, dtype=float).reshape(-1, 3)
+    found = np.zeros(len(points), dtype=bool)
+    if not len(points) or not len(centres):
+        return found
+    from scipy.spatial import KDTree
+
+    reach = float(distance_m) * (1.0 + _TOLERANCE) + _TOLERANCE
+    half = float(half_side)
+    outer = reach + half * np.sqrt(3.0)
+    origin = centres.mean(axis=0)
+    tree = KDTree(centres - origin)
+    nearest, _ = tree.query(points - origin, k=1, distance_upper_bound=outer)
+    found[nearest <= reach + half] = True
+    between = np.flatnonzero(np.isfinite(nearest) & ~found)
+    for index, near in zip(
+        between, tree.query_ball_point(points[between] - origin, outer), strict=True
+    ):
+        gap = np.maximum(np.abs(centres[near] - points[index]) - half, 0.0)
+        found[index] = bool((np.einsum("ij,ij->i", gap, gap) <= reach * reach).any())
+    return found
 
 
 def halo(points: np.ndarray, high: np.ndarray, low: np.ndarray, distance_m: float) -> np.ndarray:
