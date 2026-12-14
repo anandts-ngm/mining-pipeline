@@ -779,9 +779,10 @@ def _summary_notes(c: _Context) -> list[str]:
             "marks a magnetic anomaly on the grids."
             + (
                 f" {_int(m.get('anomaly_picks_remanence_indicated'))} have a dominant low where "
-                "magnetisation induced by the present field gives a dominant high: remanence "
-                "opposed to that field is likely there, or the body is less magnetic than its "
-                "surroundings."
+                "a body more magnetic than its surroundings, magnetised by the present field "
+                "alone, gives a dominant high: remanence opposed to that field, a body less "
+                "magnetic than its surroundings, or a lobe cut off or overlapped by a "
+                "neighbour's; the sign alone does not tell them apart."
                 if m.get("anomaly_picks_remanence_indicated")
                 else ""
             )

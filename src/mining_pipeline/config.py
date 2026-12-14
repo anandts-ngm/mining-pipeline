@@ -376,12 +376,18 @@ class Acceptance(BaseModel):
     """The owner's dated declaration behind one of a flown campaign's production checks.
 
     ``accepted_on`` is the day of the decision (``YYYY-MM-DD``) and ``basis`` the evidence it rests
-    on, both required (``core.magnetics.decision_acceptance.checked_acceptance``).
+    on, both required (``core.magnetics.decision_acceptance.checked_acceptance``). The flights it
+    covers are those flown on the UTC days ``flights_from`` to ``flights_until``, or every flight
+    of the licence where ``licence_wide`` is true; with neither it covers every flight and the run
+    names those flown after ``accepted_on``.
     """
 
     model_config = ConfigDict(extra="forbid")
     accepted_on: str
     basis: str
+    flights_from: str | None = None
+    flights_until: str | None = None
+    licence_wide: bool | None = None
 
     @model_validator(mode="before")
     @classmethod

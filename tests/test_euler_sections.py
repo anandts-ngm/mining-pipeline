@@ -554,3 +554,38 @@ def test_euler_index_zero_locates_a_contact_like_source(contact_constant_nt):
     )
     np.testing.assert_allclose(located, [x0, y0, depth], atol=3.0)
     assert all(math.isnan(s["background_nt"]) for s in solutions)
+
+
+def test_a_solution_without_ground_beneath_it_is_counted_not_kept():
+    """MAG-07: the one-cell rule is judged against the ground, so a solution where the terrain is
+    missing cannot pass it; it is left out and counted, and the rest keep their depths."""
+
+    field, derivative_up, eastings, northings = _dipole_grid(60.0)
+    grids = {"residual_tmi": field, "first_vertical_derivative": -derivative_up}
+
+    def solve(terrain_of):
+        return euler.solutions_for_grids(
+            grids,
+            eastings,
+            northings,
+            plane_elevation_m=1_080.0,
+            terrain_of=terrain_of,
+            structural_indices=(2.0, 3.0),
+            window_cells=11,
+        )
+
+    everywhere = solve(lambda e, n: np.full(len(np.asarray(e)), 1_050.0))
+    assert len(everywhere) and everywhere.attrs["solutions_without_ground"] == 0
+
+    nowhere = solve(lambda e, n: np.full(len(np.asarray(e)), np.nan))
+    assert nowhere.empty
+    assert nowhere.attrs["solutions_without_ground"] >= len(everywhere)
+
+    east = solve(lambda e, n: np.where(np.asarray(e) >= 0.0, 1_050.0, np.nan))
+    assert np.isfinite(east["depth_below_ground_m"]).all() and (east["easting"] >= 0.0).all()
+    assert east.attrs["solutions_without_ground"] > 0
+    kept = everywhere[everywhere["easting"] >= 0.0]
+    assert len(east) == len(kept)
+    assert east["depth_below_ground_m"].to_numpy() == pytest.approx(
+        kept["depth_below_ground_m"].to_numpy()
+    )

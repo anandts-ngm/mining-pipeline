@@ -58,6 +58,8 @@ DOI_BASES = ("usable_pair", "sensitivity", "reference_pair")
 POSTERIOR_SD_MODELS = ("off", "scalar", "both")
 #: Which scopes' models it is estimated for (``inversion_posterior_scopes``).
 POSTERIOR_SCOPES = ("all", "areas")
+#: How a walking reading's total field is screened (``walking_field_range``).
+WALKING_FIELD_RANGES = ("fixed", "main_field")
 #: The kinds of survey a campaign may hold, each with its own settings overlay.
 SURVEY_KINDS = ("ground", "airborne")
 #: Licence facts and the overlay machinery itself, which no kind of survey sets for itself.
@@ -385,6 +387,16 @@ class CampaignSettings:
     #: below ground on one reading and 5 m up on the next.
     invert_ground_survey: bool = True
     ground_sensor_height_m: float = 2.0
+    #: How a walking reading's total field is screened (``ground.walking_field_range``).
+    #: ``fixed``, the method of record, keeps readings within ``ground.FIXED_FIELD_RANGE_NT``
+    #: wherever the survey lies; ``main_field`` keeps those within
+    #: ``walking_field_range_half_width_nt`` of the IGRF-14 main field at the survey's middle,
+    #: inside the GSM-19's operating range, so a survey where the main field is below 40,000 nT
+    #: keeps its readings. ``main_field`` changes which readings a survey keeps and awaits the
+    #: owner's approval (audit of 13cc647d, MAG-05), so it is off by default.
+    walking_field_range: str = "fixed"
+    #: Judgement: the method of record's window reaches 20,000 nT either side of its middle.
+    walking_field_range_half_width_nt: float = 20_000.0
     #: Upper bound on held-out lines in the leave-one-line-out gridding cross-validation; each
     #: held-out line costs one equivalent-source fit. 0 means every line.
     lolo_max_lines: int = 12
@@ -467,6 +479,17 @@ class CampaignSettings:
                 raise MagneticCampaignError(
                     f"scene_geology_map is declared as geology.map is: {exc}"
                 ) from exc
+        if self.walking_field_range not in WALKING_FIELD_RANGES:
+            raise MagneticCampaignError(
+                f"walking_field_range must be one of {', '.join(WALKING_FIELD_RANGES)}"
+            )
+        if not (
+            math.isfinite(self.walking_field_range_half_width_nt)
+            and self.walking_field_range_half_width_nt > 0
+        ):
+            raise MagneticCampaignError(
+                "the walking field range's half-width must be a positive number of nT"
+            )
         if self.survey_selection not in {"production_lines", "all_valid"}:
             raise MagneticCampaignError(f"Unsupported survey selection: {self.survey_selection!r}")
         if not math.isfinite(self.minimum_terrain_clearance_m) or (

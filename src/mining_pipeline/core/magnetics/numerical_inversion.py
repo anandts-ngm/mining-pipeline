@@ -40,13 +40,15 @@ from mining_pipeline.core.magnetics.inversion_scopes import (
 from mining_pipeline.core.magnetics.model_quality import (
     AMPLITUDE_AT_BOUND,
     IN_CORE,
+    MVI_STAGES,
     SUSCEPTIBILITY_AT_BOUND,
     ZERO_BOUND_TOLERANCE_SI,
     held_at_bounds,
     mvi_model_stage,
+    mvi_stage,
     settings_fit_quality,
 )
-from mining_pipeline.core.magnetics.receiver_heights import stand_above_ground
+from mining_pipeline.core.magnetics.receiver_heights import original_readings, stand_above_ground
 from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 from mining_pipeline.core.magnetics.response_validation import (
     off_node_planes,
@@ -267,6 +269,7 @@ def _invert_scope(
         active,
     )
     prepared["locations"] = off_node_planes(placed, mesh, cell)
+    outputs.append(_original_support(frame, prepared, mesh, active, cell, scope_dir, name))
     constraint_model = constraint_models.build_for_scope(
         mesh,
         active,
@@ -401,6 +404,29 @@ def _invert_scope(
         outputs.append(
             cache.seal_scope(scope_dir, prepared_sha256=prepared_hash, identity=identity)
         )
+
+
+def _original_support(frame, prepared, mesh, active, cell, scope_dir: Path, name: str) -> Path:
+    """What the fitted observations hide of the readings behind them: the placement rule applied
+    to every reading (``receiver_heights.original_readings``, recorded in the scope's
+    ``receiver_heights``) and the list of each observation's readings (:func:`_write_members`),
+    whose path is returned."""
+
+    prepared["receiver_heights"]["original_readings"] = original_readings(
+        off_node_planes(
+            np.column_stack(
+                (frame.geometry.x, frame.geometry.y, frame["gps_altitude_m"].to_numpy(float))
+            ),
+            mesh,
+            cell,
+        ),
+        frame["terrain_m"].to_numpy(float),
+        prepared["source_row_to_observation"],
+        mesh,
+        active,
+        lines=frame["line_id"].to_numpy(),
+    )
+    return _write_members(frame, prepared, scope_dir / f"{name}_Observation_Members_v01.parquet")
 
 
 def _scalar_models(fit, fitted, options, region, outputs, response_validation, metrics) -> dict:
@@ -543,6 +569,7 @@ def _vector_models(fit, fitted, region, outputs, response_validation, metrics) -
         },
         fit.scope_dir / f"{fit.scope}_MVI_Sparse_Spherical_Model_v01.vtu",
         settings.target_epsg,
+        mvi_stage=mvi_stage(diagnostics),
     )
     rmse, nrms = fit.deliver("mvi", vector, predicted, path, outputs, response_validation)
     metrics[f"{fit.scope}_mvi_rmse_nt"] = rmse
@@ -827,6 +854,8 @@ def _scope_record(
         "mvi": "Cartesian smooth start followed by sparse spherical inversion"
         if irls
         else "Smooth Cartesian inversion cooled to the target misfit; no sparse spherical stage",
+        # The stage that made the MVI model, which its file's name does not tell.
+        "mvi_model_stage": None if vector is None else mvi_stage(vector["diagnostics"]),
         "depth_of_investigation": scalar["doi"],
         "mvi_depth_of_investigation": NO_MVI_DOI if vector is None else vector["doi"],
         **_posterior_entry(scope, scalar, vector),
@@ -1302,7 +1331,10 @@ def _mesh(
     return mesh, active
 
 
-def _write_model(mesh, active, models, path: Path, epsg: int):
+def _write_model(mesh, active, models, path: Path, epsg: int, *, mvi_stage: str | None = None):
+    """The model's cell arrays on the whole mesh as VTU; an MVI model also names the stage of
+    the vector fit that made it (``model_quality.MVI_STAGES``)."""
+
     full = {}
     for name, values in models.items():
         array = np.full(mesh.nC, np.nan)
@@ -1313,6 +1345,9 @@ def _write_model(mesh, active, models, path: Path, epsg: int):
     if "magnetization_declination_deg" in models:
         vtk.field_data["magnetization_coordinate_axes"] = ["x grid easting; y grid northing; z up"]
         vtk.field_data["magnetization_declination_reference"] = ["projected grid north"]
+    if mvi_stage is not None:
+        vtk.field_data["mvi_stage"] = [mvi_stage]
+        vtk.field_data["mvi_stage_description"] = [MVI_STAGES[mvi_stage]]
     vtk.save(path)
     return path
 
@@ -1337,15 +1372,77 @@ def _uncertainty_summary(prepared) -> dict[str, float]:
     return out
 
 
+#: The members of a fitted observation that each scope lists (``_write_members``), where the
+#: readings carry them.
+MEMBER_COLUMNS = (
+    "source_id",
+    "source_record",
+    "source_file",
+    "source_line",
+    "line_id",
+    "block_id",
+    "timestamp",
+    "gps_altitude_m",
+    "terrain_m",
+    "levelled_nt",
+)
+
+
 def _write_residuals(frame, indices, observed, predicted, path: Path, *, prepared=None):
+    """One row per fitted observation: its position, observed and predicted field, residual and
+    uncertainty.
+
+    A block-averaged bin is many readings, perhaps of several lines, so its row states the bin's
+    own facts (its readings and lines, ``readings_in_observation`` and
+    ``lines_in_observation``), and the fields of the one reading the row was drawn from (its
+    line, time, levelled field, source and position) are named ``representative_*``: they
+    describe that reading, not the bin. The bin's members and their weights are listed by
+    :func:`_write_members`.
+    """
+
+    import pandas as pd
+
     selected = frame.iloc[indices].copy()
     if prepared is not None:
         import geopandas as gpd
 
         locations = prepared["locations"]
-        selected["source_easting_m"] = selected.geometry.x
-        selected["source_northing_m"] = selected.geometry.y
-        selected["source_gps_altitude_m"] = selected["gps_altitude_m"]
+        if "bin_size_m" in prepared:
+            membership = np.asarray(prepared["source_row_to_observation"])
+            mapped = membership >= 0
+            selected = selected.rename(
+                columns={
+                    column: f"representative_{column}"
+                    for column in selected.columns
+                    if column != selected.geometry.name
+                }
+            )
+            selected["observation"] = np.arange(len(selected))
+            selected["readings_in_observation"] = np.bincount(
+                membership[mapped], minlength=len(selected)
+            )
+            lines = (
+                pd.DataFrame(
+                    {
+                        "observation": membership[mapped],
+                        "line": frame["line_id"].to_numpy()[mapped],
+                    }
+                )
+                .groupby("observation")["line"]
+                .nunique()
+                if "line_id" in frame
+                else None
+            )
+            if lines is not None:
+                selected["lines_in_observation"] = lines.reindex(
+                    range(len(selected)), fill_value=0
+                ).to_numpy()
+            selected["representative_easting_m"] = selected.geometry.x
+            selected["representative_northing_m"] = selected.geometry.y
+        else:
+            selected["source_easting_m"] = selected.geometry.x
+            selected["source_northing_m"] = selected.geometry.y
+            selected["source_gps_altitude_m"] = selected["gps_altitude_m"]
         selected.geometry = gpd.points_from_xy(locations[:, 0], locations[:, 1], crs=frame.crs)
         selected["easting_m"] = locations[:, 0]
         selected["northing_m"] = locations[:, 1]
@@ -1373,6 +1470,36 @@ def _write_residuals(frame, indices, observed, predicted, path: Path, *, prepare
     selected["predicted_nt"] = predicted
     selected["residual_nt"] = observed - predicted
     selected.to_parquet(path, index=False, compression="zstd")
+    return path
+
+
+def _write_members(frame, prepared, path: Path) -> Path:
+    """The readings behind each fitted observation: one row per reading, its observation, its
+    weight in the observation's mean and the reading's own provenance, position and levelled
+    field. An observation's observed field is the weighted mean of its members' ``levelled_nt``
+    less ``removed_median_nt`` of the residual table, unless the observations were continued
+    upward (the record's ``observation_continuation``)."""
+
+    import pandas as pd
+
+    membership = np.asarray(prepared["source_row_to_observation"])
+    rows = np.flatnonzero(membership >= 0)
+    members = pd.DataFrame(
+        {
+            "observation": membership[rows],
+            "weight": np.asarray(prepared["source_weights"], dtype=float)[rows],
+            **{
+                column: frame[column].to_numpy()[rows]
+                for column in MEMBER_COLUMNS
+                if column in frame
+            },
+            "easting_m": frame.geometry.x.to_numpy(float)[rows],
+            "northing_m": frame.geometry.y.to_numpy(float)[rows],
+        }
+    )
+    members.sort_values(["observation"], kind="stable").to_parquet(
+        path, index=False, compression="zstd"
+    )
     return path
 
 

@@ -377,3 +377,45 @@ def test_magnetic_decision_use_follows_the_fit_and_the_requested_doi(
     assert support.eligible is eligible
     assert support.doi_state == doi_state
     assert support.decision_basis
+
+
+def test_an_mvi_model_names_the_stage_that_made_it_in_its_file_and_its_record(tmp_path):
+    """MAG-08: the vector model's file is named for the sparse spherical stage whatever ran, so
+    the file itself and the scope's record carry the stage that made it, read the one way."""
+
+    import pyvista as pv
+
+    from mining_pipeline.core.magnetics.model_quality import MVI_STAGES, mvi_stage
+    from mining_pipeline.core.magnetics.numerical_inversion import _write_model
+    from tests.helpers.magnetics import synthetic_block
+
+    cartesian = {"stop_reason": "target_misfit"}
+    smooth = {"cartesian": cartesian, "spherical": {"ran": False, "reason": "no cycles"}}
+    sparse = {"cartesian": cartesian, "spherical": {"ran": True, "stop_reason": "irls"}}
+    assert mvi_stage(smooth) == "smooth_cartesian"
+    assert mvi_stage(sparse) == "sparse_spherical"
+    # Records from before the stage could be skipped ran it.
+    assert mvi_stage({"cartesian": cartesian, "spherical": {"stop_reason": "irls"}}) == (
+        "sparse_spherical"
+    )
+    assert mvi_stage({"stop_reason": "irls"}) == "sparse_spherical"
+    assert set(MVI_STAGES) == {"smooth_cartesian", "sparse_spherical"}
+
+    mesh, active, _prepared = synthetic_block()
+    values = np.zeros(int(active.sum()))
+    for stage in MVI_STAGES:
+        path = _write_model(
+            mesh,
+            active,
+            {"magnetization_amplitude_si": values},
+            tmp_path / f"{stage}_MVI_Sparse_Spherical_Model_v01.vtu",
+            32649,
+            mvi_stage=stage,
+        )
+        model = pv.read(path)
+        assert list(model.field_data["mvi_stage"]) == [stage]
+        assert MVI_STAGES[stage] in list(model.field_data["mvi_stage_description"])[0]
+    scalar = pv.read(
+        _write_model(mesh, active, {"susceptibility_si": values}, tmp_path / "s.vtu", 32649)
+    )
+    assert "mvi_stage" not in scalar.field_data

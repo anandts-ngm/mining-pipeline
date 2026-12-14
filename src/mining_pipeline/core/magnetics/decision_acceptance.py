@@ -13,6 +13,12 @@ day and basis: that the sensor QA/QC was validated, that the readings' vertical 
 that lines shorter than the production rule are accepted, and a heading correction measured
 from the survey's own readings (``checked_measured_heading_compensation``). A declaration says
 what was established and on what evidence; the checks still apply it to the run's own readings.
+Each declaration says which flights it covers (``declaration_coverage``): those flown on the UTC
+days ``flights_from`` to ``flights_until``, so a flight added later is not covered and the check
+it stands behind fails until a declaration covers it; or, deliberately, every flight of the
+licence (``licence_wide: true``), as for an instrument validated for all its use. A declaration
+naming neither, as every one made before 14 December 2026, still covers every flight, but the
+run names the flights flown after the day it was made, which it cannot have reviewed.
 
 An owner may also accept a licence's flown survey for decision use while it fails some of its
 production checks (``checked_flown_decision_use``), naming each failing check accepted, such as
@@ -46,11 +52,14 @@ import math
 from collections.abc import Mapping, Sequence
 from datetime import date
 from numbers import Real
+from typing import Any
 
 #: The only campaign status an acceptance covers. A ``DATA_GAP`` campaign lacks data its models
 #: need, which no acceptance can supply.
 ACCEPTED_CAMPAIGN_STATUS = "PROVISIONAL_NON_SCORING"
 _FIELDS = ("accepted_on", "basis")
+#: What a declaration behind a flown check may add to say which flights it covers.
+_SCOPE_FIELDS = ("flights_from", "flights_until", "licence_wide")
 #: A flown campaign's production checks: it is ``PRODUCTION`` only when every one passes. Each is
 #: a key of the campaign's checks and of its inversion records' ``production_correction_checks``,
 #: except ``platform_compensation``, which passes where the vendor's compensation was applied
@@ -130,6 +139,13 @@ def _iso_day(value: object, field: str, name: str) -> str:
     return str(value)
 
 
+def _is_day(value: str) -> bool:
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
 def _text(value: object, field: str, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} needs {field}")
@@ -148,28 +164,97 @@ def _number(value: object, field: str, name: str, *, positive: bool = False) -> 
     return float(value)
 
 
-def checked_acceptance(value: object, name: str) -> dict[str, str] | None:
-    """An owner's acceptance as ``{"accepted_on": YYYY-MM-DD, "basis": text}``, ``None`` where
-    none is declared; ValueError for one without a real day or a stated basis, or with other
-    fields. ``name`` is the declaration's own name, which the errors quote."""
+def checked_acceptance(value: object, name: str) -> dict[str, object] | None:
+    """An owner's acceptance as ``{"accepted_on": YYYY-MM-DD, "basis": text}`` with, where it
+    states which flights it covers, either ``flights_from`` and ``flights_until`` (UTC days, in
+    order) or ``licence_wide: true``; ``None`` where none is declared. ValueError for one without
+    a real day or a stated basis, with other fields, or with a scope stated by halves or both
+    ways. A field given as ``None`` is taken as left out. ``name`` is the declaration's own name,
+    which the errors quote."""
 
     if value is None:
         return None
     if not isinstance(value, Mapping):
         raise ValueError(f"{name} must be an object with accepted_on and basis")
-    unknown = sorted(str(key) for key in value if key not in _FIELDS)
+    unknown = sorted(str(key) for key in value if key not in (*_FIELDS, *_SCOPE_FIELDS))
     if unknown:
         raise ValueError(f"{name} has unknown fields: {', '.join(unknown)}")
-    return {
+    declaration: dict[str, object] = {
         "accepted_on": _iso_day(value.get("accepted_on"), "accepted_on", name),
         "basis": _text(value.get("basis"), "the basis of the acceptance", name),
     }
+    days = [value.get(field) for field in ("flights_from", "flights_until")]
+    licence_wide = value.get("licence_wide")
+    if licence_wide is not None:
+        if licence_wide is not True:
+            raise ValueError(
+                f"{name} names licence_wide only as true, a deliberate declaration for every "
+                f"flight of the licence, not {licence_wide!r}"
+            )
+        if any(day is not None for day in days):
+            raise ValueError(
+                f"{name} is either limited to the days of its flights or licence_wide, not both"
+            )
+        declaration["licence_wide"] = True
+    elif any(day is not None for day in days):
+        if any(day is None for day in days):
+            raise ValueError(f"{name} needs both flights_from and flights_until")
+        flights_from = _iso_day(days[0], "flights_from", name)
+        flights_until = _iso_day(days[1], "flights_until", name)
+        if flights_until < flights_from:
+            raise ValueError(
+                f"{name} has flights_until {flights_until} before flights_from {flights_from}"
+            )
+        declaration.update(flights_from=flights_from, flights_until=flights_until)
+    return declaration
 
 
-def checked_provisional_decision_use(value: object) -> dict[str, str] | None:
-    """The acceptance of a licence's walking surveys for decision use (``checked_acceptance``)."""
+def declaration_coverage(acceptance: Mapping, days: Sequence[str]) -> dict[str, Any]:
+    """Which of the UTC ``days`` (``YYYY-MM-DD``) of the acquisitions a check judges a checked
+    declaration covers.
 
-    return checked_acceptance(value, "provisional_decision_use")
+    ``scope`` is ``flights`` for one limited to its days, which leaves the days outside them
+    ``uncovered_days``; ``licence_wide`` for a deliberate declaration for every flight; and
+    ``unscoped`` for one naming neither, which covers every day as such declarations always
+    have. ``days_after_declaration`` are the days flown after the day it was made, which it
+    cannot have reviewed, named for an unscoped declaration. ``covers`` is whether no day is
+    left uncovered. A day that is not a ``YYYY-MM-DD`` day, an acquisition with no time, is
+    outside every flight days' scope.
+    """
+
+    flown = sorted({str(day) for day in days})
+    known = [day for day in flown if _is_day(day)]
+    if "flights_from" in acceptance:
+        scope = "flights"
+        first, last = str(acceptance["flights_from"]), str(acceptance["flights_until"])
+        uncovered = [day for day in flown if day not in known or not first <= day <= last]
+    else:
+        scope = "licence_wide" if acceptance.get("licence_wide") else "unscoped"
+        uncovered = []
+    after = (
+        [day for day in known if day > str(acceptance["accepted_on"])]
+        if scope == "unscoped"
+        else []
+    )
+    return {
+        "scope": scope,
+        "days": flown,
+        "uncovered_days": uncovered,
+        "days_after_declaration": after,
+        "covers": not uncovered,
+    }
+
+
+def checked_provisional_decision_use(value: object) -> dict[str, object] | None:
+    """The acceptance of a licence's walking surveys for decision use (``checked_acceptance``),
+    which covers every walking survey of the licence and so states no flights."""
+
+    acceptance = checked_acceptance(value, "provisional_decision_use")
+    if acceptance is not None and set(acceptance) - set(_FIELDS):
+        raise ValueError(
+            "provisional_decision_use covers the licence's walking surveys and names no flights"
+        )
+    return acceptance
 
 
 def checked_flown_decision_use(value: object) -> dict[str, object] | None:
