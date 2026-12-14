@@ -36,6 +36,7 @@ __all__ = [
     "AFTER",
     "FACE_TOLERANCE_M",
     "FAMILY_BASIS",
+    "FRAME_BASIS",
     "LATTICE_BASIS",
     "MATCH_STATEMENT",
     "ROW_COLUMNS",
@@ -48,6 +49,7 @@ __all__ = [
     "Link",
     "Overlap",
     "bodies",
+    "common_frame",
     "families",
     "match",
     "rows",
@@ -97,6 +99,19 @@ LATTICE_BASIS = (
     "cells and bodies on lattices offset from each other (same_lattice false) share the part of "
     "each cube the other covers, with no cell moved onto another lattice; faces closer than "
     "FACE_TOLERANCE_M are one face"
+)
+FRAME_BASIS = (
+    "both runs record one project and one horizontal coordinate system, projected with metre "
+    "axes: shared volume in metres is shared ground only in one frame (equal coordinates in two "
+    "UTM zones are far apart), and a body of another project neither persists nor disappears "
+    "in this one; the runs' cells are never reprojected, which would need its own numerical "
+    "check. The vertical reference of the cells' elevations must be the same where either run "
+    "records one"
+)
+#: What a comparison says where neither run records the vertical reference of its cells.
+VERTICAL_UNRECORDED = (
+    "not recorded by either run: the elevations are compared as each run's source models gave "
+    "them, assumed to share the project's vertical reference, which nothing checks"
 )
 #: Faces of two cells closer than this are one face. A numerical tolerance, not a scientific
 #: one: the recorded centres are computed in metres to about a micrometre, and a millimetre lies
@@ -179,11 +194,14 @@ class Body:
         return self.centres + self.cell_m / 2.0
 
     def on_lattice_of(self, other: Body) -> bool:
-        """Whether both bodies' cells lie on one lattice: one size, faces in step."""
+        """Whether both bodies' cells lie on one lattice: one size, and the faces of every cell
+        of either in step with each other. Every cell is checked, so a cell off the lattice
+        answers no whichever cell is listed first."""
 
         if abs(self.cell_m - other.cell_m) > FACE_TOLERANCE_M:
             return False
-        offset = np.mod(self.low[0] - other.low[0], self.cell_m)
+        lows = np.vstack([self.low, other.low])
+        offset = np.mod(lows - lows[0], self.cell_m)
         return bool(np.all(np.minimum(offset, self.cell_m - offset) <= FACE_TOLERANCE_M))
 
 
@@ -338,9 +356,61 @@ def families(table: pd.DataFrame) -> dict[str, str]:
     return found
 
 
+def common_frame(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    """The coordinate frame two runs' body cells share, from what each run recorded of its
+    ``project``, ``epsg`` and, where it records one, ``vertical_reference`` (a run's facts), or
+    a refusal naming what is missing or differs (:data:`FRAME_BASIS`)."""
+
+    from pyproj import CRS
+
+    sides = {BEFORE: before, AFTER: after}
+    for side, facts in sides.items():
+        for name, words in (("project", "project"), ("epsg", "coordinate system")):
+            if _text(facts.get(name)) is None:
+                raise ValueError(f"the {side} run records no {words}, so no common frame")
+    projects = {side: _text(facts["project"]) for side, facts in sides.items()}
+    if projects[BEFORE] != projects[AFTER]:
+        raise ValueError(
+            f"the runs' projects differ ({projects[BEFORE]} and {projects[AFTER]}): a body of "
+            "another project neither persists nor disappears in this one"
+        )
+    codes = {side: int(facts["epsg"]) for side, facts in sides.items()}
+    if codes[BEFORE] != codes[AFTER]:
+        raise ValueError(
+            f"the runs' coordinate systems differ (EPSG:{codes[BEFORE]} and "
+            f"EPSG:{codes[AFTER]}): their cells are not compared without a validated reprojection"
+        )
+    crs = CRS.from_epsg(codes[BEFORE])
+    if not crs.is_projected or any(
+        axis.unit_conversion_factor != 1.0 for axis in crs.axis_info[:2]
+    ):
+        raise ValueError(f"EPSG:{codes[BEFORE]} is not projected with metre axes")
+    vertical = {side: _text(facts.get("vertical_reference")) for side, facts in sides.items()}
+    if (vertical[BEFORE] is None) != (vertical[AFTER] is None):
+        recorded = BEFORE if vertical[BEFORE] is not None else AFTER
+        raise ValueError(
+            f"only the {recorded} run records the vertical reference of its cells, so the two "
+            "runs' elevations cannot be shown to share one"
+        )
+    if vertical[BEFORE] is not None and vertical[BEFORE] != vertical[AFTER]:
+        raise ValueError(
+            f"the runs' vertical references differ ({vertical[BEFORE]} and {vertical[AFTER]})"
+        )
+    return {
+        "project": projects[BEFORE],
+        "epsg": codes[BEFORE],
+        "vertical_reference": vertical[BEFORE],
+        "vertical_basis": "recorded by both runs"
+        if vertical[BEFORE] is not None
+        else VERTICAL_UNRECORDED,
+    }
+
+
 def bodies(cells: pd.DataFrame, family_of: Mapping[str, str]) -> list[Body]:
     """Every body of a run's cell table (``target``, ``easting``, ``northing``, ``elevation_m``,
-    ``cell_m``) in its family. A body with no cells, or cells with no body, is refused."""
+    ``cell_m``) in its family. A body with no cells, or cells with no body, is refused, and so
+    is a body whose cells are not all of one size: its volume would depend on which row's size
+    stood for the others (a run writes one size per body, so no sealed body is refused)."""
 
     groups = {str(target): part for target, part in cells.groupby(cells["target"].astype(str))}
     missing = sorted(set(family_of) - set(groups))
@@ -357,15 +427,23 @@ def bodies(cells: pd.DataFrame, family_of: Mapping[str, str]) -> list[Body]:
         size = part["cell_m"].to_numpy(float)
         if not (np.isfinite(centres).all() and np.isfinite(size).all() and (size > 0).all()):
             raise ValueError(f"{target}: a cell has no finite centre or positive size")
-        if np.ptp(size) > FACE_TOLERANCE_M:
-            raise ValueError(f"{target}: its cells are of {len(np.unique(size))} sizes, not one")
+        if np.unique(size).size != 1:
+            raise ValueError(
+                f"{target}: its cells are of {np.unique(size).size} sizes "
+                f"({size.min():g} to {size.max():g} m), not one"
+            )
         found.append(Body(target, family_of[target], centres, float(size[0])))
     return found
 
 
-def _sharing(first: Sequence[Body], second: Sequence[Body]) -> list[tuple[Body, Body, float]]:
+def _sharing(
+    first: Sequence[Body], second: Sequence[Body], *, within: bool = False
+) -> list[tuple[Body, Body, float]]:
     """Every pair of a body of ``first`` and a body of ``second`` whose cells share volume, with
-    that volume. Only pairs whose bounding boxes meet are measured."""
+    that volume. Only pairs whose bounding boxes meet are measured. ``within`` says both are one
+    run's bodies, when a body is not paired with itself and each pair is measured once, the
+    body of the smaller key first; across two runs every pair is measured, the very same body
+    given as both runs' included."""
 
     if not first or not second:
         return []
@@ -380,9 +458,11 @@ def _sharing(first: Sequence[Body], second: Sequence[Body]) -> list[tuple[Body, 
     high = np.minimum(bounds[0][1][:, None, :], bounds[1][1][None, :, :])
     found = []
     for i, j in np.argwhere(np.all(high - low > FACE_TOLERANCE_M, axis=2)):
-        one, other = first[int(i)], second[int(j)]
-        if one is other:
+        if within and i >= j:
             continue
+        one, other = first[int(i)], second[int(j)]
+        if within and other.key < one.key:
+            one, other = other, one
         pieces = _Pieces((one, other))
         common = np.intersect1d(pieces.of(one), pieces.of(other), assume_unique=True)
         if common.size:
@@ -414,13 +494,15 @@ def _relation(before: np.ndarray, after: np.ndarray) -> str:
     return SHIFTED
 
 
-def _status(before: Sequence[Body], after: Sequence[Body], held: dict[str, np.ndarray]) -> str:
+def _status(
+    before: Sequence[Body], after: Sequence[Body], held: dict[tuple[str, str], np.ndarray]
+) -> str:
     if not after:
         return GONE
     if not before:
         return NEW
     if len(before) == len(after) == 1:
-        return _relation(held[before[0].key], held[after[0].key])
+        return _relation(held[BEFORE, before[0].key], held[AFTER, after[0].key])
     if len(before) == 1:
         return SPLIT
     return MERGED if len(after) == 1 else SPLIT_AND_MERGED
@@ -430,12 +512,16 @@ def _lineage(
     family: str, before: Sequence[Body], after: Sequence[Body], linked: set[tuple[str, str]]
 ) -> tuple[Lineage, list[Link]]:
     pieces = _Pieces((*before, *after))
-    held = {body.key: pieces.of(body) for body in (*before, *after)}
+    # A body is known by its run and its key together: two interpretations of one source run
+    # both name its bodies ``<source run> <body id>``, so a key alone would read one run's cells
+    # as the other's.
+    sides = ((BEFORE, before), (AFTER, after))
+    held = {(side, body.key): pieces.of(body) for side, group in sides for body in group}
     status = _status(before, after, held)
     keys = (tuple(body.key for body in before), tuple(body.key for body in after))
     if not before or not after:
         (body,) = (*before, *after)
-        volume = pieces.volume(held[body.key])
+        volume = pieces.volume(held[BEFORE if before else AFTER, body.key])
         old, new = (volume, None) if before else (None, volume)
         link = Link(
             "",
@@ -447,14 +533,14 @@ def _lineage(
             after_volume_m3=new,
         )
         return Lineage("", family, status, *keys, old, new), [link]
-    union = [reduce(np.union1d, [held[body.key] for body in side]) for side in (before, after)]
+    union = [reduce(np.union1d, [held[side, body.key] for body in group]) for side, group in sides]
     lineage = Lineage("", family, status, *keys, **_measures(pieces, *union))
     links = []
     for old in before:
         for new in after:
             if (old.key, new.key) not in linked:
                 continue
-            found = _measures(pieces, held[old.key], held[new.key])
+            found = _measures(pieces, held[BEFORE, old.key], held[AFTER, new.key])
             links.append(
                 Link(
                     "",
@@ -509,12 +595,12 @@ def match(before: Sequence[Body], after: Sequence[Body]) -> BodyLineage:
         for side, group in ((BEFORE, old), (AFTER, new)):
             overlaps += [
                 Overlap(side, family, first.key, second.key, volume)
-                for first, second, volume in _sharing(group, group)
-                if first.key < second.key
+                for first, second, volume in _sharing(group, group, within=True)
             ]
         linked = {(first.key, second.key) for first, second, _ in _sharing(old, new)}
         lineages += [_lineage(family, *pair, linked) for pair in _components(old, new, linked)]
     lineages.sort(key=lambda item: (item[0].family, item[0].before, item[0].after))
+    overlaps.sort(key=lambda item: (item.family, item.side, item.first, item.second))
     width = max(3, len(str(len(lineages))))
     found, links = [], []
     for number, (lineage, own) in enumerate(lineages, start=1):

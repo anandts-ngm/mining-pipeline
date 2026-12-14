@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from mining_pipeline.core.interpretation import body_lineage as bl
 from mining_pipeline.core.interpretation.body_stability import axial_change
+from tests.helpers.deposit_runs import EPSG as RUN_EPSG
 
 CELL = 25.0
 ORIGIN = (684_000.0, 5_451_000.0, 1_000.0)
@@ -194,6 +195,175 @@ def test_the_lineages_do_not_depend_on_the_order_the_bodies_are_given_in():
     assert first == again
 
 
+def _cube_overlap(first: np.ndarray, second: np.ndarray, cell: float, other: float) -> float:
+    """The volume the cubes of two cell sets have in common, cube by cube: an oracle that knows
+    nothing of pieces or keys, exact where the cubes of each set do not overlap each other."""
+
+    low = np.maximum(first[:, None, :] - cell / 2, second[None, :, :] - other / 2)
+    high = np.minimum(first[:, None, :] + cell / 2, second[None, :, :] + other / 2)
+    return float(np.prod(np.clip(high - low, 0.0, None), axis=2).sum())
+
+
+def _measures(item) -> tuple:
+    return (
+        item.status,
+        item.before_volume_m3,
+        item.after_volume_m3,
+        item.shared_volume_m3,
+        item.iou,
+        item.volume_ratio,
+        item.centroid_shift_m,
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ([bar(0, 4)], [bar(1, 5)]),
+        ([bar(0, 2)], [bar(0, 1)]),
+        ([bar(0, 2)], [bar(0, 4)]),
+        ([bar(0, 6)], [bar(0, 2), bar(4, 6)]),
+        ([bar(0, 2), bar(4, 6)], [bar(0, 6)]),
+    ],
+    ids=["shifted", "contracted", "expanded", "split", "merged"],
+)
+def test_a_key_both_runs_use_names_two_bodies_never_one(before, after):
+    """GEO-09: a run's body key is its source run and body id, which two interpretations of one
+    source run both carry; the before body's cells must not be read as the after body's."""
+
+    def named(prefix: str, sets) -> list[bl.Body]:
+        return [body(f"{prefix} B-{n:02d}", centres) for n, centres in enumerate(sets)]
+
+    reused = bl.match(named("src", before), named("src", after))
+    relabelled = bl.match(named("src", before), named("later", after))
+
+    assert [_measures(item) for item in reused.lineages] == [
+        _measures(item) for item in relabelled.lineages
+    ]
+    assert [_measures(item) for item in reused.links] == [
+        _measures(item) for item in relabelled.links
+    ]
+    for item in reused.links:
+        old = next(c for n, c in enumerate(before) if item.before == f"src B-{n:02d}")
+        new = next(c for n, c in enumerate(after) if item.after == f"src B-{n:02d}")
+        assert item.before_volume_m3 == pytest.approx(len(old) * CELL**3)
+        assert item.after_volume_m3 == pytest.approx(len(new) * CELL**3)
+        assert item.shared_volume_m3 == pytest.approx(_cube_overlap(old, new, CELL, CELL))
+
+
+def test_a_contracted_body_keeping_its_key_is_not_read_as_the_same_cells():
+    result = bl.match([body("src B-01", bar(0, 2))], [body("src B-01", bar(0, 1))])
+
+    pair = link(result, "src B-01", "src B-01")
+    assert pair.status == bl.CONTRACTED
+    assert (pair.before_volume_m3, pair.after_volume_m3) == (2 * CELL**3, CELL**3)
+    assert pair.iou == pytest.approx(0.5)
+    assert pair.centroid_shift_m == pytest.approx(CELL / 2)
+
+
+def test_one_body_given_as_both_runs_is_the_same_cells_not_gone_and_new():
+    one = body("src B-01", bar(0, 3))
+
+    result = bl.match([one], [one])
+
+    assert only(result).status == bl.SAME
+    assert link(result, "src B-01", "src B-01").iou == pytest.approx(1.0)
+    assert result.overlaps == ()
+
+
+def test_exchanging_the_runs_mirrors_every_measure():
+    before = [body("r1 A", bar(0, 3)), body("r1 B", bar(6, 8))]
+    after = [body("r2 X", bar(1, 2)), body("r2 Y", bar(5, 10))]
+
+    forward, backward = bl.match(before, after), bl.match(after, before)
+
+    mirror = {bl.CONTRACTED: bl.EXPANDED, bl.EXPANDED: bl.CONTRACTED, bl.NEW: bl.GONE,
+              bl.GONE: bl.NEW}  # fmt: skip
+    for item in forward.links:
+        (other,) = [x for x in backward.links if (x.before, x.after) == (item.after, item.before)]
+        assert other.status == mirror.get(item.status, item.status)
+        if item.iou is not None and item.volume_ratio is not None:
+            assert other.iou == pytest.approx(item.iou)
+            assert other.volume_ratio == pytest.approx(1 / item.volume_ratio)
+            assert other.shared_volume_m3 == pytest.approx(item.shared_volume_m3)
+            assert other.centroid_shift_m == pytest.approx(item.centroid_shift_m)
+
+
+def test_every_link_and_lineage_agrees_with_cube_by_cube_overlap_on_offset_lattices():
+    """An offset lattice of the size of Khargant's IP3D-07 (23 cells before, 10 after, the
+    after lattice 23 m off): every measure must equal the oracle's, whatever the keys."""
+
+    rng = np.random.default_rng(7)
+    offset = (ORIGIN[0] + 23.0, ORIGIN[1] + 11.0, ORIGIN[2] - 7.0)
+    grid = [(i, j, k) for i in range(5) for j in range(4) for k in range(3)]
+    old = cells(*[grid[n] for n in rng.choice(len(grid), 23, replace=False)])
+    new = cells(*[grid[n] for n in rng.choice(len(grid), 10, replace=False)], origin=offset)
+
+    for after_key in ("src IP3D-07", "later IP3D-07"):
+        result = bl.match([body("src IP3D-07", old)], [body(after_key, new)])
+        (pair,) = [item for item in result.links if item.before and item.after]
+        shared = _cube_overlap(old, new, CELL, CELL)
+        assert pair.before_volume_m3 == pytest.approx(23 * CELL**3)
+        assert pair.after_volume_m3 == pytest.approx(10 * CELL**3)
+        assert pair.shared_volume_m3 == pytest.approx(shared)
+        assert pair.iou == pytest.approx(shared / ((23 + 10) * CELL**3 - shared))
+        assert pair.same_lattice is False
+
+
+def test_a_body_of_unequal_cell_sizes_is_refused_whatever_its_row_order():
+    """GEO-11: sizes a millimetre apart once took the first row's size for the whole body."""
+
+    frame = pd.DataFrame(
+        {"target": ["B", "B"], "easting": [0.0, 1.0], "northing": [0.0, 0.0],
+         "elevation_m": [0.0, 0.0], "cell_m": [1.0, 1.0008]}
+    )  # fmt: skip
+
+    for order in (frame, frame.iloc[::-1]):
+        with pytest.raises(ValueError, match="sizes"):
+            bl.bodies(order, {"B": MAGNETIC})
+
+
+def test_whether_two_bodies_share_a_lattice_does_not_depend_on_which_cell_comes_first():
+    lattice = bar(0, 3)
+    off_grid = np.vstack([lattice, cells((5, 0, 0), origin=(ORIGIN[0] + 9.0, *ORIGIN[1:]))])
+    reference = body("r1 A", bar(0, 2))
+
+    first = body("r2 A", off_grid).on_lattice_of(reference)
+    reversed_ = body("r2 A", off_grid[::-1]).on_lattice_of(reference)
+
+    assert first is reversed_ is False
+    assert body("r2 A", lattice[::-1]).on_lattice_of(reference) is True
+
+
+def test_two_runs_bodies_are_compared_only_in_one_recorded_frame():
+    """GEO-10: overlap in metres is ground only in a common frame, so the frames are checked
+    before any cell is."""
+
+    run = {"project": "Nergui Undur", "epsg": 32649}
+
+    frame = bl.common_frame(run, dict(run))
+    assert (frame["project"], frame["epsg"]) == ("Nergui Undur", 32649)
+    assert frame["vertical_reference"] is None and "not recorded" in frame["vertical_basis"]
+    datum = {"vertical_reference": "EGM2008"}
+    assert bl.common_frame({**run, **datum}, {**run, **datum})["vertical_reference"] == "EGM2008"
+    for other, reason in (
+        ({**run, "epsg": 32647}, "coordinate systems differ"),
+        ({**run, "project": "Nudengiin Khar"}, "projects differ"),
+        ({"project": "Nergui Undur"}, "records no coordinate system"),
+        ({"epsg": 32649}, "records no project"),
+        ({**run, "vertical_reference": "EGM2008"}, "vertical reference"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            bl.common_frame(run, other)
+        with pytest.raises(ValueError, match=reason):
+            bl.common_frame(other, run)
+    geographic = {**run, "epsg": 4326}
+    with pytest.raises(ValueError, match="metre axes"):
+        bl.common_frame(geographic, dict(geographic))
+    with pytest.raises(ValueError, match="vertical references differ"):
+        bl.common_frame({**run, **datum}, {**run, "vertical_reference": "ellipsoid"})
+
+
 def test_bodies_of_one_run_and_family_sharing_ground_are_reported():
     result = bl.match([body("r1 B-01", bar(0, 3)), body("q1 B-01", bar(2, 4))], [])
 
@@ -259,10 +429,12 @@ def _targets(bodies: dict[str, np.ndarray]):
 
 def _sealed(project, monkeypatch, run_id: str, bodies: dict[str, tuple[np.ndarray, str]],
             *, workflow: str = HYPOTHESES, keep_cells: bool = True,
-            fails: bool = False) -> Path:  # fmt: skip
+            fails: bool = False, licence: str = "Test licence",
+            epsg: int = RUN_EPSG) -> Path:  # fmt: skip
     """A run of ``workflow`` whose phase holds a deposit-hypotheses package of ``bodies`` (by
-    name: cell centres and family), written by the package's own writer: sealed, or, where it
-    ``fails`` its QA/QC, finished with an error and its phase unsealed."""
+    name: cell centres and family), written by the package's own writer for the project
+    ``licence`` in ``epsg``: sealed, or, where it ``fails`` its QA/QC, finished with an error and
+    its phase unsealed."""
 
     from mining_pipeline.core.qaqc import Decision
     from mining_pipeline.engine.run_context import PhaseResult
@@ -284,7 +456,9 @@ def _sealed(project, monkeypatch, run_id: str, bodies: dict[str, tuple[np.ndarra
             deposit_runs.licence(work, PRIORS),
             _targets({name: centres for name, (centres, _) in bodies.items()}),
             cells={name: (centres, CELL) for name, (centres, _) in bodies.items()},
+            project=licence,
             models={name: tuple(family.split(": ")) for name, (_, family) in bodies.items()},
+            epsg=epsg,
         )
         if not keep_cells:
             next((folder / "package").glob("*_Body_Cells.parquet")).unlink()
@@ -385,6 +559,18 @@ def test_the_command_refuses_what_it_cannot_match(project, monkeypatch, tmp_path
         result = _lineage(str(arguments[0]), str(arguments[1]), "--out", str(arguments[2]))
         assert result.exit_code == 2, (arguments, result.output)
         assert reason in result.output
+    elsewhere = _sealed(project, monkeypatch, "hyp-zone-r1", {"mag-r1 S-01": (bar(0, 4), MAGNETIC)},
+                        epsg=32647)  # fmt: skip
+    neighbour = _sealed(project, monkeypatch, "hyp-licence-r1",
+                        {"mag-r1 S-01": (bar(0, 4), MAGNETIC)}, licence="Other licence")  # fmt: skip
+    for other, reason, out in (
+        (elsewhere, "coordinate systems differ", "g"),
+        (neighbour, "projects differ", "h"),
+    ):
+        result = _lineage(str(run), str(other), "--out", str(tmp_path / out))
+        assert result.exit_code == 2, result.output
+        assert reason in result.output
+        assert not (tmp_path / out).exists()
     inside = _lineage(str(run), str(_sealed(project, monkeypatch, "hyp-r2", {
         "mag-r2 S-01": (bar(0, 4), MAGNETIC)})), "--out", str(run / "report"))  # fmt: skip
     assert inside.exit_code == 2 and "a run is never written to" in inside.output

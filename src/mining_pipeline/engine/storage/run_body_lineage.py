@@ -76,16 +76,19 @@ def compare(before: Path, after: Path) -> LineageReport:
         str(runs[lineage.AFTER].path)
     ):
         raise ValueError(f"{runs[lineage.BEFORE].run_id} is compared with itself")
-    tables, bodies, read = {}, {}, {}
-    for side, run in runs.items():
-        read[side] = _read(run)
-        tables[side] = read[side].dimensions()
-        bodies[side] = lineage.bodies(read[side].body_cells, lineage.families(tables[side]))
+    read = {side: _read(run) for side, run in runs.items()}
+    frame = lineage.common_frame(read[lineage.BEFORE].facts, read[lineage.AFTER].facts)
+    tables, bodies = {}, {}
+    for side, found in read.items():
+        tables[side] = found.dimensions()
+        bodies[side] = lineage.bodies(found.body_cells, lineage.families(tables[side]))
     result = lineage.match(bodies[lineage.BEFORE], bodies[lineage.AFTER])
     families = sorted({body.family for group in bodies.values() for body in group})
     record = {
         "statement": lineage.MATCH_STATEMENT,
+        "frame": frame,
         "basis": {
+            "frame": lineage.FRAME_BASIS,
             "family": lineage.FAMILY_BASIS,
             "cells": lineage.LATTICE_BASIS,
             "face_tolerance_m": lineage.FACE_TOLERANCE_M,
@@ -157,6 +160,9 @@ def _markdown(record: dict[str, Any]) -> str:
         "",
         "## How the bodies are matched",
         "",
+        f"- Frame: {record['basis']['frame']}. Here {record['frame']['project']}, "
+        f"EPSG:{record['frame']['epsg']}; vertical reference "
+        f"{record['frame']['vertical_reference'] or record['frame']['vertical_basis']}.",
         f"- Families: {record['basis']['family']}.",
         f"- Cells: {record['basis']['cells']} ({record['basis']['face_tolerance_m']} m).",
         f"- Statuses: {record['basis']['thresholds']}.",
