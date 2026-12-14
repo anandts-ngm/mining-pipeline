@@ -16,7 +16,7 @@ Each finding is verified against current main and resolved in its own worktree, 
 | Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | merged: 14 corrected (the release check refuses a set mixing designs), TRN-02 needs surveyed ground |
 | Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | merged: 21 corrected (assay acceptances bound to their jobs, results resting on an accepted failure counted, collar heights against the drawn ground; the licence configs updated to match, no value changed); CHEM-02 and CHEM-04 built behind settings that are off, awaiting the owner; CHEM-01 needs the geologist's sample reconciliation |
 | Geophysics (IP, MAG, RAD) | 26 | in progress |
-| Satellite and structure (SAT, STR) | 29 | in progress |
+| Satellite and structure (SAT, STR) | 29 | 24 corrected and merged (STR-09 field risk first; structural readings, unit descriptions by mapped area, satellite records and legends); SAT-04 built behind a setting that is off; SAT-03, 05, 06 and the SAT-01 early refusal in progress; STR-07 waits on the owner |
 | Numerics, geometry, statistics, performance and documents (NUM, GEO, STAT, PER, DOC) | 22 | in progress |
 | Evidence and drilling (HYP, MAP, DRL, ML, RNK) | 31 | in progress |
 | Validation and economics (VAL, ECO) | 23 | next, as capacity frees |
