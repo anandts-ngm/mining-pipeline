@@ -47,6 +47,7 @@ from mining_pipeline.core.datasets.fingerprints import sha256_file
 from mining_pipeline.core.datasets.paths import accessible_path
 from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact
 from mining_pipeline.core.datasets.run_records import validate_run_id
+from mining_pipeline.engine.chain import release_set
 from mining_pipeline.engine.publication.web_site import (
     DOCUMENTS,
     LICENCE_PATTERN,
@@ -69,9 +70,6 @@ from mining_pipeline.products.licence_project import FOLDER as PROJECT_FOLDER
 from mining_pipeline.products.licence_project import PACKAGE_SUBJECTS, SUBJECTS
 from mining_pipeline.products.site_page import PAGE_STYLE, both
 
-#: Where each licence's list of final deliverables is, named by the licence's path with
-#: underscores: Nudengiin Khar's is ``nudengiin_khar.json``.
-DELIVERABLES = Path("config/deliverables")
 PROJECT, PDF = "qgis-project", "pdf"
 PACKAGE_INDEX = re.compile(r"^phases/[^/]+/scientific/package/(?P<stem>[^/]+)_Index\.json$")
 LICENCE_PROJECT = re.compile(
@@ -108,6 +106,9 @@ class _Deliverable(BaseModel):
     #: False for a deliverable kept only because others read it (a processing run whose own
     #: sheets a rebuilt package replaces): it stays a deliverable but offers no document.
     documents: bool = True
+    #: Why a deliverable is kept beside the current set on purpose (``release_set``): it stays a
+    #: deliverable but offers no document, so no superseded design is handed out as current.
+    historical: str | None = None
 
 
 class _DeliverablesFile(BaseModel):
@@ -129,9 +130,11 @@ class Deliverables:
     entries: tuple[_Deliverable, ...]
 
 
-def deliverables_file(token: str, folder: Path = DELIVERABLES) -> Path:
-    """The deliverables file ``token`` names: the file itself, or a licence's path on the site."""
+def deliverables_file(token: str, folder: Path | None = None) -> Path:
+    """The deliverables file ``token`` names: the file itself, or a licence's path on the site,
+    whose register is in ``folder`` (``release_set.DELIVERABLES`` by default)."""
 
+    folder = release_set.DELIVERABLES if folder is None else folder
     path = Path(token)
     if path.is_file():
         return path
@@ -195,6 +198,8 @@ class SealedDocuments:
     documents: tuple[SiteDocument, ...]
     #: The deliverables' runs that hold neither a package PDF nor a licence project.
     without: tuple[str, ...] = ()
+    #: The deliverables' runs kept beside the current set on purpose, which offer no document.
+    historical: tuple[str, ...] = ()
 
     @property
     def licence(self) -> str:
@@ -347,12 +352,17 @@ def sealed_documents(deliverables: Deliverables, workspace: Path) -> SealedDocum
 
     Projects are zipped into ``workspace``, which must outlive the publish. The documents are in
     the order of their groups (``GROUPS``), so the licence's projects come first, and within a
-    group in the order the deliverables list their runs.
+    group in the order the deliverables list their runs. A deliverable marked historical offers
+    none.
     """
 
     documents: list[SiteDocument] = []
     without: list[str] = []
+    historical: list[str] = []
     for entry in deliverables.entries:
+        if entry.historical is not None:
+            historical.append(entry.run_id)
+            continue
         if not entry.documents:
             continue
         found = _run_documents(entry, Path(workspace))
@@ -360,7 +370,7 @@ def sealed_documents(deliverables: Deliverables, workspace: Path) -> SealedDocum
         if not found:
             without.append(entry.run_id)
     documents.sort(key=lambda item: GROUPS.index(item.group))
-    return SealedDocuments(deliverables, tuple(documents), tuple(without))
+    return SealedDocuments(deliverables, tuple(documents), tuple(without), tuple(historical))
 
 
 def size_text(size: int) -> str:
@@ -499,6 +509,7 @@ def publish_documents(
         ],
         "bytes": documents.size_bytes,
         "runs_without_documents": list(documents.without),
+        "runs_historical": list(documents.historical),
         "previous": state.licence(licence, DOCUMENTS).current,
         "removes": remove,
         "dry_run": dry_run,

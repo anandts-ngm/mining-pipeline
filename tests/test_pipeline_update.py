@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from mining_pipeline.cli import app
 from mining_pipeline.core.datasets.paths import comparison_key
 from mining_pipeline.engine import phase_registry
+from mining_pipeline.engine.chain import release_set
 from mining_pipeline.engine.chain.chain_file import ChainFile, StepRun, load_chain
 from mining_pipeline.engine.chain.run_graph import (
     RunGraph,
@@ -786,6 +787,64 @@ def test_a_rebind_kept_from_an_earlier_update_supersedes_nothing_this_one_record
     assert load_graph(graph_path).step("view").rebind == {survey: StepRun(step="survey")}
 
 
+def test_recording_refuses_a_current_set_on_two_runs_of_one_design_step(licence):
+    """REL-07: a deliverable made from the package step's earlier run, beside the view the
+    update remakes from the step's new run, would put two designs in one current set, so nothing
+    is recorded; marked historical, it stays on its run and the rest is recorded."""
+
+    licence.monkeypatch.setattr(release_set, "RELEASE_OPERATIONS", frozenset({LITERAL_WORKFLOW}))
+    graph = licence.graph()
+    graph_path = licence.work / "graph.json"
+    write_graph(graph_path, graph)
+    earlier = licence.run(graph, "package")
+    spec = licence.invocation("compare", {"terrain_run": (earlier.path / "phases/02").as_posix()})
+    _manifest, root = run_under(
+        licence.monkeypatch, licence.config, licence.work / "roots" / "compare", spec, "cmp-r1"
+    )
+    compare = {"run_id": "cmp-r1", "what": "Compare", "run": (root / "cmp-r1").as_posix()}
+    deliverables = _deliverables(licence, graph, [compare])
+    before = deliverables.read_bytes()
+    plan = licence.plan(["package"], graph=graph)
+    write_update(plan)
+    run_chain(load_chain(plan.chain_path), launcher=InProcess(licence.monkeypatch))
+
+    with pytest.raises(ValueError, match="different runs of one design step") as refused:
+        record_update(plan.record_path, graph_path, deliverables)
+
+    message = str(refused.value)
+    assert f"{earlier.run_id} (bound by cmp-r1)" in message
+    assert "t-package-next-20261120-r1 (bound by t-view-next-20261120-r1)" in message
+    assert deliverables.read_bytes() == before
+    assert not (licence.specs / "logs" / "t-next-20261120.deliverables.before.json").exists()
+
+    document = json.loads(before)
+    document["deliverables"][-1]["historical"] = "the earlier package's reading, kept to compare"
+    deliverables.write_text(json.dumps(document), encoding="utf-8")
+    report = record_update(plan.record_path, graph_path, deliverables)
+
+    entries = json.loads(deliverables.read_text(encoding="utf-8"))["deliverables"]
+    assert entries[0]["run_id"] == "t-view-next-20261120-r1"
+    assert entries[-1] == {
+        **compare,
+        "historical": "the earlier package's reading, kept to compare",
+    }
+    assert {"from": f"t-view-{TAG}-r1", "to": "t-view-next-20261120-r1"} in report["repointed"]
+
+
+def test_an_entry_marked_historical_stays_on_its_run(tmp_path):
+    entry = {
+        "run_id": "view-old-r1",
+        "what": "The view published on 3 December",
+        "run": (tmp_path / "view-old-r1").as_posix(),
+        "historical": "the view of that round, kept to compare",
+    }
+    replacement = {str(comparison_key(str(tmp_path / "view-old-r1"))): RunFolder(tmp_path, "v-r2")}
+
+    result = repoint([entry], replacement)
+
+    assert result == {"entries": [entry], "repointed": [], "merged": []}
+
+
 def test_two_entries_on_one_new_run_keep_the_one_that_offers_documents(tmp_path):
     new = RunFolder(tmp_path, "hyp-new-r1")
     entries: list[dict[str, object]] = [
@@ -820,6 +879,7 @@ def test_the_commands_capture_update_start_and_record(licence, monkeypatch):
     from mining_pipeline.engine import processes
 
     monkeypatch.chdir(licence.work)
+    monkeypatch.setattr(release_set, "DELIVERABLES", Path("config/deliverables"))
     runner = CliRunner()
     captured = runner.invoke(
         app, ["pipeline", "capture", str(licence.chain_path), "--licence", "test-licence"]

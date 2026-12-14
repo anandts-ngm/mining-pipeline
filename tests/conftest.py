@@ -290,6 +290,12 @@ def _isolate_external_storage_roots(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MINING_PIPELINE_NORMALIZED_CACHE", str(_SESSION_BASE / "normalized"))
+    # The licences' deliverables registers are local files of the checkout the tests run in,
+    # which publishing and recording now read; a test that works in its own folder points
+    # them there itself.
+    from mining_pipeline.engine.chain import release_set
+
+    monkeypatch.setattr(release_set, "DELIVERABLES", _SESSION_BASE / "no-deliverables")
 
 
 _SESSION_BASE = _TEST_BASE_ROOT / f"s{os.getpid():x}"

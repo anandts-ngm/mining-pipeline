@@ -16,6 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from mining_pipeline.cli import app
+from mining_pipeline.engine.chain import release_set
 from mining_pipeline.engine.publication import view_check, web_site
 from mining_pipeline.engine.publication.web_site import (
     DOCUMENTS,
@@ -827,6 +828,48 @@ def test_a_view_that_fails_in_a_browser_is_not_published(project, monkeypatch, t
     assert skipped.exit_code == 0, skipped.output
     assert server.current["kheseg-uul"]
     assert "check" not in json.loads(skipped.stdout)
+
+
+def test_a_view_beside_another_run_of_its_step_in_the_registers_is_not_published(
+    project, monkeypatch, tmp_path
+):
+    """REL-07: the current set the registers hold may not gain a view made by another run of a
+    step it already stands on; a historical comparison is published only when named so, and its
+    release records why."""
+
+    monkeypatch.setattr(release_set, "RELEASE_OPERATIONS", frozenset({LITERAL_WORKFLOW}))
+    earlier, _ = _sealed_run(project, monkeypatch)
+    folder, manifest = _sealed_run(project, monkeypatch)
+    registers = tmp_path / "deliverables"
+    registers.mkdir()
+    entry = {"run_id": earlier.name, "what": "The view", "run": earlier.as_posix()}
+    (registers / "kheseg_uul.json").write_text(json.dumps({"deliverables": [entry]}))
+    monkeypatch.setattr(release_set, "DELIVERABLES", registers)
+    server = FakeServer()
+    monkeypatch.setattr(web_site, "SshServer", lambda target: server)
+    passing = {"checked": True, "ok": True, "errors": [], "webgl": True, "canvas": [1, 1]}
+    monkeypatch.setattr(view_check, "check_view", lambda view, licence, **_: passing)
+    runner = CliRunner()
+    site = ["--servers", str(_inventory(tmp_path)), "--licence", "kheseg-uul"]
+
+    refused = runner.invoke(app, ["site", "publish", str(folder), *site])
+
+    assert refused.exit_code == 2
+    assert "different runs of one design step" in refused.output
+    assert f"{earlier.name} (bound by {earlier.name} in kheseg_uul.json)" in refused.output
+    assert server.current == {}
+    why = "the view of the earlier round, kept to compare"
+    compared = runner.invoke(
+        app, ["site", "publish", str(folder), *site, "--historical-comparison", why]
+    )
+    assert compared.exit_code == 0, compared.output
+    assert json.loads(compared.stdout)["historical_comparison"] == why
+    shown = server.current["kheseg-uul"]
+    assert server.records["kheseg-uul"][shown]["historical_comparison"] == why
+    assert shown.endswith(manifest.run_id)
+    registered = runner.invoke(app, ["site", "publish", str(earlier), *site])
+    assert registered.exit_code == 0, registered.output
+    assert "historical_comparison" not in server.records["kheseg-uul"][server.current["kheseg-uul"]]
 
 
 RANKING_NAMES = {"en": "Licence and area ranking", "mn": "Тусгай зөвшөөрөл ба талбайн эрэмбэ"}

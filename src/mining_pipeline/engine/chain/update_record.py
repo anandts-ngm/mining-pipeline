@@ -1,9 +1,11 @@
 """After an update's chain has run: point the licence's deliverables and run graph at its runs.
 
 Only the deliverables naming a run the update superseded are repointed (its record lists each
-superseded run and the step or run that supersedes it), and each to the new run. Where two
-entries come to name one run, the one that offers documents is kept. Every deliverable's folder
-must exist before anything is written, and the deliverables and the graph are each copied into
+superseded run and the step or run that supersedes it), and each to the new run; an entry marked
+historical stays on its run. Where two entries come to name one run, the one that offers documents
+is kept. Every deliverable's folder must exist, and the current set the deliverables would then
+hold, with every other register's beside them, must stand on one run of each design step
+(``release_set``), before anything is written; the deliverables and the graph are each copied into
 the chain's logs folder first. Nothing is published: the site and the repository are published
 by their own commands, which the report names.
 """
@@ -19,6 +21,7 @@ from typing import Any, cast
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.paths import comparison_key
 from mining_pipeline.engine.chain.chain_file import Chain, load_chain
+from mining_pipeline.engine.chain.release_set import check_release, registered_products
 from mining_pipeline.engine.chain.run_graph import (
     CapturedChain,
     GraphStep,
@@ -115,14 +118,16 @@ def _folder_key(text: object) -> str:
 
 
 def repoint(entries: list[dict[str, Any]], replacement: dict[str, RunFolder]) -> dict[str, Any]:
-    """``entries`` with each one naming a superseded run moved to its new run, and the moves."""
+    """``entries`` with each one naming a superseded run moved to its new run, and the moves.
+
+    An entry marked historical is kept on purpose beside the current set and stays on its run."""
 
     kept: list[dict[str, Any]] = []
     where: dict[str, int] = {}
     moved: list[dict[str, str]] = []
     merged: list[dict[str, str]] = []
     for entry in entries:
-        new = replacement.get(_folder_key(entry.get("run", "")))
+        new = None if "historical" in entry else replacement.get(_folder_key(entry.get("run", "")))
         if new is not None:
             moved.append({"from": str(entry.get("run_id")), "to": new.run_id})
             entry = {**entry, "run_id": new.run_id, "run": new.path.as_posix()}
@@ -176,6 +181,8 @@ def record_update(
             f"{deliverables} would name run folders that do not exist, so it is left as it "
             "is: " + ", ".join(missing)
         )
+    own, others = registered_products(deliverables, result["entries"])
+    check_release(own, others, refusal=f"so {deliverables} is left as it is")
     graph = load_graph(graph_path)
     backups = [
         _backup(deliverables, chain.logs / f"{chain.name}.deliverables.before.json"),
