@@ -59,6 +59,7 @@ from mining_pipeline.core.remote_sensing.mineral_features import (
     Reading,
     Response,
     candidate_cells,
+    capacity_support,
     elongate_parts,
     feature_support,
     independent_count,
@@ -813,6 +814,39 @@ def system_support(system: System, maps: dict[str, GroupMap], grid: Grid):
     return raster, observable
 
 
+#: What each share of :func:`support_states` measures, which the record repeats.
+SUPPORT_STATES_BASIS = (
+    "Shares of the area: any_group_observed where any of the system's groups has a value (the "
+    "coverage the system raster and the chance test use); groups_observable where at least the "
+    "system's minimum of groups has a value; testable where at least that many groups could "
+    "count once each were every observing reading anomalous (capacity/<system>.tif, "
+    "mineral_features.capacity_support). Only a testable cell can show the system; elsewhere "
+    "its absence is untested, and even a testable cell without it is not shown to lack it, "
+    "since a group anomalous only relative to the area may be present below its floor."
+)
+
+
+def support_states(system: System, maps: dict[str, GroupMap], grid: Grid, observable):
+    """The system's capacity raster (the most groups that could count once each; 255 where
+    none is observed) and the shares of the area observed, observable and testable."""
+
+    shape = (grid.height, grid.width)
+    capacity = capacity_support(system.groups, maps, shape)
+    seen = (observable > 0) & grid.inside
+    inside = max(int(grid.inside.sum()), 1)
+
+    def share(cells):
+        return round(float((cells & grid.inside).sum()) / inside, 4)
+
+    states = {
+        "any_group_observed": share(seen),
+        "groups_observable": share(observable >= system.minimum_groups),
+        "testable": share(capacity >= system.minimum_groups),
+        "basis": SUPPORT_STATES_BASIS,
+    }
+    return np.where(seen, capacity, 255).astype(np.uint8), states
+
+
 def area_limits(grid: Grid, spec: MineralSystemsSpec) -> Limits:
     """The least candidate area, zone and silica trend: ``minimum_polygon_area_m2`` in grid
     cells and ``minimum_native_pixels`` of the coarsest sensor's own pixels it rests on, so an
@@ -1283,6 +1317,21 @@ def map_mineral_systems(
                 "minimum_groups": system.minimum_groups,
             }
         )
+        capacity, states = support_states(system, maps, grid, observable)
+        states["capacity_path"] = (
+            write_index_raster(
+                capacity,
+                grid.profile,
+                output / "capacity" / f"{name}.tif",
+                description=f"{system.label}: groups that could count once each",
+                metadata={
+                    "classes": "most of the system's groups that could count once each were "
+                    "every observing reading anomalous; 255 none observed"
+                },
+            )
+            .relative_to(output)
+            .as_posix()
+        )
         candidates, candidate_areas[name] = candidate_polygons(
             name, system, raster, maps, grid, limits
         )
@@ -1299,6 +1348,7 @@ def map_mineral_systems(
             "area_observed_fraction": round(
                 float(((observable > 0) & grid.inside).sum()) / inside, 4
             ),
+            "support_states": states,
             "area_ha_by_groups_anomalous": {
                 str(k): round(float((raster == k).sum() * grid.cell_area / 10000.0), 2)
                 for k in range(1, len(system.groups) + 1)

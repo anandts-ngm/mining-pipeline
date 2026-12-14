@@ -165,6 +165,11 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     # holds the alunite index. Jarosite is not a porphyry group: no indicator measures it.
     assert summary["systems"]["epithermal"]["groups_not_observed"] == ["alunite"]
     assert porphyry["groups_not_observed"] == [] and "jarosite" not in porphyry["groups"]
+    # Observed, observable and testable ground are published apart (SAT-02).
+    states = porphyry["support_states"]
+    assert states["any_group_observed"] >= states["groups_observable"] >= states["testable"]
+    assert states["any_group_observed"] == porphyry["area_observed_fraction"]
+    assert (out / states["capacity_path"]).is_file()
     # The vegetated patch's high white-mica values are masked by its scene's NDVI.
     candidates = gpd.read_file(out / "Mineral_Systems.gpkg", layer="porphyry_candidates")
     assert not candidates.intersects(
@@ -1485,3 +1490,42 @@ def test_the_date_majority_holds_for_any_number_of_dates(dates, needed):
     np.testing.assert_array_equal(reading.agreed(), [True, False, False])
     unseen = Reading(("f",), [np.zeros(3, bool)] * dates, [np.ones(3, bool)] * dates)
     assert not unseen.observed.any() and not unseen.agreed().any()
+
+
+def test_a_cell_counts_as_tested_only_where_enough_independent_groups_could_respond():
+    """SAT-02: a system cell was "observed" wherever any of its groups had a value, so a cell
+    where one of three groups is seen, or three are seen through one acquisition's feature,
+    entered the coverage of a three-group test it could never pass. The capacity counts the
+    groups that could count once each were every observing reading anomalous."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import (
+        GroupMap,
+        Reading,
+        capacity_support,
+    )
+
+    shape = (1, 3)
+    all_cells = np.ones(shape, bool)
+    none = np.zeros(shape, bool)
+    # Cell 0: only group a is seen. Cell 1: a, b and c seen through one acquisition alone.
+    # Cell 2: a, b and c seen through three distinct features and acquisitions.
+    maps = {
+        "a": GroupMap.of(shape, [Reading(("fa", "acq:A"), [all_cells], [none])]),
+        "b": GroupMap.of(
+            shape,
+            [
+                Reading(("fb", "acq:B"), [np.array([[False, False, True]])], [none]),
+                Reading(("fa", "acq:A"), [np.array([[False, True, False]])], [none]),
+            ],
+        ),
+        "c": GroupMap.of(
+            shape,
+            [
+                Reading(("fc", "acq:C"), [np.array([[False, False, True]])], [none]),
+                Reading(("fa", "acq:A"), [np.array([[False, True, False]])], [none]),
+            ],
+        ),
+    }
+    observable = np.sum([maps[g].observed for g in "abc"], axis=0)
+    assert observable.tolist() == [[1, 3, 3]]
+    assert capacity_support(list("abc"), maps, shape).tolist() == [[1, 1, 3]]

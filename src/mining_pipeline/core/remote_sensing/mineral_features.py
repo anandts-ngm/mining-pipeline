@@ -42,6 +42,7 @@ __all__ = [
     "Response",
     "Zone",
     "candidate_cells",
+    "capacity_support",
     "elongate_parts",
     "feature_support",
     "independent_count",
@@ -244,6 +245,25 @@ def feature_support(groups: list[str], maps: dict[str, GroupMap], shape) -> np.n
     )
     out[anomalous] = counts[inverse.ravel()] if len(codes) else 0
     return out
+
+
+def capacity_support(groups: list[str], maps: dict[str, GroupMap], shape) -> np.ndarray:
+    """Per cell, the most of ``groups`` that could count once each (:func:`feature_support`)
+    were every reading that observes the cell anomalous there: each group answered by its first
+    reading that observes the cell, as :meth:`GroupMap.of` would let it answer had it detected
+    anything. A system needing more groups than this cannot be met at the cell whatever the
+    ground holds, so its absence there is untested, not a non-response."""
+
+    possible = {}
+    for group in groups:
+        taken = np.zeros(shape, bool)
+        responses: dict[Response, np.ndarray] = {}
+        for reading in maps[group].readings:
+            cells = reading.observed & ~taken
+            taken |= reading.observed
+            responses[reading.response] = responses.get(reading.response, False) | cells
+        possible[group] = GroupMap(taken, taken, responses)
+    return feature_support(groups, possible, shape)
 
 
 def pixel_weights(pixel: np.ndarray | None, cell_area: float, shape) -> np.ndarray:
