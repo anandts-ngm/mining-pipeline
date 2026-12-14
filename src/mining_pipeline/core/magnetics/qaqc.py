@@ -19,6 +19,7 @@ from mining_pipeline.core.magnetics.contracts import (
 from mining_pipeline.core.magnetics.measurements import sample_raster
 from mining_pipeline.core.magnetics.processing import (
     LineDetectionSettings,
+    NoProductionSpeedError,
     _at_fix_times,
     _coverage_layers,
     _detect_production_lines,
@@ -284,6 +285,30 @@ def prepare_survey(
     return observations, lines, coverage, gaps, ties, crossovers, metrics
 
 
+def _source_axes(gps, extra, settings: CampaignSettings, legacy: LineDetectionSettings):
+    """Each recording's survey heading, measured from its steps at production speed.
+
+    A native recording that never reaches production speed (the sensor left logging on the
+    ground before or after a flight) has no heading and can hold no production line. It gets no
+    heading here and so draws no line and no tie; its readings stay in the run's source frames
+    and its manifest row says it gave no production line, as for a flight whose production
+    segments were all too short. A campaign in which no recording reaches production speed
+    still fails, because it then has no production line at all."""
+
+    from mining_pipeline.core.magnetics import points
+
+    axes = {}
+    for source, frame in gps.items():
+        if source in extra:
+            axes[source] = points.survey_axis(frame, settings)
+            continue
+        try:
+            axes[source] = _survey_axis({source: frame}, settings.target_epsg, legacy)
+        except NoProductionSpeedError:
+            continue
+    return axes
+
+
 def _native_geometry(
     exports: tuple[ExportSet, ...],
     settings: CampaignSettings,
@@ -296,8 +321,6 @@ def _native_geometry(
 ):
     import geopandas as gpd
     import pandas as pd
-
-    from mining_pipeline.core.magnetics import points
 
     labels = source_labels([s.source for s in normalized.sources])
     frames, extra = {}, {}
@@ -354,12 +377,8 @@ def _native_geometry(
             source_axes = {}
             _record_selection(selection_metrics, records)
         else:
-            source_axes = {
-                source: points.survey_axis(frame, settings)
-                if source in extra
-                else _survey_axis({source: frame}, settings.target_epsg, legacy)
-                for source, frame in gps.items()
-            }
+            source_axes = _source_axes(gps, extra, settings, legacy)
+            gps = {source: gps[source] for source in source_axes}
             detected = [
                 _detect_source_lines(source, gps[source], source_axes[source], legacy)
                 for source in gps

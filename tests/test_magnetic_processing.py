@@ -1771,3 +1771,28 @@ def test_an_inversion_without_a_stored_kernel_recovers_the_same_model(solver):
     np.testing.assert_allclose(unstored_predicted, predicted, atol=0.01 * data_range)
     if solver == "scalar":
         np.testing.assert_allclose(unstored_model, model, atol=0.01 * float(np.max(model)))
+
+
+def test_a_recording_that_never_reaches_production_speed_gets_no_heading_and_no_line():
+    from mining_pipeline.core.magnetics.processing import (
+        MagneticProcessingError,
+        NoProductionSpeedError,
+    )
+    from mining_pipeline.core.magnetics.qaqc import _source_axes
+
+    flown = _synthetic_gps()
+    parked = flown["ACQU01"].copy()
+    parked["Latitude"] = parked["Latitude"].iloc[0]
+    parked["Longitude"] = parked["Longitude"].iloc[0]
+    parked["SpeedOverGround"] = 0.2
+    legacy = LineDetectionSettings(target_epsg=32649)
+    settings = CampaignSettings(target_epsg=32649)
+
+    axes = _source_axes({**flown, "ACQU99": parked}, {}, settings, legacy)
+
+    assert set(axes) == set(flown)
+    assert axes == _source_axes(flown, {}, settings, legacy)
+    assert issubclass(NoProductionSpeedError, MagneticProcessingError)
+    with pytest.raises(NoProductionSpeedError):
+        _survey_axis({"ACQU99": parked}, 32649, legacy)
+    assert _source_axes({"ACQU99": parked}, {}, settings, legacy) == {}

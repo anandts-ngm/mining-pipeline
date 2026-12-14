@@ -20,6 +20,10 @@ class MagneticProcessingError(RuntimeError):
     """Configured magnetic inputs or support cannot be resolved into a defensible product."""
 
 
+class NoProductionSpeedError(MagneticProcessingError):
+    """The GPS holds no step at production speed, so no survey heading can be measured from it."""
+
+
 @dataclass(frozen=True)
 class LineDetectionSettings:
     """Speed, heading and length limits that separate production traverses from turns."""
@@ -294,7 +298,7 @@ def _survey_axis(
         angles.append(np.arctan2(dx[keep], dy[keep]))
         weights.append(distance[keep])
     if not angles or not any(values.size for values in angles):
-        raise MagneticProcessingError("GPS carries no observations in the production speed range")
+        raise NoProductionSpeedError("GPS carries no observations in the production speed range")
     values = np.concatenate(angles)
     sample_weights = np.concatenate(weights)
     doubled = 2.0 * values
