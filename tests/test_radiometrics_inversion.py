@@ -216,7 +216,11 @@ def test_the_attenuation_is_recovered_from_synthetic_climbs():
         density = 0.95 + rng.normal(0, 0.01, len(heights))
         ratio = density / 0.95
         values = surroundings * tk.relative_response(
-            heights, true_mu * ratio, radius_m=300.0, calibration_height_m=0.8
+            heights,
+            true_mu * ratio,
+            radius_m=300.0,
+            calibration_height_m=0.8,
+            calibration_mu_per_m=true_mu,
         )
         values *= np.exp(rng.normal(0, 0.01, len(heights)))
         rows.append(
@@ -270,6 +274,119 @@ def test_the_attenuation_is_recovered_from_synthetic_climbs():
         high["ln_surroundings_over_pad"] > low["ln_surroundings_over_pad"]
         for high, low in zip(steeper["pads"], fitted["pads"], strict=True)
     )
+
+
+def _three_pad_climbs():
+    """Three climbs over pads of unequal levels with unequal numbers of readings aloft, every
+    reading aloft exactly twice its own pad's reading at its height bin's factor."""
+
+    factor = {13.0: 0.9, 20.0: 0.8, 27.0: 0.7}
+    rows = []
+    for climb, (pad, repeats) in enumerate(((100.0, 1), (300.0, 2), (900.0, 3))):
+        heights = np.repeat(list(factor), repeats)
+        rows.append(
+            pd.DataFrame(
+                {
+                    "climb": f"c{climb}",
+                    "x": 100.0 * climb,
+                    "y": 0.0,
+                    "clearance_m": heights,
+                    "air_density_kg_m3": 0.95 * (1 + 0.05 * climb),
+                    "k40_bq_kg": [pad * factor[height] for height in heights],
+                    "k40_bq_kg_ground": pad,
+                }
+            )
+        )
+    return pd.concat(rows, ignore_index=True), factor
+
+
+def _calibrated(records):
+    return tk.calibrate_attenuation(
+        records,
+        "k40_bq_kg",
+        window_m=(8.0, 45.0),
+        reference_density=0.95,
+        radius_m=300.0,
+        calibration_height_m=0.8,
+        reference_clearance_m=30.0,
+        samples=0,
+        seed=0,
+        levels_at=0.003,
+    )
+
+
+def test_each_climb_reading_is_compared_with_its_own_pad():
+    """RAD-01: a reading aloft divided by its own climb's on-ground reading, not by whichever
+    record shares the climb's ordinal."""
+
+    records, factor = _three_pad_climbs()
+    bins = {entry["clearance_m"]: entry for entry in _calibrated(records)["bins"]}
+    for low, expected in ((12, 0.9), (18, 0.8), (24, 0.7)):
+        chosen = next(entry for key, entry in bins.items() if key.startswith(f"{low:g}-"))
+        assert chosen["records"] == 6
+        assert chosen["measured_relative_to_ground"] == pytest.approx(expected, rel=1e-12)
+    assert set(factor) == {13.0, 20.0, 27.0}
+
+
+def test_the_climb_check_does_not_depend_on_the_order_of_its_records():
+    """RAD-01 and RAD-06: reordering the climbs and their readings changes no pad and no bin."""
+
+    records, _factor = _three_pad_climbs()
+    before = _calibrated(records)
+    after = _calibrated(records.iloc[::-1].reset_index(drop=True))
+    assert after["mu_per_m"] == pytest.approx(before["mu_per_m"], rel=1e-9)
+    pads = {pad["climb"]: pad["ln_surroundings_over_pad"] for pad in before["pads"]}
+    assert {pad["climb"]: pad["ln_surroundings_over_pad"] for pad in after["pads"]} == (
+        pytest.approx(pads, rel=1e-9, abs=1e-12)
+    )
+    for first, second in zip(before["bins"], after["bins"], strict=True):
+        assert first == pytest.approx(second, rel=1e-9)
+
+
+def test_the_climb_bins_show_the_kernel_at_the_attenuation_their_pads_are_levelled_at():
+    """RAD-01: the kernel column and the pads describe one attenuation, the one asked for."""
+
+    records, _factor = _three_pad_climbs()
+    fitted = _calibrated(records)
+    pads = {pad["climb"]: pad["ln_surroundings_over_pad"] for pad in fitted["pads"]}
+    inside = records[records.clearance_m.between(8.0, 45.0)]
+    for entry in fitted["bins"]:
+        low, high = (float(edge) for edge in entry["clearance_m"].split("-"))
+        chosen = inside[(inside.clearance_m >= low) & (inside.clearance_m < high)]
+        kernel = tk.relative_response(
+            chosen.clearance_m.to_numpy(),
+            0.003 * chosen.air_density_kg_m3.to_numpy() / 0.95,
+            radius_m=300.0,
+            calibration_height_m=0.8,
+            calibration_mu_per_m=0.003,
+        )
+        expected = np.mean(kernel * np.exp(chosen.climb.map(pads).to_numpy()))
+        assert entry["kernel_mu_per_m"] == 0.003
+        assert entry["kernel_relative_to_ground"] == pytest.approx(expected, rel=1e-12)
+
+
+def test_a_reading_relative_response_does_not_depend_on_its_neighbours():
+    """RAD-06: each reading's response against the calibration atmosphere named, whatever reading
+    comes first; one reading alone gives the same value as in any vector."""
+
+    heights = np.array([12.0, 30.0])
+    mu = np.array([0.002, 0.004])
+    kwargs = {"radius_m": 300.0, "calibration_height_m": 0.8, "calibration_mu_per_m": 0.003}
+    forward = tk.relative_response(heights, mu, **kwargs)
+    backward = tk.relative_response(heights[::-1], mu[::-1], **kwargs)[::-1]
+    assert forward == pytest.approx(backward, rel=1e-14)
+    alone = [float(tk.relative_response(h, m, **kwargs)) for h, m in zip(heights, mu, strict=True)]
+    assert forward == pytest.approx(alone, rel=1e-14)
+    expected = tk.flat_response(heights, mu, 300.0) / tk.flat_response(0.8, 0.003)
+    assert forward == pytest.approx(expected, rel=1e-14)
+    # A scalar attenuation is its own calibration atmosphere, as the kernel divides by it.
+    assert float(tk.relative_response(30.0, 0.003, radius_m=300.0, calibration_height_m=0.8)) == (
+        pytest.approx(float(tk.flat_response(30.0, 0.003, 300.0) / tk.flat_response(0.8, 0.003)))
+    )
+    # Several attenuations with no calibration atmosphere named are refused, not read as the
+    # first one's.
+    with pytest.raises(ValueError, match="calibration"):
+        tk.relative_response(heights, mu, radius_m=300.0, calibration_height_m=0.8)
 
 
 @pytest.fixture(scope="module")
