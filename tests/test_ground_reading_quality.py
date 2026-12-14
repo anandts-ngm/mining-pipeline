@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from mining_pipeline.core.magnetics.ground import SPIKE_LIMIT_NT, SPIKE_WINDOW, flag_reading_quality
 
@@ -100,3 +101,65 @@ def test_tracks_are_judged_apart_and_a_track_without_valid_readings_keeps_none()
     flagged = flag_reading_quality(pd.concat((first, second), ignore_index=True))
     assert flagged["qa_usable"].tolist() == [True, True, True, False, False]
     assert not flagged["spike_free"].iloc[3:].any()
+
+
+def _steady(field_nt: float, count: int = 11) -> pd.DataFrame:
+    rows = ";".join(f"1200{second:02d} {field_nt:.2f} 99" for second in range(count))
+    return _readings(rows)
+
+
+def test_the_method_of_record_keeps_its_fixed_range_and_names_it():
+    """MAG-05: the fixed 40,000-80,000 nT range stays the default, so a Nudengiin Khar reading is
+    judged as before; a reading of the equator's main field fails it, which the record shows."""
+
+    from mining_pipeline.core.magnetics.ground import FIXED_FIELD_RANGE_NT
+
+    assert FIXED_FIELD_RANGE_NT == (40_000.0, 80_000.0)
+    assert flag_reading_quality(_steady(58_500.0))["field_range_valid"].all()
+    assert not flag_reading_quality(_steady(31_835.0))["field_range_valid"].any()
+
+
+def test_the_main_field_range_keeps_a_low_latitude_survey_and_refuses_what_no_sensor_reads():
+    """The alternative, off by default: the window is the IGRF-14 main field at the survey's
+    middle, a declared half-width either side, within the GSM-19's operating range."""
+
+    from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
+    from mining_pipeline.core.magnetics.ground import (
+        GSM19_OPERATING_RANGE_NT,
+        walking_field_range,
+    )
+
+    def survey(latitude, longitude):
+        frame = _steady(31_835.0)
+        return frame.assign(
+            timestamp_utc=pd.Timestamp("2025-08-02T12:00:00Z"),
+            latitude=latitude,
+            longitude=longitude,
+        )
+
+    default = CampaignSettings(target_epsg=32649)
+    assert default.walking_field_range == "fixed"
+    fixed = walking_field_range(survey(0.0, 30.0), default)
+    assert (fixed["minimum_nt"], fixed["maximum_nt"]) == (40_000.0, 80_000.0)
+
+    chosen = CampaignSettings(target_epsg=32649, walking_field_range="main_field")
+    equator = walking_field_range(survey(-20.0, -45.0), chosen)
+    assert equator["main_field_nt"] < 25_000.0
+    assert equator["minimum_nt"] == GSM19_OPERATING_RANGE_NT[0]
+    assert equator["minimum_nt"] < 22_847.0 < equator["maximum_nt"]
+    flagged = flag_reading_quality(
+        _steady(22_847.0), field_range=(equator["minimum_nt"], equator["maximum_nt"])
+    )
+    assert flagged["field_range_valid"].all() and flagged["qa_usable"].all()
+    mongolia = walking_field_range(survey(46.1, 112.4), chosen)
+    assert mongolia["minimum_nt"] < 58_500.0 < mongolia["maximum_nt"]
+    # A sensor zero and a saturated count are outside every range.
+    for reading in (0.0, 130_000.0):
+        flagged = flag_reading_quality(
+            _steady(reading), field_range=(equator["minimum_nt"], equator["maximum_nt"])
+        )
+        assert not flagged["field_range_valid"].any()
+    with pytest.raises(MagneticCampaignError, match="walking_field_range"):
+        CampaignSettings(target_epsg=32649, walking_field_range="local")
+    with pytest.raises(MagneticCampaignError, match="half-width"):
+        CampaignSettings(target_epsg=32649, walking_field_range_half_width_nt=0.0)

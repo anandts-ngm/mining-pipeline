@@ -177,11 +177,69 @@ VALID_SIGNAL_QUALITY = 99
 #: walking runs: about four seconds of walking either side at one reading a second.
 SPIKE_LIMIT_NT = 50.0
 SPIKE_WINDOW = 11
+#: The method of record's field range, the same wherever the survey lies. Judgement, unchanged
+#: since the first walking runs: it holds the main field of Mongolia (about 57,000-59,000 nT)
+#: with room for strong anomalies, but not a main field below 40,000 nT, as over South America
+#: and the southern Atlantic (audit of 13cc647d, MAG-05).
+FIXED_FIELD_RANGE_NT = (40_000.0, 80_000.0)
+#: The total field a GSM-19 Overhauser magnetometer reads: 10,000 to 120,000 nT (GEM Systems,
+#: GSM-19 specifications). A reading outside it is no measurement of the field.
+GSM19_OPERATING_RANGE_NT = (10_000.0, 120_000.0)
 
 
-def flag_reading_quality(raw):
+def walking_field_range(raw, settings) -> dict:
+    """The total-field range a walking survey's readings are screened against, and its basis.
+
+    Under ``walking_field_range`` ``fixed`` it is :data:`FIXED_FIELD_RANGE_NT`. Under
+    ``main_field`` it is the IGRF-14 total field at the median position and time of the readings
+    that have both, ``walking_field_range_half_width_nt`` either side, within
+    :data:`GSM19_OPERATING_RANGE_NT`; the main field changes by tens of nanotesla across a
+    licence, nothing beside the half-width.
+    """
+
+    import pandas as pd
+
+    if settings.walking_field_range == "fixed":
+        low, high = FIXED_FIELD_RANGE_NT
+        return {
+            "method": "fixed",
+            "minimum_nt": low,
+            "maximum_nt": high,
+            "basis": "the same range wherever the survey lies (judgement)",
+        }
+    known = raw[["timestamp_utc", "latitude", "longitude"]].notna().all(axis=1)
+    if not known.any():
+        raise MagneticCampaignError(
+            "the main-field range needs readings with a position and a time"
+        )
+    located = raw.loc[known]
+    times = pd.to_datetime(located["timestamp_utc"], utc=True, format="mixed")
+    middle = pd.DataFrame(
+        {
+            "timestamp_utc": [times.sort_values().iloc[len(times) // 2]],
+            "latitude": [float(located["latitude"].median())],
+            "longitude": [float(located["longitude"].median())],
+        }
+    )
+    main = float(corrections.igrf14(middle)["igrf_total_nt"].iloc[0])
+    half = float(settings.walking_field_range_half_width_nt)
+    low = max(GSM19_OPERATING_RANGE_NT[0], main - half)
+    high = min(GSM19_OPERATING_RANGE_NT[1], main + half)
+    return {
+        "method": "main_field",
+        "minimum_nt": low,
+        "maximum_nt": high,
+        "main_field_nt": main,
+        "half_width_nt": half,
+        "basis": "IGRF-14 total field at the readings' median position and time, the half-width "
+        "either side, within the GSM-19's operating range of 10,000-120,000 nT",
+    }
+
+
+def flag_reading_quality(raw, field_range=FIXED_FIELD_RANGE_NT):
     """``raw`` (one row per walking reading, ``_track`` naming its file) with its QA flags:
-    signal quality, satellites, spike, field range, and ``qa_usable`` for all of them.
+    signal quality, satellites, spike, field range (``field_range``, minimum and maximum in nT,
+    :func:`walking_field_range`), and ``qa_usable`` for all of them.
 
     A reading is judged a spike against the running median of the valid readings of its track
     alone (quality 99 and within the field range), never against readings the instrument itself
@@ -196,7 +254,7 @@ def flag_reading_quality(raw):
 
     raw["signal_quality_valid"] = raw["signal_quality_code"].eq(VALID_SIGNAL_QUALITY)
     raw["satellite_quality_valid"] = raw["satellite_count"].ge(5)
-    raw["field_range_valid"] = raw["mag_nt"].between(40_000.0, 80_000.0)
+    raw["field_range_valid"] = raw["mag_nt"].between(*field_range)
     valid = raw["mag_nt"].where(raw["signal_quality_valid"] & raw["field_range_valid"])
 
     def running_median(values):
@@ -280,12 +338,12 @@ def process_ground_campaign(
                 f"ground survey declares UTM zone {zone} (EPSG:{zone_epsg}) but the project CRS "
                 f"is EPSG:{settings.target_epsg}"
             )
-    raw = flag_reading_quality(raw)
-
     inverse = Transformer.from_crs(settings.target_epsg, 4326, always_xy=True)
     longitude, latitude = inverse.transform(raw["easting_m"], raw["northing_m"])
     raw["longitude"] = longitude
     raw["latitude"] = latitude
+    field_range = walking_field_range(raw, settings)
+    raw = flag_reading_quality(raw, (field_range["minimum_nt"], field_range["maximum_nt"]))
     raw = _add_motion(raw)
     ground_settings = LineDetectionSettings(
         target_epsg=settings.target_epsg,
@@ -512,6 +570,8 @@ def process_ground_campaign(
             (raw["signal_quality_valid"] & raw["satellite_quality_valid"]).sum()
         ),
         "spike_free_records": int(raw["qa_usable"].sum()),
+        "field_range": json.dumps(field_range),
+        "outside_field_range_records": int((~raw["field_range_valid"]).sum()),
         "retained_line_observations": int(len(points)),
         "igrf_height_basis": json.dumps(points["igrf_height_basis"].value_counts().to_dict()),
         "reconstructed_lines": int(len(lines)),
