@@ -10,22 +10,43 @@ def reciprocal_diagnostics(frame):
 
     Coordinates use mapped positions when present and line-scoped chainages otherwise.
     Repeated direct readings use their median for comparison but remain separate observations.
+
+    A reciprocal swaps the same four electrodes, so a remote electrode is keyed by where it
+    stands. One placed at a declared position (``geometry.place_remote_electrodes``) is keyed
+    by that position where the frame holds it, and else as its line's declared B or N, which
+    pairs with nothing across the swap since the frame cannot say whether the two stand
+    together. One of unknown position is taken at infinity, as the forward model takes it, but
+    only within its own line: another line's remote is another electrode.
     """
     result = frame.copy()
     grouped = {}
     keys, signs = [], []
+    at_infinity = 0
+    infinity = float("inf")
     for row in frame.to_dict("records"):
-        ends = {}
+        # Each electrode as (x, y, z, which): ``which`` names a remote whose position the key
+        # cannot hold, and is blank for one keyed by its position.
+        ends: dict[str, tuple[float, float, float, str]] = {}
+        line = str(row.get("line_id", "line"))
+        unknown = False
         for end in "abmn":
-            if end in "bn" and row[f"remote_{end}"]:
-                ends[end] = (float("inf"),) * 3
-            elif f"e_{end}" in row:
-                ends[end] = tuple(
-                    round(float(row[key]), 3)
-                    for key in (f"e_{end}", f"n_{end}", f"z_{end}_terrain")
-                )
+            remote = end in "bn" and row[f"remote_{end}"]
+            # Frames of lines without a declaration hold no flag, or a blank once concatenated.
+            flag = row.get(f"remote_{end}_located", False)
+            located = remote and isinstance(flag, bool | np.bool_) and bool(flag)
+            if remote and not located:
+                ends[end] = (infinity, infinity, infinity, line)
+                unknown = True
+            elif located and f"e_{end}" not in row:
+                ends[end] = (infinity, infinity, infinity, f"{line} declared {end}")
             else:
-                ends[end] = tuple(round(float(row.get(f"{axis}_{end}", 0)), 3) for axis in "xyz")
+                axes = (
+                    (f"e_{end}", f"n_{end}", f"z_{end}_terrain")
+                    if f"e_{end}" in row
+                    else (f"x_{end}", f"y_{end}", f"z_{end}")
+                )
+                x, y, z = (round(float(row.get(key, 0)), 3) for key in axes)
+                ends[end] = (x, y, z, "")
         source = (ends["a"], ends["b"])
         receiver = (ends["m"], ends["n"])
         sign = (-1 if source[0] > source[1] else 1) * (-1 if receiver[0] > receiver[1] else 1)
@@ -33,6 +54,7 @@ def reciprocal_diagnostics(frame):
         key = (scope, tuple(sorted(source)), tuple(sorted(receiver)))
         keys.append(key)
         signs.append(sign)
+        at_infinity += unknown
         if np.isfinite(row["r_ohm"]) and row.get("use_dc", True):
             grouped.setdefault(key, []).append(sign * row["r_ohm"])
     error = np.full(len(result), np.nan)
@@ -56,5 +78,10 @@ def reciprocal_diagnostics(frame):
         "observations": len(result),
         "median_relative_error": float(np.nanmedian(error)) if paired.any() else None,
         "p95_relative_error": float(np.nanpercentile(error, 95)) if paired.any() else None,
+        "readings_with_remote_at_infinity": at_infinity,
+        "remote_electrodes": (
+            "a placed remote is keyed by its position; one of unknown position is taken at "
+            "infinity within its own line only"
+        ),
         "use": "Diagnostic only; uncertainties and data selection are not changed. Unmeasured reciprocals remain absent.",
     }
