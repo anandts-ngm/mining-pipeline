@@ -34,6 +34,7 @@ from .contracts import (
     Settings3D,
 )
 from .depth_of_investigation import DoiGeometry
+from .electrode_heights import electrode_heights, station_datum
 from .forward_mesh import ForwardMesh, solved_on
 from .geometry import (
     REMOTE_RATIO_COLUMN,
@@ -99,12 +100,13 @@ IP3D_SUFFIX = "_Phase11_IP_Inversion_3D"
 RESISTIVITY_ONLY = "resistivity_only_line"
 
 
-def _line_readings(ip_support, terrain_of):
+def _line_readings(ip_support, terrain_of, vertical_datum: str | None = None):
     """Every line with a readable receiver file, its readings placed in 3-D.
 
     Electrodes take the DEM's elevation, not the station file's: the mesh surface is the DEM,
     and an electrode a few metres above or below it would be draped there anyway. The station
-    elevations are kept to report how far the two disagree.
+    elevations are kept to report how far the two disagree, once for each electrode of the line
+    (``electrode_heights``).
     """
 
     import pandas as pd
@@ -143,7 +145,13 @@ def _line_readings(ip_support, terrain_of):
             frame["station_geometry_ambiguous"] = ambiguous
         frame.insert(0, "line_id", line_id)
         frames.append(frame)
-        offsets = frame["z_a_terrain"] - frame["z_a_station"]
+        heights = electrode_heights(
+            frame,
+            lambda x, mapper=mapper: mapper(x)[2],
+            lambda x, mapper=mapper: terrain_of(*mapper(x)[:2]),
+            station_datum=station_datum(stations),
+            used_datum=vertical_datum,
+        )
         line_facts.append(
             {
                 "line_id": line_id,
@@ -158,8 +166,9 @@ def _line_readings(ip_support, terrain_of):
                 "chargeability": acquisition.chargeability_label,
                 "readings": int(len(frame)),
                 "electrode_spacing_m": float(line.get("electrode_spacing_m") or 0) or None,
-                "station_vs_dem_elevation_median_m": float(np.nanmedian(offsets)),
-                "station_vs_dem_elevation_max_abs_m": float(np.nanmax(np.abs(offsets))),
+                "station_vs_dem_elevation_median_m": heights["median_difference_m"],
+                "station_vs_dem_elevation_max_abs_m": heights["max_abs_difference_m"],
+                "electrode_heights": heights,
                 **({"remote_electrodes": remotes} if remotes else {}),
             }
         )
@@ -848,7 +857,7 @@ def _invert_lines_3d(
 
     if ip_support is None or not len(ip_support.lines):
         return None
-    frame, line_facts = _line_readings(ip_support, terrain_of)
+    frame, line_facts = _line_readings(ip_support, terrain_of, vertical_datum)
     if frame is None:
         return None
     if line_ids:
