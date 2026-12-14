@@ -296,6 +296,17 @@ def _parse_gsm19w(path: Path, pd, *, record_date: tuple[str, str] | None = None)
     return frame
 
 
+def fraction_microseconds(fraction: str) -> int:
+    """The microseconds of a time's decimal fraction of a second, read digit for digit.
+
+    Read through a binary float, a tick just below its decimal value loses one microsecond
+    (0.0157 s reads 15,699 us). Digits past the sixth, below a microsecond, are dropped, as a
+    ``datetime`` holds none. ``fraction`` holds digits only, or nothing.
+    """
+
+    return int((fraction or "0")[:6].ljust(6, "0"))
+
+
 def _gsm_timestamp(date: datetime, token: str, path: Path) -> datetime:
     whole, _, fraction = token.strip().partition(".")
     # Some GSM-19T exports retain a redundant leading zero when the hour reaches 10.
@@ -305,7 +316,7 @@ def _gsm_timestamp(date: datetime, token: str, path: Path) -> datetime:
     if len(whole) != 6 or not whole.isdigit() or (fraction and not fraction.isdigit()):
         raise MagneticCampaignError(f"base file {path.name} has an invalid GSM-19W time: {token}")
     hour, minute, second = (int(whole[:2]), int(whole[2:4]), int(whole[4:]))
-    microsecond = int(float(f"0.{fraction or '0'}") * 1e6)
+    microsecond = fraction_microseconds(fraction)
     try:
         return date.replace(hour=hour, minute=minute, second=second, microsecond=microsecond)
     except ValueError as exc:
