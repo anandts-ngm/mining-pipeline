@@ -1736,8 +1736,8 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // channel under the pointer, where one is), each surface the ray meets where the slice
         // keeps it and each layer of sample markers drawn there. ``first`` is what is drawn
         // there nearest the eye among those a narrower ``accept`` takes, a trace within reach
-        // before any surface or marker: each feature is found as it would be alone, so it is
-        // what a pick for that ``accept`` alone finds (pick). ``all`` gives every feature
+        // before any surface or marker: each feature is found as it would be alone, so ``first``
+        // finds what a gathering for the narrower ``accept`` would. ``all`` gives every feature
         // ``accept`` takes once, at its point nearest the eye, ``first``'s first and the rest
         // nearest the eye first. The page reads the cursor's point and what lies under the
         // pointer from one gathering a frame.
@@ -1787,11 +1787,6 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             }
             return {first, all};
         }
-        // What is drawn under a point on the screen nearest the eye among the features
-        // ``accept`` takes (under's first).
-        function pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null {
-            return under(x, y, accept)?.first() ?? null;
-        }
         // Each shown surface's bounding volume hierarchy, which a pick reads, is built in the
         // browser's idle time, as many surfaces as each idle period holds and at least one, once a
         // frame has been drawn with the camera still and nothing loading: after the page opens,
@@ -1823,7 +1818,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         }
 
         return {
-            show, opacity, colour, pick, under, moving, setCamera, redraw, tileRow, outline: selection.outline, hover: hovering.outline, state, clip, measure,
+            show, opacity, colour, under, moving, setCamera, redraw, tileRow, outline: selection.outline, hover: hovering.outline, state, clip, measure,
             cross, sketch,
             /** Loads still in flight: images, geometry and rings in files beside the page, and the
                 surface decoder while it compiles (the layers written into the page wait for it). */

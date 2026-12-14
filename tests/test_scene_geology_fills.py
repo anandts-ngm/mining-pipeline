@@ -46,7 +46,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
    const at=(e,n)=>{const p=project(e,n,0),i=4*((canvas.height-1-Math.round(p.y))*canvas.width+Math.round(p.x));return [data[i],data[i+1],data[i+2]];};
    return {green:at(120,0),hole:at(-30,30),outside:at(320,0),red:at(-375,0)};};
   const picked=(e,n)=>{draw();const p=project(e,n,0),box=canvas.getBoundingClientRect(),x=box.left+p.x,y=box.top+p.y;
-   return [three.pick(x,y)?.key??null,inspector.pick(x,y)?.key??null];};
+   return [three.under(x,y)?.first()?.key??null,inspector.pick(x,y)?.key??null];};
   result.shown=read();
   result.picks={green:picked(120,0),hole:picked(-30,30),red:picked(-375,0)};
   const tick=document.querySelector('#hud input[data-ov="0"]');tick.click();result.hidden=read();tick.click();

@@ -1323,7 +1323,7 @@ type InspectionOptions = {
     trenches?: {index: number; shown: () => boolean}[];
     state: () => InspectionState;
     /** The key of the feature scene_three finds drawn at a point on the screen among those
-        ``accept`` takes (SceneEngineApi.pick). */
+        ``accept`` takes, the first SceneEngineApi.under finds there. */
     pick: (x: number, y: number, accept?: (key: string) => boolean) => string | null;
     sidebar?: HTMLElement;
     active?: () => boolean;
@@ -1365,7 +1365,8 @@ declare var SceneAssets: {
 type ScenePick = {key: string; triangle: number; point: Vec3; piece?: number};
 
 /** Everything drawn under a point on the screen, gathered once (SceneEngineApi.under). ``first``
-    is what ``pick`` finds there for ``accept`` (within the features gathered); ``all`` lists each
+    is what is drawn there nearest the eye among the features gathered that ``accept`` takes, a
+    hole's trace or an outline within reach before any surface or marker; ``all`` lists each
     feature ``accept`` takes once, ``first``'s first and the rest nearest the eye first. */
 type SceneUnder = {
     first(accept?: (key: string) => boolean): ScenePick | null;
@@ -1448,7 +1449,6 @@ type SceneEngineApi = {
     /** A body filled in ``colour`` (a deposit body in its quantity's colour, or in its leading
         deposit model's while the reader colours the bodies by deposit model). */
     colour(key: string, colour: Colour): void;
-    pick(x: number, y: number, accept?: (key: string) => boolean): ScenePick | null;
     /** Everything drawn under (x, y) among the features ``accept`` takes; null off the canvas or
         before the first frame. */
     under(x: number, y: number, accept?: (key: string) => boolean): SceneUnder | null;

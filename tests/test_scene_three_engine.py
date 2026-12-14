@@ -72,7 +72,7 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const outlined=()=>{const data=pixels();result.rims.push(count(data,__RIM__));return count(data,[__R__,__G__,__B__]);};
   const c=project(__FIRST__,0,__DEPTH__),box=canvas.getBoundingClientRect(),x=box.left+c.x,y=box.top+c.y;
   result.rims=[];result.before=outlined();
-  const hit=three.pick(x,y),body=three.pick(x,y,key=>key.startsWith('body:'));
+  const hit=three.under(x,y)?.first()??null,body=three.under(x,y,key=>key.startsWith('body:'))?.first()??null;
   result.pick={hit:hit&&hit.key,body:body&&body.key,east:body&&body.point[0]+O[0],north:body&&body.point[1]+O[1],rl:body&&body.point[2]+O[2]};
   const entry=inspector.pick(x,y);result.details=entry&&entry.key;
   inspector.inspect('body:0');result.open=outlined();
@@ -205,7 +205,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
  const sleep=ms=>new Promise(next=>setTimeout(next,ms));
  const built=async()=>{for(let k=0;k<200;k++){const [done,shown]=three.stats().bounds;if(done===shown)break;await sleep(25);}return three.stats().bounds;};
  // The shell's top under the pointer, straight down on its middle, by a pick of the shell alone.
- const top=()=>{draw();const p=project(0,0,40),hit=three.pick(p.x,p.y,key=>key==='body:0');return hit&&Math.round(10*(hit.point[2]+O[2]))/10;};
+ const top=()=>{draw();const p=project(0,0,40),hit=three.under(p.x,p.y,key=>key==='body:0')?.first();return hit&&Math.round(10*(hit.point[2]+O[2]))/10;};
  try{
   await settled();
   showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(0-O[2])*vexag],400);draw();
@@ -306,7 +306,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   // The pixels within 5 of the small block's middle that the shell changes.
   const p=project(300,0,-30),x0=Math.round(p.x),y0=canvas.height-1-Math.round(p.y);
   const differ=(a,b)=>{let n=0;for(let dy=-5;dy<=5;dy++)for(let dx=-5;dx<=5;dx++){const i=4*((y0+dy)*canvas.width+x0+dx);if(Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])>6)n++;}return n;};
-  const shown=frame();result.picked=three.pick(p.x,p.y,key=>key==='body:0')?.key??null;
+  const shown=frame();result.picked=three.under(p.x,p.y,key=>key==='body:0')?.first()?.key??null;
   result.inspected=inspector.pick(p.x,p.y)?.key??null;
   visible[0]=false;const hidden=frame();visible[0]=true;
   result.changed=differ(shown,hidden);result.switch=!!document.getElementById('pieces');
