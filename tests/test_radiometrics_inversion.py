@@ -276,6 +276,73 @@ def test_the_attenuation_is_recovered_from_synthetic_climbs():
     )
 
 
+def _passes(**mu):
+    return {
+        quantity: {"mu_per_m": value, "interval": [0.8 * value, 1.2 * value]}
+        for quantity, value in mu.items()
+    }
+
+
+def test_each_applied_attenuation_names_its_source_and_no_note_calls_a_borrowed_one_fitted():
+    """RAD-05: repeated passes, climbs and interpolation are told apart in the record, the run's
+    limitations, the raster tags and the sheet notes."""
+
+    from mining_pipeline.engine.workflows import radiometrics as workflow
+    from mining_pipeline.products.radiometric_inversion import layer_notes
+
+    settings = RadiometricSettings(bootstrap_samples=0)
+    applied = inversion._attenuation(
+        _passes(k_pct=0.0035, eth_ppm=0.0011, tc_cps=0.0019), pd.DataFrame(), 0.95, settings, None
+    )
+    assert {quantity: entry["source"] for quantity, entry in applied.items()} == {
+        "k_pct": "repeated_passes",
+        "eth_ppm": "repeated_passes",
+        "tc_cps": "repeated_passes",
+        "eu_ppm": "interpolated",
+    }
+    weight = inversion.U_FROM_K_WEIGHT
+    assert applied["eu_ppm"]["derived_from"] == [
+        {"quantity": "k_pct", "weight": pytest.approx(weight), "source": "repeated_passes"},
+        {"quantity": "eth_ppm", "weight": pytest.approx(1 - weight), "source": "repeated_passes"},
+    ]
+
+    sentence = next(line for line in inversion.limitations(applied) if "By quantity" in line)
+    sources = sentence.split("By quantity: ")[1].split(". Where")[0]
+    assert "climbs" not in sources
+    assert "eu_ppm interpolated" in sources and "k_pct fitted on repeated passes" in sources
+
+    eu = layer_notes("eu_ppm", "estimate", {}, applied["eu_ppm"], {})
+    k = layer_notes("k_pct", "estimate", {}, applied["k_pct"], {})
+    assert not any("climbs" in note for note in eu)
+    assert any("interpolated" in note and "repeated passes" in note for note in eu)
+    assert any("repeated passes" in note for note in k)
+    unrecorded = layer_notes("k_pct", "estimate", {}, {"mu_per_m": 0.003}, {})
+    assert any("source not recorded" in note for note in unrecorded)
+
+    report = {
+        "quantities": {
+            quantity: {
+                "inverted": True,
+                "unit": "ppm",
+                "terrain_fit": {"beta": 1.0, "misfit_over_target": 1.0},
+            }
+            for quantity in ("eu_ppm", "k_pct")
+        },
+        "attenuation": applied,
+    }
+    tags = workflow._inversion_tags(report, RadiometricSettings(), {})
+    assert tags["eu_ppm"]["attenuation_source"] == "interpolated"
+    assert "interpolated" in tags["eu_ppm"]["method"]
+    assert "repeated passes" not in tags["eu_ppm"]["method"].split("interpolated")[0]
+    assert tags["k_pct"]["attenuation_source"] == "repeated_passes"
+
+    climbs_only = inversion._attenuation(
+        _passes(eth_ppm=0.0011), pd.DataFrame(), 0.95, settings, None
+    )
+    assert climbs_only["k_pct"]["source"] == "none" and climbs_only["k_pct"]["mu_per_m"] is None
+    assert "eu_ppm" not in climbs_only
+
+
 def _three_pad_climbs():
     """Three climbs over pads of unequal levels with unequal numbers of readings aloft, every
     reading aloft exactly twice its own pad's reading at its height bin's factor."""

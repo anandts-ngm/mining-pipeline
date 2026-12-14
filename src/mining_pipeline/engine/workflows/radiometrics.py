@@ -23,6 +23,7 @@ from mining_pipeline.core.radiometrics import (
     corrections,
     fsa_operator,
     gridding,
+    height,
     interpretation,
     lag,
     levelling,
@@ -326,14 +327,16 @@ def _inversion_tags(report: dict, settings: RadiometricSettings, grid_tags: dict
         if not entry.get("inverted"):
             continue
         fit = entry["terrain_fit"]
+        attenuation = report["attenuation"][quantity]
         tags[quantity] = {
             "quantity": quantity,
             "unit": entry["unit"],
             "method": "terrain-aware inversion for ground-surface concentrations (Minty & Brodie "
             "2016): facet kernel over the registered terrain with slant range, facing slope, "
             "hidden ground, the three spectra of each reading along the track and effective "
-            "air attenuation fitted on the repeated passes; second-difference regularisation, "
-            "non-negative, beta by the discrepancy principle (SimPEG)",
+            f"air attenuation {height.describe_source(attenuation)}; second-difference "
+            "regularisation, non-negative, beta by the discrepancy principle (SimPEG)",
+            "attenuation_source": attenuation.get("source", "not recorded"),
             "uncertainty": "anomaly_sigma combines posterior_sigma (the readings' noise and the "
             "regulariser read as a prior; noise_sigma is the noise's part), level_sigma (flight "
             "levels) and the part of attenuation_sigma that differs between places, and judges "
@@ -345,7 +348,7 @@ def _inversion_tags(report: dict, settings: RadiometricSettings, grid_tags: dict
             "correction; no depth information",
             "inversion_cell_m": settings.inversion_cell_m,
             "kernel_radius_m": settings.inversion_kernel_radius_m,
-            "attenuation_per_m": report["attenuation"][quantity]["mu_per_m"],
+            "attenuation_per_m": attenuation["mu_per_m"],
             "beta": fit["beta"],
             "misfit_over_target": fit["misfit_over_target"],
             "levelling": grid_tags.get(quantity, {}).get("levelling", "not recorded"),
