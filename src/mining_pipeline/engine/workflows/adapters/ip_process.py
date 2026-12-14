@@ -13,6 +13,7 @@ from mining_pipeline.engine.workflows.operation_support import (
     ScientificOperation,
     clone_input,
     invocation_parameters,
+    ip_refinements,
     ip_section_overrides,
     resolve_path,
 )
@@ -63,19 +64,22 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         spec, base = operation.native_specification(), operation.source_spec.parent
         deliveries = declared_deliveries(spec, base)
         roots = tuple(source_paths(spec, base))
-    declared = dict(cfg.ip_survey.inversion_settings)
     # An explicit null still disables the sections or the volume. Both start from the
-    # declared common controls and may refine them.
-    section = (
+    # declared common controls, the volume from the licence's 3-D standard laid over them, and
+    # a run departs from either only with a reason it records.
+    own_section = (
         None
         if "section_settings" in params and params["section_settings"] is None
-        else {**declared, **ip_section_overrides(params, "settings", "section_settings")}
+        else ip_section_overrides(params, "settings", "section_settings")
     )
     params.pop("section_settings", None)
-    volume = params.pop("volume_settings", {})
-    # The licence's standard for its 3-D models lies between its common controls and the
-    # invocation's own lines and exceptions.
-    volume = None if volume is None else {**declared, **cfg.ip_survey.volume_settings, **volume}
+    own_volume = params.pop("volume_settings", {})
+    section, volume, exceptions = ip_refinements(
+        cfg.ip_survey,
+        own_section,
+        None if own_volume is None else dict(own_volume),
+        params.pop("standard_exceptions", None) or {},
+    )
     if volume is not None and volume.get("sensitivity_directory") is not None:
         volume["sensitivity_directory"] = resolve_path(
             volume["sensitivity_directory"], operation.spec_path.parent
@@ -101,6 +105,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     )
     campaign.write_run_inventory(output, cfg.data_prefix, roots=roots, dem_path=result.dem_path)
     return {
+        "standard_exceptions": exceptions,
         "fit_status": result.fit_status,
         "terrain_source": str(result.dem_path)
         if result.dem_path

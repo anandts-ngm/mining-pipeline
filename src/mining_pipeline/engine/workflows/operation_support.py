@@ -154,6 +154,57 @@ def refuse_parameters(operation: OperationPhase, message: str) -> None:
         raise ValueError(message)
 
 
+#: Where a licence's IP standard is declared, as a run's ``standard_exceptions`` name it: the
+#: common controls of its sections and models, and the standard of its 3-D models.
+IP_SECTION_STANDARD = "ip_survey.inversion_settings"
+IP_VOLUME_STANDARD = "ip_survey.volume_settings"
+
+
+def ip_refinements(
+    survey, section: dict | None, volume: dict | None, exceptions: dict[str, Any]
+) -> tuple[dict | None, dict | None, dict[str, str]]:
+    """A run's section and volume settings laid over its licence's IP standard, and the reasons
+    for its departures from it.
+
+    A run may refine the standard for itself, as a magnetic run may, but each value it changes
+    needs ``exceptions`` to name it with a reason (``config.standard_settings``): under
+    ``ip_survey.volume_settings`` where the 3-D standard holds it, else under
+    ``ip_survey.inversion_settings``. Values neither holds, such as how many workers run, need
+    none. ``section`` or ``volume`` None leaves that product out (an explicit null in the
+    invocation). An exception naming no value the run changes is refused."""
+
+    from mining_pipeline.config import standard_settings
+
+    reasons = {str(name): reason for name, reason in dict(exceptions or {}).items()}
+    common, standard_3d = dict(survey.inversion_settings), dict(survey.volume_settings)
+
+    def reasoned(declared, own, path):
+        named = {
+            name: reasons[name] for name in (f"{path}.{key}" for key in own) if name in reasons
+        }
+        return standard_settings(declared, own, named, path=path)
+
+    used: dict[str, str] = {}
+    section_settings = None
+    if section is not None:
+        section_settings, own_used = reasoned(common, section, IP_SECTION_STANDARD)
+        used |= own_used
+    volume_settings = None
+    if volume is not None:
+        in_3d = {key: value for key, value in volume.items() if key in standard_3d}
+        rest = {key: value for key, value in volume.items() if key not in standard_3d}
+        laid_3d, used_3d = reasoned(standard_3d, in_3d, IP_VOLUME_STANDARD)
+        laid_common, used_common = reasoned(common, rest, IP_SECTION_STANDARD)
+        volume_settings = {**laid_common, **laid_3d}
+        used |= used_3d | used_common
+    stale = sorted(set(reasons) - set(used))
+    if stale:
+        raise ValueError(
+            f"standard_exceptions name values the run's IP settings do not change: {stale}"
+        )
+    return section_settings, volume_settings, used
+
+
 def ip_section_overrides(params: dict, *keys: str) -> dict:
     """A run's own 2.5-D section settings, applied over the project's declared ones.
 

@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast
 
 from mining_pipeline.engine.workflows.operation_support import (
+    IP_SECTION_STANDARD,
     ScientificOperation,
     invocation_parameters,
+    ip_refinements,
     ip_section_overrides,
     read_boundary,
     resolve_path,
@@ -55,10 +57,20 @@ def _settings(config, parameters: dict) -> tuple[dict[str, Any], dict[str, str]]
             f"{', '.join(per_kind)} differ by kind of survey and are set in the area config's "
             "magnetic_survey.ground_settings or airborne_settings, with a standard exception"
         )
+    exceptions = dict(parameters.get("standard_exceptions") or {})
+    # The IP sections a campaign inverts itself depart from the licence's IP standard, whose
+    # exceptions their own settings check (``ip_refinements``); any other name is refused.
+    elsewhere = sorted(
+        name
+        for name in exceptions
+        if not str(name).startswith((f"{STANDARD_PATH}.", f"{IP_SECTION_STANDARD}."))
+    )
+    if elsewhere:
+        raise ValueError(f"standard_exceptions name values no magnetic run sets: {elsewhere}")
     settings, used = standard_settings(
         survey.inversion_settings,
         own,
-        parameters.get("standard_exceptions") or {},
+        {k: v for k, v in exceptions.items() if str(k).startswith(f"{STANDARD_PATH}.")},
         path=STANDARD_PATH,
     )
     licence = {
@@ -149,6 +161,17 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     cfg = ctx.config
     params = invocation_parameters(operation)
     settings, _used = _settings(cfg, params)
+    section, _volume, ip_used = ip_refinements(
+        cfg.ip_survey,
+        ip_section_overrides(params, "ip_section_settings"),
+        None,
+        {
+            name: reason
+            for name, reason in (params.get("standard_exceptions") or {}).items()
+            if str(name).startswith(f"{IP_SECTION_STANDARD}.")
+        },
+    )
+    settings["standard_exceptions"] = {**settings["standard_exceptions"], **ip_used}
     areas = inversion_areas(operation, params, cfg.target_epsg)
     for key in ("settings", "standard_exceptions", "inversion_areas"):
         params.pop(key, None)
@@ -171,14 +194,13 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     targets = operation.path("targets", optional=True)
     if targets:
         common["targets"] = geopandas.read_file(targets)
-    overrides = ip_section_overrides(params, "ip_section_settings")
     return magnetics.process_campaign(
         **common,
         atlas_context=atlas_context(operation),
         cache_root=cfg.cache_root / "magnetics",
         settings=CampaignSettings(**settings),
         ip_station_options=params.pop("ip_station_options", cfg.ip_survey.station_options()),
-        ip_section_settings=section_settings({**cfg.ip_survey.inversion_settings, **overrides}),
+        ip_section_settings=section_settings(section or {}),
         ip_delivery=operation.path("ip_delivery", optional=True),
         drill_spec=operation.path("drill_spec", optional=True),
         inversion_areas=areas,

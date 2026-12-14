@@ -116,11 +116,25 @@ def test_ip_process_and_a_magnetic_campaign_invert_sections_with_one_declaration
     assert section.max_iterations == 9 and section.dc_relative_error == 0.04
     assert section.sparse_ip and section.sparse_norms == (0.0, 2.0, 2.0)
 
-    refined = _run(
+    # A campaign's own section value departs from the licence's IP standard only with a reason.
+    unreasoned = _run(
         config,
         output,
         "magnetics.process",
         {"ip_section_settings": {"max_iterations": 3}},
+        run_id="unreasoned",
+    )
+    assert unreasoned.exit_code != 0 and "standard_exceptions" in unreasoned.output
+    refined = _run(
+        config,
+        output,
+        "magnetics.process",
+        {
+            "ip_section_settings": {"max_iterations": 3},
+            "standard_exceptions": {
+                "ip_survey.inversion_settings.max_iterations": "a short check of the routing"
+            },
+        },
         run_id="refined",
     )
     assert refined.exit_code == 0, refined.output

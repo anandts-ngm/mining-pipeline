@@ -94,7 +94,12 @@ def test_declared_ip_settings_reach_sections_and_volume(project, monkeypatch):
         "ip.process",
         {
             "inputs": {"source_roots": []},
-            "parameters": {"volume_settings": {"cell_fraction": 0.4, "max_iterations": 9}},
+            "parameters": {
+                "volume_settings": {"cell_fraction": 0.4, "max_iterations": 9},
+                "standard_exceptions": {
+                    "ip_survey.inversion_settings.max_iterations": "a slow volume"
+                },
+            },
         },
         cfg,
         register,
@@ -131,7 +136,10 @@ def test_a_licences_3d_standard_lies_between_its_controls_and_the_runs_own(proje
         "ip.process",
         {
             "inputs": {"source_roots": []},
-            "parameters": {"volume_settings": {"padding_m": 800.0}},
+            "parameters": {
+                "volume_settings": {"padding_m": 800.0},
+                "standard_exceptions": {"ip_survey.volume_settings.padding_m": "a narrow grid"},
+            },
         },
         cfg,
         register,
@@ -174,6 +182,118 @@ def test_an_ip_run_refines_the_declared_section_settings(project, monkeypatch, k
         operation.run(RunContext(cfg, register, "ip"))
     assert seen["section"].data_loss == "huber"
     assert seen["section"].max_iterations == 7 and seen["section"].dc_relative_error == 0.04
+
+
+def _ip_run(project, monkeypatch, parameters, declared=None, volume=None):
+    """What ip.process hands its campaign, intercepted before anything is computed."""
+
+    from mining_pipeline.core.ip import campaign
+
+    cfg, register, work = project
+    cfg = _declared_ip_settings(
+        cfg,
+        declared or {"max_iterations": 7, "data_loss": "huber", "doi_threshold": 0.1},
+        volume or {"padding_m": 900.0, "core_cell_m": 25.0},
+    )
+    seen = {}
+
+    class Captured(Exception):
+        pass
+
+    def process(roots, output, *, cfg, register, section_settings, volume_settings, deliveries=()):
+        seen.update(section=section_settings, volume=volume_settings)
+        raise Captured
+
+    monkeypatch.setattr(campaign, "process", process)
+    operation = _operation(
+        work,
+        "ip.process",
+        {"inputs": {"source_roots": []}, "parameters": parameters},
+        cfg,
+        register,
+    )
+    with pytest.raises(Captured):
+        operation.run(RunContext(cfg, register, "ip"))
+    return seen
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        {"settings": {"data_loss": "l2"}},
+        {"section_settings": {"max_iterations": 33}},
+        {"volume_settings": {"padding_m": 700.0}},
+        {"volume_settings": {"doi_threshold": 0.51}},
+        {
+            "section_settings": {"max_iterations": 33},
+            "standard_exceptions": {"ip_survey.inversion_settings.data_loss": "stale"},
+        },
+    ],
+)
+def test_an_ip_run_departs_from_its_licence_standard_only_with_a_reason(
+    project, monkeypatch, parameters
+):
+    """CFG-01: a run's section or volume value that differs from its licence's standard needs a
+    reason named under standard_exceptions, as a magnetic run's does; one without is refused
+    before anything is computed."""
+
+    with pytest.raises(ValueError, match="standard_exceptions"):
+        _ip_run(project, monkeypatch, {"volume_settings": None, **parameters})
+
+
+def test_a_reasoned_ip_departure_and_an_execution_setting_reach_the_campaign(project, monkeypatch):
+    seen = _ip_run(
+        project,
+        monkeypatch,
+        {
+            "section_settings": {"max_iterations": 33, "line_workers": 3},
+            "volume_settings": {"padding_m": 700.0, "doi_threshold": 0.51},
+            "standard_exceptions": {
+                "ip_survey.inversion_settings.max_iterations": "a slow line",
+                "ip_survey.inversion_settings.doi_threshold": "a deeper cut-off",
+                "ip_survey.volume_settings.padding_m": "a narrow grid",
+            },
+        },
+    )
+    assert seen["section"].max_iterations == 33 and seen["section"].line_workers == 3
+    assert seen["section"].doi_threshold == 0.1
+    assert (seen["volume"].padding_m, seen["volume"].doi_threshold) == (700.0, 0.51)
+    # A value restated as the standard's needs no reason; an explicit null still disables.
+    seen = _ip_run(
+        project,
+        monkeypatch,
+        {"section_settings": None, "volume_settings": {"padding_m": 900.0}},
+    )
+    assert seen["section"] is None and seen["volume"].padding_m == 900.0
+
+
+def test_an_exception_outside_the_ip_standard_is_refused(project, monkeypatch):
+    with pytest.raises(ValueError, match="standard_exceptions"):
+        _ip_run(
+            project,
+            monkeypatch,
+            {
+                "volume_settings": None,
+                "standard_exceptions": {"magnetic_survey.inversion_settings.x": "not here"},
+            },
+        )
+
+
+def test_a_magnetic_runs_ip_sections_depart_from_the_ip_standard_only_with_a_reason():
+    from mining_pipeline.config import IpSurveyConfig
+    from mining_pipeline.engine.workflows.operation_support import ip_refinements
+
+    survey = IpSurveyConfig(inversion_settings={"max_iterations": 7}, volume_settings={})
+    with pytest.raises(ValueError, match="standard_exceptions"):
+        ip_refinements(survey, {"max_iterations": 33}, None, {})
+    section, volume, used = ip_refinements(
+        survey,
+        {"max_iterations": 33},
+        None,
+        {"ip_survey.inversion_settings.max_iterations": "a slow line"},
+    )
+    assert section is not None and section["max_iterations"] == 33 and volume is None
+    assert used == {"ip_survey.inversion_settings.max_iterations": "a slow line"}
 
 
 def test_ip_section_settings_given_twice_are_refused(project, monkeypatch):
