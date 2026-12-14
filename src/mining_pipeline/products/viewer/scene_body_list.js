@@ -54,7 +54,7 @@ const SceneBodyList = (() => {
             }
             const note = document.createElement("p"), table = document.createElement("table"), thead = document.createElement("thead"), head = document.createElement("tr");
             note.className = "note";
-            note.textContent = say("The deposit-hypothesis bodies each area's run ranked. Their Bayes factors and weights are exploration results, not a chance of a deposit. A heading sorts the bodies of every area; a row goes to its body.");
+            note.textContent = say("The deposit-hypothesis bodies as their run ranked them: within each detail area a body's footprint overlaps most, and the bodies that overlap none together, by the leading deposit model's Bayes factor against barren ground. Bodies of equal factor share a rank, and the next rank skips as many; a body's label carries the same rank. Their Bayes factors and weights are exploration results, not a chance of a deposit. A heading sorts the bodies of every area; a row goes to its body.");
             table.className = "ranked";
             for (const column of COLUMNS) {
                 const cell = document.createElement("th"), button = document.createElement("button");

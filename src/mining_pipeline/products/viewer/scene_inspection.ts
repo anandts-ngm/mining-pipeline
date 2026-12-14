@@ -527,7 +527,7 @@ const SceneInspection = (() => {
         const drawn: DetailRow[] = [["Drawn", depositDrawn(d)]];
         if (band) drawn.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[band])]);
         const ranking: DetailSection = {title: "Deposit models", open: true,
-            rows: [["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)],
+            rows: [["Rank", format(d.area ? "{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground" : "{0} of {1} outside the detail areas, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)],
                 ["Weights", say("Each relative weight rests on the models' assumed starting weights (the licence's priors) as well as on the catalogue's drafted likelihoods; it is not a calibrated chance that a deposit exists.")]], table: {
             columns: [["rank", "Rank"], ["model", "Model"], ["factor", "Bayes factor against barren ground"], ["weight", "Relative weight"]],
             records: d.models.map(item => ({rank: item.rank, model: say(item.label), factor: item.barren ? say("reference (1)") : item.factor_text, weight: item.relative_weight.toFixed(2)}))}};

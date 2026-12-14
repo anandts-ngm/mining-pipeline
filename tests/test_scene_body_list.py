@@ -13,14 +13,16 @@ from tests.helpers.browser import before_first_draw, browser_result, require_bro
 from tests.test_scene_search import _view
 
 #: Each body's area, its rank there, its depth to top and its volume (the bodies of
-#: tests/test_scene_deposit_glow.BODIES in order).
+#: tests/test_scene_deposit_glow.BODIES in order). The last two outside every area have equal
+#: Bayes factors (1.8), so their run ranks them alike, second, as deposit_bands.ranked_bodies
+#: does.
 PLACES = [
     ("West", 1, 50.0, 2.0e6),
     ("West", 2, 120.0, 1.0e6),
     (None, 1, 30.0, 5.0e5),
     (None, 2, 200.0, 7.5e5),
     ("East", 2, 80.0, 3.0e6),
-    (None, 3, 10.0, 2.5e5),
+    (None, 2, 10.0, 2.5e5),
     ("East", 1, 300.0, 4.0e6),
 ]
 
@@ -41,6 +43,13 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.headings=[...host.querySelectorAll('thead th')].map(th=>[th.textContent,th.getAttribute('aria-sort'),th.className]);
   result.tip=host.querySelector('th[data-column="factor"] button').getAttribute('aria-description');
   result.tables=tables();
+  // The rank each row gives, under its group's heading, and the one each body's label carries.
+  result.rowRanks=[...host.querySelectorAll('tbody')].flatMap(group=>[...group.querySelectorAll('tr[data-key]')].map(row=>[row.dataset.key,group.querySelector('tr.area th').textContent,row.cells[0].textContent]));
+  const place=SceneLabels.place;let asked=[];
+  SceneLabels.place=(candidates,...rest)=>{asked=candidates;return place(candidates,...rest);};
+  draw();SceneLabels.place=place;
+  result.labelRanks=asked.filter(c=>c.kind==='deposit').map(c=>[c.key,c.text]);
+  result.note=host.querySelector('.note').textContent;
   result.first=[...host.querySelector('tbody tr[data-key]').cells].map(cell=>cell.textContent);
   result.gold=[...host.querySelector('tr[data-key="body:6"]').cells].map(cell=>cell.textContent);
   const sort=name=>host.querySelector(`th[data-column="${name}"] button`).click();
@@ -50,6 +59,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   // A row goes to its body as the search does: its details open, the view framing it.
   host.querySelector('tr[data-key="body:3"]').click();await sleep(100);
   result.went=[panels.open,document.getElementById('feature-inspector').dataset.feature,Math.round(camera.target[0]+O[0])];
+  result.outsideRank=[...document.querySelectorAll('#feature-inspector dt')].filter(dt=>dt.textContent==='Rank').map(dt=>dt.nextElementSibling?.textContent??'');
   // Back returns to the list; Enter on a row goes too.
   document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));result.back=panels.open;
   panels.show('bodies');const row=host.querySelector('tr[data-key="body:0"]');row.focus();
@@ -114,6 +124,19 @@ def test_the_ranked_bodies_are_listed_by_area_sorted_and_reached_from_their_rows
     assert sorted(key for table in result["tables"] for key in table["rows"]) == [
         f"body:{k}" for k in range(len(PLACES))
     ]
+    # Each body's label carries the rank its row gives, in the same grouping: the rank its run
+    # gave it in its area, or among the bodies outside every area, bodies of equal Bayes factor
+    # sharing one (here the last two outside, both second); the note says so.
+    rows = {key: (heading, rank) for key, heading, rank in result["rowRanks"]}
+    labels = {key: text.split(" ", 1)[0] for key, text in result["labelRanks"]}
+    assert sorted(labels) == sorted(rows), (labels, rows)
+    for key, (heading, rank) in rows.items():
+        area, place = PLACES[int(key.split(":")[1])][:2]
+        assert labels[key] == f"#{rank}" == f"#{place}", (key, labels[key], rank)
+        assert heading.startswith(area or "Outside the detail areas"), (key, heading)
+    assert [rows[f"body:{k}"][1] for k in (2, 3, 5)] == ["1", "2", "2"]
+    assert "Bodies of equal factor share a rank, and the next rank skips as many" in result["note"]
+    assert "a body's label carries the same rank" in result["note"]
     # The row says what the scene records.
     assert result["first"] == ["1", "B0", "Porphyry Cu-Mo", "180", "25 %", "50 m", "2,000,000 m³"]
     assert result["gold"] == [
@@ -136,13 +159,18 @@ def test_the_ranked_bodies_are_listed_by_area_sorted_and_reached_from_their_rows
     assert (sorted_by, marked) == ("descending", 1)
     # A row opens its body's details and frames it; Esc goes back to the list.
     assert result["went"] == ["details", "body:3", -720 + 240 * 3]
+    # The details of a body outside every area say which bodies its rank counts among.
+    assert all(" of 3 outside the detail areas" in rank for rank in result["outsideRank"]), result
+    assert result["outsideRank"] and not any(
+        "in its area" in rank for rank in result["outsideRank"]
+    )
     assert result["back"] == "bodies"
     assert result["entered"] == "body:0"
     assert result["mn"] == [
         "Эрэмбэлсэн гажлын биетүүд",
         "Нарийвчилсан талбайнуудаас гадна · 3 биет",
         ["Эрэмбэ", "Биет", "Тэргүүлэх загвар", "Байесийн фактор", "Хүдэржилтгүйн жин", "Оройн гүн", "Эзлэхүүн"],
-        "Талбай бүрийн ажиллагааны эрэмбэлсэн ордын таамаглалын биетүүд. Тэдгээрийн Байесийн фактор ба жин нь хайгуулын үр дүн бөгөөд орд байх магадлал биш. Гарчиг дээр дарвал талбай бүрийн биетүүдийг эрэмбэлнэ; мөр дээр дарвал биет рүү нь очно.",
+        "Ажиллагааны эрэмбэлсэн ордын таамаглалын биетүүд: биетийн ул мөр хамгийн их давхцсан нарийвчилсан талбай бүрийн дотор, аль нэг талбайтай давхцаагүй биетүүдийг хамтад нь, тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактороор. Ижил фактортой биетүүд нэг эрэмбэтэй бөгөөд дараагийн эрэмбэ тэдний тоогоор алгасна; биетийн шошго ижил эрэмбийг заана. Тэдгээрийн Байесийн фактор ба жин нь хайгуулын үр дүн бөгөөд орд байх магадлал биш. Гарчиг дээр дарвал талбай бүрийн биетүүдийг эрэмбэлнэ; мөр дээр дарвал биет рүү нь очно.",
     ]  # fmt: skip
 
 

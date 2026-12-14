@@ -88,8 +88,8 @@ const SceneI18n = (() => {
         "The leading deposit model's Bayes factor against barren ground": 'Тэргүүлэх ордын загварын хүдэржилтгүй чулуулгийн эсрэг Байесийн фактор',
         "Barren ground's relative weight among the models scored": 'Үнэлсэн загваруудын дундах хүдэржилтгүй чулуулгийн харьцангуй жин',
         'Its recorded depth to top below the ground': 'Газрын гадаргаас доош бүртгэсэн оройн гүн', 'Its volume, counted on its model cells': 'Загварын нүднүүдээр тоолсон эзэлхүүн',
-        "The deposit-hypothesis bodies each area's run ranked. Their Bayes factors and weights are exploration results, not a chance of a deposit. A heading sorts the bodies of every area; a row goes to its body.":
-            'Талбай бүрийн ажиллагааны эрэмбэлсэн ордын таамаглалын биетүүд. Тэдгээрийн Байесийн фактор ба жин нь хайгуулын үр дүн бөгөөд орд байх магадлал биш. Гарчиг дээр дарвал талбай бүрийн биетүүдийг эрэмбэлнэ; мөр дээр дарвал биет рүү нь очно.',
+        "The deposit-hypothesis bodies as their run ranked them: within each detail area a body's footprint overlaps most, and the bodies that overlap none together, by the leading deposit model's Bayes factor against barren ground. Bodies of equal factor share a rank, and the next rank skips as many; a body's label carries the same rank. Their Bayes factors and weights are exploration results, not a chance of a deposit. A heading sorts the bodies of every area; a row goes to its body.":
+            'Ажиллагааны эрэмбэлсэн ордын таамаглалын биетүүд: биетийн ул мөр хамгийн их давхцсан нарийвчилсан талбай бүрийн дотор, аль нэг талбайтай давхцаагүй биетүүдийг хамтад нь, тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактороор. Ижил фактортой биетүүд нэг эрэмбэтэй бөгөөд дараагийн эрэмбэ тэдний тоогоор алгасна; биетийн шошго ижил эрэмбийг заана. Тэдгээрийн Байесийн фактор ба жин нь хайгуулын үр дүн бөгөөд орд байх магадлал биш. Гарчиг дээр дарвал талбай бүрийн биетүүдийг эрэмбэлнэ; мөр дээр дарвал биет рүү нь очно.',
         // A link to the view (scene_link.ts), 2 December 2026; drafts.
         'Copy a link to this view': 'Энэ харагдацын холбоосыг хуулах', 'Link copied': 'Холбоосыг хуулсан',
         'Keyboard shortcuts': 'Гарын товчлол', '? lists the keyboard shortcuts.': '? товч гарын товчлолуудыг жагсаана.',
@@ -496,6 +496,8 @@ const SceneI18n = (() => {
         'Deposit-hypothesis body': 'Ордын таамаглалын биет', 'Deposit-hypothesis bodies': 'Ордын таамаглалын биетүүд',
         'weight {0}': 'жин {0}', 'no deposit model ranked': 'ордын загвар эрэмбэлэгдээгүй',
         'Outside the detail areas': 'Нарийвчилсан талбайнуудаас гадна',
+        "{0} of {1} outside the detail areas, by its leading deposit model's Bayes factor against barren ground":
+            'Нарийвчилсан талбайнуудаас гадна {1}-ээс {0}-р, тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактороор',
         "{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground":
             '{1}-ээс {0}-р, талбайдаа, тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактороор',
         'Leading deposit model': 'Тэргүүлэх ордын загвар', 'Bayes factor against barren ground': 'Хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактор',
