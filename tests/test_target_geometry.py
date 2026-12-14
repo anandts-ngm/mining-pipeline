@@ -94,6 +94,8 @@ def test_a_horizontal_sheet_dips_zero_and_strikes_along_itself():
     ) == pytest.approx(0.0, abs=1e-6)
     assert orientation.shape_class.startswith("tabular")
     assert orientation.strike_status.startswith("undefined for a horizontal")
+    assert orientation.strike_deg is None and orientation.dip_azimuth_deg is None
+    assert orientation.upward_normal() == pytest.approx([0.0, 0.0, 1.0])
 
 
 def test_a_vertical_sheet_striking_north_dips_ninety_and_faces_east():
@@ -106,13 +108,23 @@ def test_a_vertical_sheet_striking_north_dips_ninety_and_faces_east():
     orientation = targets[0].orientation
     assert orientation is not None
     assert orientation.dip_deg == pytest.approx(90.0, abs=1e-6)
-    # A north-striking vertical sheet has an east-west normal, so the dip azimuth is 90 or 270.
-    assert min(
-        abs(orientation.dip_azimuth_deg - 90.0), abs(orientation.dip_azimuth_deg - 270.0)
-    ) == pytest.approx(0.0, abs=1e-6)
-    assert min(abs(orientation.strike_deg - 0.0), abs(orientation.strike_deg - 180.0)) == (
-        pytest.approx(0.0, abs=1e-6)
-    )
+    # Its two faces are one plane: it dips to neither side, and strikes as a line, 0 not 180.
+    assert orientation.dip_azimuth_deg is None
+    assert orientation.strike_deg == pytest.approx(0.0, abs=1e-6)
+    assert abs(orientation.upward_normal() @ np.array([1.0, 0.0, 0.0])) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("sense", [1.0, -1.0])
+def test_a_plane_s_attitude_comes_from_its_normal_whichever_way_it_points(sense):
+    """GEO-02: rounding leaves a level normal a horizontal part of about 1e-16, and a vertical
+    one a vertical part, whose signs chose a bearing and a side."""
+
+    for tilt in (1e-17, -3e-16, 0.0):
+        assert tg.attitude_of(sense * np.array([tilt, -tilt, 1.0])) == (None, 0.0, None)
+        strike, dip, towards = tg.attitude_of(sense * np.array([0.6, 0.8, tilt]))
+        assert (strike, dip, towards) == pytest.approx((126.869898, 90.0, None))
+    east = np.array([math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0))])
+    assert tg.attitude_of(sense * east) == pytest.approx((0.0, 30.0, 90.0))
 
 
 def test_a_sheet_dipping_forty_five_to_the_east_reports_forty_five_and_east():
@@ -1034,6 +1046,39 @@ def test_a_vertical_long_axis_has_no_trend():
     assert orientation.long_axis_plunge_deg == pytest.approx(90.0, abs=0.5)
 
 
+def test_the_projected_cube_footprint_gives_the_analytic_thickness_wherever_the_cells_lie():
+    """GEO-01: the thickness of record counts the squares the cells' centres fall in, which
+    gives a unit cube under an oblique plane a thickness of 1 where its shadow, a hexagon of
+    area sqrt(3), gives 1/sqrt(3), and moves when the cells move. The projected-cube footprint,
+    off by default, is the union of the cubes' own shadows."""
+
+    oblique = np.ones(3) / math.sqrt(3.0)
+    one = np.zeros((1, 3))
+    assert tg.mean_thickness_across(one, oblique, 1.0) == pytest.approx(1.0)
+    exact = tg.mean_thickness_across(one, oblique, 1.0, footprint="projected cubes")
+    assert exact == pytest.approx(1.0 / math.sqrt(3.0), rel=1e-9)
+    level = tg.mean_thickness_across(
+        one, np.array([0.0, 0.0, 1.0]), 1.0, footprint="projected cubes"
+    )
+    assert level == pytest.approx(1.0, rel=1e-9)
+    # A staircase sheet of 432 cells: the default moves with the cells, the union does not.
+    sheet = np.array(
+        [(x, y, z - (x // 2)) for x in range(12) for y in range(18) for z in range(2)], float
+    )
+    axes, _, _ = tg.principal_frame(sheet)
+    normal = axes[2]
+    shifts = [(0, 0, 0), (0.5, 0.5, 0.5), (0.25, 0.5, 0.75), (0, 0, 0.25), (1000, 1000, 0)]
+    record = {tg.mean_thickness_across(sheet + s, normal, 1.0) for s in shifts}
+    union = [
+        tg.mean_thickness_across(sheet + s, normal, 1.0, footprint="projected cubes")
+        for s in shifts
+    ]
+    assert len(record) > 1
+    assert max(union) - min(union) <= 1e-9 * max(union)
+    with pytest.raises(ValueError, match="footprint"):
+        tg.mean_thickness_across(one, oblique, 1.0, footprint="hull")
+
+
 def test_a_bracket_that_does_not_move_from_the_level_tests_nothing():
     """A volume ratio of one from levels that all coincide with the body's own says nothing of
     the body: no ratio is given and the body is called neither separable nor stable."""
@@ -1050,3 +1095,53 @@ def test_a_bracket_that_does_not_move_from_the_level_tests_nothing():
     assert moved["threshold_extent_status"] == "below_large_change_criterion"
     wide = tg.threshold_extent_record({"volume_m3": (8.0, 800.0)}, levels=(0.05, 0.02, 0.05))
     assert wide["threshold_extent_status"] == "unresolved"
+
+
+def test_a_bracket_on_one_side_of_the_level_or_a_body_that_vanishes_gives_no_two_sided_span():
+    """GEO-05: both tested levels below the body's own (the floor lifting its own above them)
+    tested one side of its edge only, and a body absent at a tested level has no volume span
+    across its edge at all; both were reported as a span below the large-change criterion."""
+
+    below = tg.threshold_extent_record({"volume_m3": (8.0, 12.0)}, levels=(8.29863, 8.0, 8.26685))
+    assert below["threshold_extent_status"] == "one_sided"
+    assert below["threshold_volume_ratio"] == pytest.approx(1.5)
+    assert "below its own level of 8.2986" in below["threshold_extent_qualification"]
+    assert "above it was not tested" in below["threshold_extent_qualification"]
+    above = tg.threshold_extent_record({"volume_m3": (4.0, 8.0)}, levels=(0.05, 0.07, 0.09))
+    assert above["threshold_extent_status"] == "one_sided"
+    assert "below it was not tested" in above["threshold_extent_qualification"]
+    # Found at the lower cutoff, gone at the higher: no ratio, and it says where it vanished.
+    gone = tg.threshold_extent_record(
+        {"volume_m3": (8.0, 58.64)}, levels=(0.05, 0.02, 0.08), absent=(0.08,)
+    )
+    assert gone["threshold_extent_status"] == "disappears"
+    assert gone["threshold_volume_ratio"] is None
+    assert "Absent at 0.08 (above its own level)" in gone["threshold_extent_qualification"]
+    assert "conditional on its being found" in gone["threshold_extent_qualification"]
+    assert "merges" not in gone["threshold_extent_qualification"]
+    # Gone above and merging with the ground below: both are said, and no ratio is given.
+    merging = tg.threshold_extent_record(
+        {"volume_m3": (8.0, 800.0)}, levels=(0.05, 0.02, 0.08), absent=(0.08,)
+    )
+    assert merging["threshold_extent_status"] == "disappears"
+    assert merging["threshold_volume_ratio"] is None
+    assert (
+        "spans 100x, so at the looser level it merges" in merging["threshold_extent_qualification"]
+    )
+    # Exchanging which side vanished says the other side.
+    lost = tg.threshold_extent_record(
+        {"volume_m3": (8.0, 8.0)}, levels=(0.05, 0.02, 0.08), absent=(0.02,)
+    )
+    assert "Absent at 0.02 (below its own level)" in lost["threshold_extent_qualification"]
+
+
+def test_a_body_gone_at_a_bracketing_level_is_said_to_vanish_in_the_volume_targets():
+    grid = np.full((5, 5, 24), np.nan)
+    grid[2, 2, 2:12] = 0.5
+    grid[2, 2, 2] = 1.0
+    (target,) = _volume_targets(
+        grid, level=0.4, source="fixture", level_basis="levels", bracket=(0.1, 2.0), min_cells=1
+    )
+    assert target.threshold_extent_status == "disappears"
+    assert target.threshold_volume_ratio is None
+    assert "Absent at 2 (above its own level)" in target.threshold_extent_qualification

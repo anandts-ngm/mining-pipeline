@@ -15,6 +15,8 @@ from mining_pipeline.core.interpretation.magnetic_members import magnetic_member
 from mining_pipeline.core.interpretation.posterior_weight import (
     IGNORED,
     cell_information,
+    estimate_check,
+    information_record,
     posterior_brief,
     posterior_note,
     posterior_reading,
@@ -36,11 +38,57 @@ LINE_GRID = VoxelGrid(origin=(0.0, 0.0, -10.0), cell=10.0, shape=(10, 1, 1))
 
 
 def test_the_information_is_the_share_of_the_prior_variance_the_readings_remove():
-    ratio = [0.0, 0.5, 0.8, 1.0, 1.02, -0.01, np.nan]
-    # A ratio past one or below zero is the estimate's own error; a cell without a ratio (held
-    # at a bound by the base fit) is read on its depth of investigation alone.
-    expected = [1.0, 0.75, 0.36, 0.0, 0.0, 1.0, 1.0]
+    ratio = [0.0, -0.0, 0.5, 0.8, 1.0, 1.02, np.nan]
+    # A ratio past one is the estimate's own error; a cell without a ratio (held at a bound by
+    # the base fit) is read on its depth of investigation alone.
+    expected = [1.0, 1.0, 0.75, 0.36, 0.0, 0.0, 1.0]
     assert cell_information(ratio) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("impossible", [-1.0, -0.01, np.inf, -np.inf])
+def test_an_impossible_ratio_is_refused_never_read_as_full_information(impossible):
+    """NUM-04: a standard deviation over another is never negative or infinite; such a value is
+    a lost or corrupted field, and clipping it gave the cell the most information there is."""
+
+    with pytest.raises(ValueError, match="ratio"):
+        cell_information([0.5, impossible, np.nan])
+
+
+def test_cells_without_a_ratio_are_said_to_be_read_on_their_depth_of_investigation_alone():
+    record = information_record(RATIO, [0.5, np.nan, np.nan], [True, True, False])
+
+    assert record["supported_cells_without_posterior"] == 1
+    assert "depth of investigation alone" in record["without_posterior"]
+    assert "not measured" in record["without_posterior"]
+    assert record["information_on_supported_cells"]["max"] == pytest.approx(0.75)
+    assert "without_posterior" not in information_record(RATIO, [0.5, 0.2], [True, True])
+
+
+def test_a_posterior_whose_check_did_not_converge_is_read_as_recorded_and_said_unverified():
+    """NUM-03: a check whose reference solves stopped short verifies nothing, and the run's
+    record and note must say so beside the weight it still applies."""
+
+    failed = {"check": {"cells": 16, "solves": {"unconverged": 16}}}
+    settled = {"check": {"cells": 16, "solves": {"unconverged": 0}}}
+    unverified = information_record(RATIO, [0.5], [True], estimate=failed)
+    verified = information_record(RATIO, [0.5], [True], estimate=settled)
+    unknown = information_record(RATIO, [0.5], [True])
+
+    assert unverified["verification"]["verified"] is False
+    assert "16 of 16" in unverified["verification"]["status"]
+    assert verified["verification"]["verified"] is True
+    assert unknown["verification"]["verified"] is False
+    recorded = {"linearised_posterior": {"ip": {"field": RATIO, "estimate": failed}}}
+    assert estimate_check(recorded, "ip") == failed
+    assert estimate_check({}, "ip") is None
+    lines = [
+        {"line_id": "L1", "posterior": unverified},
+        {"line_id": "L2", "posterior": verified},
+    ]
+    summary = posterior_summary("information", lines, [])
+    assert summary["unverified"] == ["L1"]
+    assert "L1" in posterior_note(summary) and "not verified" in posterior_note(summary)
+    assert "not verified" not in posterior_note(posterior_summary("information", lines[1:], []))
 
 
 def test_a_specification_reads_the_posterior_unless_it_says_to_ignore_it():
@@ -50,11 +98,11 @@ def test_a_specification_reads_the_posterior_unless_it_says_to_ignore_it():
         posterior_reading({"posterior": "standard_deviation"})
 
 
-def _write_line(folder, line_id, northing, chargeability, *, ratio=None, unseen=()):
+def _write_line(folder, line_id, northing, chargeability, *, ratio=None, unseen=(), check=None):
     """One line running east at ``northing``: ten 10 m section cells 5 m below ground, measured
     from end to end, with two accepted members. ``ratio`` is the base fit's chargeability
-    posterior ratio per cell, absent where ``None``; cells at the ``unseen`` positions lie below
-    the depth of investigation."""
+    posterior ratio per cell, absent where ``None``, and ``check`` its estimate's check as the
+    run records it; cells at the ``unseen`` positions lie below the depth of investigation."""
 
     columns = {
         "line_id": line_id,
@@ -95,6 +143,11 @@ def _write_line(folder, line_id, northing, chargeability, *, ratio=None, unseen=
                 "model_support": ELIGIBLE_SUPPORT,
                 "ip": {"status": "FIT_TARGET_REACHED"},
                 "sensitivity_ensemble": {"members": members},
+                **(
+                    {"linearised_posterior": {"ip": {"estimate": {"check": check}}}}
+                    if check is not None
+                    else {}
+                ),
             }
         ),
         encoding="utf-8",
@@ -160,6 +213,17 @@ def test_a_section_cell_commits_its_reliability_times_the_readings_information(t
     assert record["supported_cells"] == 9 and record["supported_cells_without_posterior"] == 1
     assert record["information_on_supported_cells"]["max"] == pytest.approx(1.0)
     assert record["information_on_supported_cells"]["min"] == pytest.approx(1.0 - 0.8**2)
+    assert record["verification"]["status"].startswith("the model's record holds no")
+
+
+def test_a_section_s_record_says_whether_its_posterior_was_verified(tmp_path):
+    check = {"cells": 16, "solves": {"unconverged": 3}}
+    _write_line(tmp_path, "L1", 5.0, np.arange(1.0, 11.0), ratio=np.full(10, 0.5), check=check)
+
+    (line,) = _sections(tmp_path, ["L1_Model_v01.parquet"])["lines"]
+
+    assert line["posterior"]["verification"]["verified"] is False
+    assert "3 of 16" in line["posterior"]["verification"]["status"]
 
 
 def test_without_a_posterior_or_ignoring_it_a_section_is_read_exactly_as_before(tmp_path):

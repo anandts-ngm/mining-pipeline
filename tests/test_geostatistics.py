@@ -9,6 +9,8 @@ from mining_pipeline.core.geostatistics import (
     censored_indicator,
     covariance_components,
     cross_validate,
+    declustering_phase_record,
+    declustering_weights,
     experimental_variogram,
     fit_anisotropic_variogram,
     fit_variogram,
@@ -98,6 +100,95 @@ def test_co_located_readings_share_structure_but_not_noise():
     table = cross_validate(points, values, model)
     assert np.isfinite(table.to_numpy()).all()
     assert (table.kriging_variance > 0).all()
+
+
+@pytest.mark.parametrize("values", [[1.0, 3.0, 0.0, 0.5], [1.0, 1.0, 0.0, 0.5]],
+                         ids=["conflicting", "agreeing"])  # fmt: skip
+def test_exact_readings_at_one_place_without_noise_are_refused_not_returned_as_nan(values):
+    """STAT-03: two readings at one place with neither a nugget nor an error variance are one
+    row of the system twice; the solve gave NaN estimates and variances with a warning."""
+
+    points = np.array([[0.0, 0.0], [0.0, 0.0], [100.0, 0.0], [0.0, 120.0]])
+    model = CovarianceModel("spherical", sill=1.0, range_m=300.0)
+
+    with pytest.raises(ValueError, match="one place"):
+        krige(points, values, [[10.0, 10.0]], model)
+    with pytest.raises(ValueError, match="one place"):
+        cross_validate(points, values, model)
+    # Either reading's own error, or a nugget, makes the readings two observations again.
+    noisy = krige(points, values, [[10.0, 10.0]], model, error_variance=[0.0, 0.1, 0.0, 0.0])
+    assert np.isfinite(noisy.estimate).all() and np.isfinite(noisy.variance).all()
+    nugget = CovarianceModel("spherical", sill=1.0, range_m=300.0, nugget=0.1)
+    assert np.isfinite(krige(points, values, [[10.0, 10.0]], nugget).estimate).all()
+
+
+def test_nearly_coincident_exact_readings_still_give_the_analytic_answer():
+    points = np.array([[0.0, 0.0], [1e-6, 0.0], [100.0, 0.0]])
+    model = CovarianceModel("spherical", sill=1.0, range_m=300.0)
+
+    result = krige(points, [2.0, 2.0, 0.0], [[0.0, 0.0]], model)
+
+    assert result.estimate == pytest.approx([2.0], abs=1e-6)
+    assert result.variance == pytest.approx([0.0], abs=1e-6)
+
+
+def test_a_model_with_no_structured_sill_has_no_signal_to_estimate():
+    """STAT-03: under a pure nugget the noise-free signal is undefined, and its relative
+    variance divided zero by zero."""
+
+    points = np.array([[0.0, 0.0], [50.0, 0.0], [0.0, 70.0]])
+    model = CovarianceModel("spherical", sill=0.0, range_m=100.0, nugget=1.0)
+
+    with pytest.raises(ValueError, match="no structured sill"):
+        krige(points, [1.0, 2.0, 3.0], [[10.0, 10.0]], model)
+    unfiltered = krige(points, [1.0, 2.0, 3.0], [[10.0, 10.0]], model, filter_nugget=False)
+    assert unfiltered.estimate == pytest.approx([2.0])
+    assert unfiltered.relative_variance == pytest.approx([1.0 + 1.0 / 3.0])
+
+
+def _clustered(seed: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    spread = rng.uniform(0.0, 1000.0, (60, 2))
+    cluster = rng.normal((300.0, 400.0), 15.0, (40, 2))
+    points = np.vstack((spread, cluster))
+    values = np.exp(rng.normal(0.0, 1.0, len(points))) + np.r_[np.zeros(60), np.full(40, 3.0)]
+    return points, values
+
+
+def _transform_of(values):
+    def transform(weights):
+        return NormalScore.fit(values, weights)
+
+    return transform
+
+
+def test_the_declustering_lattice_of_record_is_unchanged_and_its_phase_is_reported():
+    """STAT-02: the declustering cells are anchored at coordinate zero, a phase as arbitrary as
+    any, and moving the samples by part of a cell regroups them; the record now says how far
+    the declustered distribution moves over prespecified quarter-cell phases."""
+
+    points, values = _clustered()
+    legacy_keys = np.floor(points / 100.0).astype(np.int64)
+    _, inverse, counts = np.unique(legacy_keys, axis=0, return_inverse=True, return_counts=True)
+    assert np.array_equal(declustering_weights(points, 100.0), 1.0 / counts[inverse.reshape(-1)])
+
+    found = declustering_phase_record(points, 100.0, _transform_of(values), values)
+    assert found is not None and found["phases"] == [0.0, 0.25, 0.5, 0.75]
+    assert found["declustered_medians"][0] == pytest.approx(
+        float(_transform_of(values)(declustering_weights(points, 100.0)).back(np.asarray(0.0)))
+    )
+    assert found["largest_score_shift"] > 0.0
+    # A whole cell's move keeps every phase's grouping; a quarter cell's along every axis
+    # moves each phase to the next, so the phases' spread is the same.
+    whole = declustering_phase_record(points + 300.0, 100.0, _transform_of(values), values)
+    assert whole is not None
+    assert whole["declustered_medians"] == pytest.approx(found["declustered_medians"], abs=1e-12)
+    quarter = declustering_phase_record(points + 25.0, 100.0, _transform_of(values), values)
+    assert quarter is not None
+    assert sorted(quarter["declustered_medians"]) == pytest.approx(
+        sorted(found["declustered_medians"]), abs=1e-12
+    )
+    assert declustering_phase_record(points, None, _transform_of(values), values) is None
 
 
 def test_weighted_fit_recovers_a_known_structure_and_respects_the_nugget_floor():

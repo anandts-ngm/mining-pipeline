@@ -13,7 +13,9 @@ form:
   layer of its own (:func:`resistivity_cells`), painted wherever the model holds one and read
   with the levels of the conductor (and, where its run drew them, resistor) shells written
   beside it;
-* a 2.5-D line keeps its own cells inside its own DOI, judged by its own chargeable threshold;
+* a 2.5-D line keeps its own cells inside its own DOI that its readings determine (not past its
+  end electrodes or held at an inversion bound, ``section_cells.set_aside``), judged by its own
+  chargeable threshold;
 * every model names the readings it was fitted to (``Cells.readings``: each IP line's source
   file by its hash, :func:`line_readings`; a magnetic scope's survey files,
   :func:`magnetic_readings`), by which ``evidence_ownership.one_per_place`` knows two models
@@ -64,6 +66,7 @@ __all__ = [
     "judged_samples",
     "lattice_cells",
     "line_readings",
+    "line_set_aside",
     "magnetic_readings",
     "prefer_laboratory",
     "resistivity_cells",
@@ -71,6 +74,7 @@ __all__ = [
     "resistivity_keep",
     "rock_units",
     "section_cells",
+    "section_support",
     "shell_levels",
     "system_rasters",
     "unjudged",
@@ -313,13 +317,32 @@ def resistivity_cells(
     )
 
 
+def line_set_aside(line):
+    """The cells of a 2.5-D line (``ip.package.PackageLine``) the rules every reader of section
+    cells applies set aside (``section_cells.set_aside``): past the end electrodes of the
+    readings, or held at a bound its fits recorded."""
+
+    from mining_pipeline.core.interpretation.section_cells import set_aside
+
+    return set_aside(line.cells, (line.electrode_from, line.electrode_to), line.bounds)
+
+
+def section_support(line, quantity: str) -> np.ndarray:
+    """The cells of a 2.5-D line its readings determine for ``quantity`` (``ip`` or ``dc``):
+    inside the run's own DOI for it (``PackageLine.admitted``) and not set aside
+    (:func:`line_set_aside`)."""
+
+    return np.asarray(line.admitted(quantity), dtype=bool) & ~line_set_aside(line).cells
+
+
 def section_cells(line, source: str) -> Cells:
-    """A 2.5-D line's cells inside its own chargeability DOI, judged by its own chargeable
-    threshold, with the area-weighted median resistivity of its cells inside its resistivity DOI
-    as its conductive-resistive split (``section_products.resistivity_split``). Each cell stands
-    for its area in the line's plane (``cell_m`` square) and names the line's source file as its
-    readings (:func:`line_readings`). A line draws no shells, so it says nothing of the
-    resistivity evidence."""
+    """A 2.5-D line's cells its readings determine inside its own chargeability DOI
+    (:func:`section_support`), judged by its own chargeable threshold, with the area-weighted
+    median resistivity of its cells inside its resistivity DOI as its conductive-resistive split
+    (``section_products.resistivity_split``, the population the run's class section reads).
+    Each cell stands for its area in the line's plane (``cell_m`` square) and names the line's
+    source file as its readings (:func:`line_readings`). A line draws no shells, so it says
+    nothing of the resistivity evidence."""
 
     from mining_pipeline.core.ip.section_products import resistivity_split
 
@@ -339,9 +362,9 @@ def section_cells(line, source: str) -> Cells:
         y=frame["northing"].to_numpy(float),
         depth=frame["depth_m"].to_numpy(float),
         value=frame["chargeability_mv_v"].to_numpy(float),
-        supported=np.asarray(line.admitted("ip"), dtype=bool),
+        supported=section_support(line, "ip"),
         resistivity=frame["resistivity_ohm_m"].to_numpy(float),
-        dc_supported=np.asarray(line.admitted("dc"), dtype=bool),
+        dc_supported=section_support(line, "dc"),
         chargeable_mv_v=float(line.chargeable_mv_v)
         if math.isfinite(float(line.chargeable_mv_v))
         else None,
@@ -367,8 +390,9 @@ SELECTED_BY: dict[str, tuple[str, tuple[str, ...]]] = {
 
 def body_target(body, key: str, area: str | None) -> Target:
     """An inventory body as a target: the plan outline of its columns, the depths between its top
-    and base, its own cell centres with their depths below ground, the shape, dip, plan length and
-    depth to top of its base variant, the level it was cut at and its peak value in its model's
+    and base, its own cell centres with their depths below ground, the shape, dip, longest
+    principal span in 3-D (``length_m``, not its length in plan) and depth to top of its base
+    variant, the level it was cut at and its peak value in its model's
     unit, and the kind of evidence it was drawn for (:data:`SELECTED_BY`)."""
 
     from mining_pipeline.core.interpretation.body_inventory import plan_footprint

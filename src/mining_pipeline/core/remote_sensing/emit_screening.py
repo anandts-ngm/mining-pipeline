@@ -7,8 +7,11 @@ cirrus, water, spacecraft, dilated cloud and the aggregate flag) are all zero.
 
 The spectral look is an optional screening report, not a processed product: over the clear
 pixels of the area it gives the median NDVI and, for each declared EMIT absorption feature, the
-share of pixels whose three-band continuum depth reaches 2 %. Dry grass and green vegetation
-also absorb near 2.3 um, so a common feature with a high NDVI is not mineral evidence.
+share of pixels whose three-band continuum depth reaches 2 %, the depth chosen and computed as
+the processed feature computes it (``spectral_features.feature_bands``, ``continuum_depth``), so
+a pixel without a usable depth (a missing or negative reflectance, a continuum not above zero)
+is left out of the share and counted. Dry grass and green vegetation also absorb near 2.3 um,
+so a common feature with a high NDVI is not mineral evidence.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from mining_pipeline.core.remote_sensing.download_specs import (
     EMIT_L2A_FEATURES,
     EMIT_QUALITY_BANDS,
 )
+from mining_pipeline.core.remote_sensing.spectral_features import continuum_depth, feature_bands
 
 #: EMIT's nominal ground sampling distance. The swath is not resampled, so the area's clear
 #: share is the clear pixel count times this pixel's area over the area's own size.
@@ -68,22 +72,6 @@ def mask_cover(mask: Path, area: SearchArea) -> MaskCover:
     )
 
 
-def _depth(wavelengths, good, pixels, feature) -> np.ndarray | None:
-    usable = np.flatnonzero(good)
-    picks = []
-    for key in ("left_um", "center_um", "right_um"):
-        nearest = usable[np.argmin(np.abs(wavelengths[usable] - feature[key]))]
-        if abs(wavelengths[nearest] - feature[key]) > feature["max_distance_um"]:
-            return None
-        picks.append(nearest)
-    left, centre, right = (pixels[:, index] for index in picks)
-    weight = (wavelengths[picks[1]] - wavelengths[picks[0]]) / (
-        wavelengths[picks[2]] - wavelengths[picks[0]]
-    )
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return 1.0 - centre / (left + (right - left) * weight)
-
-
 def spectral_look(reflectance: Path, mask: Path, area: SearchArea) -> dict[str, Any]:
     """NDVI and absorption-feature occurrence over the clear pixels of the area."""
 
@@ -116,12 +104,20 @@ def spectral_look(reflectance: Path, mask: Path, area: SearchArea) -> dict[str, 
     report["ndvi_median"] = round(float(np.nanmedian(ndvi)), 3)
     report["features"] = []
     for feature in EMIT_L2A_FEATURES:
-        depth = _depth(wavelengths, good, pixels, feature)
         entry: dict[str, Any] = {"name": feature["name"], "center_um": feature["center_um"]}
-        if depth is None:
-            entry["note"] = "no good band within the feature's tolerance"
-        else:
-            entry["share_at_least_2pct"] = round(float(np.mean(depth >= DEPTH_THRESHOLD)), 4)
-            entry["median_depth"] = round(float(np.nanmedian(depth)), 4)
         report["features"].append(entry)
+        try:
+            (left, centre, right), fraction = feature_bands(wavelengths, good, feature)
+        except ValueError:
+            entry["note"] = "no good band within the feature's tolerance"
+            continue
+        depth = continuum_depth(pixels[:, left], pixels[:, centre], pixels[:, right], fraction)
+        usable = depth[np.isfinite(depth)]
+        entry["pixels_with_depth"] = int(len(usable))
+        entry["pixels_without_depth"] = int(len(depth) - len(usable))
+        if not len(usable):
+            entry["note"] = "no clear pixel has a usable depth"
+            continue
+        entry["share_at_least_2pct"] = round(float(np.mean(usable >= DEPTH_THRESHOLD)), 4)
+        entry["median_depth"] = round(float(np.median(usable)), 4)
     return report

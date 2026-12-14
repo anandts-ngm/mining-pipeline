@@ -102,7 +102,9 @@ def cached_fit(directory, key, stage, compute):
 def cached_spread(directory, key, stage, settings, compute):
     """``compute()``'s linearised posterior (a ``SpreadEstimate``), kept as a checkpoint beside
     the fits of ``key`` like ``cached_fit``'s. The fit's key does not hold the posterior's
-    settings, so the stage's name does."""
+    settings, so the stage's name does. A checkpoint is reused only where its own record says it
+    is the estimate of the requested settings at their full rank (``_spread_matches``): one
+    made at a rank memory once lowered, or under other settings, is estimated again."""
 
     from mining_pipeline.core.linearised_posterior import SpreadEstimate
 
@@ -127,6 +129,7 @@ def cached_spread(directory, key, stage, settings, compute):
                 )
                 if str(saved["sha256"].item()) != _spread_digest(result):
                     raise ValueError("checkpoint content digest changed")
+                _spread_matches(result.record, settings)
             log.info("IP stage %s: loaded completed checkpoint", stage)
             return result
         except (OSError, ValueError, KeyError, BadZipFile, EOFError) as exc:
@@ -153,6 +156,25 @@ def cached_spread(directory, key, stage, settings, compute):
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     return result
+
+
+def _spread_matches(record, settings) -> None:
+    """Refuse a checkpointed estimate whose record is not the requested settings' estimate."""
+
+    wanted = {
+        "max_rank": settings.posterior_max_rank,
+        "period_cells": settings.posterior_period_cells,
+        "check_cells": settings.posterior_check_cells,
+    }
+    made = {name: (record.get("settings") or {}).get(name) for name in wanted}
+    if made != wanted:
+        raise ValueError(f"checkpointed posterior was made under {made}, not {wanted}")
+    cap = (record.get("data_directions") or {}).get("rank_cap") or {}
+    if cap.get("used") != wanted["max_rank"]:
+        raise ValueError(
+            f"checkpointed posterior kept at most {cap.get('used')} directions, not the "
+            f"{wanted['max_rank']} its settings ask for"
+        )
 
 
 def _spread_digest(result):

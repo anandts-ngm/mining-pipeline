@@ -605,6 +605,47 @@ def assess_readings(readings, settings, *, line_id=None):
     return frame
 
 
+def _window_closure_summary(frame) -> dict:
+    """How the readings' stored totals compare with the mean of their stored windows
+    (``iris_binary.window_closure``), naming each reading that does not close; nothing where
+    the reader made no such comparison."""
+
+    from .iris_binary import WINDOW_CLOSURE_FIELDS, WINDOW_CLOSURE_TOLERANCE_MV_V
+
+    mean_field, difference_field, disposition_field = WINDOW_CLOSURE_FIELDS
+    if disposition_field not in frame:
+        return {}
+    disposition = frame[disposition_field].astype(str)
+    compared = frame[disposition_field].notna()
+    open_rows = frame[compared & (disposition != "closes")]
+    return {
+        "chargeability_window_closure": {
+            "tolerance_mv_v": WINDOW_CLOSURE_TOLERANCE_MV_V,
+            "readings": {
+                str(key): int(count)
+                for key, count in sorted(disposition[compared].value_counts().items())
+            },
+            "not_closing": [
+                {
+                    "line": str(row.get("line_id")) if "line_id" in frame else None,
+                    "reading": int(row["reading"]) if "reading" in frame else None,
+                    "recorded_mv_v": float(row["m_mv_v"]),
+                    "window_mean_mv_v": float(row[mean_field]),
+                    "difference_mv_v": float(row[difference_field]),
+                    "disposition": str(row[disposition_field]),
+                    "used_in_ip_fit": bool(row["use_ip"]),
+                    "qc_reason": str(row["qc_reason"]),
+                }
+                for row in open_rows.to_dict("records")
+            ],
+            "use": (
+                "Diagnostic only: the stored total stays each reading's chargeability; why a "
+                "total and its windows disagree is not known from the file."
+            ),
+        }
+    }
+
+
 def qc_summary(frame):
     reasons = frame["qc_reason"].astype(str)
     declared = []
@@ -656,6 +697,7 @@ def qc_summary(frame):
     return {
         **({"repeat_spreads": repeats} if repeats else {}),
         **({"chargeability_noise_floor": floors} if floors else {}),
+        **_window_closure_summary(frame),
         "input_readings": len(frame),
         "dc_used": int(frame["use_dc"].sum()),
         "ip_used": int(frame["use_ip"].sum()),

@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -358,13 +359,50 @@ def test_a_tonne_of_ore_is_worth_its_recovered_metal_less_royalty_and_surtax():
     assert economics.cost_per_tonne("porphyry_cu_mo", "open_pit") == 13.0
 
 
+def _annuity_exactly(rate: str, years: str):
+    from decimal import Decimal, localcontext
+
+    with localcontext() as context:
+        context.prec = 400
+        r, n = Decimal(rate), Decimal(years)
+        return float(n if r == 0 else (1 - (1 + r) ** -n) / r)
+
+
+@pytest.mark.parametrize("years", ["20", "5.5", "0.25", "60"])
+def test_the_stable_annuity_is_exact_on_both_sides_of_zero_and_the_default_is_unchanged(years):
+    """NUM-01: just above its zero-rate switch the default annuity subtracts two nearly equal
+    powers; the stable form, off by default, is accurate to rounding there and everywhere."""
+
+    from mining_pipeline.core.economics.cash_flow import annuity, present_value
+
+    for rate in ("0", "1e-300", "1e-15", "1e-12", "1e-9", "1e-6", "0.08", "0.35"):
+        exact = _annuity_exactly(rate, years)
+        stable = float(annuity(float(rate), float(years), stable=True))
+        assert stable == pytest.approx(exact, rel=1e-14, abs=0.0)
+    # The default is the formula of record: at a rate of 1e-12 it is 9e-5 too large over
+    # 20 years, and at ordinary rates the two forms agree to rounding.
+    if years == "20":
+        assert float(annuity(1e-12, 20.0)) / _annuity_exactly("1e-12", "20") - 1 > 8e-5
+    assert float(annuity(0.08, float(years))) == pytest.approx(
+        float(annuity(0.08, float(years), stable=True)), rel=1e-14
+    )
+    mine: dict[str, Any] = {
+        "capital": 100.0,
+        "construction_years": 2,
+        "life": float(years),
+        "closure": 10.0,
+    }
+    dated = present_value(1e-12, annual=30.0, lead_years=0.0, stable=True, **mine)
+    assert dated == pytest.approx(present_value(0.0, annual=30.0, lead_years=0.0, **mine))
+
+
 def test_a_mine_is_worth_its_cash_flows_discounted_to_the_decision():
     from mining_pipeline.core.economics.cash_flow import annuity, internal_rate, present_value
 
     # 100 spent over two years, then 30 a year for five years, and 10 to close at the end.
     flows = [-50, -50, 30, 30, 30, 30, 30 - 10]
     explicit = sum(flow / 1.1 ** (year + 1) for year, flow in enumerate(flows))
-    mine = {"capital": 100.0, "construction_years": 2, "life": 5.0, "closure": 10.0}
+    mine: dict[str, Any] = {"capital": 100.0, "construction_years": 2, "life": 5.0, "closure": 10.0}
     assert present_value(0.1, annual=30.0, lead_years=0.0, **mine) == pytest.approx(explicit)
     # Construction starting three years after the decision: the same flows three years later.
     later = sum(flow / 1.1 ** (year + 4) for year, flow in enumerate(flows))

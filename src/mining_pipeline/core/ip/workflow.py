@@ -13,6 +13,7 @@ from mining_pipeline.core.datasets.json_values import numpy_values
 from mining_pipeline.core.parallel_fits import solve_side_by_side
 
 from .contracts import InversionSettings, IpInversionSupport, LineInversion
+from .electrode_heights import electrode_heights, station_datum
 from .geometry import chainage_mapper, place_remote_electrodes
 from .inversion_2d import (
     CELL_LAYER,
@@ -133,6 +134,13 @@ def _invert_delivered_lines(
             chain[0] - settings.padding_m - 200.0, chain[-1] + settings.padding_m + 200.0, 25.0
         )
         topo = np.c_[pad, np.interp(pad, chain, ground)]
+        heights = electrode_heights(
+            readings,
+            lambda x, mapper=mapper: mapper(x)[2],
+            lambda x, topo=topo: np.interp(x, topo[:, 0], topo[:, 1]),
+            station_datum=station_datum(stations),
+            used_datum=vertical_datum,
+        )
         declared = remote_electrodes(line)
         placed = (
             place_remote_electrodes(
@@ -157,13 +165,13 @@ def _invert_delivered_lines(
                 "chargeability": acquisition.chargeability_label,
             },
         )
-        prepared.append((line, acquisition, stations, mapper, chain, topo, job))
+        prepared.append((line, acquisition, stations, mapper, chain, topo, heights, job))
     # Each line is a fit of its own, with its own checkpoints: inverted side by side
     # (``line_workers``) or one after another, the sections are the same and keep this order.
     solved = solve_side_by_side(
         _invert_job, [job for *_line, job in prepared], settings.line_workers
     )
-    for (line, acquisition, stations, mapper, chain, topo, _job), result in zip(
+    for (line, acquisition, stations, mapper, chain, topo, heights, _job), result in zip(
         prepared, solved, strict=True
     ):
         result.metadata["instrument"] = acquisition.instrument
@@ -182,6 +190,8 @@ def _invert_delivered_lines(
         result.metadata["station_crs"] = stations.crs.to_wkt() if stations.crs else None
         result.metadata["stations"] = stations.drop(columns="geometry").to_dict("records")
         result.metadata["station_geometry"] = station_geometry(stations)
+        # The surveyed station heights against the ground profile the section stands on.
+        result.metadata["electrode_heights"] = heights
         state = electrical_model_support(result.metadata)
         result.metadata["model_support"] = state.fields()
         if len(result.zones):

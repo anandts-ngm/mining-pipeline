@@ -95,6 +95,58 @@ def test_a_flattened_lens_gives_its_plane_as_weakly_defined():
     assert shallow["plane"] == "open at depth" and shallow["dip_deg"] is None
 
 
+def _sheet(turn: float, *, layers: int = 0, thick: float = 0.0) -> np.ndarray:
+    """A sheet 300 m long, its long side ``turn`` degrees east of north: horizontal and
+    ``layers`` cells thick, or vertical, ``thick`` m across and 200 m tall. Its cells are
+    symmetric about its own plane, so its normal is exactly vertical or exactly level and only
+    rounding gives it a horizontal or a vertical part."""
+
+    points = _lattice(220.0)
+    along = np.array((math.sin(math.radians(turn)), math.cos(math.radians(turn)), 0.0))
+    across = np.array((along[1], -along[0], 0.0))
+    if layers:
+        inside = (np.abs(points @ along) <= 150.0) & (np.abs(points @ across) <= 50.0)
+        inside &= (points[:, 2] >= 0.0) & (points[:, 2] < layers * CELL)
+    else:
+        inside = (np.abs(points @ along) <= 150.0) & (np.abs(points @ across) <= thick / 2)
+        inside &= np.abs(points[:, 2]) <= 100.0
+    return points[inside] + np.array((500_000.0, 5_000_000.0, 1_200.0))
+
+
+SHIFTS = ((0.0, 0.0, 0.0), (2.5, 1.25, 0.0), (1_000.0, -3_000.0, 40.0), (-0.3, 0.7, -5.0))
+
+
+@pytest.mark.parametrize("layers", [1, 2])
+@pytest.mark.parametrize("turn", [0.0, 30.0, 117.0])
+def test_a_horizontal_sheet_has_no_strike_or_dip_direction_wherever_it_lies(turn, layers):
+    """GEO-02: a level plane's normal has no horizontal part, so its strike and dip direction
+    were whatever bearing rounding gave it, and moved when the body was moved."""
+
+    for shift in SHIFTS:
+        found = bc.of_cells(_sheet(turn, layers=layers) + np.array(shift), CELL, open_fraction=0.0)
+
+        assert found["plane"] == "defined"
+        assert found["dip_deg"] == 0.0 and found["dip_class"] == "horizontal"
+        assert found["strike_deg"] is None and found["dip_direction_deg"] is None
+        assert found["strike_length_m"] is None and found["down_dip_extent_m"] is None
+        assert found["true_thickness_m"] == pytest.approx(layers * CELL, rel=0.02)
+        # Its plan still has a long axis: a bearing of its footprint, not a strike.
+        assert found["plunge_deg"] == 0.0
+        assert found["trend_deg"] == pytest.approx(turn % 180.0, abs=2.0)
+
+
+@pytest.mark.parametrize("turn", [0.0, 30.0, 117.0])
+def test_a_vertical_sheet_strikes_as_a_line_and_dips_to_neither_side(turn):
+    for shift in SHIFTS:
+        found = bc.of_cells(_sheet(turn, thick=12.0) + np.array(shift), CELL, open_fraction=0.0)
+
+        assert found["plane"] == "defined"
+        assert found["dip_deg"] == 90.0 and found["dip_direction_deg"] is None
+        assert found["strike_deg"] == pytest.approx(turn % 180.0, abs=2.0)
+        assert found["down_dip_extent_m"] == pytest.approx(200.0 + CELL, rel=0.03)
+        assert found["strike_length_m"] == pytest.approx(300.0, rel=0.05)
+
+
 def test_a_shallow_slab_open_at_depth_keeps_no_plane():
     found = bc.of_cells(_slab(45.0, 20.0, 400.0, 300.0, 30.0), CELL, open_fraction=0.8)
     assert found["shape"] == "tabular" and found["plane"] == "open at depth"
@@ -372,6 +424,24 @@ assert.equal(rows(weak).Orientation,'Strike 045°, dip 60° towards 135°, weakl
 assert.equal(within(weak,'Geometry and orientation').Orientation,'Weakly defined: shortest axis 0.48 of the middle');
 assert.equal(within(weak,'Geometry and orientation')['Dip angle'],'60°, steeply inclined');assert.equal(within(weak,'Size')['True thickness'],'29 m');
 assert.equal(SceneBodyCharacteristics.hoverLine(lens,{depth_to_top_m:12.5}),'Top 13 m · Strike 045°, dip 60° towards 135°, weakly defined · 29 m thick');
+// A level plane has no strike or dip direction, and a vertical one dips to neither side: the
+// record holds none, and the page says why rather than print a bearing.
+const flat={...slab,strike_deg:null,dip_deg:0,dip_direction_deg:null,dip_class:'horizontal',strike_length_m:null,down_dip_extent_m:null};
+const level=SceneInspection.bodyDetails({deposit:{...deposit,characteristics:flat}},32649);
+assert.equal(rows(level).Orientation,'Horizontal: no strike or dip direction');
+assert.deepEqual(['Strike azimuth','Dip angle','Dip direction'].map(k=>within(level,'Geometry and orientation')[k]),['None: horizontal','0°, horizontal','None: horizontal']);
+assert.deepEqual(['Strike length','Down-dip extent','True thickness'].map(k=>within(level,'Size')[k]),['None: horizontal','None: horizontal','29 m']);
+const upright={...slab,dip_deg:90,dip_direction_deg:null,dip_class:'vertical'};
+const wall=SceneInspection.bodyDetails({deposit:{...deposit,characteristics:upright}},32649);
+assert.equal(rows(wall).Orientation,'Strike 045°, vertical');
+assert.deepEqual(['Strike azimuth','Dip angle','Dip direction'].map(k=>within(wall,'Geometry and orientation')[k]),['045°','90°, vertical','Either side: vertical']);
+assert.equal(within(wall,'Size')['Down-dip extent'],'307 m');
+// A span from the highest cutoff to the lowest only where both sides were tested and the body is
+// found at each; one side, a vanishing body and an untested bracket say so (GEO-05).
+const across=status=>within(SceneInspection.bodyDetails({deposit:{...deposit,characteristics:{...slab,...status}}},32649),'Continuity and uncertainty')['Volume across the cutoffs'];
+assert.equal(across({threshold_extent_status:'one_sided'}),'4.2 times across the cutoffs on one side of its level only: its edge on the other side was not tested');
+assert.equal(across({threshold_volume_ratio:null,threshold_extent_status:'disappears'}),'None: it is absent at a tested cutoff, so its size is known only where it is found');
+assert.equal(across({threshold_volume_ratio:null,threshold_extent_status:'not_tested'}),'Not tested: every cutoff coincides with its own level');
 // In Mongolian: the owner's terms, and no English but the data names.
 SceneI18n.set('mn');
 const t=SceneI18n.t;
@@ -383,7 +453,8 @@ assert.deepEqual(['Centroid coordinates (X, Y, Z)','Depth to top','Depth to bott
   'Хавтан хэлбэртэй','Хоолой хэлбэртэй','Мэшил хэлбэртэй','Жигд бус хэлбэртэй','Геофизикийн гажлын биет','Геологийн тайллын биет','Загварын бүрхүүлийн хэсэг',
   'хэвтээ','бага уналтай','налуу','их уналтай','эгц уналтай','босоо']);
 const data=/reference_pair|sensitivity_doi_index|sensitivity|block_GROUND_B01:SCALAR|IP_3D:IP3D|ip-r1|mag-r4|mV\/V|SI|JORC|P90|P10/g;
-for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspection.bodyDetails({deposit:{...deposit,characteristics:lens}},32649),SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',scope:'mag-r4: block',solid_pieces:pieces},32649,null,0)]){
+for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspection.bodyDetails({deposit:{...deposit,characteristics:lens}},32649),
+ SceneInspection.bodyDetails({deposit:{...deposit,characteristics:flat}},32649),SceneInspection.bodyDetails({deposit:{...deposit,characteristics:upright}},32649),SceneInspection.bodyDetails({name:'mag',quantity:'susceptibility',level:0.01,unit:'SI',scope:'mag-r4: block',solid_pieces:pieces},32649,null,0)]){
  const words=[...details.rows.flatMap(([label,item])=>[t(label),String(item)])];
  for(const s of details.sections.filter(s=>['Geometry and orientation','Size','Physical properties','Continuity and uncertainty','What this body is'].includes(s.title))){
   words.push(t(s.title),...(s.rows||[]).flatMap(([label,item])=>[t(label),String(item)]));
@@ -393,6 +464,10 @@ for(const details of [SceneInspection.bodyDetails({deposit},32649),SceneInspecti
 }
 assert.equal(SceneBodyCharacteristics.hoverLine(slab,{depth_to_top_m:12.5}),'Дээд хил 13 m · Сунал 045°, унал 135° чиглэлд 60° · 29 m зузаан');
 assert.equal(SceneBodyCharacteristics.hoverLine(lens,{depth_to_top_m:12.5}),'Дээд хил 13 m · Сунал 045°, унал 135° чиглэлд 60°, сул тодорхойлогдсон · 29 m зузаан');
+assert.equal(across({threshold_volume_ratio:null,threshold_extent_status:'disappears'}),'Байхгүй: шалгасан хязгаарт биет илрээгүй тул хэмжээ нь зөвхөн илэрсэн түвшиндээ мэдэгдэнэ');
+assert.equal(across({threshold_extent_status:'one_sided'}),'түвшнийхээ зөвхөн нэг талын хязгааруудын хооронд 4.2 дахин: нөгөө талын хил нь шалгагдаагүй');
+assert.equal(SceneBodyCharacteristics.hoverLine(flat,{depth_to_top_m:12.5}),'Дээд хил 13 m · Хэвтээ: сунал ба уналын чиглэлгүй · 29 m зузаан');
+assert.equal(SceneBodyCharacteristics.hoverLine(upright,{depth_to_top_m:12.5}),'Дээд хил 13 m · Сунал 045°, босоо · 29 m зузаан');
 assert.equal(t('Weakly defined: shortest axis {0} of the middle'),'Сул тодорхойлогдсон: хамгийн богино тэнхлэг нь дунд тэнхлэгийн {0}');
 """
 

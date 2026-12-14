@@ -211,15 +211,19 @@ class RegionGeometry:
     plane_draws: np.ndarray | None = None
 
     def attitude(self) -> tuple[float, float, float]:
-        """Strike (right-hand rule), dip and dip azimuth of the plane, NaN for a volume."""
+        """Strike (right-hand rule), dip and dip azimuth of the plane
+        (``target_geometry.attitude_of``), NaN for a volume, for the strike and dip azimuth of
+        a level plane and for the dip azimuth of a vertical one."""
 
+        nan = float("nan")
         if self.normal is None:
-            nan = float("nan")
             return nan, nan, nan
-        normal = self.normal if self.normal[2] >= 0 else -self.normal
-        dip = math.degrees(math.acos(min(1.0, abs(float(normal[2])))))
-        dip_azimuth = math.degrees(math.atan2(float(normal[0]), float(normal[1]))) % 360.0
-        return (dip_azimuth - 90.0) % 360.0, dip, dip_azimuth
+        strike, dip, dip_azimuth = target_geometry.attitude_of(self.normal)
+        return (
+            nan if strike is None else strike,
+            dip,
+            nan if dip_azimuth is None else dip_azimuth,
+        )
 
     def as_record(self) -> dict:
         strike, dip, dip_azimuth = self.attitude()

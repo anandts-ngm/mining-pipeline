@@ -224,6 +224,11 @@ def depth_envelope(index, centres, widths, depths, threshold: float) -> np.ndarr
     Columns are the finest horizontal cell size; a coarse cell takes the largest value of the
     columns it spans. Cells above a column's first constrained cell keep their own value, so an
     unresolved layer at the surface does not condemn the column beneath it.
+
+    A coarse cell raised by one of its columns sits above the fine cells of all of them, so on
+    an adaptive mesh the envelope is passed down again until no cell changes: one pass would
+    leave a fine cell beneath a wide one more constrained than the wide cell above it. Each
+    column starts where its own index first reaches the cut, whatever later passes raise.
     """
 
     import pandas as pd
@@ -257,9 +262,15 @@ def depth_envelope(index, centres, widths, depths, threshold: float) -> np.ndarr
     )
     frame = frame.sort_values(["column", "depth"], kind="stable")
     started = (frame["value"] <= threshold).groupby(frame["column"]).cummax()
-    capped = frame["value"].where(started, -np.inf).groupby(frame["column"]).cummax()
-    frame["enveloped"] = np.where(started, capped, frame["value"])
     out = index.copy()
-    per_cell = frame.groupby("cell")["enveloped"].max()
-    out[per_cell.index.to_numpy()] = per_cell.to_numpy()
-    return out
+    while True:
+        capped = frame["value"].where(started, -np.inf).groupby(frame["column"]).cummax()
+        frame["enveloped"] = np.where(started, capped, frame["value"])
+        per_cell = frame.groupby("cell")["enveloped"].max()
+        cells, values = per_cell.index.to_numpy(), per_cell.to_numpy()
+        # Values only rise, each to a value already present, so the passes end.
+        if np.array_equal(values, out[cells]) or not (counts > 1).any():
+            out[cells] = values
+            return out
+        out[cells] = values
+        frame["value"] = out[frame["cell"].to_numpy()]

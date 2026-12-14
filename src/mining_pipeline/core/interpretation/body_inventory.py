@@ -290,6 +290,21 @@ def _volume_variants(model: VolumeModel) -> list[_Variant]:
     return variants
 
 
+#: How a body's cells stand on its model's support. A model cell is read whole where its centre
+#: lies below the ground and inside the depth core, and the inventory's regular cells inherit the
+#: status and value of the model cell they fall in (``_owner_lattice``), so where the ground or
+#: the core's base cuts a model cell, some of a body's cells have their centres above the ground
+#: or below the core. They count in its volume as its model cell does; each body gives their
+#: numbers (``cells_above_ground``, ``cells_below_core``), so the convention is never hidden.
+SUPPORT = (
+    "Each model cell is read whole where its centre lies below the ground and inside the "
+    "{core:g} m depth core; the inventory's {cell:g} m cells inherit the status and value of the "
+    "model cell they fall in, so where the ground or the core's base cuts a model cell some of a "
+    "body's cells have their centres above the ground or below the core. They count in its "
+    "volume as their model cell does, and each body gives their numbers."
+)
+
+
 def _owner_lattice(model: VolumeModel, cell: float) -> tuple[np.ndarray, Lattice, np.ndarray]:
     """Each lattice cell's owning model cell (-1 for none), the lattice and its depth cube.
 
@@ -334,13 +349,6 @@ def _lookup(owner: np.ndarray, per_cell: np.ndarray, keep: np.ndarray | None = N
     return cube
 
 
-def _upward_normal(dip_deg: float, dip_azimuth_deg: float) -> np.ndarray:
-    dip, azimuth = math.radians(dip_deg), math.radians(dip_azimuth_deg)
-    return np.array(
-        (math.sin(dip) * math.sin(azimuth), math.sin(dip) * math.cos(azimuth), math.cos(dip))
-    )
-
-
 def open_base_fraction(mask: np.ndarray, grid: np.ndarray) -> float:
     """Share of a body's columns whose lowest cell rests on ground the model does not interpret.
 
@@ -380,9 +388,11 @@ def plane_stands(orientation: tg.Orientation, open_fraction: float) -> bool:
 def plane_of(orientation: tg.Orientation, points: np.ndarray, cell: float) -> dict[str, Any]:
     """The plane of a body of cubic cells of side ``cell`` centred at ``points``, its shortest
     principal axis (``orientation``) taken as its pole: the strike, dip and dip azimuth, the
-    upward normal and the true thickness, the body's mean thickness across the plane."""
+    upward normal and the true thickness, the body's mean thickness across the plane. A level
+    plane has no strike or dip azimuth, and a vertical one no dip azimuth
+    (``target_geometry.attitude_of``)."""
 
-    normal = _upward_normal(orientation.dip_deg, orientation.dip_azimuth_deg)
+    normal = orientation.upward_normal()
     return {
         "strike_deg": orientation.strike_deg,
         "dip_deg": orientation.dip_deg,
@@ -493,6 +503,7 @@ def volume_inventory(
         "doi_notes": list(model.doi_notes),
         "members": len(model.members),
         "core_depth_m": model.core_depth_m,
+        "support": SUPPORT.format(core=model.core_depth_m, cell=lattice.cell),
         "lattice": {
             "origin": list(lattice.origin),
             "cell_m": lattice.cell,
@@ -689,7 +700,13 @@ def volume_inventory(
             acquisition_ids=model.acquisition_ids,
             qualification=(*target.qualification, *model.qualification),
             **tg.threshold_extent_record(
-                spans, levels=(level, *(item["level"] for item in cutoffs.values()))
+                spans,
+                levels=(level, *(item["level"] for item in cutoffs.values())),
+                absent=[
+                    item["level"]
+                    for item in variants_here
+                    if item["family"] == "cutoff" and not item["present"]
+                ],
             ),
             **model.support.fields(),
         )
@@ -713,6 +730,8 @@ def volume_inventory(
             cell_m=size.cell_m,
             strong=bool(target.value_max >= strong),
             **_peak_and_median(base_grid[mask], depth_cube[mask]),
+            cells_above_ground=int((depth_cube[mask] < 0.0).sum()),
+            cells_below_core=int((depth_cube[mask] > model.core_depth_m).sum()),
             supporting_lines=list(supporting_lines(points, model.line_reach, lattice.cell)),
             **{
                 f"doi_constrained_fraction_{basis}": _fraction(cube, mask, model.doi_threshold)

@@ -823,6 +823,8 @@ const SceneI18n = (() => {
             'Загвар бүрийн өөрийн утга биетийн нүднүүдэд, загвар тэдгээрийг тайлдаг газарт: медиан ба 10–90-р перцентиль.',
         '{0}°, vertical: no trend': '{0}°, босоо: чиглэлгүй', '{0}° towards {1}': '{1} чиглэлд {0}°',
         'Strike {0}, dip {1}° towards {2}': 'Сунал {0}, унал {2} чиглэлд {1}°',
+        'Horizontal: no strike or dip direction': 'Хэвтээ: сунал ба уналын чиглэлгүй', 'Strike {0}, vertical': 'Сунал {0}, босоо',
+        'None: horizontal': 'Байхгүй: хэвтээ', 'Either side: vertical': 'Аль ч тал руу: босоо',
         '{0}; {1} inside the depth of investigation': '{0}; {1} нь судалгааны гүнд', 'Top {0}': 'Дээд хил {0}',
         '{0} thick': '{0} зузаан', '{0}, equant': '{0}, изометр', '{0} × {1} × {2} m, longest first': '{0} × {1} × {2} m, хамгийн уртаас нь эхлэн',
         '{0} of its cells, by {1}': 'нүднүүдийн {0}, {1}-ээр', '{0} by {1}': '{1}-ээр {0}',
@@ -838,6 +840,11 @@ const SceneI18n = (() => {
             'хамгийн өндөр хязгаараас хамгийн нам хүртэл {0} дахин: нам хязгаарт эргэн тойрныхоо газартай нийлдэг',
         '{0} times from the highest cutoff to the lowest, under the tenfold that would merge it with the ground around it':
             'хамгийн өндөр хязгаараас хамгийн нам хүртэл {0} дахин, эргэн тойрныхоо газартай нийлэх арав дахинаас бага',
+        '{0} times across the cutoffs on one side of its level only: its edge on the other side was not tested':
+            'түвшнийхээ зөвхөн нэг талын хязгааруудын хооронд {0} дахин: нөгөө талын хил нь шалгагдаагүй',
+        'None: it is absent at a tested cutoff, so its size is known only where it is found':
+            'Байхгүй: шалгасан хязгаарт биет илрээгүй тул хэмжээ нь зөвхөн илэрсэн түвшиндээ мэдэгдэнэ',
+        'Not tested: every cutoff coincides with its own level': 'Шалгаагүй: бүх хязгаар өөрийнх нь түвшинтэй давхцдаг',
         '{0} m cells: no length is known more finely than a cell': '{0} m-ийн нүд: аль ч уртыг нүднээс нарийн мэдэх боломжгүй',
         // The note of a page written before 14 December 2026, which classed a piece of a shell a
         // geophysical anomaly body, for such a page drawn by this viewer (view_frames.with_viewer).
@@ -990,8 +997,8 @@ const SceneI18n = (() => {
             'Аль ч хэмжилтээс {0} m-ээс илүү зайтай нүднүүдийг ({1} ha) ажиллагааны хуудсууд дээрх шиг хоосон үлдээсэн; GeoTIFF тэдгээрийн утгыг хадгална.'],
         ['Reduced to the pole at the IGRF-14 inclination of {0} degrees, assuming magnetisation induced along the present field.',
             'IGRF-14-ийн {0} градусын налалтаар туйлд шилжүүлсэн; соронзлолыг одоогийн орны дагуу индукцлэгдсэн гэж үзсэн.'],
-        ['{0} of {1} anomaly picks have a dominant low where induced magnetisation gives a dominant high: remanence is likely.',
-            '{1} аномалийн сонголтын {0} нь индукцийн соронзлол давамгай өндөр утга өгөх газарт давамгай нам утгатай: үлдэгдэл соронзлол байх магадлалтай.'],
+        ["{0} of {1} anomaly picks have a dominant low where induced magnetisation of a body more magnetic than its surroundings gives a dominant high: remanence opposed to the present field, a body less magnetic than its surroundings, or a lobe cut off or overlapped by a neighbour's.",
+            '{1} аномалийн сонголтын {0} нь орчноосоо илүү соронзлог биеийн индукцийн соронзлол давамгай өндөр утга өгөх газарт давамгай нам утгатай: одоогийн оронд эсрэг чиглэсэн үлдэгдэл соронзлол, орчноосоо сул соронзлог бие, эсвэл захаараа тасарсан буюу хөрш аномалитай давхацсан хэсэг байж болно.'],
         ['The grid is {0} by {1} cells; the view draws every {2}th cell of it, never blended.',
             'Тор нь {0} × {1} нүдтэй; харагдац түүний {2} дахь нүд бүрийг холилгүйгээр зурна.'],
         ['name differs between its polygons: {0}', 'нэр нь олон өнцөгтүүддээ ялгаатай: {0}'],

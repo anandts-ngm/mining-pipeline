@@ -47,13 +47,17 @@ METAL_FACTOR = {
 }
 
 #: Class keys and legend labels of the resistivity-chargeability class section, in legend order.
+#: Each names the recovered properties only: what rock or mineral gives them is the
+#: interpretation's to weigh among its alternatives (the record's ``limitation``).
 IP_CLASSES = (
-    ("chargeable_conductive", "Chargeable and conductive (sulphide- or graphite-rich)"),
-    ("chargeable_resistive", "Chargeable and resistive (silicified with disseminated sulphide)"),
+    ("chargeable_conductive", "Chargeable and conductive"),
+    ("chargeable_resistive", "Chargeable and resistive"),
     ("weakly_chargeable", "Weakly chargeable"),
-    ("low_barren", "Low chargeability (barren)"),
+    ("low_chargeability", "Low chargeability"),
     ("unconstrained", "Unconstrained (outside the depth of investigation)"),
 )
+#: Keys runs wrote before a class was renamed, each with the class it is drawn as.
+HISTORICAL_CLASSES = {"low_barren": "low_chargeability"}
 CLASS_FIELD = "ip_class"
 STRIP_FIELDS = (
     "chargeability_mv_v",
@@ -220,7 +224,7 @@ def classify(cells, *, threshold_mv_v: float, split_ohm_m: float | None, setting
             chargeability >= weak,
         ],
         ["unconstrained", "chargeable_conductive", "chargeable_resistive", "weakly_chargeable"],
-        default="low_barren",
+        default="low_chargeability",
     )
     cells[CLASS_FIELD] = classes
     keys, counts = np.unique(classes, return_counts=True)
@@ -243,8 +247,10 @@ def classify(cells, *, threshold_mv_v: float, split_ohm_m: float | None, setting
         "cells": {key: int(found.get(key, 0)) for key, _label in IP_CLASSES},
         "limitation": (
             "A screening of the smooth model by two thresholds, not a lithological or "
-            "mineralogical identification; the labels name the usual geological reading of "
-            "each combination."
+            "mineralogical identification; the classes name the recovered properties only. "
+            "Chargeable ground can be disseminated or massive sulphide, graphite or clay, "
+            "mineralised or not; low chargeability does not exclude oxide, sparse, "
+            "non-polarisable, deep or unresolved mineralisation."
         ),
     }
 

@@ -130,6 +130,7 @@ def hypotheses_run(
     cells=None,
     project: str = "Test licence",
     models=None,
+    epsg: int = EPSG,
 ) -> Path:
     """A deposit-hypotheses run of ``targets`` (``(kind, name, area, polygon, top, base,
     {evidence: levels})``), written by the operation's own product writer, with the operation
@@ -137,8 +138,8 @@ def hypotheses_run(
     drawn for and the levels that implies; what it shows of that kind is scored given them, as
     the operation scores it. ``cells`` gives a body its own cells, by name: the cell centres
     (easting, northing, elevation), their size and, optionally, each centre's depth below
-    ground; a body it does not name has none. ``project`` names the licence the run records.
-    ``models`` gives a body, by name, the method and model key the operation records for the
+    ground; a body it does not name has none. ``project`` names the licence the run records and
+    ``epsg`` its coordinate system. ``models`` gives a body, by name, the method and model key the operation records for the
     model it drew the body from; a body it does not name has the method ``test`` and none."""
 
     from mining_pipeline.core.interpretation.evidence_inputs import Target
@@ -171,6 +172,7 @@ def hypotheses_run(
             for kind, name, area, polygon, top, base, levels in targets
         ],
         project,
+        epsg,
     )
 
 
@@ -216,7 +218,9 @@ def body_hypotheses_run(
     return _scored_run(folder, licence_path, scored)
 
 
-def _scored_run(folder: Path, licence_path: Path, targets, project: str = "Test licence") -> Path:
+def _scored_run(
+    folder: Path, licence_path: Path, targets, project: str = "Test licence", epsg: int = EPSG
+) -> Path:
     """A deposit-hypotheses run of ``targets`` (each a ``Target`` with ``{evidence: levels}``),
     what a body shows of the kind of evidence it was drawn for scored given its selection, as the
     operation scores it, written by the operation's own product writer with the operation facts a
@@ -244,7 +248,7 @@ def _scored_run(folder: Path, licence_path: Path, targets, project: str = "Test 
     write_results(
         folder,
         project=project,
-        epsg=EPSG,
+        epsg=epsg,
         compiled=compiled,
         results=results,
         provenance=([], []),

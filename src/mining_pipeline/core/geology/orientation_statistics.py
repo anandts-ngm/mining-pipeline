@@ -29,14 +29,16 @@ reverse are the same direction, so every statistic here is written for axial dat
   the fold axis: the eigenvector of the smallest eigenvalue (Ramsay 1967; Woodcock 1977). Its
   uncertainty is found by resampling the poles with replacement: the cone holding the stated
   share of the resampled axes and the spread of their plunges and trends. An axis is
-  undetermined (:func:`fold_axis_doubt`) where the poles cluster more than they girdle (K > 1)
-  or where its cone is wider than 45 degrees: a cone that wide holds two axes at right angles to
+  undetermined (:func:`fold_axis_doubt`) where its two smallest eigenvalues are equal (one plane
+  repeated fits every axis perpendicular to its pole), where the poles cluster more than they
+  girdle (K > 1) or where its cone is wider than 45 degrees: a cone that wide holds two axes at right angles to
   each other, so it cannot tell the axis from one across it.
 - Kamb (1959) contouring counts the poles within a cone around every node of a net, the cone
   sized so that a uniform distribution of the same N would give three standard deviations,
   and reports the count in standard deviations of that uniform count.
 - Strikes and trends of lines are axial angles on 0-180 degrees: their mean is taken on doubled
-  angles, and a rose diagram counts them in bins of that half circle.
+  angles, and a rose diagram counts them in bins of that half circle. Azimuths that cancel on
+  doubled angles (equal lengths at right angles) have no mean.
 
 The net is the lower-hemisphere equal-area (Lambert, Schmidt) projection of unit radius: a line
 plunging p lies sqrt(2) sin((90 - p) / 2) from the centre in its trend's direction.
@@ -51,6 +53,7 @@ import numpy as np
 
 __all__ = [
     "AXIS_CONE_LIMIT_DEG",
+    "EXACT_TIE",
     "AxialSets",
     "FoldAxis",
     "Mean",
@@ -77,6 +80,12 @@ __all__ = [
 #: The widest cone of a fitted fold axis that still determines it: a cone of 45 degrees about an
 #: axis holds axes 90 degrees apart, so a wider one cannot tell the axis from one across it.
 AXIS_CONE_LIMIT_DEG = 45.0
+
+#: Two eigenvalues of an orientation tensor (which sum to one) are equal where they differ by
+#: no more than this, and a doubled-angle resultant (at most one) has cancelled where it is no
+#: longer. Both are the floating-point resolution of sums of unit vectors, far below any
+#: difference a measurement can make, not statistical thresholds: they catch exact ties only.
+EXACT_TIE = 1e-9
 
 
 def line_vectors(trend, plunge) -> np.ndarray:
@@ -186,7 +195,10 @@ def shape(vectors, *, p: float = 0.05, minimum: int = 5) -> Shape:
     elif not chance < p:
         form = UNIFORM
     else:
-        form = CLUSTER if shape_k > 1.0 else GIRDLE
+        # One pole repeated is a perfect cluster: its two smaller eigenvalues are both zero, so
+        # Woodcock's K is 0/0, not a girdle's small K.
+        cluster = shape_k > 1.0 or float(values[1] - values[2]) <= EXACT_TIE
+        form = CLUSTER if cluster else GIRDLE
     axes = (
         line_from_vector(columns[:, 0]),
         line_from_vector(columns[:, 1]),
@@ -389,6 +401,16 @@ def fold_axis(poles, *, samples: int, confidence: float, seed: int) -> FoldAxis:
 def fold_axis_doubt(axis: FoldAxis, *, cone_limit_deg: float = AXIS_CONE_LIMIT_DEG) -> str:
     """Why ``axis`` is undetermined (see the module), or empty where it is determined."""
 
+    if axis.eigenvalues[0] - axis.eigenvalues[2] <= EXACT_TIE:
+        return "the poles fit every axis equally (all three eigenvalues are equal), so they determine none"
+    if axis.eigenvalues[1] - axis.eigenvalues[2] <= EXACT_TIE:
+        # Parallel planes constrain their pole, and every axis perpendicular to it fits them
+        # equally: the eigenvector picked is set by rounding, and resampling the same planes
+        # repeats that pick, so a narrow cone here is no precision at all.
+        return (
+            "the poles fit every axis perpendicular to their mean equally (the two smallest "
+            "eigenvalues are equal, as for one plane repeated), so they determine none"
+        )
     if math.isfinite(axis.shape_k) and axis.shape_k > 1.0:
         return f"the poles cluster more than they girdle (K {axis.shape_k:.2f} > 1)"
     if math.isfinite(axis.cone) and axis.cone > cone_limit_deg:
@@ -461,7 +483,9 @@ def signed_axial_difference(azimuth, reference) -> np.ndarray:
 
 def axial_mean(azimuths, weights=None) -> tuple[float, float]:
     """The mean of axial azimuths (0-180) and its mean resultant length (0-1), on doubled
-    angles; ``weights`` (lengths, say) weight each azimuth."""
+    angles; ``weights`` (lengths, say) weight each azimuth. Where the azimuths cancel (equal
+    lengths at right angles, say: a resultant no longer than :data:`EXACT_TIE`) they have no
+    mean, and the mean is NaN rather than the angle rounding would give."""
 
     azimuth = np.radians(2.0 * np.asarray(azimuths, float))
     weight = np.ones_like(azimuth) if weights is None else np.asarray(weights, float)
@@ -470,7 +494,10 @@ def axial_mean(azimuths, weights=None) -> tuple[float, float]:
         return math.nan, math.nan
     east = float((weight * np.sin(azimuth)).sum()) / total
     north = float((weight * np.cos(azimuth)).sum()) / total
-    return (math.degrees(math.atan2(east, north)) / 2.0) % 180.0, math.hypot(east, north)
+    resultant = math.hypot(east, north)
+    if resultant <= EXACT_TIE:
+        return math.nan, resultant
+    return (math.degrees(math.atan2(east, north)) / 2.0) % 180.0, resultant
 
 
 def axial_histogram(azimuths, weights=None, *, bin_deg: float) -> tuple[np.ndarray, np.ndarray]:

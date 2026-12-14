@@ -82,11 +82,17 @@ const SceneBodyCharacteristics = (() => {
             return `${top} · ${say("No clear orientation")}`;
         return `${top} · ${orientation(c)} · ${format("{0} thick", number(c.true_thickness_m, 0, "m"))}`;
     }
+    // A level plane has no strike and no dip direction, and a vertical one dips to neither side
+    // (target_geometry.attitude_of): the record holds none for them, never a bearing.
+    const level = (c) => !finite(c.strike_deg);
+    const upright = (c) => !level(c) && !finite(c.dip_direction_deg);
     // Its strike and dip, marked where its plane is only weakly defined; none where it has none.
     function orientation(c) {
         if (!given(c))
             return say("No clear orientation");
-        const found = format("Strike {0}, dip {1}° towards {2}", bearing(c.strike_deg), number(c.dip_deg), bearing(c.dip_direction_deg));
+        const found = level(c) ? say("Horizontal: no strike or dip direction")
+            : upright(c) ? format("Strike {0}, vertical", bearing(c.strike_deg))
+                : format("Strike {0}, dip {1}° towards {2}", bearing(c.strike_deg), number(c.dip_deg), bearing(c.dip_direction_deg));
         return c.plane === "weakly defined" ? `${found}, ${say("weakly defined")}` : found;
     }
     function geometry(c, size) {
@@ -94,13 +100,14 @@ const SceneBodyCharacteristics = (() => {
         const rows = [["Centroid coordinates (X, Y, Z)", `${number(x, 1)}, ${number(y, 1)}, ${number(z, 1)} m`],
             ["Depth to top", number(size.depth_to_top_m, 1, "m")], ["Depth to bottom", number(size.depth_to_base_m, 1, "m")], ["Orientation", plane(c)]];
         if (given(c))
-            rows.push(["Strike azimuth", bearing(c.strike_deg)], ["Dip angle", `${number(c.dip_deg)}°, ${say(c.dip_class ?? "")}`], ["Dip direction", bearing(c.dip_direction_deg)]);
+            rows.push(["Strike azimuth", level(c) ? say("None: horizontal") : bearing(c.strike_deg)], ["Dip angle", `${number(c.dip_deg)}°, ${say(c.dip_class ?? "")}`], ["Dip direction", level(c) ? say("None: horizontal") : upright(c) ? say("Either side: vertical") : bearing(c.dip_direction_deg)]);
         return [...rows, ["Plunge and trend", plunge(c)]];
     }
     function size(c, own, more) {
         const [a, b, s] = c.axes_m;
         const shape = c.shape ? (c.equant ? format("{0}, equant", say(SHAPES[c.shape] ?? c.shape)) : say(SHAPES[c.shape] ?? c.shape)) : say(NO_PLANE["too few cells"]);
-        const rows = given(c) ? [["Strike length", number(c.strike_length_m, 0, "m")], ["Down-dip extent", number(c.down_dip_extent_m, 0, "m")],
+        const along = (value) => level(c) ? say("None: horizontal") : number(value, 0, "m");
+        const rows = given(c) ? [["Strike length", along(c.strike_length_m)], ["Down-dip extent", along(c.down_dip_extent_m)],
             ["True thickness", number(c.true_thickness_m, 0, "m")]] : [];
         rows.push(["Volume", number(own.volume_m3, 0, "m³")], ["Morphology", shape]);
         if (c.shape)
@@ -155,10 +162,17 @@ const SceneBodyCharacteristics = (() => {
             rows.push(["Ensemble", c.members.present ? format("{0} of {1} members draw it, keeping a median {2} of its cells", c.members.present, c.members.count, percent(c.members.kept_share)) : format("None of {0} members draws it", c.members.count)]);
         if (c.plane_spread_deg)
             rows.push(["Plane spread", format("{0}° median, {1}° at P90, over the variants that keep a plane", number(c.plane_spread_deg[0]), number(c.plane_spread_deg[1]))]);
+        // A span from the highest cutoff to the lowest only where both sides of its level were
+        // tested and it is found at each (target_geometry.threshold_extent_record).
         if (finite(c.threshold_volume_ratio))
             rows.push(["Volume across the cutoffs", format(c.threshold_extent_status === "unresolved"
                     ? "{0} times from the highest cutoff to the lowest: at the lower it merges with the ground around it"
-                    : "{0} times from the highest cutoff to the lowest, under the tenfold that would merge it with the ground around it", number(c.threshold_volume_ratio, 1))]);
+                    : c.threshold_extent_status === "one_sided" ? "{0} times across the cutoffs on one side of its level only: its edge on the other side was not tested"
+                        : "{0} times from the highest cutoff to the lowest, under the tenfold that would merge it with the ground around it", number(c.threshold_volume_ratio, 1))]);
+        else if (c.threshold_extent_status === "disappears")
+            rows.push(["Volume across the cutoffs", say("None: it is absent at a tested cutoff, so its size is known only where it is found")]);
+        else if (c.threshold_extent_status === "not_tested")
+            rows.push(["Volume across the cutoffs", say("Not tested: every cutoff coincides with its own level")]);
         rows.push(["Cell size", format("{0} m cells: no length is known more finely than a cell", number(c.cell_m, 1))]);
         const table = levels(c);
         return table ? { title: "Continuity and uncertainty", open: true, rows, table } : { title: "Continuity and uncertainty", open: true, rows };

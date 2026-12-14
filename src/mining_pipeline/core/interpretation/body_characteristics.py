@@ -202,30 +202,35 @@ def of_cells(points, cell: float, *, open_fraction: float | None = None) -> dict
     if record["plane"] in ("defined", "weakly defined"):
         found = plane_of(orientation, centres, cell)
         strike, dip, towards = found["strike_deg"], found["dip_deg"], found["dip_azimuth_deg"]
-        along = np.radians(strike)
-        down = np.radians(towards)
-        steep = np.radians(dip)
         record.update(
             strike_deg=_rounded(strike),
             dip_deg=_rounded(dip),
             dip_direction_deg=_rounded(towards),
             dip_class=dip_class(dip),
-            strike_length_m=_rounded(
-                _span_along(centres, (math.sin(along), math.cos(along), 0.0), cell)
-            ),
-            down_dip_extent_m=_rounded(
-                _span_along(
-                    centres,
-                    (
-                        math.cos(steep) * math.sin(down),
-                        math.cos(steep) * math.cos(down),
-                        -math.sin(steep),
-                    ),
-                    cell,
-                )
-            ),
             true_thickness_m=_rounded(found["true_thickness_m"]),
         )
+        # A level plane has no strike to measure along and no direction down it; a vertical
+        # one goes straight down whichever side is taken as its dip direction.
+        if strike is not None:
+            along = np.radians(strike)
+            down = np.radians(strike + 90.0 if towards is None else towards)
+            steep = np.radians(dip)
+            record.update(
+                strike_length_m=_rounded(
+                    _span_along(centres, (math.sin(along), math.cos(along), 0.0), cell)
+                ),
+                down_dip_extent_m=_rounded(
+                    _span_along(
+                        centres,
+                        (
+                            math.cos(steep) * math.sin(down),
+                            math.cos(steep) * math.cos(down),
+                            -math.sin(steep),
+                        ),
+                        cell,
+                    )
+                ),
+            )
     if spans[0] / spans[1] >= ELONGATED:
         record["plunge_deg"] = _rounded(orientation.long_axis_plunge_deg)
         record["trend_deg"] = _rounded(orientation.long_axis_azimuth_deg)

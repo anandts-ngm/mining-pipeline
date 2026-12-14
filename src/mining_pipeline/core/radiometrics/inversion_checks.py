@@ -46,7 +46,9 @@ def held_out_scores(observed, predicted, sigma, counting) -> dict:
         "records": int(len(error)),
         "mean_error": float(np.mean(error)),
         "rms_error": survey_lines.rms(error),
-        "rms_error_relative_to_mean": survey_lines.rms(error) / float(np.mean(observed)),
+        # Relative to the size of the mean: a quantity whose readings average below zero (an
+        # onboard eU) would otherwise give a negative RMS.
+        "rms_error_relative_to_mean": survey_lines.rms(error) / abs(float(np.mean(observed))),
         "rms_standardised_by_fit_sigma": survey_lines.rms(error / np.asarray(sigma)),
         "rms_standardised_by_counting_sigma": survey_lines.rms(error / np.asarray(counting)),
     }
@@ -60,13 +62,20 @@ def paired_bootstrap(
     *,
     samples: int,
     seed: int,
+    margin_pct: float | None = None,
 ) -> dict:
     """``RMS(first) - RMS(second)`` on the same held-out readings, with lines resampled.
 
     Readings along a line share their errors (the footprint, the flight's level), so whole
     lines are drawn with replacement, both predictions scored on the same draw. The difference
-    is in percent of the drawn readings' mean. The first is ``better`` where the 90% interval
-    lies below zero, ``worse`` where it lies above, and otherwise ``indistinguishable``.
+    is in percent of the size of the drawn readings' mean, so its sign is the RMS difference's
+    whatever the readings' sign. The first is ``better`` where the 90% interval lies below zero,
+    ``worse`` where it lies above, and otherwise ``indistinguishable`` (``verdict``).
+
+    ``outcome`` keeps apart what the interval shows: ``better``, ``worse``, ``within_margin``
+    (only with a non-inferiority ``margin_pct``: the upper end lies below it), ``unresolved``
+    (the interval spans zero and, with a margin, reaches it: neither better nor shown no worse)
+    and ``not_tested`` (no draws).
     """
 
     observed = np.asarray(observed, dtype=float)
@@ -78,14 +87,13 @@ def paired_bootstrap(
 
     def difference(picked: np.ndarray) -> float:
         number = counts[picked].sum()
-        return float(
-            100
-            * (
-                math.sqrt(first_squares[picked].sum() / number)
-                - math.sqrt(second_squares[picked].sum() / number)
-            )
-            / (totals[picked].sum() / number)
+        raw = math.sqrt(first_squares[picked].sum() / number) - math.sqrt(
+            second_squares[picked].sum() / number
         )
+        scale = abs(totals[picked].sum() / number)
+        if scale > 0:
+            return float(100 * raw / scale)
+        return math.copysign(math.inf, raw) if raw else 0.0
 
     rng = np.random.default_rng(seed)
     draws = np.array(
@@ -101,6 +109,16 @@ def paired_bootstrap(
         if len(draws)
         else None
     )
+    shown = None if margin_pct is None or not len(draws) else bool(high < margin_pct)
+    outcome = (
+        "not_tested"
+        if verdict is None
+        else verdict
+        if verdict in ("better", "worse")
+        else "within_margin"
+        if shown
+        else "unresolved"
+    )
     return {
         "difference_pct_of_mean": difference(np.arange(len(labels))),
         "median": float(np.median(draws)) if len(draws) else None,
@@ -108,7 +126,23 @@ def paired_bootstrap(
         "lines": len(labels),
         "samples": int(samples),
         "verdict": verdict,
+        "outcome": outcome,
+        "non_inferiority_margin_pct": margin_pct,
+        "non_inferiority_shown": shown,
     }
+
+
+def block_passed(comparison: dict, margin_pct: float | None) -> bool:
+    """Whether a block's held-out comparison passes the leave-lines-out rule.
+
+    Without a margin (the method of record) a block fails only where the terrain fit is shown
+    worse, so an unresolved difference passes; that is not a demonstration that the fit is no
+    worse. With a margin a block passes only where the fit is better or within the margin.
+    """
+
+    if margin_pct is None:
+        return comparison["verdict"] != "worse"
+    return comparison["outcome"] in ("better", "within_margin")
 
 
 def block_overlap(frame: pd.DataFrame, coverage) -> dict:
@@ -395,20 +429,44 @@ def compare_spots(
     }
 
 
-def acceptance(quantities: dict[str, dict]) -> dict:
+def leave_lines_out_rule(margin_pct: float | None) -> str:
+    """The leave-lines-out rule in words, for the margin the run applied."""
+
+    compared = (
+        "per block, the terrain inversion's RMS error on the held-out flown readings against the "
+        "Stage 2 kriging's on the same folds and readings, both carried to the flown scale, as "
+        "the 90% interval of their difference in percent of the readings' mean, lines resampled"
+    )
+    if margin_pct is None:
+        return (
+            f"{compared}: a block fails only where the interval lies wholly above zero (shown "
+            "worse). An interval across zero passes but is unresolved (each block's outcome): "
+            "it does not show the terrain fit no worse"
+        )
+    return (
+        f"{compared}: a block passes where the interval lies wholly below zero (better) or its "
+        f"upper end lies below the non-inferiority margin of {margin_pct:g}% (within margin)"
+    )
+
+
+def acceptance(quantities: dict[str, dict], margin_pct: float | None = None) -> dict:
     """The acceptance results the inversion itself measures, per quantity."""
 
     inverted = {name: entry for name, entry in quantities.items() if entry.get("inverted")}
     return {
         "synthetic_tests": "tests/test_radiometrics_inversion.py, run with the repository's "
         "tests rather than by the operation",
-        "leave_lines_out_rule": "per block, the terrain inversion's RMS error on the held-out "
-        "flown readings is not worse than the Stage 2 kriging's on the same folds and readings, "
-        "both carried to the flown scale: the 90% interval of their difference, with lines "
-        "resampled, does not lie wholly above zero",
+        "leave_lines_out_rule": leave_lines_out_rule(margin_pct),
         "leave_lines_out": {
             name: {
                 block: record["passed"]
+                for block, record in entry.get("leave_lines_out", {}).get("blocks", {}).items()
+            }
+            for name, entry in inverted.items()
+        },
+        "leave_lines_out_outcomes": {
+            name: {
+                block: record.get("terrain_minus_kriging", {}).get("outcome", "not_tested")
                 for block, record in entry.get("leave_lines_out", {}).get("blocks", {}).items()
             }
             for name, entry in inverted.items()

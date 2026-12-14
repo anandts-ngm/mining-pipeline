@@ -78,10 +78,14 @@ def _under(cells: Cells, target: Target, mask: np.ndarray) -> np.ndarray:
 
 
 def _near(cells: Cells, target: Target, mask: np.ndarray, distance: float) -> np.ndarray:
-    """The cells of ``mask`` within ``distance`` of the target. A body's distance is measured in
-    three dimensions from its own cells, each centre standing for its whole cell, so half a cell
-    farther; an area's within ``distance`` of its footprint in plan and of its depths below
-    ground, since an area is itself a slab that follows the ground."""
+    """The cells of ``mask`` within ``distance`` of the target. For a body, a model cell's centre
+    counts where it lies within ``distance`` plus half a cell of the centre of one of the body's
+    own cells, in three dimensions: a sphere about each centre, which is the distance to the
+    cell's cube along a face's normal and falls short of it off the cube's edges and corners
+    (by up to 0.37 of a cell). The distance to the cubes themselves is
+    ``proximity.within_cubes``, a method change not in use (audit finding GEO-06). An area's
+    cells are those within ``distance`` of its footprint in plan and of its depths below ground,
+    since an area is itself a slab that follows the ground."""
 
     if target.points is not None and cells.z is not None:
         reach = distance + target.cell_m / 2.0

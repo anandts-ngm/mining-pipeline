@@ -976,7 +976,7 @@ IP_CLASS_COLOURS = {
     "chargeable_conductive": "#bd3b59",
     "chargeable_resistive": "#ed9b45",
     "weakly_chargeable": "#efc345",
-    "low_barren": "#ddd8ca",
+    "low_chargeability": "#ddd8ca",
     "unconstrained": "#9e9e9e",
 }
 

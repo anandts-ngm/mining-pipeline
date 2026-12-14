@@ -203,15 +203,26 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
     from mining_pipeline.core.ip.model_support import electrical_model_support
     from mining_pipeline.core.spatial import vector_io
 
-    result, out, _stations = inverted
+    result, out, stations = inverted
     assert result is not None and len(result.lines) == 1
     line = result.lines[0]
     assert line.array == "pole-pole" and line.metadata["readings"] == len(line.readings)
-    # The section names what its heights are measured from.
+    # The section names what its heights are measured from, and compares each electrode's
+    # station height with the ground it stood on, here the stations' own (no DEM).
     assert line.metadata["vertical_datum"] == "EGM2008"
+    heights = line.metadata["electrode_heights"]
+    assert heights["state"] == "compared" and heights["used_vertical_datum"] == "EGM2008"
+    assert heights["electrodes"] == len(stations) and heights["max_abs_difference_m"] < 0.5
     assert (
         line.metadata["dc"]["normalised_rms"] < 1.6 and line.metadata["ip"]["normalised_rms"] < 2.5
     )
+    # The repetition record reads the fit's own residuals: as fitted it is the fit's misfit.
+    for fit in ("dc", "ip"):
+        repeated = line.metadata["repetition"][fit]
+        assert repeated["readings"] > 0 and repeated["quadripoles"] <= repeated["readings"]
+        assert repeated["objective_normalised_rms"] == pytest.approx(
+            line.metadata[fit]["objective_normalised_rms"], rel=1e-9
+        )
     cells = line.cells
     assert {
         "along_m",

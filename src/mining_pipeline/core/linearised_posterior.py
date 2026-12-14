@@ -46,10 +46,18 @@ enlarged by the prior's variance over the posterior's, so that cell's prior vari
 exactly instead.
 
 The estimate's own error is measured, not assumed. ``check_cells`` cells are drawn from the
-assessed population and solved exactly: the prior's variance by one solve with ``P``, the
-posterior's by preconditioned conjugate gradients on ``H + P`` with the low-rank inverse itself
-as the preconditioner, which leaves only the neglected directions to solve. Their errors are
-recorded.
+assessed population and solved again as a reference: the prior's variance by one solve with
+``P``, the posterior's by preconditioned conjugate gradients on ``H + P`` with the low-rank
+inverse itself as the preconditioner, which leaves only the neglected directions to solve. Their
+errors are recorded, and the check says whether it verifies anything (``verification``): only
+where every reference solve converged. A reference stopped short is not the cell's variance, so
+its error measures are not the estimate's; and a converged sample shows the error's typical
+size, not its largest over the grid.
+
+The estimate is the one its settings give, whatever the machine. The kept directions may take
+at most a share of the memory free when it starts (``MEMORY_SHARE``); an estimate that would
+need more is refused (``PosteriorRefused``), never computed at a lower rank, which would make a
+variance depend on what other processes held.
 
 The prior is the regularisation, and every record says what that means. Where the readings
 see a cell weakly its posterior standard deviation is the prior's, which is set by the
@@ -78,8 +86,8 @@ let it hold.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass
 from time import perf_counter
 from typing import Any, NamedTuple
 
@@ -90,6 +98,7 @@ __all__ = [
     "METHOD",
     "NormalOperator",
     "RATIO_READING",
+    "PosteriorRefused",
     "PosteriorSettings",
     "SpreadEstimate",
     "conjugate_gradients",
@@ -98,6 +107,7 @@ __all__ = [
     "probe_colours",
     "simpeg_normal_operator",
     "spread_summary",
+    "verification",
 ]
 
 METHOD = (
@@ -226,6 +236,11 @@ class SpreadEstimate:
         return np.sqrt(np.concatenate([self.prior[:, a, a] for a in range(self.prior.shape[1])]))
 
 
+class PosteriorRefused(MemoryError):
+    """An estimate whose kept directions would take more memory than it may: refused rather
+    than computed at a lower rank than its settings ask for."""
+
+
 class NormalOperator(NamedTuple):
     """A fit's objective over two near its final model: its data term and its prior."""
 
@@ -342,8 +357,8 @@ def posterior_spread(
     ``held`` marks the cells fixed at a bound, conditioned on and left NaN; ``population`` the
     cells the check is drawn from (the assessed core), every free cell by default. ``solver``
     is the pymatsolver class that factorises ``P`` (SciPy's LU by default). ``memory_bytes``
-    lowers the rank cap so the kept directions fit in it; the check then measures what the
-    lower rank costs.
+    is the most the kept directions may take: an estimate that needs more is refused
+    (``PosteriorRefused``), so memory never changes the rank and with it the variances.
     """
 
     import scipy.sparse as sp
@@ -377,15 +392,14 @@ def posterior_spread(
         counts["prior_solves"] += block.shape[1]
         return np.asarray(factor * np.asarray(block, dtype=float)).reshape(block.shape)
 
-    requested = settings.max_rank
-    if memory_bytes is not None:
-        fits = max(settings.block, int(memory_bytes // (8 * count)))
-        settings = replace(settings, max_rank=min(settings.max_rank, fits))
-    basis, share, rank_record = _data_directions(data, prior, prior_solve, count, settings, rng)
+    basis, share, rank_record = _data_directions(
+        data, prior, prior_solve, count, settings, rng, memory_bytes
+    )
     rank_record["rank_cap"] = {
-        "settings": requested,
-        "memory_bytes": memory_bytes,
+        "settings": settings.max_rank,
         "used": settings.max_rank,
+        "memory_bytes": memory_bytes,
+        "memory": MEMORY_RULE,
     }
 
     def posterior(block):
@@ -571,12 +585,13 @@ def _low_rank_blocks(basis, share, cells, components, rows=4096) -> np.ndarray:
     return blocks
 
 
-def _data_directions(data, prior, prior_solve, count, settings, rng):
+def _data_directions(data, prior, prior_solve, count, settings, rng, memory_bytes=None):
     """The data term's generalized eigen-directions relative to the prior: a P-orthonormal
     basis ``Q`` of the space they span and the small matrix ``M`` such that the data's share of
     the posterior covariance is ``Q M Q^T`` (``M = R diag(lambda / (1 + lambda)) R^T`` for the
     Rayleigh-Ritz rotation ``R``), their eigenvalues, largest first, and the record of how they
-    were found. The eigenvectors ``Q R`` are never formed, which would double the memory."""
+    were found. The eigenvectors ``Q R`` are never formed, which would double the memory. A
+    basis that would outgrow ``memory_bytes`` is refused (``PosteriorRefused``)."""
 
     basis = _Basis(count)
     projected = np.zeros((0, 0))
@@ -584,6 +599,15 @@ def _data_directions(data, prior, prior_solve, count, settings, rng):
     blocks = 0
     while basis.width < settings.max_rank:
         width = min(settings.block, settings.max_rank - basis.width)
+        needed = 8.0 * count * (basis.width + width)
+        if memory_bytes is not None and needed > memory_bytes:
+            raise PosteriorRefused(
+                f"the linearised posterior is refused: {basis.width + width} of at most "
+                f"{settings.max_rank} directions of {count} parameters need {needed / 2**30:.2f} "
+                f"GiB, over the {memory_bytes / 2**30:.2f} GiB it may take; a lower rank would "
+                "make the estimate depend on the memory free, so set a lower posterior rank "
+                "(a numerical setting the run records) or estimate it where the memory is free"
+            )
         trial = prior_solve(data(rng.standard_normal((count, width))))
         added = _p_orthonormal(trial, basis, prior)
         blocks += 1
@@ -640,8 +664,13 @@ def _data_directions(data, prior, prior_solve, count, settings, rng):
 
 #: The share of the memory available when a posterior starts that its kept directions may take
 #: (``posterior_spread(memory_bytes=...)``, as the callers pass it). Judgement: a quarter leaves
-#: the rest to the fit's own state, which the posterior runs beside.
+#: the rest to the fit's own state, which the posterior runs beside. An execution limit only:
+#: past it the estimate is refused, never made at a lower rank (``MEMORY_RULE``).
 MEMORY_SHARE = 0.25
+MEMORY_RULE = (
+    "the memory free when the estimate started bounds the kept directions; an estimate needing "
+    "more is refused, never computed at a lower rank, so the rank is the settings' alone"
+)
 
 
 #: The share of a cell's prior variance under which the readings pin it: its posterior is the
@@ -730,7 +759,7 @@ def _check(prior, data, prior_solve, posterior, estimates, held, population, set
     probing, _ = errors(estimate, low_rank_exact)
     rank, _ = errors(low_rank_exact, exact)
     prior_error, _ = errors(prior_estimate, prior_exact)
-    return {
+    record = {
         "cells": len(chosen),
         "drawn_from": "the assessed core" if population is not None else "every free cell",
         "rms_relative_error_sd": total,
@@ -746,9 +775,35 @@ def _check(prior, data, prior_solve, posterior, estimates, held, population, set
             "error_measure": "energy norm of the error relative to the solution's, after "
             "Strakos & Tichy (2002)",
         },
-        "basis": "each checked cell solved exactly: its prior variance by a solve with the "
-        "prior's factor, its posterior variance by conjugate gradients on the full Hessian "
-        "preconditioned by the low-rank inverse",
+        "basis": "each checked cell solved again as a reference: its prior variance by a solve "
+        "with the prior's factor, its posterior variance by conjugate gradients on the full "
+        "Hessian preconditioned by the low-rank inverse, to the relative tolerance in at most "
+        "max_iterations; a solve that stopped short (solves.unconverged) is no reference",
+    }
+    return {**record, **verification(record)}
+
+
+def verification(check: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Whether an estimate's check (its record's ``check``) verifies it: only where cells were
+    checked and every reference solve converged. A record written before the check said so is
+    read from its counts."""
+
+    if not check or not check.get("cells"):
+        return {"verified": False, "status": "not checked"}
+    cells = int(check["cells"])
+    unconverged = (check.get("solves") or {}).get("unconverged")
+    if unconverged is None:
+        return {"verified": False, "status": "not verified: the check recorded no solve counts"}
+    if unconverged:
+        return {
+            "verified": False,
+            "status": f"not verified: {int(unconverged)} of {cells} reference solves did not "
+            "converge, so the error measured against them is not the estimate's",
+        }
+    return {
+        "verified": True,
+        "status": f"verified on {cells} sampled cells, every reference solve converged; a "
+        "sample shows the error's typical size, not its largest over the model",
     }
 
 

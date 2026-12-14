@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from mining_pipeline.core.ip import survey as ip_survey
@@ -120,3 +122,49 @@ def test_repeat_statistics_without_an_independent_measurement_report_none(tmp_pa
     )
     assert statistics["pairs"] == 0 and statistics["copies_of_line_readings"] == 3
     assert statistics["resistance_relative_difference"]["median"] is None
+
+
+def _fitted(dc_residuals, quadripoles, *, line="L1"):
+    rows = []
+    for residual, (a, b, m, n) in zip(dc_residuals, quadripoles, strict=True):
+        rows.append(
+            {
+                "line_id": line,
+                "x_a": a, "x_b": b, "x_m": m, "x_n": n,
+                "remote_b": False, "remote_n": False,
+                "dc_normalised_residual": residual,
+                "ip_normalised_residual": np.nan,
+            }
+        )  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def test_a_fit_reports_how_far_repeated_quadripoles_carry_its_misfit():
+    """IP-03: ten copies of one quadripole fitted exactly and two others at 1.5 make a fit of
+    normalised misfit 0.61, inside its 1.2 tolerance; one vote per quadripole makes it 1.22,
+    outside. The record says so beside the fit, whose status still counts every reading."""
+
+    from mining_pipeline.core.ip.contracts import InversionSettings
+    from mining_pipeline.core.ip.repeats import repetition
+
+    settings = InversionSettings(data_loss="l2", maximum_nrms=1.2)
+    frame = _fitted(
+        [0.0] * 10 + [1.5, -1.5],
+        [(0.0, 10.0, 20.0, 30.0)] * 10 + [(0.0, 10.0, 30.0, 40.0), (10.0, 20.0, 30.0, 40.0)],
+    )
+    record = repetition(frame, settings)["dc"]
+    assert record["readings"] == 12 and record["quadripoles"] == 3
+    assert record["readings_in_repeated_quadripoles"] == 10
+    assert record["most_readings_of_one_quadripole"] == 10
+    assert record["objective_normalised_rms"] == pytest.approx(np.sqrt(4.5 / 12))
+    assert record["objective_normalised_rms_one_vote_per_quadripole"] == pytest.approx(np.sqrt(1.5))
+    assert record["within_tolerance_one_vote_per_quadripole"] is False
+    assert repetition(frame, settings)["ip"]["readings"] == 0
+
+    # Without repeats both read alike; a quadripole on another line is another quadripole.
+    once = _fitted([1.0, 0.5], [(0.0, 10.0, 20.0, 30.0)] * 2).assign(line_id=["L1", "L2"])
+    record = repetition(once, settings)["dc"]
+    assert record["quadripoles"] == 2
+    assert record["objective_normalised_rms"] == pytest.approx(
+        record["objective_normalised_rms_one_vote_per_quadripole"]
+    )

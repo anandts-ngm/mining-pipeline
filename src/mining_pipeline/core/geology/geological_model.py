@@ -256,6 +256,9 @@ class UnitSpec:
     age_uncertainty_basis: str = ""
     #: Why the unit sits where it does in the stack: its interval, or an assumption by kind.
     stack_basis: str = ""
+    #: Where the map's polygons of this code disagree on description or age, every variant
+    #: (description, age text, kind, area in the block, the rows giving it); empty otherwise.
+    variants: tuple[dict[str, Any], ...] = field(default=(), compare=False)
 
     @property
     def age_label(self) -> str:
@@ -427,29 +430,109 @@ def classify_log(description) -> str:
     return "unknown"
 
 
+#: Two logged intervals adjoin where one ends within this distance of the next one's start: one
+#: centimetre, finer than any depth a log records (judgement), so only adjoining intervals do.
+LOG_ADJOINING_M = 0.01
+
+
 def hole_summary(intervals) -> dict[str, Any]:
-    """Cover thickness and first bedrock class of one hole's log, top down."""
+    """Cover along the hole and first bedrock class of one hole's log, top down.
+
+    The cover's base is ``logged`` only where the log runs without a break from the collar
+    through classified cover (or none) to its first classified rock: rock logged from the collar
+    is confirmed exposure. Where the log starts below the collar, skips a stretch, or reaches its
+    first rock through an interval it cannot classify, the base lies somewhere between the last
+    cover reached without a break and the first rock (``bracketed``, ``cover_min_m`` to
+    ``cover_max_m``), which pins nothing.
+    """
 
     rows = intervals.sort_values("from_m").to_dict("records")
     cover_to = 0.0
+    reached = 0.0
+    continuous = True
     bedrock = "unknown"
     bedrock_from = float("nan")
-    seen_rock = False
     for row in rows:
+        start = float(row.get("from_m") or 0.0)
+        end = float(row.get("to_m") or start)
+        if abs(start - reached) > LOG_ADJOINING_M:
+            continuous = False
+        reached = max(reached, end)
         kind = classify_log(row.get("description"))
-        if kind == "cover" and not seen_rock:
-            cover_to = float(row.get("to_m") or cover_to)
+        if kind == "cover":
+            if continuous:
+                cover_to = end
             continue
         if kind == "unknown":
+            continuous = False
             continue
-        seen_rock = True
         bedrock = kind
-        bedrock_from = float(row.get("from_m") or cover_to)
+        bedrock_from = start
         break
-    return {"cover_thickness_m": cover_to, "bedrock_class": bedrock, "bedrock_from_m": bedrock_from}
+    logged = bedrock != "unknown" and continuous
+    return {
+        "cover_thickness_m": cover_to if logged else float("nan"),
+        "bedrock_class": bedrock,
+        "bedrock_from_m": bedrock_from,
+        "cover_contact": "logged" if logged else "bracketed",
+        "cover_min_m": cover_to,
+        "cover_max_m": bedrock_from,
+    }
 
 
 # --------------------------------------------------------------------------- inputs
+
+
+def _unit_variants(code: str, rows, description_columns, age_column):
+    """One code's polygons ordered by what they say, and the variants of what they say.
+
+    A map can give one code different descriptions or ages in different polygons. The order
+    of the rows in the file carries no geological information, so it must not choose which
+    one describes the unit: the variant covering the largest mapped area inside the block
+    does (ties by its text), and its rows come first, largest first, so every first-row
+    reading (name, colour) follows it too. Every variant is returned with the rows giving it,
+    so a conflict is reported, not hidden. The largest-area rule is a judgement standing in
+    for a reviewed code-to-unit legend, which the map does not supply."""
+
+    def text(row, column) -> str:
+        value = row[column]
+        return "" if value is None or value != value else str(value)
+
+    area = rows.geometry.area
+    variant_of = {
+        label: (
+            " ".join(text(row, column) for column in description_columns),
+            text(row, age_column) if age_column else "",
+        )
+        for label, row in rows.iterrows()
+    }
+    totals: dict[tuple[str, str], float] = {}
+    for label, variant in variant_of.items():
+        totals[variant] = totals.get(variant, 0.0) + float(area[label])
+    ranked = sorted(totals, key=lambda variant: (-totals[variant], variant))
+    rank = {variant: i for i, variant in enumerate(ranked)}
+    order = sorted(
+        rows.index, key=lambda label: (rank[variant_of[label]], -float(area[label]), str(label))
+    )
+    variants = [
+        {
+            "description": description,
+            "age": age,
+            "kind": classify_unit(code, description, age),
+            "area_ha": round(totals[(description, age)] / 1e4, 4),
+            # The map's own row labels, as plain numbers or text for the manifest.
+            "rows": sorted(
+                (
+                    label.item() if hasattr(label, "item") else label
+                    for label, v in variant_of.items()
+                    if v == (description, age)
+                ),
+                key=str,
+            ),
+        }
+        for description, age in ranked
+    ]
+    return rows.loc[order], variants
 
 
 def prepare_units(geology, extent):
@@ -476,14 +559,11 @@ def prepare_units(geology, extent):
     units: list[UnitSpec] = []
     dissolved = []
     stack_ages: list[float] = []
-    for code, group in groups:
+    for code, rows in groups:
+        group, variants = _unit_variants(str(code), rows, description_columns, age_column)
         geometry = group.geometry.union_all()
-        description = " ".join(
-            str(group[_column(geology, (c,))].iloc[0]) for c in description_columns
-        )
-        age_value = group[age_column].iloc[0] if age_column else None
-        age_text = "" if age_value is None or age_value != age_value else str(age_value)
-        kind = classify_unit(str(code), description, age_text)
+        description, age_text = variants[0]["description"], variants[0]["age"]
+        kind = variants[0]["kind"]
         colour, colour_source = unit_colour(group, geology, kind, age_text)
         interval, term = read_unit_age(age_text)
         numeric = chronostratigraphy.read_numeric_age(age_text)
@@ -525,6 +605,7 @@ def prepare_units(geology, extent):
                 age_uncertainty_ma=numeric.uncertainty_ma if numeric else None,
                 age_uncertainty_basis=numeric.uncertainty_basis if numeric else "",
                 stack_basis=stack_basis,
+                variants=tuple(variants) if len(variants) > 1 else (),
             )
         )
         dissolved.append({"code": str(code), "geometry": geometry})
@@ -830,6 +911,16 @@ def cover_model(cover_units, polygons, drill_summary, settings: ModelSettings = 
             "state": "accepted",
         }
         observations.append(record)
+        if row.get("cover_contact", "logged") != "logged":
+            # The log brackets the cover's base without placing it: a censored constraint, which
+            # this model cannot honour, so it pins nothing (and forces no thickness at all).
+            record["state"] = "withheld_bracketed_contact"
+            record["logged_cover_m"] = None
+            record["cover_bracket_along_hole_m"] = [
+                float(row["cover_min_m"]),
+                float(row["cover_max_m"]),
+            ]
+            continue
         if not all(math.isfinite(v) for v in (x, y, depth)) or depth < 0:
             record["state"] = "withheld_invalid_values"
             issues.append({"kind": "invalid_log_values", "hole_ids": [record["hole_id"]]})
@@ -1060,31 +1151,85 @@ def drill_constraints(units, historical, terrain_of, extent_xy=None):
                 if elevation is not None and math.isfinite(float(elevation))
                 else float("nan")
             )
+        along = summary["cover_thickness_m"]
+        contact = _cover_contact(collar, ground, summary, terrain_of)
         summaries.append(
             {
                 "hole_id": collar["hole_id"],
                 "label": collar.get("label", ""),
-                "easting": x,
-                "northing": y,
-                "ground_m": ground,
+                "collar_easting": x,
+                "collar_northing": y,
+                "collar_ground_m": ground,
                 **summary,
+                "logged_cover_along_hole_m": along,
+                **contact,
             }
         )
-        if cover_units and math.isfinite(ground) and summary["bedrock_class"] != "unknown":
-            thickness = float(summary["cover_thickness_m"])
+        if (
+            cover_units
+            and math.isfinite(contact["ground_m"])
+            and summary["bedrock_class"] != "unknown"
+            and summary["cover_contact"] == "logged"
+        ):
+            thickness = float(contact["cover_thickness_m"])
             rows.append(
                 {
-                    "easting": x,
-                    "northing": y,
-                    "elevation_m": ground - thickness,
+                    "easting": contact["easting"],
+                    "northing": contact["northing"],
+                    "elevation_m": contact["ground_m"] - thickness,
                     "unit": cover_units[0].code,
                     "nugget": ModelSettings().hard_nugget,
-                    "basis": f"hole {collar.get('label', collar['hole_id'])}: cover {thickness:.0f} m, then {summary['bedrock_class']} (pins the cover thickness)",
+                    "basis": f"hole {collar.get('label', collar['hole_id'])}: cover {thickness:.0f} m, then {summary['bedrock_class']} (pins the cover thickness; {contact['trajectory_basis']})",
                     "source": "historical log",
                     "hole_id": str(collar["hole_id"]),
                 }
             )
     return pd.DataFrame(rows), pd.DataFrame(summaries)
+
+
+def _direction(collar) -> tuple[float, float, str]:
+    """A collar's azimuth and dip (positive down), with how they were known."""
+
+    values = [collar.get(name) for name in ("azimuth_deg", "dip_deg")]
+    if all(v is not None and math.isfinite(float(v)) for v in values):
+        azimuth, dip = (float(v) for v in values)
+        return azimuth, dip, f"along the hole's nominal path, azimuth {azimuth:g}, dip {dip:g}"
+    return 0.0, 90.0, "hole direction not supplied: vertical assumed"
+
+
+def _cover_contact(collar, collar_ground: float, summary: dict, terrain_of) -> dict[str, Any]:
+    """Where a hole meets its first rock, and the cover's vertical thickness there.
+
+    A logged depth is measured along the hole, so an inclined hole meets the contact beside its
+    collar and above the logged depth: the contact lies on the hole's straight nominal path
+    (``trajectories.trace_points``), and the cover there is the ground at that point less the
+    contact's elevation. A hole whose direction is not supplied is read as vertical, and the
+    record says so. The cover's thickness is given only where the log places its base
+    (``cover_contact`` logged) and the ground at the contact is known.
+    """
+
+    from mining_pipeline.core.drilling import trajectories
+
+    x, y = float(collar["easting"]), float(collar["northing"])
+    azimuth, dip, basis = _direction(collar)
+    depth = float(summary["bedrock_from_m"])
+    located = {"easting": x, "northing": y, "ground_m": collar_ground}
+    elevation = float("nan")
+    if math.isfinite(depth) and math.isfinite(collar_ground):
+        point = trajectories.trace_points((x, y, collar_ground), azimuth, dip, [depth])[0]
+        elevation = float(point[2])
+        if dip != 90.0:
+            located = {
+                "easting": float(point[0]),
+                "northing": float(point[1]),
+                "ground_m": float(np.asarray(terrain_of([point[0]], [point[1]]), dtype=float)[0]),
+            }
+    logged = summary["cover_contact"] == "logged" and math.isfinite(located["ground_m"])
+    return {
+        **located,
+        "cover_thickness_m": located["ground_m"] - elevation if logged else float("nan"),
+        "trajectory_basis": basis,
+    }
 
 
 # --------------------------------------------------------------------------- assumption scenarios
@@ -1532,6 +1677,9 @@ def build_geological_model(
         )
     if len(bedrock_units) < 2 or not len(contacts):
         return None
+    # Every mapped cover unit is written as one undifferentiated cover layer (index 0, named by
+    # the youngest cover code), but each one's footprint feeds the cover thickness, so a cover
+    # unit that sorts second is never modelled as exposed bedrock.
     units = (*cover_units[:1], *bedrock_units)  # model order, youngest first
     index_of = {unit.code: index for index, unit in enumerate(units)}
 
@@ -1594,7 +1742,7 @@ def build_geological_model(
 
     def covered(bedrock_grid, scenario_settings):
         # The cover: a layer from the ground down to the thickness field; the bedrock beneath it.
-        cover = cover_model(cover_units[:1], polygons, drill_summary, scenario_settings)
+        cover = cover_model(cover_units, polygons, drill_summary, scenario_settings)
         thickness = (
             cover.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
             if cover_units
@@ -1989,6 +2137,13 @@ def build_geological_model(
         },
         "resolution": {"cell_m": cell, "nx": nx, "ny": ny, "nz": nz},
         "units": unit_rows,
+        "unit_variants": {
+            "basis": "where one code's polygons disagree on description or age, the variant "
+            "covering the largest mapped area in the block describes the unit (a judgement "
+            "standing in for a reviewed legend); row order in the map is not used",
+            "units": [{"code": u.code, "variants": list(u.variants)} for u in units if u.variants],
+            "kinds_disagree": [u.code for u in units if len({v["kind"] for v in u.variants}) > 1],
+        },
         "stack": [
             {"group": u.key, "relation": _relation(u, i, len(units))} for i, u in enumerate(units)
         ],
@@ -2012,6 +2167,11 @@ def build_geological_model(
             "contradictions and unstable predictions are explicitly unqualified. "
             "The correction returns continuously to the baseline at the radius",
             "assumed_thickness_m": settings.cover_thickness_m,
+            "mapped_cover_units": [unit.code for unit in cover_units],
+            "written_as_unit": cover_units[0].code if cover_units else None,
+            "internal_edges": "each mapped cover unit tapers from its own mapped edge, also where "
+            "it meets another cover unit (assumed; whether cover thins at a boundary between two "
+            "cover units is not established by the map)",
             "influence_radius_m": settings.log_influence_m,
             "holes_pinning": int(len(cover.pins)) if cover._inverse is not None else 0,
             "distinct_candidate_locations": int(len(cover.pins)),

@@ -306,3 +306,19 @@ def test_a_trend_of_too_few_native_pixels_is_not_counted():
         weights = mineral_features.pixel_weights(np.full((60, 60), pixel), CELL * CELL, (60, 60))
         parts = mineral_features.elongate_parts(anomalous, *limits, weights)[1]
         assert len(parts) == found, pixel
+
+
+def test_the_chance_test_says_what_its_surrogates_keep_and_what_they_do_not():
+    """SAT-08: the description promised the indicators' values and their correlations at
+    every lag, which the masked, thresholded and recombined anomaly maps do not keep."""
+
+    from mining_pipeline.core.remote_sensing import mineral_systems_null
+    from mining_pipeline.products import mineral_systems_sheets
+
+    doc = mineral_systems_null.__doc__ or ""
+    assert "keeps the values themselves" not in doc
+    assert "relative to this surrogate model" in doc
+    text = mineral_systems_sheets._null_statement(
+        {"null": {"draws": 999, "seed": 0, "null_best_share_p95": None, "zones": 0}}
+    )
+    assert "keeps the values" not in text and "overlaps are not kept" in text

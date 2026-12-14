@@ -485,8 +485,8 @@ def _notes(
 ) -> tuple[list[str], bool | None]:
     """Facts the owner needs before choosing the scene, and whether ASTER SWIR is usable."""
     from mining_pipeline.core.remote_sensing.thermal import (
-        ECOSTRESS_THREE_BAND_PERIOD,
         ecostress_acquired_bands,
+        ecostress_band_mode,
     )
 
     notes: list[str] = []
@@ -516,10 +516,16 @@ def _notes(
             "download the EMIT L2A granule too"
         )
     if product.sensor == "ECOSTRESS" and acquired is not None:
-        start, end = ECOSTRESS_THREE_BAND_PERIOD
-        if start <= acquired.date() < end:
-            bands = ", ".join(map(str, sorted(ecostress_acquired_bands(acquired.date()))))
+        mode = ecostress_band_mode(acquired.date())
+        bands = ", ".join(map(str, sorted(ecostress_acquired_bands(acquired.date()))))
+        if mode == "three":
             notes.append(f"three-band mode: emissivity only in bands {bands}")
+        elif mode == "mixed":
+            notes.append(
+                "acquired in the weeks of mixed three- and five-band modes (28 April to 17 May "
+                f"2023): emissivity known only in bands {bands} unless the granule records "
+                "five-band mode"
+            )
         if product.key == "ECO_L2T_LSTE" and not any(re.search(r"_Emis\d\.tif$", n) for n in names):
             notes.append(
                 "no band emissivity files (broadband EmisWB only): temperature context only"

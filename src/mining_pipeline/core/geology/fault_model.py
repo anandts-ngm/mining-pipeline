@@ -224,6 +224,11 @@ def join_faults(lines: Sequence[tuple[str, Any]], settings: FaultSettings) -> li
     for members in groups.values():
         lengths = [pieces[i][1].length for i in members]
         trend = stats.axial_mean([strikes[i] for i in members], lengths)[0]
+        if not math.isfinite(trend):
+            # Members whose strikes cancel have no common strike; the longest member's chord
+            # only orders them along the trace, and the joined fault's own strike decides
+            # whether it is modelled.
+            trend = strikes[max(members, key=lambda i: pieces[i][1].length)]
         direction = np.array([math.sin(math.radians(trend)), math.cos(math.radians(trend))])
         ordered = sorted(members, key=lambda i: float(np.mean(ends[i] @ direction)))
         coords: list[tuple[float, float]] = []
@@ -312,20 +317,34 @@ def read_faults(declaration: Path, *, epsg: int, extent, measured, settings: Fau
             if part.geom_type == "LineString" and part.length > 0:
                 suffix = f".{number + 1}" if len(parts) > 1 else ""
                 lines.append((f"{row.source_title}#{row.source_row}{suffix}", part))
-    joined = join_faults(lines, settings)
-    kept = [fault for fault in joined if fault.length_m >= settings.minimum_length_m]
+    kept, notes = modelled_faults(join_faults(lines, settings), settings)
+    return attach_measured(kept, measured, settings), notes
+
+
+def modelled_faults(joined: Sequence[Fault], settings: FaultSettings) -> tuple[list[Fault], list]:
+    """The joined faults that are modelled, numbered longest first, and notes on the rest:
+    those shorter than ``minimum_length_m`` and those whose strikes cancel, which have none."""
+
+    long_enough = [fault for fault in joined if fault.length_m >= settings.minimum_length_m]
+    kept = [fault for fault in long_enough if math.isfinite(fault.strike_deg)]
     notes = []
-    short = len(joined) - len(kept)
+    short = len(joined) - len(long_enough)
     if short:
         notes.append(
             f"{short} mapped fault(s) shorter than {settings.minimum_length_m:g} m inside the "
             "model block are not modelled"
         )
+    if len(long_enough) > len(kept):
+        notes.append(
+            f"{len(long_enough) - len(kept)} mapped fault(s) whose trace turns so that its "
+            "strikes cancel (equal lengths at right angles) have no strike and are not modelled: "
+            + ", ".join("+".join(fault.pieces) for fault in long_enough if fault not in kept)
+        )
     numbered = [
         dataclasses.replace(fault, fault_id=f"F{number:02d}")
         for number, fault in enumerate(kept, start=1)
     ]
-    return attach_measured(numbered, measured, settings), notes
+    return numbered, notes
 
 
 def fault_attitudes(

@@ -307,8 +307,9 @@ def ground_strike(ground: TrenchGround, footprint: _Footprint, search: TrenchSea
                 keep = length > 0
                 azimuths += list(np.degrees(np.arctan2(steps[keep, 0], steps[keep, 1])) % 180.0)
                 lengths += list(length[keep])
-        if azimuths:
-            mean, resultant = axial_mean(azimuths, lengths)
+        mean, resultant = axial_mean(azimuths, lengths) if azimuths else (math.nan, 0.0)
+        # Traces whose strikes cancel give no strike; the ground's own plane is used instead.
+        if math.isfinite(mean):
             return float(mean), "mapped traces", {
                 "segments": len(azimuths),
                 "length_m": round(float(np.sum(lengths)), 1),

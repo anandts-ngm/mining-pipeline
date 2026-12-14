@@ -47,9 +47,10 @@ class _Cooling:
         return {"beta": self.beta, "phi_d": self.phi_d, "phi_m": self.phi_m}
 
 
-def _settled_fits(nrms, model_norm, target):
+def _settled_fits(nrms, model_norm, target, settles=lambda beta: True):
     """``again`` for a settled-fit curve: each fit at a fixed trade-off has the misfit and model
-    norm the two functions give it, and every call is counted."""
+    norm the two functions give it, and settles within its iteration budget where ``settles``
+    says so; every call is counted."""
 
     calls = []
 
@@ -60,7 +61,7 @@ def _settled_fits(nrms, model_norm, target):
             "beta": beta,
             "phi_d": target * nrms(beta) ** 2,
             "history": {"phi_m": [model_norm(beta)]},
-            "iteration_limit_reached": False,
+            "iteration_limit_reached": not settles(beta),
             "trade_off": {"rule": "fixed"},
         }
         # Each fit's model is its own trade-off, so a test can tell which model a fit started from.
@@ -149,6 +150,95 @@ def test_a_first_settled_fit_at_the_target_ends_the_search():
     fit = _smoothest_at_target(again, _Cooling([2.0, 1.0, 0.5], target), target)
     assert fit is not None and calls == [2.0]
     assert fit.metadata["trade_off"]["rule"] == "landed_at_target"
+
+
+def test_a_fit_that_did_not_settle_is_not_kept_where_a_settled_one_can_be():
+    """IP-05: the misfit steps across the target, and every fit under it ran out of its
+    iteration budget before it settled. The fit kept is a settled one, the smoothest of those
+    closest to the target from above, not the unsettled fit the search ended on."""
+
+    target = 100.0
+
+    def nrms(beta):
+        return 1.23 if beta > 0.48 else 0.78
+
+    again, calls = _settled_fits(
+        nrms, lambda beta: 10.0 / np.sqrt(beta), target, settles=lambda beta: beta > 0.48
+    )
+    fit = _smoothest_at_target(again, _Cooling([7.0 / 2.0**k for k in range(30)], target), target)
+    assert fit is not None
+    trade_off = fit.metadata["trade_off"]
+    assert not fit.metadata["iteration_limit_reached"] and trade_off["settled"]
+    assert not trade_off["reached"] and trade_off["beta"] > 0.48
+    assert trade_off["beta"] == pytest.approx(max(calls))
+
+
+def test_an_unsettled_fit_turns_no_corner():
+    """IP-05: a fit that ran out of its budget at 3 looks like the flat arm of the L-curve after
+    a steep step; it is no settled point of the curve, so the search goes on and lands on the
+    settled fit at the target below it."""
+
+    target = 100.0
+    curve = {300.0: (10.0, 1.0), 30.0: (3.0, 2.0), 3.0: (2.9, 20.0), 0.3: (1.0, 5.0)}
+
+    def nearest(beta):
+        return curve[min(curve, key=lambda key: abs(np.log(key / beta)))]
+
+    again, calls = _settled_fits(
+        lambda beta: nearest(beta)[0],
+        lambda beta: nearest(beta)[1],
+        target,
+        settles=lambda beta: not np.isclose(beta, 3.0),
+    )
+    fit = _smoothest_at_target(again, _Cooling([300.0, 150.0], target), target)
+    assert fit is not None
+    trade_off = fit.metadata["trade_off"]
+    assert trade_off["rule"] == "landed_at_target" and trade_off["reached"]
+    assert trade_off["beta"] == pytest.approx(0.3) and trade_off["settled"]
+
+
+def test_a_search_in_which_no_fit_settled_says_so():
+    """IP-05: no fit of the search settled within its budget; the fit kept carries that, and
+    its own record says it stopped at its iteration limit."""
+
+    target = 100.0
+    again, _calls = _settled_fits(
+        _smooth_curve, lambda beta: 10.0 / np.sqrt(beta), target, settles=lambda beta: False
+    )
+    fit = _smoothest_at_target(again, _Cooling([3.0, 1.5], target), target)
+    assert fit is not None
+    trade_off = fit.metadata["trade_off"]
+    assert trade_off["settled"] is False and "settled" in trade_off["unresolved"]
+    assert fit.metadata["iteration_limit_reached"]
+
+
+def test_a_fit_that_spent_its_iterations_is_not_labelled_as_reaching_its_target():
+    """IP-05: a misfit within the tolerance does not show that a fit converged. A fit that spent
+    its iteration budget is labelled by that, as a magnetic fit is, and is held to diagnostic
+    use; a settled fit at its target, and invalid numerics, keep their labels."""
+
+    from mining_pipeline.core.ip.model_support import electrical_model_support
+    from mining_pipeline.core.ip.solvers import fit_metrics
+
+    settings = InversionSettings()
+    observed = np.linspace(1.0, 2.0, 20)
+    at_target = observed + 0.1 * np.where(np.arange(20) % 2, 1.0, -1.0)
+    sigma = np.full(20, 0.1)
+    spent = fit_metrics(observed, at_target, sigma, iterations=20, limit=20, settings=settings)
+    assert spent["normalised_rms"] == pytest.approx(1.0)
+    assert spent["status"] == "ITERATION_LIMIT" and spent["iteration_limit_reached"]
+    settled = fit_metrics(observed, at_target, sigma, iterations=7, limit=20, settings=settings)
+    assert settled["status"] == "FIT_TARGET_REACHED"
+    invalid = fit_metrics(observed, at_target * np.nan, sigma, iterations=20, limit=20,
+                          settings=settings)  # fmt: skip
+    assert invalid["status"] == "INVALID_NUMERICS"
+    metadata = {
+        "dc": spent,
+        "ip": settled,
+        "depth_of_investigation": {"ip": {"usable": True}, "threshold": 0.4},
+    }
+    support = electrical_model_support(metadata)
+    assert not support.eligible and "DC fit ITERATION_LIMIT" in support.decision_basis
 
 
 def test_the_corner_ignores_iterates_that_coincide_and_the_turn_out_of_a_stalled_start():

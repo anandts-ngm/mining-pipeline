@@ -53,30 +53,50 @@ IRR_RANGE = (0.0, 10.0)
 _BISECTIONS = 60
 
 
-def annuity(rate, years) -> np.ndarray:
-    """The value at time 0 of 1 a year paid at the end of each of ``years`` years."""
+def annuity(rate, years, *, stable: bool = False) -> np.ndarray:
+    """The value at time 0 of 1 a year paid at the end of each of ``years`` years.
+
+    By default ``(1 - (1 + r)^-L) / r``, and ``L`` where the rate is under 1e-12. Just above that
+    switch the two nearly equal terms cancel, which magnifies rounding by about ``1 / (L r)``: at
+    a rate of 1e-12 a 20-year annuity comes out 9e-5 too large (audit finding NUM-01).
+    ``stable`` evaluates it as ``-expm1(-L log1p(r)) / r``, accurate to rounding at every rate,
+    and ``L`` at zero. It moves the value at ordinary rates in the last bits only, but it is a
+    numerical-method change, so it stays off until the owner approves it.
+    """
 
     rate = np.asarray(rate, dtype=float)
     years = np.asarray(years, dtype=float)
+    if stable:
+        zero = rate == 0.0
+        nonzero = np.where(zero, 1.0, rate)
+        return np.where(zero, years, -np.expm1(-years * np.log1p(nonzero)) / nonzero)
     flat = np.abs(rate) < 1e-12
     safe = np.where(flat, 1.0, rate)
     return np.where(flat, years, (1.0 - (1.0 + safe) ** -years) / safe)
 
 
 def present_value(
-    rate, *, capital, construction_years: int, annual, life, closure, lead_years: float
+    rate,
+    *,
+    capital,
+    construction_years: int,
+    annual,
+    life,
+    closure,
+    lead_years: float,
+    stable: bool = False,
 ) -> np.ndarray:
     """The value, ``lead_years`` before construction starts, of a mine whose ``capital`` is spent
     evenly over ``construction_years`` years, which then yields ``annual`` a year for ``life``
     years, and whose ``closure`` falls at the end of the life. With no lead it is the value at
-    the start of construction."""
+    the start of construction. ``stable`` is :func:`annuity`'s."""
 
     rate = np.asarray(rate, dtype=float)
     discount = 1.0 / (1.0 + rate)
     built = construction_years
     at_construction = (
-        -np.asarray(capital) / built * annuity(rate, built)
-        + np.asarray(annual) * annuity(rate, life) * discount**built
+        -np.asarray(capital) / built * annuity(rate, built, stable=stable)
+        + np.asarray(annual) * annuity(rate, life, stable=stable) * discount**built
         - np.asarray(closure) * discount ** (built + np.asarray(life))
     )
     return at_construction * discount**lead_years

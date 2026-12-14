@@ -147,7 +147,7 @@ def _timestamp(date: datetime, token: str, path: Path) -> datetime:
             hour=int(whole[:2]),
             minute=int(whole[2:4]),
             second=int(whole[4:]),
-            microsecond=int(float(f"0.{fraction or '0'}") * 1e6),
+            microsecond=corrections.fraction_microseconds(fraction),
         )
     except ValueError as exc:
         raise MagneticCampaignError(

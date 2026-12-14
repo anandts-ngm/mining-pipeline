@@ -27,6 +27,7 @@ from mining_pipeline.core.interpretation.posterior_weight import (
     IGNORED,
     NO_FIELD,
     cell_information,
+    estimate_check,
     information_record,
     not_read,
     posterior_reading,
@@ -232,7 +233,12 @@ def magnetic_members(
                     inside, np.asarray(mesh.cell_data[ratio_field], dtype=float)[safe], np.nan
                 )
                 information = cell_information(ratio)
-                posterior_record = information_record(ratio_field, ratio, support)
+                posterior_record = information_record(
+                    ratio_field,
+                    ratio,
+                    support,
+                    estimate_check(scope_metadata(Path(path).parent), item["kind"]),
+                )
             else:
                 posterior_record = not_read(NO_FIELD.format(field=ratio_field))
             states = []

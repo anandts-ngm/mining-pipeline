@@ -34,6 +34,49 @@ def at_full_scale(m_mv_v) -> np.ndarray:
     return (values <= lower + 0.005) | (values >= upper - 0.005)
 
 
+#: How far a reading's stored total M may lie from the duration-weighted mean of its stored
+#: windows and still close (``window_closure``), in mV/V. An estimate from the data: of the
+#: 26,027 readings of the IRIS files at Buduunkhad, Nudengiin Khar and Nergui Undur
+#: (14 December 2026), all but 126 close within 0.005 mV/V, the rounding of float32 values the
+#: receiver averages, none differs by between 0.01 and 0.1, and 37 differ by more, 28 of them
+#: with a window at or past a limit of the range, where M is the mean of stacks clipped to the
+#: range and the windows are not.
+WINDOW_CLOSURE_TOLERANCE_MV_V = 0.01
+#: The reconstructed mean, the stored total less it, and what that says (``window_closure``).
+WINDOW_CLOSURE_FIELDS = ("m_window_mean_mv_v", "m_window_closure_mv_v", "m_window_closure")
+
+
+def window_closure(m_mv_v, windows_ms, window_m_mv_v):
+    """Each reading's stored total chargeability set against the duration-weighted mean of its
+    stored windows, as ``WINDOW_CLOSURE_FIELDS``: the mean (``nan`` with no window of any
+    length), the total less it, and ``closes`` within ``WINDOW_CLOSURE_TOLERANCE_MV_V``,
+    ``window at or past range limit`` where it does not and a window lies at or past a limit
+    of the receiver's range (stacks the receiver clipped), ``differs`` otherwise, or
+    ``no windows``.
+
+    A diagnostic of the record only: why a total and its windows disagree is not known from
+    the file, so the stored total stays the reading's chargeability and nothing is set aside
+    or weighted by it."""
+
+    recorded = np.asarray(m_mv_v, dtype=float)
+    means = np.full(len(recorded), np.nan)
+    beyond = np.zeros(len(recorded), dtype=bool)
+    for row, (durations, values) in enumerate(zip(windows_ms, window_m_mv_v, strict=True)):
+        durations, values = np.asarray(durations, float), np.asarray(values, float)
+        timed = durations > 0
+        if timed.any() and np.isfinite(values[timed]).all():
+            means[row] = float((durations[timed] * values[timed]).sum() / durations[timed].sum())
+            beyond[row] = bool(at_full_scale(values[timed]).any())
+    difference = recorded - means
+    closes = np.abs(difference) <= WINDOW_CLOSURE_TOLERANCE_MV_V
+    disposition = np.select(
+        [np.isnan(means), closes, beyond],
+        ["no windows", "closes", "window at or past range limit"],
+        default="differs",
+    )
+    return means, difference, disposition
+
+
 _HEADER = struct.Struct("<I c 1024s")
 
 

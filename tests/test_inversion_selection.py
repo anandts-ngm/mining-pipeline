@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.magnetics import numerical_inversion as inversion
+from mining_pipeline.core.magnetics import observation_tables
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
 
 EPSG = 32649
@@ -118,7 +119,7 @@ def test_exported_residuals_use_the_actual_averaged_receiver_positions(survey_fr
             inversion_observation_selection="block",
         ),
     )
-    path = inversion._write_residuals(
+    path = observation_tables.write_residuals(
         survey_frame,
         prepared["indices"],
         prepared["observed"],
@@ -132,7 +133,94 @@ def test_exported_residuals_use_the_actual_averaged_receiver_positions(survey_fr
     assert np.allclose(residuals["gps_altitude_m"], prepared["locations"][:, 2])
     assert np.allclose(residuals["uncertainty_nt"], prepared["uncertainty"])
     assert np.allclose(residuals["residual_nt"], 1.0)
-    assert not np.allclose(residuals.geometry.y, residuals["source_northing_m"], rtol=0, atol=0.01)
+    assert not np.allclose(
+        residuals.geometry.y, residuals["representative_northing_m"], rtol=0, atol=0.01
+    )
+
+
+def _two_line_bin(survey_frame, tmp_path, order):
+    """MAG-06: the readings of one 25 m bin crossing two lines, one of them extreme."""
+
+    import geopandas as gpd
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    frame = survey_frame.copy()
+    # The second line flown a metre beside the first, as a repeat or a crossing would be.
+    x = np.where(frame["line_id"].eq("MAG-L002"), 683_001.0, frame.geometry.x)
+    frame = frame.set_geometry(gpd.points_from_xy(x, frame.geometry.y, crs=frame.crs))
+    frame["source_file"] = "flight.csv"
+    frame["source_line"] = np.arange(len(frame))
+    frame["timestamp"] = pd.Timestamp("2026-12-04T03:00:00Z") + pd.to_timedelta(
+        np.arange(len(frame)), unit="s"
+    )
+    inside = (frame.geometry.x < 683_050.0) & (frame.geometry.y.between(5_450_500.0, 5_450_501.0))
+    frame.loc[inside[inside].index[0], "levelled_nt"] = 900.0
+    frame = frame.iloc[order].reset_index(drop=True)
+    settings = CampaignSettings(
+        target_epsg=EPSG, max_inversion_observations=10_000, inversion_observation_selection="block"
+    )
+    prepared = inversion._prepare(frame, settings)
+    residuals = observation_tables.write_residuals(
+        frame,
+        prepared["indices"],
+        prepared["observed"],
+        prepared["observed"] - 1.0,
+        tmp_path / "residuals.parquet",
+        prepared=prepared,
+    )
+    members = observation_tables.write_members(frame, prepared, tmp_path / "members.parquet")
+    return frame, prepared, pd.read_parquet(residuals), pd.read_parquet(members)
+
+
+def test_a_bin_s_row_states_bin_facts_and_its_members_are_listed_with_their_weights(
+    survey_frame, tmp_path
+):
+    frame, prepared, residuals, members = _two_line_bin(
+        survey_frame, tmp_path, np.arange(len(survey_frame))
+    )
+    # Nothing of one reading is left under a name that reads as the bin's.
+    for column in ("line_id", "levelled_nt", "source_line", "timestamp", "igrf_total_nt"):
+        assert column not in residuals
+        assert f"representative_{column}" in residuals
+    counts = np.bincount(prepared["source_row_to_observation"])
+    assert residuals["readings_in_observation"].tolist() == counts.tolist()
+    assert residuals["observation"].tolist() == list(range(len(residuals)))
+    assert (residuals["lines_in_observation"] >= 1).all()
+    assert (residuals["lines_in_observation"] > 1).any()
+    # Every reading behind an observation is listed once, and its weighted mean less the removed
+    # level is the observed value the fit took.
+    assert len(members) == len(frame)
+    assert sorted(members["source_line"]) == sorted(frame["source_line"])
+    rebuilt = (
+        members.assign(weighted=members["weight"] * members["levelled_nt"])
+        .groupby("observation")["weighted"]
+        .sum()
+        .sort_index()
+        .to_numpy()
+        - prepared["removed_median_nt"]
+    )
+    assert rebuilt == pytest.approx(residuals["observed_nt"].to_numpy(), abs=1e-9)
+    assert members.groupby("observation")["weight"].sum().to_numpy() == pytest.approx(1.0)
+
+
+def test_a_bin_s_facts_do_not_depend_on_the_order_of_its_readings(survey_frame, tmp_path):
+    forward = _two_line_bin(survey_frame, tmp_path / "a", np.arange(len(survey_frame)))
+    reverse = _two_line_bin(survey_frame, tmp_path / "b", np.arange(len(survey_frame))[::-1])
+
+    def facts(result):
+        _frame, _prepared, residuals, _members = result
+        table = residuals[
+            [
+                "easting_m",
+                "northing_m",
+                "observed_nt",
+                "readings_in_observation",
+                "lines_in_observation",
+            ]
+        ]
+        return table.sort_values(["easting_m", "northing_m"]).round(9).to_numpy()
+
+    assert facts(forward) == pytest.approx(facts(reverse))
 
 
 def test_leave_one_line_out_caps_the_number_of_held_out_lines():

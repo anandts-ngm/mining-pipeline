@@ -84,6 +84,7 @@ from mining_pipeline.core.geostatistics import (
     KrigingSystem,
     NormalScore,
     covariance_components,
+    declustering_phase_record,
     declustering_weights,
     experimental_variogram,
     fit_anisotropic_variogram,
@@ -678,13 +679,16 @@ def _fit_element(
     # as its interval on the others' transform.
     below_limit = ~detected & np.isfinite(upper) & (upper > 0)
     counted = detected | below_limit
-    weights = declustering_weights(xyz[counted], cell)
-    transform = censored_normal_score(
-        lower[detected],
-        upper[below_limit],
-        measured_weights=weights[detected[counted]],
-        limit_weights=weights[below_limit[counted]],
-    )
+
+    def transform_of(weights):
+        return censored_normal_score(
+            lower[detected],
+            upper[below_limit],
+            measured_weights=weights[detected[counted]],
+            limit_weights=weights[below_limit[counted]],
+        )
+
+    transform = transform_of(declustering_weights(xyz[counted], cell))
     bottom = transform.forward(lower)
     top = np.maximum(bottom, transform.forward(np.where(np.isnan(upper), np.inf, upper)))
     interval = top - bottom > 1e-12
@@ -788,6 +792,9 @@ def _fit_element(
             "lower_tail_log_slope": transform.lower_slope,
             "upper_tail_log_slope": transform.upper_slope,
             "declustered_median": float(transform.back(np.asarray(0.0))),
+            "declustering_phase": declustering_phase_record(
+                xyz[counted], cell, transform_of, lower[detected]
+            ),
             "prior_share_above": {
                 f"{c:g}": float(transform.exceedance(c, 0.0, 1.0)) for c in cutoffs
             },

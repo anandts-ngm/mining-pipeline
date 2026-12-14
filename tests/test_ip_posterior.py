@@ -221,6 +221,48 @@ def test_a_checkpointed_posterior_is_reused_and_the_fits_do_not_depend_on_it(
     assert len(list(tmp_path.rglob("dc_posterior_*.npz"))) == 1
 
 
+def test_a_checkpointed_posterior_of_other_settings_or_a_lowered_rank_is_not_reused(tmp_path):
+    """NUM-02: a checkpoint is reused only where the estimate it holds is the one the requested
+    settings give; one made at a rank memory lowered, or under other settings, is estimated
+    again in both orders of cold and warm."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.core.ip.checkpoints import cached_spread
+    from mining_pipeline.core.linearised_posterior import PosteriorSettings, SpreadEstimate
+
+    requested = SimpleNamespace(
+        posterior_sd=True, posterior_max_rank=64, posterior_period_cells=8, posterior_check_cells=16
+    )
+
+    def estimate(used: int, max_rank: int = 64) -> SpreadEstimate:
+        blocks = np.full((4, 1, 1), 0.2 if used >= 64 else 0.6)
+        record = {
+            "settings": PosteriorSettings(max_rank=max_rank).record(),
+            "data_directions": {"rank_cap": {"settings": max_rank, "used": used}},
+        }
+        return SpreadEstimate(blocks, np.ones((4, 1, 1)), record)
+
+    computed = []
+
+    def compute(value):
+        def run():
+            computed.append(value)
+            return value
+
+        return run
+
+    for stale in (estimate(32), estimate(64, max_rank=32)):
+        folder = tmp_path / str(len(computed))
+        cached_spread(folder, "key", "dc", requested, compute(stale))
+        fresh = estimate(64)
+        loaded = cached_spread(folder, "key", "dc", requested, compute(fresh))
+        assert loaded is fresh and computed[-1] is fresh
+        again = cached_spread(folder, "key", "dc", requested, compute(estimate(64)))
+        np.testing.assert_array_equal(again.blocks, fresh.blocks)
+        assert computed[-1] is fresh, "a valid checkpoint is reused, not estimated again"
+
+
 def test_ensemble_members_estimate_no_posterior(monkeypatch):
     from mining_pipeline.core.ip import ensemble
 

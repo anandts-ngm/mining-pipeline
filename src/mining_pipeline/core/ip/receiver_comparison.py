@@ -59,14 +59,19 @@ def line_definition(line) -> dict[str, Any] | None:
 def window_mean(values: np.ndarray, windows_ms: Sequence[Sequence[float]], interval) -> np.ndarray:
     """Each row of stored decay window ``values`` as its mean over ``interval`` (start, end in
     ms after turn-off), each window's value held over its own time; ``nan`` for a row whose
-    windows leave part of the interval uncovered or hold no value where it lies."""
+    windows leave part of the interval uncovered or hold no value where it lies, and for every
+    row where windows overlap inside it, since a moment observed twice does not make up for
+    one never observed."""
 
     starts, ends = (np.asarray(side, dtype=float) for side in zip(*windows_ms, strict=True))
     low, high = (float(value) for value in interval)
-    overlap = np.clip(np.minimum(ends, high) - np.maximum(starts, low), 0.0, None)
+    first, last = np.maximum(starts, low), np.minimum(ends, high)
+    overlap = np.clip(last - first, 0.0, None)
     values = np.asarray(values, dtype=float)
     used = overlap > 0
-    if not math.isclose(float(overlap.sum()), high - low, rel_tol=1e-9):
+    order = np.argsort(first[used], kind="stable")
+    edges = np.r_[low, last[used][order]], np.r_[first[used][order], high]
+    if not used.any() or not np.allclose(*edges, rtol=0.0, atol=1e-9 * (high - low)):
         return np.full(len(values), np.nan)
     good = np.isfinite(values[:, used]).all(axis=1)
     mean = (np.nan_to_num(values) * overlap).sum(axis=1) / (high - low)

@@ -467,6 +467,41 @@ def _text(value) -> str:
     return str(value).strip()
 
 
+def _one_pole_per_record(kept: list[dict[str, Any]], geometries: list, start: int):
+    """Merge, in place from ``start``, the versions of one field record that agree on what was
+    measured: one record is one observation, so versions whose edits changed only a note (synced
+    twice with the same edit time, so neither replaces the other) give one pole, with
+    ``merged_rows`` counting them. Versions whose type or attitude differ stay apart, as the
+    record's alternatives. Returns both lists of versions, each with its captures."""
+
+    def capture(row: dict[str, Any]) -> str:
+        return f"{row['source_file']} | {row['source_layer']} | row {row['source_row']}"
+
+    groups: dict[str, list[int]] = {}
+    for index in range(start, len(kept)):
+        label = kept[index].get("edit_record")
+        if label is not None and label == label:
+            groups.setdefault(str(label), []).append(index)
+    one_attitude, differing, drop = [], [], set()
+    for indices in groups.values():
+        measured = {
+            (kept[i]["type"], kept[i]["dip_direction_deg"], kept[i]["dip_deg"]) for i in indices
+        }
+        record = {
+            "identifier": kept[indices[0]]["identifier"],
+            "captures": [capture(kept[i]) for i in indices],
+        }
+        if len(measured) == 1 and len(indices) > 1:
+            kept[indices[0]]["merged_rows"] = len(indices)
+            drop.update(indices[1:])
+            one_attitude.append(record)
+        elif len(measured) > 1:
+            differing.append(record)
+    for index in sorted(drop, reverse=True):
+        del kept[index], geometries[index]
+    return one_attitude, differing
+
+
 def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurements:
     """Every declared measurement layer's and trench log's attitudes in ``epsg``, as grid dip
     direction and dip."""
@@ -496,6 +531,8 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
             else [""] * len(frame)
         )
         correction = _grid_correction(item, frame, epsg)
+        records = frame["edit_record"].tolist() if "edit_record" in frame else [None] * len(frame)
+        first_kept = len(kept)
         read = reasons = 0
         corrected: list[str] = []
         no_attitude: Counter = Counter()
@@ -556,9 +593,11 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                     "merged_rows": 1,
                     "georeference": "recorded",
                     "position_sd_m": math.nan,
+                    "edit_record": records[position],
                 }
             )
             geometries.append(point)
+        one_attitude, differing = _one_pole_per_record(kept, geometries, first_kept)
         sources.append(
             {
                 "title": item.title,
@@ -567,8 +606,10 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                 "rows": len(frame),
                 **merging,
                 "rows_of_declared_types": read,
-                "kept": read - reasons,
+                "kept": len(kept) - first_kept,
                 "set_aside": reasons,
+                "versions_one_attitude": one_attitude,
+                "versions_differing_attitude": differing,
                 "corrected": corrected,
                 "no_attitude": dict(sorted(no_attitude.items())),
                 "undeclared_type_values": dict(sorted(untyped.items())),
@@ -579,6 +620,8 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                 "basis": item.basis,
             }
         )
+    for row in kept:
+        row.pop("edit_record", None)
     trench_rows, trench_sources = _trench_planes(spec, base, epsg)
     kept += trench_rows
     geometries += [Point(row["easting"], row["northing"]) for row in trench_rows]

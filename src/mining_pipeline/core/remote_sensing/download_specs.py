@@ -458,9 +458,19 @@ def _ecostress_l2t(plan: _Plan, files: list[_Found]) -> None:
         for item in parts.values():
             plan.skip(item.path, reason)
         return
+    from mining_pipeline.core.remote_sensing.thermal import ecostress_band_mode
+
+    mixed = ecostress_band_mode(name.acquired.date()) == "mixed"
     for part, item in parts.items():
         if part not in roles:
-            plan.skip(item.path, f"ECOSTRESS {part} layer: not read by the thermal processing")
+            plan.skip(
+                item.path,
+                f"ECOSTRESS {part} layer: acquired in the weeks of mixed three- and five-band "
+                "modes, so whether its band was measured needs the granule's own record of its "
+                "mode (declare band_mode and band_mode_basis)"
+                if mixed and re.fullmatch(r"Emis[13](_err)?", str(part))
+                else f"ECOSTRESS {part} layer: not read by the thermal processing",
+            )
     encodings = {
         key: _raster_encoding(item.path)
         for key, item in chosen.items()

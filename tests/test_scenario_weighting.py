@@ -226,3 +226,27 @@ def test_a_single_logged_hole_has_no_structure_free_forecast():
     assert held_out_scores(table.iloc[:0]) == dict.fromkeys(
         ("weighted", "equal", "structure_free", "beats", "finding")
     )
+
+
+def test_weights_that_beat_equal_weights_but_not_the_proportions_claim_no_skill():
+    """STR-07: the log weights may forecast held-out holes better than equal weights and still
+    worse than the other holes' logged proportions. The weights are then applied, but the
+    negative result stands beside them: no beat is claimed and the finding says why."""
+
+    import pandas as pd
+
+    from mining_pipeline.core.geology.scenario_weighting import held_out_scores
+
+    scored = pd.DataFrame(
+        {
+            "hole_id": ["A", "B", "C"],
+            "brier_posterior": [0.60, 0.70, 0.65],
+            "brier_prior": [0.80, 0.85, 0.75],
+            "brier_null": [0.40, 0.45, 0.50],
+        }
+    )
+    scores = held_out_scores(scored)
+    assert scores["weighted"] < scores["equal"]
+    assert scores["beats"] is False
+    assert "does not beat a structure-free forecast" in scores["finding"]
+    assert "over 3 held-out holes" in scores["finding"]

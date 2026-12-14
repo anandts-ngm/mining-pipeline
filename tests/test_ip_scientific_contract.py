@@ -186,16 +186,20 @@ def test_public_default_frame_columns_values_and_metadata_stay_compatible(tmp_pa
     expected_metadata, expected = iris_binary._read_elrec_bin(source)
     metadata, frame = read_elrec_bin(source, cache_root=tmp_path / "cache")
     assert metadata == expected_metadata
-    # The reader adds what it derives from the native values: their validity and the readings
-    # at a limit of the receiver's range, which QC sets aside.
-    assert list(frame.columns) == list(expected.columns) + [
-        "normalization_valid",
-        FULL_SCALE_FIELD,
-    ]
+    # The reader adds what it derives from the native values: their validity, each stored
+    # total set against the mean of its windows, and the readings at a limit of the receiver's
+    # range, which QC sets aside.
+    derived = ["normalization_valid", *iris_binary.WINDOW_CLOSURE_FIELDS, FULL_SCALE_FIELD]
+    assert list(frame.columns) == list(expected.columns) + derived
     assert frame[FULL_SCALE_FIELD].tolist() == iris_binary.at_full_scale(expected.m_mv_v).tolist()
-    pd.testing.assert_frame_equal(
-        frame.drop(columns=["normalization_valid", FULL_SCALE_FIELD]), expected, check_flags=False
+    closure = iris_binary.window_closure(
+        expected.m_mv_v,
+        [json.loads(item) for item in expected.windows_ms],
+        [json.loads(item) for item in expected.window_m_mv_v],
     )
+    for name, values in zip(iris_binary.WINDOW_CLOSURE_FIELDS, closure, strict=True):
+        assert frame[name].tolist() == list(values)
+    pd.testing.assert_frame_equal(frame.drop(columns=derived), expected, check_flags=False)
     assert (
         frame.attrs["scientific_contract"]["provenance"]["source_id"]
         == hashlib.sha256(source.read_bytes()).hexdigest()

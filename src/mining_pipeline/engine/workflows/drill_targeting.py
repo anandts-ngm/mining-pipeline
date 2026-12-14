@@ -455,9 +455,8 @@ def satellite_evidence(ctx: Context) -> dict[str, Any] | None:
     out = ctx.stage("04_surface")
     np.savez_compressed(out / "Satellite_Support.npz", support=support.astype(np.float32))
     write_json(out / "Satellite_Summary.json", record)
-    assemblage = block.system or "the declared groups"
     ctx.notes.append(
-        f"Satellite source: {assemblage} ({len(record['groups'])} mineral groups) is observed "
+        f"Satellite source: {record['system']} ({len(record['groups'])} mineral groups) is observed "
         f"above {record['columns_observed']} of the {record['columns_in_extent']} columns of the "
         f"analysis extent and anomalous above {record['columns_with_support']}. It lends target "
         "mass only, never mass against, and its reliability is fitted on the drilled intervals."

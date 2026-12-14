@@ -325,6 +325,10 @@ def test_without_results_below_detection_the_transform_is_the_detected_sample():
     assert np.array_equal(model.scores, sample.forward(data.lower))
     assert summary["Ag"]["transform"]["below_a_limit"] == 0
     assert summary["Ag"]["interval_composites"] == 0
+    # The transform of record is the lattice's phase 0; the others are reported beside it.
+    phase = summary["Ag"]["transform"]["declustering_phase"]
+    assert phase["phases"] == [0.0, 0.25, 0.5, 0.75]
+    assert phase["declustered_medians"][0] == summary["Ag"]["transform"]["declustered_median"]
 
 
 def test_too_few_pairs_fall_back_to_the_declared_model_and_say_so():

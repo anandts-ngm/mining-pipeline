@@ -57,6 +57,7 @@ from mining_pipeline.core.geostatistics import (
     Kind,
     censored_indicator,
     cross_validate,
+    declustering_phase_record,
     declustering_weights,
     experimental_variogram,
     fit_variogram,
@@ -437,6 +438,18 @@ def _variogram_record(
     }
 
 
+#: What a surface's leave-one-out and blocked skills measure. The transform, its declustering and
+#: the variogram are fitted on every sample, the withheld ones included, and the test kriges by
+#: ordinary kriging where a normal-score map is simple kriging of zero mean: a skill is the fitted
+#: model's interpolation of its own samples given that fit, not a validation of the mapping, and
+#: how far it overstates the map's skill on new ground is not known (audit finding STAT-01).
+CONDITIONAL_SKILL = (
+    "a diagnostic of interpolation given the fit: the transform and variogram were fitted on "
+    "every sample, the withheld ones included, and the test kriges by ordinary kriging, so it "
+    "is no validation of the map on new ground"
+)
+
+
 def _blocked_record(xy, values, model: CovarianceModel, variogram: dict) -> dict[str, Any]:
     """The surface's blocked cross-validation (:func:`blocked_cross_validation`) as its run
     records it, in blocks as wide as the fitted range; a range at the longest lag read is a lower
@@ -446,8 +459,9 @@ def _blocked_record(xy, values, model: CovarianceModel, variogram: dict) -> dict
     side = float(variogram["range_m"])
     found = blocked_cross_validation(xy, values, model, block_m=side)
     record: dict[str, Any] = {
-        "basis": "kriging of each sample with its whole block left out, blocks as wide as the "
-        "variogram's range (Roberts et al. 2017)"
+        "basis": "ordinary kriging of each sample with its whole block left out, blocks as wide "
+        "as the variogram's range (Roberts et al. 2017); "
+        + CONDITIONAL_SKILL
         + (
             "; the range reaches the longest lag read and is a lower limit, so the "
             "autocorrelation may reach past a block and the blocked skill is an upper bound"
@@ -473,13 +487,16 @@ def _normal_score_surface(
     # Kaplan-Meier estimate cannot place, so it enters as its interval on the others' transform.
     below_limit = located & ~measured & np.isfinite(upper) & (upper > 0)
     counted = measured | below_limit
-    weights = declustering_weights(points[counted], settings.declustering_cell_m)
-    transform = geochem.censored_normal_score(
-        lower[measured],
-        upper[below_limit],
-        measured_weights=weights[measured[counted]],
-        limit_weights=weights[below_limit[counted]],
-    )
+
+    def transform_of(weights):
+        return geochem.censored_normal_score(
+            lower[measured],
+            upper[below_limit],
+            measured_weights=weights[measured[counted]],
+            limit_weights=weights[below_limit[counted]],
+        )
+
+    transform = transform_of(declustering_weights(points[counted], settings.declustering_cell_m))
     usable = located & (np.isfinite(lower) | np.isfinite(upper))
     low = np.where(np.isfinite(lower), lower, 0.0)
     scores, censor_variance = transform.interval(low[usable], upper[usable])
@@ -496,6 +513,9 @@ def _normal_score_surface(
         "minimum": float(lower[measured].min()),
         "maximum": float(lower[measured].max()),
         "declustered_median": float(transform.back(np.asarray(0.0))),
+        "declustering_phase": declustering_phase_record(
+            points[counted], settings.declustering_cell_m, transform_of, lower[measured]
+        ),
     }
     if model is None:
         summary.update(status="unmapped", reason=f"variogram: {failure}")
@@ -540,7 +560,8 @@ def _normal_score_surface(
         method="normal-score simple kriging",
         variogram=variogram,
         cross_validation={
-            "basis": "leave-one-out ordinary kriging of the measured scores (Dubrule 1983)",
+            "basis": "leave-one-out ordinary kriging of the measured scores (Dubrule 1983); "
+            + CONDITIONAL_SKILL,
             "mean_squared_error": mse,
             "score_variance": float(np.var(scores[is_measured])),
             "skill": 1.0 - mse / variance,
@@ -618,7 +639,8 @@ def _indicator_surface(points, located, bounds, quantity, settings, xs, ys, summ
         method=f"indicator kriging of P({quantity.label} > {level:g} ppm)",
         variogram=variogram,
         cross_validation={
-            "basis": "leave-one-out ordinary kriging of the indicators (Dubrule 1983)",
+            "basis": "leave-one-out ordinary kriging of the indicators (Dubrule 1983); "
+            + CONDITIONAL_SKILL,
             "brier": float(np.mean((np.clip(cv.predicted, 0, 1) - cv.observed) ** 2)),
             "brier_climatology": float(np.mean((z.mean() - z) ** 2)),
         },
@@ -659,7 +681,8 @@ def proximity_index(
     Each normal-score surface's kriged score is multiplied by its quantity's sign, so positive
     reads proximal by every declared reading alike, and averaged over the quantities mapped at a
     cell. A surface whose leave-one-out skill (the share of a withheld sample's score variance
-    the kriging explains) is below ``minimum_skill`` is left out: it is mostly nugget, and its
+    the kriging explains, a diagnostic given the surface's own fit, :data:`CONDITIONAL_SKILL`)
+    is below ``minimum_skill`` is left out: it is mostly nugget, and its
     highs and lows would steer the index with noise. Of the rest, the best mapped is taken
     first and each further one only where it shares no element with those taken: two ratios
     with an element in common (Cu/Zn and Zn/Pb) are correlated through it whatever the ground
@@ -679,7 +702,8 @@ def proximity_index(
             candidates.append(surface)
         else:
             left_out[surface.quantity.name] = (
-                f"leave-one-out skill {skill:.2f}, below the index's {minimum_skill:g}"
+                f"leave-one-out skill {skill:.2f} (given its own fit), below the index's "
+                f"{minimum_skill:g}"
             )
     chosen: list[Surface] = []
     for surface in sorted(

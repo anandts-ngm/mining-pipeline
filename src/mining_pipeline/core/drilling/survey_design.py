@@ -764,18 +764,30 @@ def _long_axis(focus: FocusRegion, columns_xy: np.ndarray, weight) -> float | No
     return _axis_azimuth(vectors[:, -1])
 
 
-def _lines_azimuth(lines) -> float | None:
-    """The mean direction of the area's existing lines (doubled angles, a line having no
-    sense), or ``None`` without any."""
+#: A mean resultant length of the existing lines' axes under this is cancellation, not a
+#: direction: equal perpendicular lines leave about 1e-16, whose angle rounding sets, and which
+#: end a line was drawn from then turned 45 degrees into 135. A numerical tolerance, as
+#: ``_long_axis`` takes for ground with no long axis, not a judgement of how weak a direction
+#: may be.
+CANCELLED = 1e-9
 
-    doubled = []
+
+def _lines_azimuth(lines) -> float | None:
+    """The mean direction of the area's existing lines as axes, a line having no sense, each
+    line counted once whatever its length (``orientation_statistics.axial_mean``), or ``None``
+    without any or where their directions cancel (``CANCELLED``)."""
+
+    from mining_pipeline.core.geology.orientation_statistics import axial_mean
+
+    azimuths = []
     for line in lines:
         x, y = np.asarray(line.coords)[[0, -1]].T
         if math.hypot(x[1] - x[0], y[1] - y[0]) > 0:
-            doubled.append(2.0 * math.atan2(x[1] - x[0], y[1] - y[0]))
-    if not doubled:
+            azimuths.append(math.degrees(math.atan2(x[1] - x[0], y[1] - y[0])))
+    if not azimuths:
         return None
-    return float(math.degrees(math.atan2(np.sin(doubled).sum(), np.cos(doubled).sum()) / 2) % 180)
+    mean, resultant = axial_mean(azimuths)
+    return None if resultant <= CANCELLED else float(mean)
 
 
 def _column_weights(focus: FocusRegion, persistence, shape) -> np.ndarray:

@@ -255,7 +255,7 @@ def ip_section_members(
                             ),
                         )
                     )
-            information, posterior_record = _line_posterior(model, supports, posterior)
+            information, posterior_record = _line_posterior(model, supports, posterior, meta)
             corridors.append(
                 _LineCells(
                     (line_id, path),

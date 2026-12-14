@@ -504,7 +504,9 @@ def test_a_line_of_another_chargeability_definition_joins_as_resistivity_only(
     frame = pd.DataFrame({"line_id": ["A", "B"]})
     iris = "IRIS M chargeability over 240-1840 ms after turn-off"
     facts = ({"line_id": "A", "chargeability": MX.label}, {"line_id": "B", "chargeability": iris})
-    monkeypatch.setattr(inversion_3d, "_line_readings", lambda support, terrain: (frame, facts))
+    monkeypatch.setattr(
+        inversion_3d, "_line_readings", lambda support, terrain, datum: (frame, facts)
+    )
 
     class Assessed(Exception):
         pass

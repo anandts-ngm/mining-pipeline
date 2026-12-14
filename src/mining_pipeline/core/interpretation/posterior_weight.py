@@ -58,7 +58,12 @@ Judgements, recorded with every run:
 - An IP member is weighed by its chargeability's ratio alone, the quantity it contributes; the
   spread of the conductivity, on which the chargeability fit is conditional, is not carried over.
 - A cell without a ratio in a model that has one (a cell the base fit held at a bound) is read
-  as before, on its DOI alone, and counted.
+  as before, on its DOI alone, at the source's full reliability, and counted; the record says
+  that no information was measured there. A ratio no estimate can give (negative or infinite) is
+  a lost or corrupted field and is refused, never read as full information.
+- The weight is read as the run recorded it whether or not the estimate's own check verified
+  it, and each model's record says which (``linearised_posterior.verification``): a check whose
+  reference solves did not converge measured no error of the estimate.
 - A line or model without the fields is read exactly as before, and so is every model when the
   specification sets ``geophysics.posterior`` to ``ignore``, the sensitivity variant that shows
   what the posterior changed.
@@ -84,6 +89,7 @@ __all__ = [
     "POSTERIOR_READINGS",
     "WEIGHT",
     "cell_information",
+    "estimate_check",
     "information_record",
     "not_read",
     "posterior_brief",
@@ -118,33 +124,70 @@ def posterior_reading(geophysics: Mapping[str, Any] | None) -> str:
     return reading
 
 
+#: What a record says of the supported cells without a ratio.
+WITHOUT_POSTERIOR = (
+    "read on their depth of investigation alone at the source's full reliability, as a model "
+    "without a posterior is: their information is not measured (cells the base fit held at a "
+    "bound)"
+)
+
+
 def cell_information(ratio) -> np.ndarray:
     """Each cell's information, ``1 - ratio^2``, from its posterior-over-prior standard deviation
-    ratio, which is clipped to [0, 1] against the estimate's own error; 1 where the ratio is
-    missing, so that such a cell is read on its depth of investigation alone."""
+    ratio, which is clipped to 1 against the estimate's own error; 1 where the ratio is missing,
+    so that such a cell is read on its depth of investigation alone. A negative or infinite
+    ratio, which no estimate gives, is refused."""
 
     ratio = np.asarray(ratio, dtype=float)
-    return np.where(np.isfinite(ratio), 1.0 - np.clip(ratio, 0.0, 1.0) ** 2, 1.0)
+    impossible = np.isinf(ratio) | (ratio < 0.0)
+    if impossible.any():
+        raise ValueError(
+            f"{int(impossible.sum())} posterior ratios are negative or infinite, which no "
+            "standard deviation over another is: the field is lost or corrupted, not information"
+        )
+    return np.where(np.isnan(ratio), 1.0, 1.0 - np.minimum(ratio, 1.0) ** 2)
 
 
 def not_read(reason: str) -> dict[str, Any]:
     return {"read": False, "reason": reason}
 
 
-def information_record(field: str, ratio, supported) -> dict[str, Any]:
+def estimate_check(metadata: Mapping[str, Any] | None, kind: str) -> Mapping[str, Any] | None:
+    """The estimate record of a model's ``kind`` of posterior (``ip`` for a section or a joint
+    model, ``scalar`` or ``mvi`` for a magnetic scope), as its run's ``linearised_posterior``
+    holds it, or ``None``."""
+
+    entry = ((metadata or {}).get("linearised_posterior") or {}).get(kind) or {}
+    return entry.get("estimate")
+
+
+def information_record(
+    field: str, ratio, supported, estimate: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """What a line or a model records of the posterior that weighed it: the field, the weight,
-    and the information over the cells its members support."""
+    the information over the cells its members support, and whether the estimate's own check
+    verified it (``estimate``, its run's record of the estimate)."""
+
+    from mining_pipeline.core.linearised_posterior import verification
 
     ratio = np.asarray(ratio, dtype=float)
     seen = np.asarray(supported, dtype=bool)
     known = seen & np.isfinite(ratio)
     information = cell_information(ratio[known])
+    without = int((seen & ~known).sum())
     return {
         "read": True,
         "field": field,
         "weight": WEIGHT,
+        "verification": verification(estimate.get("check"))
+        if estimate is not None
+        else {
+            "verified": False,
+            "status": "the model's record holds no record of its estimate to verify it by",
+        },
         "supported_cells": int(seen.sum()),
-        "supported_cells_without_posterior": int((seen & ~known).sum()),
+        "supported_cells_without_posterior": without,
+        **({"without_posterior": WITHOUT_POSTERIOR} if without else {}),
         "information_on_supported_cells": {
             "min": float(information.min()),
             "median": float(np.median(information)),
@@ -170,8 +213,21 @@ def posterior_summary(
         read = [name(item) for item in items if item.get("posterior", {}).get("read")]
         return {"read": read, "not_read": [name(item) for item in items if name(item) not in read]}
 
+    def unverified(items, name):
+        return [
+            name(item)
+            for item in items
+            if item.get("posterior", {}).get("read")
+            and not (item["posterior"].get("verification") or {}).get("verified")
+        ]
+
     return {
         "reading": reading,
+        "unverified": [
+            *unverified(lines, lambda line: str(line["line_id"])),
+            *unverified(volumes or [], lambda volume: str(volume["volume_id"])),
+            *unverified(scopes, lambda scope: Path(scope["path"]).name),
+        ],
         "weight": WEIGHT if reading == "information" else None,
         "ip_lines": split(lines, lambda line: str(line["line_id"])),
         **(
@@ -228,6 +284,13 @@ def posterior_note(summary: Mapping[str, Any]) -> str:
             "reliability."
         )
     read, not_read = _named(summary, "read"), _named(summary, "not_read")
+    unverified = summary.get("unverified") or []
+    caution = (
+        f" The posteriors of {', '.join(unverified)} are read as their runs recorded them but are "
+        "not verified: their estimates' own checks did not converge or were not recorded."
+        if unverified
+        else ""
+    )
     if not read:
         return (
             "Geophysical posterior: no IP line or magnetic model the specification reads carries "
@@ -244,4 +307,5 @@ def posterior_note(summary: Mapping[str, Any]) -> str:
             if not_read
             else "every model the specification reads has one."
         )
+        + caution
     )

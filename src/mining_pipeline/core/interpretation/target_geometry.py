@@ -48,6 +48,7 @@ __all__ = [
     "SectionTarget",
     "TargetOverlap",
     "VolumeTarget",
+    "attitude_of",
     "cell_spans",
     "connected_bodies",
     "depth_record",
@@ -109,6 +110,13 @@ IP_LINE_REACH_FALLBACK_M = 150.0
 #: A long axis this close to vertical has no trend: it points nowhere in plan. Judgement: half a
 #: degree, well inside what the principal axes of 25 m cells resolve.
 VERTICAL_PLUNGE_DEG = 89.5
+#: A plane within this many degrees of horizontal has no strike and no dip direction, and one
+#: within it of vertical dips to neither side: the horizontal or the vertical part of its normal
+#: is then rounding, and rounding chose the bearing or the side (a level body of cells has an
+#: exactly vertical normal, whose bearing came out 270 degrees, or anything when the body was
+#: moved). A numerical tolerance, not a judgement of how level a plane may be and keep a strike:
+#: an eigenvector's rounding is about 1e-12 radians for the bodies given a plane, far inside it.
+LEVEL_TOLERANCE_DEG = 1e-6
 #: A body whose volume grows at least this many times between its bracketing levels is not
 #: separable at its threshold. Judgement: a tenfold growth is read as the body merging with
 #: the ground around it, not as an uncertain edge; no published criterion sets the number.
@@ -132,6 +140,13 @@ NO_THRESHOLD_VARIATION = (
     "own level of {level:.5g}, so how its extent moves with the cutoff is unknown; it is "
     "neither shown separable nor stable at its threshold."
 )
+#: Said of a body found at its own level and absent at a bracketing level: it has no volume span
+#: from one side of its edge to the other, and its size is known only where it is found.
+THRESHOLD_ABSENT = (
+    "Absent at {levels}: no region holds this body there, so its volume has no span across its "
+    "edge and no ratio is given; its size at the levels where it is found is conditional on its "
+    "being found."
+)
 
 
 @dataclass(frozen=True)
@@ -147,9 +162,9 @@ class Orientation:
     axis and NaN for a vertical one.
     """
 
-    strike_deg: float
+    strike_deg: float | None
     dip_deg: float
-    dip_azimuth_deg: float
+    dip_azimuth_deg: float | None
     long_axis_azimuth_deg: float
     long_axis_plunge_deg: float
     length_to_width: float
@@ -157,6 +172,18 @@ class Orientation:
     basis: str = "geometric principal axes of the thresholded voxel set, volume-weighted"
     azimuth_reference: str = "coordinate north axis; no surveyed north reference is inferred"
     strike_status: str = "geometric plane bearing; geological strike requires independent support"
+
+    def upward_normal(self) -> np.ndarray:
+        """The plane's unit normal, pointing up; for a vertical plane the level normal on the
+        right hand of its strike."""
+
+        if self.strike_deg is None:
+            return np.array((0.0, 0.0, 1.0))
+        towards = self.strike_deg + 90.0 if self.dip_azimuth_deg is None else self.dip_azimuth_deg
+        dip, azimuth = math.radians(self.dip_deg), math.radians(towards)
+        return np.array(
+            (math.sin(dip) * math.sin(azimuth), math.sin(dip) * math.cos(azimuth), math.cos(dip))
+        )
 
     @property
     def shape_class(self) -> str:
@@ -480,17 +507,14 @@ def line_attitude(axis) -> tuple[float, float]:
     return trend, plunge
 
 
-def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) -> Orientation:
-    """Strike, dip and plunge from a body's principal axes.
+def attitude_of(normal) -> tuple[float | None, float, float | None]:
+    """The strike (right-hand rule), dip and dip azimuth of the plane whose normal is
+    ``normal``, pointing either way. A plane within :data:`LEVEL_TOLERANCE_DEG` of horizontal
+    has neither a strike nor a dip azimuth (``None``, its dip 0), and one within it of vertical
+    has no dip azimuth, its two sides being one plane, and strikes as a line, between 0 and
+    180 degrees."""
 
-    The shortest axis is the normal to the body's own plane, so the dip follows from how far
-    that normal has tilted off vertical, and the dip azimuth from where it points. The longest
-    axis gives the plunge and its trend (:func:`line_attitude`). Both are properties of the recovered shape - for MVI this is
-    emphatically not the magnetisation direction, which is a different thing entirely.
-    """
-
-    long_axis = np.asarray(axes[0], dtype=float)
-    normal = np.asarray(axes[2], dtype=float)
+    normal = np.asarray(normal, dtype=float)
     if normal[2] < 0:  # point the normal upwards so the dip azimuth is unambiguous
         normal = -normal
     # dip 0 is a horizontal sheet (normal straight up); dip 90 a vertical one.
@@ -502,8 +526,26 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
     # upward normal is (sin d sin a, sin d cos a, cos d) and its horizontal part bears on a.
     # A plane z = -x descends eastwards and has normal (1, 0, 1): east-leaning, dipping east.
     dip = math.degrees(math.acos(min(1.0, abs(float(normal[2])))))
+    if dip < LEVEL_TOLERANCE_DEG:
+        return None, 0.0, None
     dip_azimuth = math.degrees(math.atan2(float(normal[0]), float(normal[1]))) % 360.0
     strike = (dip_azimuth - 90.0) % 360.0
+    if dip > 90.0 - LEVEL_TOLERANCE_DEG:
+        return strike % 180.0, dip, None
+    return strike, dip, dip_azimuth
+
+
+def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) -> Orientation:
+    """Strike, dip and plunge from a body's principal axes.
+
+    The shortest axis is the normal to the body's own plane, so the dip follows from how far
+    that normal has tilted off vertical, and the dip azimuth from where it points. The longest
+    axis gives the plunge and its trend (:func:`line_attitude`). Both are properties of the recovered shape - for MVI this is
+    emphatically not the magnetisation direction, which is a different thing entirely.
+    """
+
+    long_axis = np.asarray(axes[0], dtype=float)
+    strike, dip, dip_azimuth = attitude_of(axes[2])
     trend, plunge = line_attitude(long_axis)
     spans = cell_spans(extents, axes, cell)
     return Orientation(
@@ -516,22 +558,38 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
         width_to_thickness=float(spans[1] / spans[2]) if spans[2] > 0 else float("inf"),
         strike_status=(
             "undefined for a horizontal geometric plane"
-            if dip < 1e-6
+            if strike is None
             else "geometric plane bearing with axial ambiguity; geological strike requires independent support"
         ),
     )
 
 
-def mean_thickness_across(points: np.ndarray, normal: np.ndarray, cell: float) -> float:
+#: The footprints :func:`mean_thickness_across` can take a body's area on its plane by.
+THICKNESS_FOOTPRINTS = ("centre squares", "projected cubes")
+
+
+def mean_thickness_across(
+    points: np.ndarray, normal: np.ndarray, cell: float, *, footprint: str = "centre squares"
+) -> float:
     """Mean thickness of a voxel body across a plane: its volume over its area on the plane.
 
-    The cell centres are projected onto the plane and counted in squares one cell wide, so
-    the area is the body's shadow on its own plane. Dividing the volume by it gives the mean
-    distance through the body along ``normal``. The extent along the normal would instead be
-    set by the single thickest place, which for a curved or irregular sheet is several times
-    its typical thickness.
+    By default (``centre squares``, the method of record) the cell centres are projected onto
+    the plane and counted in squares one cell wide, so the area is the body's shadow on its own
+    plane. Dividing the volume by it gives the mean distance through the body along ``normal``.
+    The extent along the normal would instead be set by the single thickest place, which for a
+    curved or irregular sheet is several times its typical thickness.
+
+    A cube's shadow on a plane it does not lie square to is a hexagon wider than a square (of
+    area ``|n|_1`` cell squared), and squares fixed to the plane's axes through the origin catch
+    the centres differently as the cells move, so the default thickness of a unit cube under an
+    oblique plane is 1 where it is ``1/sqrt(3)``, and a sheet's changes when it is moved (audit
+    finding GEO-01). ``projected cubes`` takes the area as the union of the cubes' own shadows,
+    which is exact and does not move with the cells; it is a numerical-method change, off until
+    the owner approves it.
     """
 
+    if footprint not in THICKNESS_FOOTPRINTS:
+        raise ValueError(f"no thickness footprint {footprint!r}: one of {THICKNESS_FOOTPRINTS}")
     cloud = np.asarray(points, dtype=float)
     unit = np.asarray(normal, dtype=float)
     unit = unit / np.linalg.norm(unit)
@@ -539,9 +597,32 @@ def mean_thickness_across(points: np.ndarray, normal: np.ndarray, cell: float) -
     first = np.cross(unit, helper)
     first /= np.linalg.norm(first)
     second = np.cross(unit, first)
+    if footprint == "projected cubes":
+        return _projected_cube_thickness(cloud, np.vstack((first, second)), float(cell))
     squares = np.floor(np.column_stack((cloud @ first, cloud @ second)) / float(cell))
     occupied = len(np.unique(squares, axis=0))
     return float(len(cloud) * cell / occupied) if occupied else float("nan")
+
+
+def _projected_cube_thickness(cloud: np.ndarray, plane: np.ndarray, cell: float) -> float:
+    """The volume of the cubes of side ``cell`` centred at ``cloud`` over the area of the union
+    of their shadows on the plane spanned by the two rows of ``plane``. Every cube casts the
+    same shadow, the convex hull of its eight corners' projections, so one is drawn and moved to
+    each centre, taken from the cloud's mean so that far coordinates lose no precision."""
+
+    import itertools
+
+    import shapely
+
+    if not len(cloud):
+        return float("nan")
+    corners = np.array(list(itertools.product((-0.5, 0.5), repeat=3))) * cell @ plane.T
+    hull = shapely.convex_hull(shapely.multipoints(corners))
+    outline = np.asarray(shapely.get_coordinates(hull.exterior))
+    centres = (cloud - cloud.mean(axis=0)) @ plane.T
+    shadows = shapely.polygons(outline[None, :, :] + centres[:, None, :])
+    area = float(shapely.union_all(shadows).area)
+    return float(len(cloud) * cell**3 / area) if area > 0 else float("nan")
 
 
 def depth_record(
@@ -907,6 +988,7 @@ def volume_targets(
     for rank, mask in enumerate(bodies, start=1):
         measured = measure(mask)
         bands: dict[str, tuple[float, float]] = {}
+        gone: list[float] = []
         if brackets:
             # The same body at another threshold is whichever region still contains this
             # body's peak cell: regions split and merge as the level moves, and matching
@@ -914,6 +996,9 @@ def volume_targets(
             peak = _peak_cell(grid, origin, cell, measured)
             regions = [(labels, int(labels[peak])) for labels in labelled]
             alternates = [measure(labels == region) for labels, region in regions if region]
+            gone = [
+                other for other, (_, region) in zip(brackets, regions, strict=True) if not region
+            ]
             for name in _BANDED:
                 spread = [measured[name]] + [item[name] for item in alternates]
                 finite = [value for value in spread if value is not None and math.isfinite(value)]
@@ -921,7 +1006,9 @@ def volume_targets(
                     continue
                 if finite:
                     bands[name] = (min(finite), max(finite))
-        threshold_extent = threshold_extent_record(bands, levels=(float(level), *brackets))
+        threshold_extent = threshold_extent_record(
+            bands, levels=(float(level), *brackets), absent=gone
+        )
         targets.append(
             VolumeTarget(
                 target_id=f"{prefix}{rank:02d}",
@@ -946,15 +1033,22 @@ def volume_targets(
 
 
 def threshold_extent_record(
-    bands: dict[str, tuple[float, float]], *, levels: Sequence[float] | None = None
+    bands: dict[str, tuple[float, float]],
+    *,
+    levels: Sequence[float] | None = None,
+    absent: Sequence[float] = (),
 ) -> dict[str, Any]:
     """Whether a body is separable at its threshold, from its volume span across the cutoffs.
 
-    ``levels`` are the body's own level followed by its bracketing levels. Where every
-    bracketing level coincides with its own (the floor setting them all), the bracket tested
-    nothing: the status is ``not_tested`` and no ratio is given, since a ratio of one there
-    says nothing of the body. Where only some coincide, the ratio covers the side that moved
-    and the qualification says which side did not.
+    ``levels`` are the body's own level followed by its bracketing levels, and ``absent`` those
+    of them at which the body is not found. Where every bracketing level coincides with its own
+    (the floor setting them all), the bracket tested nothing: the status is ``not_tested`` and
+    no ratio is given, since a ratio of one there says nothing of the body. Where it vanishes at
+    a level, it has no span across its edge: ``disappears``, with no ratio and the level and its
+    side named, and where it is found its volume growing past ``THRESHOLD_VOLUME_RATIO_LIMIT``
+    said in words. Where the levels that moved all lie on one side of its own (some coinciding, or
+    the floor lifting its own above both), the ratio covers that side, the status is
+    ``one_sided`` and the qualification says which side was not tested.
     """
 
     volume = bands.get("volume_m3")
@@ -973,6 +1067,27 @@ def threshold_extent_record(
                 "threshold_extent_status": "not_tested",
                 "threshold_extent_qualification": NO_THRESHOLD_VARIATION.format(level=own),
             }
+    own = float(levels[0]) if levels else None
+    if absent:
+        where = ", ".join(
+            f"{float(value):.5g}"
+            + ("" if own is None else f" ({'above' if value > own else 'below'} its own level)")
+            for value in absent
+        )
+        found = volume[1] / volume[0]
+        return {
+            "threshold_volume_ratio": None,
+            "threshold_extent_status": "disappears",
+            "threshold_extent_qualification": THRESHOLD_ABSENT.format(levels=where)
+            + (
+                f" Where it is found its volume spans {found:,.0f}x, so at the looser level it "
+                "merges with the ground around it."
+                if found >= THRESHOLD_VOLUME_RATIO_LIMIT
+                else ""
+            ),
+        }
+    sides = {"above" if value > own else "below" for value in moved} if own is not None else set()
+    one_sided = len(sides) == 1
     ratio = volume[1] / volume[0]
     unresolved = ratio >= THRESHOLD_VOLUME_RATIO_LIMIT
     qualification = (
@@ -983,17 +1098,27 @@ def threshold_extent_record(
             "large-change criterion; this does not establish geological resolution."
         )
     )
-    if still:
-        sides = ", ".join(f"{value:.5g}" for value in moved)
+    listed = ", ".join(f"{value:.5g}" for value in moved)
+    if one_sided and still:
         qualification += (
-            f" Only the level{'s' if len(moved) > 1 else ''} {sides} moved from the body's own; "
+            f" Only the level{'s' if len(moved) > 1 else ''} {listed} moved from the body's own; "
             f"{len(still)} bracketing level{'s' if len(still) > 1 else ''} coincide"
             f"{'' if len(still) > 1 else 's'} with it, so that side of its edge was not tested."
+        )
+    elif one_sided:
+        (side,) = sides
+        qualification += (
+            f" The levels that moved, {listed}, all lie {side} its own level of {own:.5g}, so "
+            f"its edge {'below' if side == 'above' else 'above'} it was not tested."
         )
     return {
         "threshold_volume_ratio": ratio,
         "threshold_extent_status": (
-            "unresolved" if unresolved else "one_sided" if still else "below_large_change_criterion"
+            "unresolved"
+            if unresolved
+            else "one_sided"
+            if one_sided
+            else "below_large_change_criterion"
         ),
         "threshold_extent_qualification": qualification,
     }

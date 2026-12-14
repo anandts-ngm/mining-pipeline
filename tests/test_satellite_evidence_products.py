@@ -146,3 +146,51 @@ def test_changed_scene_attribution_cannot_reuse_a_valid_qualification_hash(tmp_p
     path.write_text(json.dumps(document), encoding="utf8")
     with pytest.raises(ValueError, match="scene selector disagrees"):
         evidence.load_support(path, target_epsg=32649)
+
+
+def _emit_minerals(tmp_path):
+    from mining_pipeline.core.remote_sensing import hyperspectral
+    from tests.test_hyperspectral import _emit, _h5
+
+    (tmp_path / "raw").mkdir()
+    source = _emit(tmp_path / "raw" / "minerals.nc", reflectance=False)
+    with _h5().File(source, "a") as file:
+        file["quality"] = np.zeros((2, 2), dtype="int16")
+        file["mineral_metadata/group"] = [1, 1, 2]
+    result = hyperspectral.process_scene(
+        {
+            "sensor": "EMIT",
+            "product": "L2B",
+            "source": source.name,
+            "quality": {"source": source.name, "dataset": "quality"},
+        },
+        tmp_path / "run",
+        base=tmp_path / "raw",
+    )
+    return next(row for row in result["products"] if row["name"] == "EMIT_group_1_mineral_id")
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        (0.0, "not a class of the provider's legend"),
+        (7.0, "not a class of the provider's legend"),
+        (3.0, "group 2"),
+    ],
+)
+def test_a_code_the_provider_legend_does_not_hold_for_the_group_is_never_support(
+    tmp_path, code, message
+):
+    """SAT-13: EMIT writes code 0 where it fitted no feature, and that code is in no legend; a
+    rule listing it selected tens of thousands of featureless pixels as support. A code must be
+    a class of the product's own group in the provider's legend."""
+
+    record = _emit_minerals(tmp_path)
+    rule = _rule(product_name=record["name"], operator="in", values=[code], unit="class_code")
+    del rule["threshold"]
+    run = tmp_path / "run"
+    with pytest.raises(ValueError, match=message):
+        evidence.generate_support([record], [rule], run, target_epsg=32649)
+    rule["values"] = [2.0]
+    result = evidence.generate_support([record], [rule], run, target_epsg=32649)
+    assert result["facts"]["rules"][0]["coverage"]["selected_pixels"] == 1

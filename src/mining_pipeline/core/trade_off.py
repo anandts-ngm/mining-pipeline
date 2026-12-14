@@ -28,6 +28,12 @@ allows fits the readings to their uncertainty: the rest of the misfit is noise o
 model cannot hold, and lowering the trade-off further only fits it with cells pushed to their
 bounds. The fit kept is then the one at the corner of the settled fits' L-curve
 (:func:`l_curve_corner`; Hansen 1992, Farquharson and Oldenburg 2004).
+
+A fit that spent its iteration budget before it settled is still changing at its trade-off, so
+its misfit and model norm are no point of the curve: it may guide the search, but it neither
+turns a corner nor is kept while a settled fit can be. Where no fit of the search settled, the
+fit kept says so (``settled`` false and ``unresolved`` in its record), and its own record
+says it stopped at its iteration limit.
 """
 
 from __future__ import annotations
@@ -103,7 +109,7 @@ def smoothest_at_target(
             break
         points.append(point)
         nrms = float(np.sqrt(point.phi_d / target))
-        if turned(points):
+        if turned(_settled(points)):
             return _corner(points, target)
         if point.settled and abs(nrms - 1.0) <= tolerance:
             # Every fit above it was above the target, so this is the smoothest settled fit
@@ -144,11 +150,21 @@ def smoothest_at_target(
         # between trade-offs of 0.302 and 0.291), so no fit lands within the tolerance. The
         # discrepancy principle asks for a misfit no larger than the target, so the fit kept is
         # the smoothest settled fit under it, not the closest fit above it.
-        under = [p for p in points if p.settled and np.sqrt(p.phi_d / target) <= 1.0 + tolerance]
-        chosen = max(under, key=lambda p: p.beta) if under else last
+        # Where every fit under the target ran out of its budget, the settled fit closest to it
+        # from above is kept, the smoothest of equal misfits, and its own misfit says whether
+        # it fits.
+        settled = _settled(points)
+        under = [p for p in settled if np.sqrt(p.phi_d / target) <= 1.0 + tolerance]
+        chosen = (
+            max(under, key=lambda p: p.beta)
+            if under
+            else min(settled, key=lambda p: (p.phi_d, -p.beta))
+            if settled
+            else last
+        )
     # Refining may have crossed the corner: a target met only on the flat arm is not met on
     # the curve the regularisation allows.
-    ordered = sorted(points, key=lambda p: -p.beta)
+    ordered = sorted(_settled(points), key=lambda p: -p.beta)
     if turned([p for p in ordered if p.beta >= chosen.beta]):
         return _corner(points, target)
     return chosen, _record("landed_at_target", chosen, points, target, reached=reached)
@@ -209,8 +225,14 @@ def l_curve_corner(betas, phi_d, phi_m) -> tuple[int, float] | None:
     return best
 
 
+def _settled(points: list[Settled]) -> list[Settled]:
+    """The fits that settled within their iteration budget, in the order searched."""
+
+    return [p for p in points if p.settled]
+
+
 def _corner(points: list[Settled], target: float) -> tuple[Settled, dict]:
-    ordered = sorted(points, key=lambda p: -p.beta)
+    ordered = sorted(_settled(points) or points, key=lambda p: -p.beta)
     corner = l_curve_corner(
         [p.beta for p in ordered], [p.phi_d for p in ordered], [p.phi_m for p in ordered]
     )
@@ -237,6 +259,15 @@ def _record(rule: str, chosen: Settled, points: list[Settled], target: float, *,
         "searched_from": "the smooth side",
         "reached": bool(reached),
         "beta": float(chosen.beta),
+        "settled": bool(chosen.settled),
+        **(
+            {}
+            if chosen.settled
+            else {
+                "unresolved": "no fit of the search settled within its iteration budget, so the "
+                "trade-off was not chosen on the settled fits' curve"
+            }
+        ),
         "fits": [
             {
                 "beta": p.beta,

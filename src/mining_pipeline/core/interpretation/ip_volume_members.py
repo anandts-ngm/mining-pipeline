@@ -410,7 +410,7 @@ def _read_volume(
             f"IP joint model {volume_id}: {', '.join(unbounded)} record no inversion bounds, so "
             "no cell of theirs is set aside for sitting at one"
         )
-    information, posterior_record = _line_posterior(fields, supports, posterior)
+    information, posterior_record = _line_posterior(fields, supports, posterior, meta)
     corridor = _LineCells(
         (volume_id, str(path)),
         near[held_by],

@@ -7,6 +7,12 @@ above the terrain then lies inside it, where the cell's own response has the opp
 25 m cells that is four receivers in ten. A receiver inside a ground cell is raised to stand its
 own height above the terrain over the top of that ground. Every other receiver keeps its
 recorded position, which places it correctly against every source below the surface cells.
+
+A fit of averaged bins places each bin at its readings' mean position, so a bin can stand above
+the ground while one of its readings, recorded at or below the terrain inside a ground cell,
+could not be placed by this rule. :func:`original_readings` applies the rule to every reading
+behind the fitted observations and records those it would refuse, the readings the
+original-response check (``response_validation``) refuses.
 """
 
 from __future__ import annotations
@@ -41,9 +47,10 @@ def stand_above_ground(locations, terrain, mesh, active) -> tuple[np.ndarray, di
 
     placed = np.array(locations, dtype=float, copy=True)
     height = placed[:, 2] - np.asarray(terrain, dtype=float)
-    rows = np.flatnonzero(inside_ground(mesh, active, placed))
-    if (height[rows] <= 0).any():
-        low = rows[height[rows] <= 0]
+    inside = inside_ground(mesh, active, placed)
+    rows = np.flatnonzero(inside)
+    low = np.flatnonzero(_unplaceable(inside, height))
+    if len(low):
         raise MagneticCampaignError(
             f"{len(low)} of {len(placed)} receivers lie inside the model's ground and are "
             f"recorded {float(-height[low].max()):.1f} to {float(-height[low].min()):.1f} m below "
@@ -61,6 +68,48 @@ def stand_above_ground(locations, terrain, mesh, active) -> tuple[np.ndarray, di
         "lift_median_m": float(np.median(lift)) if len(rows) else 0.0,
         "lift_maximum_m": float(lift.max()) if len(rows) else 0.0,
     }
+
+
+def original_readings(locations, terrain, membership, mesh, active, *, lines=None) -> dict:
+    """The placement rule applied to every reading behind the fitted observations.
+
+    ``locations`` and ``terrain`` are each original reading's position and the terrain under
+    it, ``membership`` the observation each reading went into (-1 for one left out), and
+    ``lines`` optionally each reading's line. A reading that lies inside the model's ground and
+    is recorded at or below the terrain cannot be placed: :func:`stand_above_ground` refuses it.
+    The record counts such readings, the observations that hold them and their lines, so a fit
+    of averaged bins discloses what its bins' mean positions hide.
+    """
+
+    locations = np.asarray(locations, dtype=float)
+    membership = np.asarray(membership)
+    used = membership >= 0
+    height = locations[used, 2] - np.asarray(terrain, dtype=float)[used]
+    unplaceable = _unplaceable(inside_ground(mesh, active, locations[used]), height)
+    finite = height[np.isfinite(height)]
+    named = (
+        sorted({str(line) for line in np.asarray(lines)[used][unplaceable]})
+        if lines is not None
+        else []
+    )
+    return {
+        "rule": "each reading behind a fitted observation placed as stand_above_ground places a "
+        "receiver; one inside the model's ground and recorded at or below the terrain cannot be "
+        "placed, and the original-response check refuses it",
+        "readings": int(used.sum()),
+        "recorded_at_or_below_terrain": int((height <= 0).sum()),
+        "not_placeable": int(unplaceable.sum()),
+        "observations_holding_unplaceable_readings": len(np.unique(membership[used][unplaceable])),
+        "lines_with_unplaceable_readings": named,
+        "lowest_recorded_height_m": float(finite.min()) if finite.size else None,
+        "status": "UNPLACEABLE_READINGS_AVERAGED" if unplaceable.any() else "ALL_PLACEABLE",
+    }
+
+
+def _unplaceable(inside: np.ndarray, height: np.ndarray) -> np.ndarray:
+    """Receivers inside the model's ground recorded at or below the terrain."""
+
+    return inside & (height <= 0)
 
 
 def _top_of_ground(mesh, active, points: np.ndarray) -> np.ndarray:
