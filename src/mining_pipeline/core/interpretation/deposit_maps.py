@@ -378,9 +378,7 @@ def evaluate(
             here_soils = soils.near(float(x), float(y))
             here_soils = here_soils[here_soils["anomalous"].notna().to_numpy()]
         if rocks is not None:
-            here_rocks = rocks.near(float(x), float(y))
-            judged = here_rocks["moderate"].notna() & here_rocks["strong"].notna()
-            here_rocks = here_rocks[judged.to_numpy()]
+            here_rocks = evidence.judged_chips(rocks.near(float(x), float(y)), inputs.rule)
         observations = evidence.assemble(target, inputs, compiled, surface=(here_soils, here_rocks))
         found.append(observations)
         if progress is not None:

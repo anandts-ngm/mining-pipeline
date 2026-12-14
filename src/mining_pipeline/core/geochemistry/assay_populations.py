@@ -51,6 +51,7 @@ __all__ = [
     "AssayPopulation",
     "AssayPopulationData",
     "AssaySpec",
+    "FAILURE_ACCEPTED",
     "Register",
     "assay_source_paths",
     "element_fences",
@@ -67,6 +68,9 @@ _INTERVAL_COLUMNS = frozenset({"unit_id", "from_m", "to_m"})
 #: How far an interval's recorded length may differ from its from and to, in metres: the
 #: register writes them to the centimetre.
 LENGTH_TOLERANCE_M = 0.01
+#: A batch's status where a judging control failed and the population accepted the failure
+#: (:class:`AcceptedFailure`): its results stay in, and the evidence counts how many rest on it.
+FAILURE_ACCEPTED = "failure accepted"
 #: What a failed laboratory control does (:func:`_batches`), as every sheet and table
 #: counting the controls says it.
 BATCH_EFFECT = (
@@ -1187,7 +1191,7 @@ def _batches(
             if outside:
                 status, reason = "failed", "; ".join(outside)
             else:
-                status = "failure accepted"
+                status = FAILURE_ACCEPTED
                 basis = "; ".join(bases[code] for code in sorted(bases))
                 reason = "; ".join(_failure_text(row) for row in failures.itertuples())
         elif len(judging):
@@ -1338,7 +1342,7 @@ def _certified_facts(spec: AssaySpec, certified) -> dict[str, Any]:
 
 def _batch_facts(batches: pd.DataFrame) -> dict[str, Any]:
     counts = {str(k): int(v) for k, v in batches.status.value_counts().items()}
-    listed = batches[batches.status.isin(["failed", "failure accepted"])]
+    listed = batches[batches.status.isin(["failed", FAILURE_ACCEPTED])]
     return {
         "status_counts": counts,
         "failures": [

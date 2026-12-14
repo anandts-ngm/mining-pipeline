@@ -46,7 +46,9 @@ class Population:
     detection), ``censored``, ``limit_ppm``, ``over_range`` (the value is then the method's
     ceiling, below the true one) and ``anomalous``, the run's verdict against its
     fence (``verdicts.written_verdicts``: true above it, false not above it, missing where the
-    run could not judge the result). ``fences`` gives each element's
+    run could not judge the result) and, for a laboratory population, ``accepted_failure``:
+    whether the result comes from a batch whose failed control the population accepted (a
+    composite, where any of its intervals does). ``fences`` gives each element's
     ``threshold_ppm`` (empty where the run drew none) with its ``reason``. ``controls`` holds the
     reference-material and blank results (``kind``, ``code``, ``element``, ``measured_ppm``,
     ``certified_ppm``, ``bias_pct``, ``verdict``) and ``duplicates`` the paired results
@@ -127,16 +129,14 @@ class Population:
 
         return self.values[~self.values.element.isin(set(self.excluded))]
 
-    def reliability(self) -> dict[str, float | None]:
+    def reliability(self, *, explained: bool = False) -> dict[str, float | None]:
         """Each element the gate passes, with the fraction of a laboratory result a result of
-        it counts as in deposit evidence (``pxrf_accuracy.element_reliability``; ``None`` where
-        its gate records no interval). Empty for a laboratory population, whose results are the
+        it counts as in deposit evidence (``pxrf_accuracy.element_weight``: by default the
+        chance its correlation reaches the gate's, ``None`` where its gate records no interval;
+        its r2 where ``explained``). Empty for a laboratory population, whose results are the
         reference and count whole."""
 
-        from mining_pipeline.core.geochemistry.pxrf_accuracy import (
-            element_reliability,
-            standard_rule,
-        )
+        from mining_pipeline.core.geochemistry.pxrf_accuracy import element_weight, standard_rule
 
         passing = self.gate[_flag(self.gate.passes)] if len(self.gate) else self.gate
         if passing.empty:
@@ -145,7 +145,7 @@ class Population:
         r = pd.to_numeric(passing.r, errors="coerce")
         low = pd.to_numeric(passing.r_low, errors="coerce")
         return {
-            str(element): element_reliability(float(a), float(b), rule)
+            str(element): element_weight(float(a), float(b), rule, explained=explained)
             for element, a, b in zip(passing.element, r, low, strict=True)
         }
 
@@ -334,14 +334,41 @@ def read_assay_run(folder: Path) -> list[Population]:
     for population, facts in summary.get("populations", {}).items():
         rows = observations[observations.population == population]
         methods = sorted({str(value) for value in rows.method.dropna()})
+        mine_batches = (
+            batches[batches.population == population].reset_index(drop=True)
+            if len(batches)
+            else pd.DataFrame()
+        )
+        accepted = _on_accepted_failure(rows, mine_batches)
         units = {}
         if facts.get("support") == "unit composites":
             intervals = rows.drop_duplicates("sample_id")
             units = dict(
                 zip(intervals.sample_id.astype(str), intervals.unit_id.astype(str), strict=True)
             )
+            resting = set(
+                zip(
+                    rows.unit_id.astype(str)[accepted],
+                    rows.element.astype(str)[accepted],
+                    rows.method.astype(str)[accepted],
+                    strict=True,
+                )
+            )
             rows = composites[composites.population == population].rename(
                 columns={"unit_id": "sample_id"}
+            )
+            accepted = pd.Series(
+                [
+                    key in resting
+                    for key in zip(
+                        rows.sample_id.astype(str),
+                        rows.element.astype(str),
+                        rows.method.astype(str),
+                        strict=True,
+                    )
+                ],
+                index=rows.index,
+                dtype=bool,
             )
         censored = _flag(rows.censored)
         mine = controls[controls.population == population] if len(controls) else controls
@@ -364,6 +391,7 @@ def read_assay_run(folder: Path) -> list[Population]:
                         "limit_ppm": pd.to_numeric(rows.detection_limit_ppm, errors="coerce"),
                         "over_range": _flag(rows.over_limit) if "over_limit" in rows else False,
                         "anomalous": written_verdicts(rows.anomalous),
+                        "accepted_failure": accepted.to_numpy(bool),
                     }
                 ).reset_index(drop=True),
                 fences=_fences(fences[fences.population == population]),
@@ -383,13 +411,42 @@ def read_assay_run(folder: Path) -> list[Population]:
                 blank_multiple=optional_finite(
                     (facts.get("judging") or {}).get("blank_detection_multiple")
                 ),
-                batches=batches[batches.population == population].reset_index(drop=True)
-                if len(batches)
-                else pd.DataFrame(),
+                batches=mine_batches,
                 units=units,
             )
         )
     return populations
+
+
+def _on_accepted_failure(rows: pd.DataFrame, batches: pd.DataFrame) -> pd.Series:
+    """Whether each of a population's results (``Assay_Observations.csv`` rows) comes from a
+    batch whose failed control of its element and method the population accepted
+    (``assay_populations.FAILURE_ACCEPTED``): such a result is kept and counts in every fence,
+    map and evidence, so the evidence says how many it holds."""
+
+    from mining_pipeline.core.geochemistry.assay_populations import FAILURE_ACCEPTED
+
+    if not len(rows) or not len(batches) or "job" not in rows:
+        return pd.Series(False, index=rows.index, dtype=bool)
+    accepted = batches[batches.status.astype(str) == FAILURE_ACCEPTED]
+    keys = set(
+        zip(
+            accepted.job.astype(str),
+            accepted.element.astype(str),
+            accepted.method.astype(str),
+            strict=True,
+        )
+    )
+    return pd.Series(
+        [
+            key in keys
+            for key in zip(
+                rows.job.astype(str), rows.element.astype(str), rows.method.astype(str), strict=True
+            )
+        ],
+        index=rows.index,
+        dtype=bool,
+    )
 
 
 def _recorded_multiple(path: Path) -> float | None:
