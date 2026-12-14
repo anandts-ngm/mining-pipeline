@@ -383,14 +383,25 @@ def halo_values(
     ``weight``: a cell's reading is as well known as its own low value (judgement: how well the
     readings fix the nearby high is not carried over). Low ground lies close to high ground by
     the deposit evidence's own rule (``proximity.halo``), in three dimensions.
+
+    A high cell stands above the low level as well as at or above its own, as the deposit
+    evidence's high does (``geophysical_levels.magnetic_background``), so high and low ground
+    never share a cell. A model without contrast, whose two percentiles coincide on a plateau,
+    has no high and no halo; without this every cell of it was a high lying at no distance from
+    itself (audit DRL-04).
     """
 
     from mining_pipeline.core.interpretation.proximity import halo
 
     values = np.asarray(member.values, float)
     supported = np.asarray(member.supported, bool) & np.isfinite(values)
-    high = supported & (values >= _level(values, supported, high_percentile, ranked=ranked))
-    low = supported & (values <= _level(values, supported, low_percentile, ranked=ranked))
+    low_level = _level(values, supported, low_percentile, ranked=ranked)
+    high = (
+        supported
+        & (values >= _level(values, supported, high_percentile, ranked=ranked))
+        & (values > low_level)
+    )
+    low = supported & (values <= low_level)
     indicator = halo(cell_centres(grid), high, low, distance_m).astype(float)
     return GridMember(f"{member.label}:{label}", indicator, supported, weight=member.weight)
 

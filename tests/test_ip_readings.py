@@ -185,10 +185,12 @@ def test_a_ranked_members_percentile_is_its_rank_and_the_distance_is_in_metres()
     # The rank 0.9 itself: only the chargeable block is high, and quiet ground far from it is
     # not beside chargeable ground.
     assert ranked[_cell(3, 4, 4)] == 1.0 and ranked[_cell(0, 9, 9)] == 0.0
-    # Pooled over the cells, the 90th percentile is the background rank, so every cell would be
-    # high and all the quiet ground beside chargeable ground.
+    # Pooled over the cells, the 90th percentile is the background rank, so the weakly
+    # chargeable corner cell is high and the quiet ground beside it lies beside chargeable
+    # ground. The background itself is not high: a high stands above the low level (DRL-04).
     pooled = indicator(ranked=False)
-    assert pooled[_cell(0, 9, 9)] == 1.0
+    assert pooled[_cell(1, 0, 0)] == 1.0 and ranked[_cell(1, 0, 0)] == 0.0
+    assert pooled[_cell(0, 9, 9)] == 0.0
     # 20 m from the block lies beside it at 25 m, not at 15 m.
     assert ranked[_cell(2, 4, 4)] == 0.0
     assert indicator(ranked=True, distance_m=25.0)[_cell(2, 4, 4)] == 1.0
