@@ -20,6 +20,7 @@ from mining_pipeline.products import (
     magnetic_grids,
     magnetic_maps,
     package_outputs,
+    qgis_3d,
     qgis_project,
     workbooks,
 )
@@ -870,7 +871,7 @@ def _geomodel_qgis_layers(project_path: Path, output_dir, prefix: str):
                     name=f"Unit {unit.code} {unit.kind} surface (3D, GemPy)",
                     subset_string=f"\"unit_key\" = '{unit.key}'",
                     symbol=qgis_project.polygon_outline(f"{rgb},255", 0.3),
-                    polygon_3d_style=qgis_project.Polygon3DStyle(
+                    polygon_3d_style=qgis_3d.Polygon3DStyle(
                         diffuse_color=f"{rgb},255", ambient_color=f"{rgb},255", opacity=0.55
                     ),
                     visible=unit.kind == "intrusive",
@@ -1480,7 +1481,7 @@ def _body_qgis_layers(layer, package: Path, *, output_profile="technical"):
                 name=f"{row.get('scope') or package.stem}: {quantity} {tag} body (3D)",
                 subset_string=f"\"body\" = '{row['body']}'",
                 symbol=qgis_project.polygon_fill(f"{rgb},{110 if core else 60}", f"{rgb},255", 0.4),
-                polygon_3d_style=qgis_project.Polygon3DStyle(
+                polygon_3d_style=qgis_3d.Polygon3DStyle(
                     diffuse_color=f"{rgb},255",
                     ambient_color=f"{dark},255",
                     opacity=1.0 if core else 0.45,
@@ -1771,7 +1772,7 @@ def _voxel_qgis_display(
         # evenly along the susceptibility palette, from its low end to its peak colour.
         ramp = color_ramps.palette_of("susceptibility_percentile")
         color_rules = tuple(
-            qgis_project.Point3DColorRule(
+            qgis_3d.Point3DColorRule(
                 description=description,
                 filter_expression=(
                     f"{at_least(lower)} AND NOT {at_least(upper)}"
@@ -1785,7 +1786,7 @@ def _voxel_qgis_display(
     size_x = min(dimensions["cell_dx_m"], default=20.0)
     size_y = min(dimensions["cell_dy_m"], default=20.0)
     size_z = min(dimensions["cell_dz_m"], default=20.0)
-    return subset, qgis_project.Point3DStyle(
+    return subset, qgis_3d.Point3DStyle(
         size_x_m=size_x,
         size_y_m=size_y,
         size_z_m=size_z,
