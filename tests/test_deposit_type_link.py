@@ -603,3 +603,56 @@ def test_the_processing_standard_turns_economics_on_where_a_link_is_declared():
     assert layer is not None and layer.reward is None
     assert layer.record == {"mode": "off", "why": reason}
     assert economic_layer(SimpleNamespace(spec=spec), None, None, {}) is None  # ty: ignore[invalid-argument-type]
+
+
+def test_the_link_record_says_which_runs_its_declared_prose_names_but_did_not_bind():
+    """REL-04: a declared basis is free text and names runs by hand, so after a rebind it names
+    the runs it was written for. The record states the lineage from the runs actually bound and
+    lists every run the prose names that is not one of them."""
+
+    from mining_pipeline.core.interpretation.deposit_type_link import DepositTypeLink, lineage
+
+    stale = (
+        "Each realisation is a deposit of a type drawn by run bkh-deposit-hypotheses-colour6-"
+        "20261130-r1's relative weights; each deposit is a draw of run "
+        "bkh-deposit-value-holes-20261201-r1's values."
+    )
+    block = DepositTypeLink.model_validate(
+        {
+            "hypotheses": "hypotheses.json",
+            "hypotheses_run": "hypotheses",
+            "value_run": "value",
+            "target": {"kind": "area", "name": AREA},
+            "include_barren": False,
+            "sources": {
+                "ip": {
+                    "kind": "ip",
+                    "groups": {"chargeable": ["chargeable_conductive"]},
+                    "basis": "the IP of bkh-ip-3d-bt1a-20261120-r3, as the catalogue reads it",
+                }
+            },
+            "economics": "on",
+            "basis": stale,
+        }
+    )
+    bound = lineage(
+        block,
+        hypotheses_run="bkh-deposit-hypotheses-mag02-20261214-r1",
+        value_run="bkh-deposit-value-mag02-20261214-r1",
+    )
+    assert "bkh-deposit-hypotheses-mag02-20261214-r1" in bound["lineage"]
+    assert "bkh-deposit-value-mag02-20261214-r1" in bound["lineage"] and AREA in bound["lineage"]
+    assert bound["basis_names_other_runs"] == [
+        "bkh-deposit-hypotheses-colour6-20261130-r1",
+        "bkh-deposit-value-holes-20261201-r1",
+        "bkh-ip-3d-bt1a-20261120-r3",
+    ]
+    # Prose naming only the bound runs lists none; with economics off no value run is read.
+    same = block.model_copy(update={"basis": "weights of bkh-deposit-hypotheses-mag02-20261214-r1"})
+    current = lineage(
+        same.model_copy(update={"sources": {}}),
+        hypotheses_run="bkh-deposit-hypotheses-mag02-20261214-r1",
+        value_run=None,
+    )
+    assert current["basis_names_other_runs"] == []
+    assert "no deposit-value run" in current["lineage"]
