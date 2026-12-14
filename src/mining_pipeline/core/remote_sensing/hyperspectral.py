@@ -844,7 +844,9 @@ def _emit(file, spec, output, source, sources, stack, *, base, companions: list)
                         quantity=quantity,
                         quality=quality,
                         glt_file=glt,
-                        legend=legend if suffix == "mineral_id" else None,
+                        legend={**legend, "product_group": group}
+                        if legend is not None and suffix == "mineral_id"
+                        else None,
                         product_name=f"EMIT_group_{group}_{suffix}",
                     )
                 )

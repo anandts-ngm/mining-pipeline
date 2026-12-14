@@ -14,6 +14,7 @@ import numpy as np
 import rasterio
 from pydantic import BaseModel, ConfigDict, Field
 
+from mining_pipeline.core.remote_sensing.provider_classes import provider_classes
 from mining_pipeline.core.remote_sensing.satellite_common import resolve_path, verify_product
 from mining_pipeline.core.remote_sensing.spectral_contract import read_spectral_processing
 from mining_pipeline.products import color_ramps, qgis_project
@@ -125,7 +126,12 @@ def _display_wavelength(band) -> float | None:
 
 
 def _category_style(codes, contract):
-    labels = contract.provenance.parameters.get("class_legend", {}).get("code_labels", {})
+    labels = {
+        str(code): entry.name
+        for code, entry in provider_classes(
+            contract.provenance.parameters.get("class_legend")
+        ).items()
+    }
     categories = []
     for code in sorted(codes):
         rgb = colorsys.hsv_to_rgb((code * 0.61803398875) % 1, 0.6, 0.8)

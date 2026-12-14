@@ -24,6 +24,7 @@ from mining_pipeline.core.datasets.scientific_contract import (
     SoftwareVersion,
     canonical_parameters,
 )
+from mining_pipeline.core.remote_sensing.provider_classes import provider_classes
 from mining_pipeline.core.remote_sensing.satellite_common import resolve_path, verify_product
 from mining_pipeline.core.remote_sensing.spectral_contract import (
     SpectralStage,
@@ -84,7 +85,7 @@ def _compatible(contracts):
             "evidence_role": contract.provenance.parameters.get("evidence_role"),
         }
         if spectral.output_quantity == "mineral_identification" and not (
-            signature["category_schema"] or signature["class_legend"]
+            signature["category_schema"] or provider_classes(signature["class_legend"])
         ):
             raise ValueError("mineral-category mosaics require a verified common provider taxonomy")
         signatures.append(signature)

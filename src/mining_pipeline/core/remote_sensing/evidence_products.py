@@ -15,6 +15,7 @@ from mining_pipeline.core.datasets.run_artifacts import (
     require_regular_file_under,
 )
 from mining_pipeline.core.remote_sensing import satellite_common as common
+from mining_pipeline.core.remote_sensing.provider_classes import require_classes
 from mining_pipeline.core.remote_sensing.spectral_contract import read_spectral_processing
 
 _TEXT = Annotated[str, Field(min_length=1)]
@@ -109,12 +110,9 @@ def _qualified(rule, record):
     if stages.get("calibration") not in {"applied", "provider_applied"}:
         raise ValueError("satellite hypothesis promotion requires calibrated source quantities")
     if processing.output_quantity == "mineral_identification":
-        if rule.operator != "in" or any(value != int(value) for value in rule.values):
+        if rule.operator != "in":
             raise ValueError("mineral identifiers require explicit integer provider codes")
-        if not contract.provenance.parameters.get("class_legend"):
-            raise ValueError(
-                "mineral identifiers cannot be screened without their provider taxonomy"
-            )
+        require_classes(rule.values, contract.provenance.parameters)
     elif rule.operator == "in":
         raise ValueError("code membership is reserved for categorical mineral identification")
     contract.require_spatial(horizontal=True, support=True)
