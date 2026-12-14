@@ -338,7 +338,9 @@ TRENCH_BASES = {
         "every 25 m cell it crosses; a dug stretch shorter than this between steeper ground is "
         "pitted too, since a few metres of trench between steep stretches cannot be reached by "
         "the machine, and steeper ground shorter than this between two dug stretches is dug "
-        "through as a stepped trench, which the machine benches across."
+        "through as a stepped trench, which the machine benches across, where none of it is "
+        "steeper than pit_slope_deg: ground steeper than that is left undug however short, and "
+        "the trench is split there (audit finding TRN-01, 14 December 2026)."
     ),
     "maximum_length_m": (
         "Judgement: the longest line designed, 300 m, the longest scout hole the drill "

@@ -424,10 +424,10 @@ def dig_plan(slopes: np.ndarray, in_ground: np.ndarray, spacing: float, search: 
     where the ground is no steeper than the stepped limit; the background beyond it at each end
     is dug outward from the ground's edge until the first sample too steep for that, where the
     line is cut short. Steeper ground shorter than the pit spacing between two dug stretches is
-    dug through as a stepped trench, and a dug stretch shorter than the pit spacing is then not
-    dug as trench. Within
-    the ground's stretch, ground not dug as trench but no steeper than the pit limit is sampled
-    by pits at the pit spacing."""
+    dug through as a stepped trench where none of it is steeper than the pit limit; ground
+    steeper than that is never dug, however short, so the trench is split there. A dug stretch
+    shorter than the pit spacing is then not dug as trench. Within the ground's stretch, ground
+    not dug as trench but no steeper than the pit limit is sampled by pits at the pit spacing."""
 
     slopes = np.asarray(slopes, float)
     kind = np.select(
@@ -454,7 +454,7 @@ def dig_plan(slopes: np.ndarray, in_ground: np.ndarray, spacing: float, search: 
     shortest = max(1, int(math.ceil(search.pit_spacing_m / spacing - 1e-9)))
     runs = _runs(dug)
     for (_, stop), (start, _) in zip(runs, runs[1:], strict=False):
-        if start - stop < shortest:
+        if start - stop < shortest and (kind[stop:start] <= PIT).all():
             dug[stop:start] = True
             kind[stop:start] = STEPPED
     for start, stop in _runs(dug):
