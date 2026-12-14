@@ -90,8 +90,8 @@ def test_a_card_names_what_lies_under_the_pointer_at_once(tmp_path):
         "#1 B0",
         "Deposit-hypothesis body",
         [
-            ["Leading deposit model", "Porphyry Cu-Mo(-Au) stockwork, 70 %"],
-            ["Barren ground", "25 %"],
+            ["Leading deposit model", "Porphyry Cu-Mo(-Au) stockwork, 70 % of the weight among the 2 models scored"],
+            ["Barren ground", "25 % of the weight among the 2 models scored"],
         ],
     ]  # fmt: skip
     assert result["followed"] == 3
@@ -127,6 +127,9 @@ def test_a_card_names_what_lies_under_the_pointer_at_once(tmp_path):
     title, kind, rows = result["mongolian"]
     assert title == "#1 B0" and kind == "Ордын таамаглалын биет"
     assert rows == [
-        ["Тэргүүлэх ордын загвар", "Порфирын Cu-Mo(-Au) штокверк, 70 %"],
-        ["Хүдэржилтгүй чулуулаг", "25 %"],
+        [
+            "Тэргүүлэх ордын загвар",
+            "Порфирын Cu-Mo(-Au) штокверк, үнэлсэн 2 загварын нийт жингийн 70 %",
+        ],
+        ["Хүдэржилтгүй чулуулаг", "үнэлсэн 2 загварын нийт жингийн 25 %"],
     ]

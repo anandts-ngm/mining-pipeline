@@ -1,7 +1,8 @@
 """A picked feature's details in the 3-D view (the owner's request of 3 December 2026): its
 essentials shown at once, everything else behind one More, closed until the reader opens it and
 then kept open from one feature to the next; a deposit-hypothesis body's essentials are its
-leading deposit model and barren ground with their weights, its evidence, rank, length, width,
+leading deposit model and barren ground with their weights, each said as its share of the
+weight among the models its run scored, its evidence, rank, length, width,
 thickness, depth below ground, height and volume, in English and in Mongolian, and nothing its
 details held before is lost."""
 
@@ -29,8 +30,8 @@ const deposit={run:'hypotheses',target:'ip IP3D-01',body:'IP3D-01',area:'BT-1',r
 const details=SceneInspection.bodyDetails({name:'b',deposit},32648);
 // A body its run ranks barren ground first for: its essentials, in this order.
 assert.deepEqual(details.rows,[
- ['Leading deposit model','Porphyry Cu-Mo(-Au) stockwork, 20 %'],
- ['Barren ground','44 %, ranked first'],
+ ['Leading deposit model','Porphyry Cu-Mo(-Au) stockwork, 20 % of the weight among the 2 models scored'],
+ ['Barren ground','44 % of the weight among the 2 models scored, ranked first'],
  ['Evidence','Bayes factor 6.4 (faint glow)',{tag:'positive'}],
  ['Rank','6 of 9 in BT-1'],
  ['Length','245 m'],
@@ -48,6 +49,8 @@ const within=title=>Object.fromEntries(details.sections.find(s=>s.title===title)
 assert.equal(within('How it is drawn').Drawn,"Solid, as every deposit body is. In its leading deposit model's colour. Its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same.");
 assert.equal(within('How it is drawn')['Evidence (Kass and Raftery, 1995)'],'positive, a Bayes factor of 3 to 20: faint glow');
 assert.equal(within('Deposit models').Rank,"6 of 9 in its area, by its leading deposit model's Bayes factor against barren ground");
+// The weights are said to rest on assumed starting weights, not to be a chance of a deposit.
+assert.equal(within('Deposit models').Weights,"Each relative weight rests on the models' assumed starting weights (the licence's priors) as well as on the catalogue's drafted likelihoods; it is not a calibrated chance that a deposit exists.");
 assert.deepEqual(details.sections.find(s=>s.title==='Deposit models').table.records.map(r=>[r.model,r.factor,r.weight]),
  [['Barren rock unit','reference (1)','0.44'],['Porphyry Cu-Mo(-Au) stockwork','6.4','0.20']]);
 assert.deepEqual(Object.keys(within('Size and depth')),['Top depth','Base depth','Height','Mean vertical thickness','Volume','Cells','Plan length','Plan width','Long-axis bearing','Reading']);
@@ -59,8 +62,14 @@ assert.ok(Object.hasOwn(within('Location'),'CRS'));
 const solid={...deposit,area:null,barren_first:false,evidence:'strong',glow:'strong',barren_weight:0.1,leading:{...lead,factor_text:'58',relative_weight:0.7}};
 for(const key of ['vertical_extent_m','mean_vertical_thickness_m','plan_length_m','plan_width_m','long_axis_bearing_deg'])delete solid[key];
 const rows=Object.fromEntries(SceneInspection.bodyDetails({name:'b',deposit:solid},32648).rows);
-assert.equal(rows['Leading deposit model'],'Porphyry Cu-Mo(-Au) stockwork, 70 %');
-assert.equal(rows['Barren ground'],'10 %');
+assert.equal(rows['Leading deposit model'],'Porphyry Cu-Mo(-Au) stockwork, 70 % of the weight among the 2 models scored');
+assert.equal(rows['Barren ground'],'10 % of the weight among the 2 models scored');
+// A record that lists no models it was scored among says the weight alone.
+assert.deepEqual(SceneInspection.depositEssentials({...solid,models:[]}).slice(0,2).map(r=>r[1]),['Porphyry Cu-Mo(-Au) stockwork, 70 %','10 %']);
+// In Mongolian.
+SceneI18n.set('mn');
+assert.equal(SceneInspection.depositEssentials(solid)[1][1],'үнэлсэн 2 загварын нийт жингийн 10 %');
+SceneI18n.set('en');
 assert.equal(rows.Evidence,'Bayes factor 58 (bright glow)');
 assert.equal(rows.Rank,'6 of 9 outside the detail areas');
 assert.deepEqual([rows['Depth below ground'],rows.Volume,rows.Length,rows.Size],['0–76.6 m, top to base','1,187,500 m³',undefined,undefined]);

@@ -490,11 +490,14 @@ const SceneInspection = (() => {
     /** What a reader needs of a deposit-hypothesis body at a glance, in this order: its leading
         deposit model and barren ground with their relative weights, its evidence, its rank in its
         area, then its length, width, thickness, depth below ground, height and volume
-        (``sizeEssentials``). The hover card shows the first two. */
+        (``sizeEssentials``). The hover card shows the first two. A weight is said as the share
+        it is, of the weight among the models its run scored, barren ground one of them: "13 %"
+        alone read as a chance of a deposit (the owner's request of 14 December 2026). */
     function depositEssentials(deposit: SceneDeposit): DetailRow[] {
         const lead = deposit.leading, first = barrenFirst(deposit), weighed = finite(deposit.barren_weight);
-        const barren = weighed ? (first ? format("{0}, ranked first", percentOf(deposit.barren_weight)) : percentOf(deposit.barren_weight)) : say(first ? "Ranked first" : "Unknown");
-        const model = lead ? `${say(lead.label)}, ${percentOf(lead.relative_weight)}` : say("None");
+        const share = (weight: number | null | undefined) => deposit.models?.length ? format("{0} of the weight among the {1} models scored", percentOf(weight), deposit.models.length) : percentOf(weight);
+        const barren = weighed ? (first ? format("{0}, ranked first", share(deposit.barren_weight)) : share(deposit.barren_weight)) : say(first ? "Ranked first" : "Unknown");
+        const model = lead ? `${say(lead.label)}, ${share(lead.relative_weight)}` : say("None");
         return [lead && deposit.model_colour ? ["Leading deposit model", model, {swatch: deposit.model_colour}] : ["Leading deposit model", model],
             ["Barren ground", barren], evidenceRow(deposit),
             ["Rank", deposit.area ? format("{0} of {1} in {2}", deposit.rank, deposit.ranked, say(deposit.area)) : format("{0} of {1} outside the detail areas", deposit.rank, deposit.ranked)],
@@ -524,7 +527,8 @@ const SceneInspection = (() => {
         const drawn: DetailRow[] = [["Drawn", depositDrawn(d)]];
         if (band) drawn.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[band])]);
         const ranking: DetailSection = {title: "Deposit models", open: true,
-            rows: [["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)]], table: {
+            rows: [["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)],
+                ["Weights", say("Each relative weight rests on the models' assumed starting weights (the licence's priors) as well as on the catalogue's drafted likelihoods; it is not a calibrated chance that a deposit exists.")]], table: {
             columns: [["rank", "Rank"], ["model", "Model"], ["factor", "Bayes factor against barren ground"], ["weight", "Relative weight"]],
             records: d.models.map(item => ({rank: item.rank, model: say(item.label), factor: item.barren ? say("reference (1)") : item.factor_text, weight: item.relative_weight.toFixed(2)}))}};
         const source: DetailRow[] = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],

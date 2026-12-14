@@ -1839,7 +1839,7 @@ function hoverCard(key: string,piece: string | null=null): {title: string; kind:
   return {title:h.id,kind:say(HOLE_KINDS[o.kind]||'Drill hole'),rows};}
  if(kind==='body'){const bd=S.bodies[index],d=bd.deposit;
   // A deposit body's card holds the first two of its details' essentials: its leading deposit
-  // model and barren ground, each with its relative weight; then a line of its geometry
+  // model and barren ground, each with its share of the weight; then a line of its geometry
   // (SceneBodyCharacteristics.hoverLine), as a shell drawn in one piece has.
   if(d){const line=SceneBodyCharacteristics.hoverLine(d.characteristics,{depth_to_top_m:d.depth_from_m});
    return {title:`#${d.rank} ${SceneInspection.bodyName(d)}`,kind:say('Deposit-hypothesis body'),

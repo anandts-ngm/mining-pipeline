@@ -3053,7 +3053,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (kind === 'body') {
             const bd = S.bodies[index], d = bd.deposit;
             // A deposit body's card holds the first two of its details' essentials: its leading deposit
-            // model and barren ground, each with its relative weight; then a line of its geometry
+            // model and barren ground, each with its share of the weight; then a line of its geometry
             // (SceneBodyCharacteristics.hoverLine), as a shell drawn in one piece has.
             if (d) {
                 const line = SceneBodyCharacteristics.hoverLine(d.characteristics, { depth_to_top_m: d.depth_from_m });
