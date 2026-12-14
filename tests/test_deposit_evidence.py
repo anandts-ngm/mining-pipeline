@@ -1946,10 +1946,10 @@ def test_a_section_judges_its_own_cells_by_its_own_threshold(tmp_path):
     (line,) = read_runs([_ip_run(tmp_path, "L1")], EPSG)
     cells = sources.section_cells(line, "L1")
     assert cells.chargeable_mv_v == 10.0
-    assert cells.supported.sum() == np.count_nonzero(line.admitted("ip"))
+    assert cells.supported.sum() == np.count_nonzero(sources.section_support(line, "ip"))
     assert cells.resistivity_split_ohm_m is not None
     over = Target(
-        "area:l", evidence_inputs.AREA, "l", "l", box(E0, N0 - 50, E0 + 300, N0 + 50), 0, 200
+        "area:l", evidence_inputs.AREA, "l", "l", box(E0, N0 - 50, E0 + 200, N0 + 50), 0, 200
     )
     found = geophysical_levels.ip_level(over, [cells], CUTS.kind_cuts("ip"))
     assert found.levels is not None and found.measure["cells"] > 0
@@ -1962,6 +1962,70 @@ def test_a_section_judges_its_own_cells_by_its_own_threshold(tmp_path):
     assert (
         geophysical_levels.resistivity_level(over, [cells], CUTS.kind_cuts("resistivity")).levels
         is None
+    )
+
+
+def test_a_section_reads_only_the_cells_its_readings_determine(tmp_path):
+    """IP-01: a section's cells beyond its end electrodes or held at an inversion bound are no
+    evidence in the deposit hypotheses and maps, as in every other reader of its cells
+    (``section_cells.set_aside``), in the target's count and in its fit's background alike."""
+
+    from mining_pipeline.core.interpretation.section_cells import OUTSIDE_SPAN, set_aside
+    from mining_pipeline.core.ip.package import read_runs
+    from tests.test_ip_package import E0, EPSG, N0, _ip_run
+
+    (line,) = read_runs([_ip_run(tmp_path, "L1")], EPSG)
+    frame = line.cells
+    along, depth = frame["along_m"].to_numpy(float), frame["depth_m"].to_numpy(float)
+
+    def cell(at, deep):
+        return (along == at) & (depth == deep)
+
+    # Inside the IP DOI (to 80 m): a high value past the last electrode (500 m), a value held at
+    # the chargeability ceiling (0.5 V/V), a physical zero, and a resistivity held at its bound
+    # far from the target, which only the fit's background would count.
+    frame.loc[cell(537.5, 37.5), "chargeability_mv_v"] = 400.0
+    frame.loc[cell(137.5, 37.5), "chargeability_mv_v"] = 500.0
+    frame.loc[cell(237.5, 37.5), "chargeability_mv_v"] = 0.0
+    frame.loc[cell(62.5, 62.5), ["chargeability_mv_v", "resistivity_ohm_m"]] = (90.0, 1e5)
+    doi = line.admitted("ip")
+    assert doi[cell(537.5, 37.5)].all() and doi[cell(137.5, 37.5)].all()
+    oracle = (
+        doi
+        & (along >= 0.0)
+        & (along <= 500.0)
+        & ~cell(137.5, 37.5)
+        & ~cell(62.5, 62.5)
+        # The resistivity the fixture holds at its 0.1 ohm m bound inside the top layer.
+        & ~((depth < 20.0) & (along > 200.0) & (along < 300.0))
+    )
+    cells = sources.section_cells(line, "L1")
+    np.testing.assert_array_equal(cells.supported, oracle)
+    assert cells.supported[cell(237.5, 37.5)].all()
+    np.testing.assert_array_equal(cells.dc_supported, line.admitted("dc") & oracle)
+    shared = set_aside(frame, (line.electrode_from, line.electrode_to), line.bounds)
+    np.testing.assert_array_equal(cells.supported, doi & ~shared.cells)
+    # Without recorded bounds only the electrode span sets cells aside.
+    unbounded = replace(line, bounds=None)
+    np.testing.assert_array_equal(
+        sources.section_cells(unbounded, "L1").supported,
+        doi & ~set_aside(frame, (0.0, 500.0), None).by_rule[OUTSIDE_SPAN],
+    )
+    # A target over the ground past the last electrode holds no cell the readings determine.
+    beyond = Target(
+        "area:b", evidence_inputs.AREA, "b", "b", box(E0 + 510, N0 - 50, E0 + 600, N0 + 50), 0, 200
+    )
+    assert geophysical_levels.ip_level(beyond, [cells], CUTS.kind_cuts("ip")).levels is None
+    # The fit's background is the valid cells' chargeable share alone.
+    over = Target(
+        "area:l", evidence_inputs.AREA, "l", "l", box(E0, N0 - 50, E0 + 200, N0 + 50), 0, 200
+    )
+    found = geophysical_levels.ip_level(over, [cells], CUTS.kind_cuts("ip"))
+    under = cells.supported & (cells.x <= E0 + 200)
+    outside = cells.supported & ~under
+    chargeable = cells.value >= cells.chargeable_mv_v
+    assert found.measure["run_chargeable_share"] == pytest.approx(
+        np.count_nonzero(outside & chargeable) / np.count_nonzero(outside)
     )
 
 

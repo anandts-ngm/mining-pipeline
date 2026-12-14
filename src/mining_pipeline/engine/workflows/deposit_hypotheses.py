@@ -360,6 +360,7 @@ def read_ip(
     from mining_pipeline.core.interpretation import inventory_volumes
     from mining_pipeline.core.interpretation.deposit_sources import (
         ip_volume_cells,
+        line_set_aside,
         resistivity_cells,
         section_cells,
         shell_levels,
@@ -455,6 +456,7 @@ def read_ip(
                 "source": label,
                 "threshold": line.chargeable_mv_v,
                 "read": not withheld,
+                "ip_cells_set_aside": line_set_aside(line).counts(line.admitted("ip")),
                 **support.fields(),
             }
         )
