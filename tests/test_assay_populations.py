@@ -246,8 +246,12 @@ def test_a_blank_fails_its_batch_on_contamination_and_not_on_noise(tmp_path):
     assert statuses[("UB000001", "Zn")] == "failed"
 
 
+def _reviewed(basis="Reviewed", jobs=("UB000001",), methods=("IC40A",), readings=(1150, 1250)):
+    return {"basis": basis, "jobs": list(jobs), "methods": list(methods), "readings_ppm": readings}
+
+
 def test_an_accepted_failure_excuses_only_the_material_it_names(tmp_path):
-    named = {"Cu": {"999x": "Reviewed"}}
+    named = {"Cu": {"999x": _reviewed()}}
     data = _read(laboratory(tmp_path / "named", crm_copper="1200", accepted=named))
     failure = data.facts["batches"]["failures"][0]
     assert (failure["job"], failure["element"], failure["status"]) == (
@@ -257,29 +261,90 @@ def test_an_accepted_failure_excuses_only_the_material_it_names(tmp_path):
     )
     assert failure["accepted_basis"] == "Reviewed"
     assert len(data.observations[data.observations.element == "Cu"]) == STATIONS
-    other = {"Cu": {"9z": "The blank's copper offset"}}
+    other = {"Cu": {"9z": _reviewed("The blank's copper offset")}}
     data = _read(laboratory(tmp_path / "other", crm_copper="1200", accepted=other))
     statuses = data.tables["QC_Batches"].set_index(["job", "element"]).status
     assert statuses[("UB000001", "Cu")] == "failed"
 
 
 def test_an_accepted_failure_is_read_as_the_element_and_material_it_spells(tmp_path):
-    spelled = {" CU ": {" 999X ": "Reviewed"}}
+    spelled = {" CU ": {" 999X ": _reviewed(jobs=(" ub000001 ",), methods=("ic40a",))}}
     data = _read(laboratory(tmp_path / "spelled", crm_copper="1200", accepted=spelled))
     statuses = data.tables["QC_Batches"].set_index(["job", "element"]).status
     assert statuses[("UB000001", "Cu")] == "failure accepted"
-    assert data.facts["accepted_failures"] == {"Cu": {"999x": "Reviewed"}}
+    assert data.facts["accepted_failures"] == {
+        "Cu": {
+            "999x": {
+                "basis": "Reviewed",
+                "jobs": ["UB000001"],
+                "methods": ["IC40A"],
+                "readings_ppm": [1150.0, 1250.0],
+            }
+        }
+    }
     with pytest.raises(ValueError, match=r"element\(s\) \['Ni'\]"):
-        _read(laboratory(tmp_path / "element", accepted={"Ni": {"999x": "Not assayed"}}))
+        _read(laboratory(tmp_path / "element", accepted={"Ni": {"999x": _reviewed()}}))
     with pytest.raises(ValueError, match=r"material\(s\) \['77a'\]"):
-        _read(laboratory(tmp_path / "material", accepted={"Cu": {"77a": "Never inserted"}}))
-    twice = {"Cu": {"999x": "Reviewed"}, "CU": {"9z": "Reviewed again"}}
+        _read(laboratory(tmp_path / "material", accepted={"Cu": {"77a": _reviewed()}}))
+    twice = {"Cu": {"999x": _reviewed()}, "CU": {"9z": _reviewed("Reviewed again")}}
     with pytest.raises(ValidationError, match="names Cu twice"):
         _read(laboratory(tmp_path / "twice", accepted=twice))
 
 
+def test_an_acceptance_excuses_only_the_jobs_methods_and_readings_it_reviewed(tmp_path):
+    """CHEM-08: a reason written for one excursion must not excuse a larger one, another job's
+    or another method's."""
+
+    accepted = {"Cu": {"999x": _reviewed()}}
+
+    def statuses(folder, **readings):
+        data = _read(laboratory(tmp_path / folder, accepted=accepted, **readings))
+        return data, data.tables["QC_Batches"].set_index(["job", "element"])
+
+    data, batches = statuses("reviewed", crm_copper="1200")
+    assert batches.status[("UB000001", "Cu")] == "failure accepted"
+    assert batches.accepted_basis[("UB000001", "Cu")] == "Reviewed"
+    assert len(data.observations[data.observations.element == "Cu"]) == STATIONS
+
+    # The same material ten times further out, in the reviewed job: not what was reviewed.
+    _, batches = statuses("larger", crm_copper="12000")
+    assert batches.status[("UB000001", "Cu")] == "failed"
+    assert "outside the readings its acceptance reviewed" in batches.reason[("UB000001", "Cu")]
+
+    # The same excursion in a job the acceptance did not review.
+    _, batches = statuses("later", crm_copper="1200", second_crm_copper="1200")
+    assert batches.status[("UB000001", "Cu")] == "failure accepted"
+    assert batches.status[("UB000002", "Cu")] == "failed"
+    assert "job UB000002" in batches.reason[("UB000002", "Cu")]
+
+    # Another method of the same element.
+    accepted["Cu"]["999x"] = _reviewed(methods=("ICP90A",))
+    _, batches = statuses("method", crm_copper="1200")
+    assert batches.status[("UB000001", "Cu")] == "failed"
+    assert "method IC40A" in batches.reason[("UB000001", "Cu")]
+
+
+@pytest.mark.parametrize(
+    ("declared", "message"),
+    [
+        ("Reviewed", "the jobs, methods and readings"),
+        (_reviewed(jobs=()), "the jobs, methods and readings"),
+        (_reviewed(methods=()), "the jobs, methods and readings"),
+        (_reviewed(basis=" "), "basis"),
+        (_reviewed(readings=(1250, 1150)), "readings_ppm"),
+        (_reviewed(readings=(-1, 1250)), "readings_ppm"),
+    ],
+)
+def test_an_acceptance_that_does_not_bind_what_it_reviewed_is_refused(tmp_path, declared, message):
+    with pytest.raises(ValidationError, match=message):
+        _read(laboratory(tmp_path, accepted={"Cu": {"999x": declared}}))
+
+
 def test_an_acceptance_that_matches_no_failure_is_reported_unused(tmp_path):
-    accepted = {"Cu": {"999x": "Reviewed", "9z": "The blank's copper offset"}, "Zn": {"9z": "x"}}
+    accepted = {
+        "Cu": {"999x": _reviewed(), "9z": _reviewed("The blank's copper offset")},
+        "Zn": {"9z": _reviewed("x")},
+    }
     data = _read(laboratory(tmp_path, crm_copper="1200", accepted=accepted))
     statuses = data.tables["QC_Batches"].set_index(["job", "element"]).status
     assert statuses[("UB000001", "Cu")] == "failure accepted"

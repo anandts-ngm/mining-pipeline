@@ -18,8 +18,9 @@ judged on contamination instead (``qc_controls.blank_contamination``): it fails 
 above both what its material is certified to hold and ``blank_detection_multiple`` times the
 detection limit. A control judges only the results of its own method, so a batch is judged per
 element and method: it fails where a judging control of that method fails, and its routine
-results by that method are set aside with the control that failed them. A failure of one
-material the population declares accepted, with its basis, is reported and sets nothing aside.
+results by that method are set aside with the control that failed them. A failure the population
+declares accepted, with its basis and the jobs, methods and range of readings its review covered,
+is reported and sets nothing aside; any failure outside that review still fails its batch.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import (
 from mining_pipeline.core.geochemistry.pxrf_readers import ControlKind, canonical_element
 
 __all__ = [
+    "AcceptedFailure",
     "AssayPopulation",
     "AssayPopulationData",
     "AssaySpec",
@@ -214,25 +216,86 @@ class Register(TableSource):
         return self
 
 
+class AcceptedFailure(Contract):
+    """What a reviewed control failure covers: the jobs and methods it was seen in and the range
+    of the material's failing readings the review judged, with the basis of the acceptance.
+
+    A reason written for one excursion says nothing of another job, another digestion or a
+    reading ten times further out, so each of those still fails its batch."""
+
+    basis: str
+    jobs: tuple[str, ...]
+    methods: tuple[str, ...]
+    readings_ppm: tuple[float, float]
+
+    @model_validator(mode="before")
+    @classmethod
+    def bound(cls, declared: Any) -> Any:
+        if not isinstance(declared, dict):
+            raise ValueError(
+                "an accepted failure names the jobs, methods and readings its review covered "
+                "beside its basis ({basis, jobs, methods, readings_ppm}), not a reason alone"
+            )
+        return declared
+
+    @model_validator(mode="after")
+    def reviewed(self) -> Self:
+        if not self.basis.strip():
+            raise ValueError("an accepted failure states its basis")
+        if not self.jobs or not self.methods:
+            raise ValueError(
+                "an accepted failure names the jobs, methods and readings its review covered"
+            )
+        low, high = self.readings_ppm
+        if not (math.isfinite(low) and math.isfinite(high) and 0 <= low <= high):
+            raise ValueError(
+                "an accepted failure's readings_ppm is the finite range [lowest, highest] of "
+                "the failing readings its review judged"
+            )
+        jobs = tuple(sample_ids.normalise(job) for job in self.jobs)
+        methods = tuple(method.strip().upper() for method in self.methods)
+        object.__setattr__(self, "jobs", jobs)
+        object.__setattr__(self, "methods", methods)
+        return self
+
+    def excuses(self, job: str, method: str, reading: float) -> str | None:
+        """None where the review covered this failure, else why it did not."""
+
+        if sample_ids.normalise(job) not in self.jobs:
+            return f"job {job} is not among the jobs its acceptance reviewed"
+        if str(method).strip().upper() not in self.methods:
+            return f"method {method} is not among the methods its acceptance reviewed"
+        low, high = self.readings_ppm
+        if not (math.isfinite(reading) and low <= reading <= high):
+            return (
+                f"its reading lies outside the readings its acceptance reviewed "
+                f"({low:.4g}-{high:.4g} ppm)"
+            )
+        return None
+
+
 class AssayPopulation(NamedPopulation):
     certificates: tuple[Path, ...] = Field(min_length=1)
     sample_register: Register
-    #: Element -> material -> why that material's failure on that element does not set its
-    #: batches aside. A failure of any other material still does. Elements are read as element
+    #: Element -> material -> the reviewed failure of that material on that element that does
+    #: not set its batches aside (:class:`AcceptedFailure`). A failure of any other material, or
+    #: outside the jobs, methods and readings reviewed, still does. Elements are read as element
     #: symbols and materials as the register's codes, whatever their case and spacing.
-    accepted_failures: dict[str, dict[str, str]] = Field(default_factory=dict)
+    accepted_failures: dict[str, dict[str, AcceptedFailure]] = Field(default_factory=dict)
 
     @field_validator("accepted_failures")
     @classmethod
-    def reasoned_acceptance(cls, declared: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
-        accepted: dict[str, dict[str, str]] = {}
+    def reasoned_acceptance(
+        cls, declared: dict[str, dict[str, AcceptedFailure]]
+    ) -> dict[str, dict[str, AcceptedFailure]]:
+        accepted: dict[str, dict[str, AcceptedFailure]] = {}
         for written, materials in declared.items():
             element = canonical_element(written)
             if element in accepted:
                 raise ValueError(f"accepted_failures names {element} twice")
-            if not materials or any(not basis.strip() for basis in materials.values()):
+            if not materials:
                 raise ValueError(f"an accepted {element} failure names its material and basis")
-            codes = {code.strip().casefold(): basis for code, basis in materials.items()}
+            codes = {code.strip().casefold(): review for code, review in materials.items()}
             if len(codes) != len(materials):
                 raise ValueError(f"accepted_failures names one material twice for {element}")
             accepted[element] = codes
@@ -540,7 +603,10 @@ def read_assay_population(spec: AssaySpec, population: AssayPopulation) -> Assay
         "routine_located": len(samples),
         "not_returned": sorted(set(register.laboratory_id) - set(results.laboratory_id)),
         "set_aside_samples": sorted(set(set_aside[set_aside.element.eq("")].laboratory_id)),
-        "accepted_failures": dict(population.accepted_failures),
+        "accepted_failures": {
+            element: {code: review.model_dump(mode="json") for code, review in materials.items()}
+            for element, materials in population.accepted_failures.items()
+        },
         "unused_accepted_failures": {
             element: unused
             for element, materials in accepted.items()
@@ -1075,7 +1141,7 @@ def _unjudged(group: pd.DataFrame, multiple: float) -> str:
 
 
 def _batches(
-    primary, assessment, accepted: dict[str, dict[str, str]], multiple: float
+    primary, assessment, accepted: dict[str, dict[str, AcceptedFailure]], multiple: float
 ) -> tuple[pd.DataFrame, set[tuple[str, str]]]:
     """Each batch's status for every element and method its routine samples were analysed by.
 
@@ -1096,17 +1162,32 @@ def _batches(
         failures = judging[judging.verdict.eq("FAIL")]
         basis = None
         if len(failures):
-            failing = sorted(set(failures.code.astype(str).str.casefold()))
-            excused = accepted.get(element, {})
-            met.update((element, code) for code in failing if code in excused)
-            # Only the materials the acceptance names are excused; any other one failing on the
-            # same element still fails the batch.
-            if set(failing) <= set(excused):
-                status = "failure accepted"
-                basis = "; ".join(excused[code] for code in failing)
+            reviews = accepted.get(element, {})
+            outside: list[str] = []
+            bases: dict[str, str] = {}
+            # Only a failure the acceptance reviewed is excused: another material, job, method
+            # or a reading outside the reviewed range still fails the batch.
+            for row in failures.itertuples():
+                code = str(row.code).casefold()
+                review = reviews.get(code)
+                if review is None:
+                    outside.append(_failure_text(row))
+                    continue
+                met.add((element, code))
+                reading = _number(row.mean_ppm)
+                why = review.excuses(
+                    str(job), str(method), math.nan if reading is None else reading
+                )
+                if why is None:
+                    bases[code] = review.basis
+                else:
+                    outside.append(f"{_failure_text(row)}, accepted for {row.code} but {why}")
+            if outside:
+                status, reason = "failed", "; ".join(outside)
             else:
-                status = "failed"
-            reason = "; ".join(_failure_text(row) for row in failures.itertuples())
+                status = "failure accepted"
+                basis = "; ".join(bases[code] for code in sorted(bases))
+                reason = "; ".join(_failure_text(row) for row in failures.itertuples())
         elif len(judging):
             status = "passed"
             accuracy = int(judging.kind.eq(ControlKind.CRM.value).sum())
