@@ -102,7 +102,17 @@ def _pooled(judged, flags: Sequence[str]) -> dict[str, dict[str, Any]]:
     their reliability-weighted count (``weighted``) and weighted share of each flag, pooled over
     its populations, with each population's own counts. A result of reliability zero (an
     analysis its declaration does not admit) is set aside, as any evidence without a
-    reliability is."""
+    reliability is.
+
+    Where ``sample_id`` is given, one sample read by several populations (another export or
+    mode of the same samples: its id spelled alike by ``sample_ids.normalise`` at the same
+    recorded position) is one result: its rows share its one count, so repeating samples adds
+    no support. Two campaigns may number alike, so an id alone does not make two rows one
+    sample (as in :func:`deposit_sources.prefer_laboratory`); the position, compared to the
+    millimetre so that a coordinate's float rounding does not split one sample, must agree too.
+    Each population still reports the rows it judged."""
+
+    from mining_pipeline.core.geochemistry.sample_ids import normalise
 
     reliability = (
         judged["reliability"].astype(float).fillna(1.0).to_numpy(float)
@@ -110,8 +120,29 @@ def _pooled(judged, flags: Sequence[str]) -> dict[str, dict[str, Any]]:
         else np.ones(len(judged), dtype=float)
     )
     keep = reliability > 0
-    frame = judged[keep].assign(_weight=reliability[keep])
+    frame = judged[keep]
     reliability = reliability[keep]
+    if "sample_id" in frame:
+        sample = frame["sample_id"].map(lambda value: normalise(str(value)))
+        if "easting" in frame and "northing" in frame:
+            place = (
+                frame["easting"].astype(float).round(3).astype(str)
+                + ","
+                + frame["northing"].astype(float).round(3).astype(str)
+            )
+            sample = sample + "@" + place
+        copies = (
+            frame.assign(_sample=sample.to_numpy())
+            .groupby(["element", "_sample"])["_sample"]
+            .transform("size")
+            .to_numpy(float)
+        )
+        frame = frame.assign(_sample=sample.to_numpy())
+    else:
+        copies = np.ones(len(frame), dtype=float)
+        frame = frame.assign(_sample=np.arange(len(frame)))
+    reliability = reliability / copies
+    frame = frame.assign(_weight=reliability, _share=1.0 / copies)
     for flag in flags:
         frame[f"_{flag}"] = frame[flag].astype(bool).to_numpy(float) * reliability
     found: dict[str, dict[str, Any]] = {}
@@ -121,16 +152,20 @@ def _pooled(judged, flags: Sequence[str]) -> dict[str, dict[str, Any]]:
             {"results": 0, "weighted": 0.0, **dict.fromkeys(flags, 0.0), "populations": {}},
         )
         weighted = float(rows["_weight"].sum())
-        item["results"] += len(rows)
         item["weighted"] += weighted
         own: dict[str, Any] = {"judged": len(rows)}
         for flag in flags:
             hits = float(rows[f"_{flag}"].sum())
             item[flag] += hits
             own[flag] = int(rows[flag].astype(bool).sum())
-        if weighted != len(rows):
-            own["reliability"] = weighted / len(rows)
+        shared = float(rows["_share"].sum())
+        if not math.isclose(weighted, shared):
+            own["reliability"] = weighted / shared
+        if not math.isclose(shared, len(rows)):
+            own["shared_with_other_populations"] = len(rows) - int(round(shared))
         item["populations"][str(population)] = own
+    for element, rows in frame.groupby("element", sort=True):
+        found[str(element)]["results"] = int(rows["_sample"].nunique())
     for item in found.values():
         for flag in flags:
             item[f"{flag}_share"] = item[flag] / item["weighted"] if item["weighted"] > 0 else 0.0

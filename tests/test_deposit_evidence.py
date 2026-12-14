@@ -755,6 +755,49 @@ def test_a_suite_is_as_strong_as_the_share_of_its_elements_anomalous_in_the_targ
     assert found["mo"].source == ("assay/soil",)
 
 
+def test_the_same_samples_in_a_second_population_add_no_independent_result():
+    """CHEM-05: another export of the same samples is not more samples. Two samples of two
+    elements are too few for the suite; repeating them in a second population must not make
+    them enough, and a sample spelled differently is still the same sample."""
+
+    cuts = {**CUTS.kind_cuts("geochemistry"), "minimum_samples": 3}
+    fences = _fences(("Mo", "x", 5.0, ""), ("W", "x", 5.0, ""))
+    once = pd.concat(
+        [_population("Mo", [9.0, 9.0]), _population("W", [9.0, 9.0])], ignore_index=True
+    )
+    again = once.assign(sample_id=once.sample_id.str.lower() + " ")
+    suites = {"mo": ["Mo", "W"]}
+    alone = sources.judged_samples([("assay/soil", once, fences)], cuts)
+    assert evidence.geochemistry_levels(AREA.footprint, alone, suites, cuts)["mo"].levels is None
+    twice = sources.judged_samples(
+        [("assay/soil", once, fences), ("assay/soil_export", again, fences)], cuts
+    )
+    found = evidence.geochemistry_levels(AREA.footprint, twice, suites, cuts)["mo"]
+    assert found.levels is None and "needed" in found.reason
+    mo = found.measure["elements"]["Mo"]
+    assert mo["results"] == 2 and mo["weighted"] == pytest.approx(2.0)
+    assert mo["populations"]["assay/soil_export"]["judged"] == 2
+    # Another campaign that numbered alike, elsewhere, and distinct samples of a second
+    # population still count.
+    elsewhere = once.assign(northing=once.northing + 1.0)
+    found = evidence.geochemistry_levels(
+        AREA.footprint,
+        sources.judged_samples(
+            [("assay/soil", once, fences), ("assay/soil_2027", elsewhere, fences)], cuts
+        ),
+        suites,
+        cuts,
+    )["mo"]
+    assert found.levels == ("strong",)
+    other = once.assign(sample_id=once.sample_id + "B")
+    distinct = sources.judged_samples(
+        [("assay/soil", once, fences), ("assay/soil_b", other, fences)], cuts
+    )
+    found = evidence.geochemistry_levels(AREA.footprint, distinct, suites, cuts)["mo"]
+    assert found.levels == ("strong",)
+    assert found.measure["elements"]["Mo"]["results"] == 4
+
+
 def test_an_elements_judgements_are_pooled_over_its_populations_by_their_support():
     cuts = CUTS.kind_cuts("geochemistry")
     fences = _fences(("Au", "FAE303", 1.0, ""), ("Bi", "IC40M", 1.0, ""))
@@ -762,6 +805,8 @@ def test_an_elements_judgements_are_pooled_over_its_populations_by_their_support
     # of the area's 104 gold results stand above their fences, below the share of a tenth.
     detail = pd.concat([_population("Au", [9.0] * 4), _population("Bi", [0.5] * 4)])
     regional = pd.concat([_population("Au", [0.5] * 100), _population("Bi", [0.5] * 100)])
+    # The two grids are different samples, as their ids must say.
+    regional["sample_id"] = "R" + regional.sample_id
     judged = sources.judged_samples(
         [("assay/soil_detail", detail, fences), ("assay/soil", regional, fences)], cuts
     )
@@ -772,6 +817,7 @@ def test_an_elements_judgements_are_pooled_over_its_populations_by_their_support
     assert gold["anomalous_share"] == pytest.approx(4 / 104)
     # Twelve regional results carrying gold make the share of the pooled 104 reach a tenth.
     richer = pd.concat([_population("Au", [9.0] * 12 + [0.5] * 88), _population("Bi", [0.5] * 100)])
+    richer["sample_id"] = "R" + richer.sample_id
     judged = sources.judged_samples(
         [("assay/soil_detail", detail, fences), ("assay/soil", richer, fences)], cuts
     )
