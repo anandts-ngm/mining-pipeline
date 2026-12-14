@@ -271,7 +271,17 @@ def test_general_mapping_runs_without_ip_or_stratigraphic_sources(tmp_path, mapp
         resolve=Path,
         fingerprint=lambda *a: None,
     )
-    assert len(products) == 3
+    assert [Path(item["path"]).stem for item in products] == [
+        "ASTER_TIR_Index_Domains",
+        "ASTER_Alteration_Groups",
+        "ASTER_Spectral_Coincidence",
+        "ASTER_TIR_Index_Domains_Response_State",
+        "ASTER_Alteration_Groups_Response_State",
+        "ASTER_Spectral_Coincidence_Response_State",
+        "ASTER_Trace_Context",
+        "ASTER_TIR_Filter_Support",
+        "ASTER_Optical_Filter_Support",
+    ]
     assert not frames["aster_tir_domains"].empty
     assert not frames["aster_spectral_coincidence"].empty
     assert frames["geological_mapping"].area_ha.sum() * 10000 == pytest.approx((1600 - 9) * 8100)
@@ -356,3 +366,95 @@ def test_geological_mapping_requires_verified_shared_spectral_inputs(
             resolve=Path,
             fingerprint=lambda *args: None,
         )
+
+
+def test_a_response_too_small_to_map_is_kept_apart_from_no_response():
+    """SAT-14: with 90 m cells and a 20,000 m2 mapping area (three cells), a two-cell high patch
+    beside a three-cell one is not mapped, but it stays a high response, not no response."""
+
+    from mining_pipeline.core.remote_sensing.aster_geology import (
+        generalize_classes,
+        response_state,
+    )
+
+    classes = np.zeros((5, 8), "uint8")
+    classes[1, 1:3] = 1
+    classes[1, 5:8] = 1
+    classes[4, :] = 255
+    minimum = np.ceil(20000 / (90 * 90))
+    mapped = generalize_classes(classes, minimum)
+    assert mapped[1, 1:3].tolist() == [0, 0] and mapped[1, 5:8].tolist() == [1, 1, 1]
+    state = response_state(classes, mapped)
+    assert state[1, 1:3].tolist() == [2, 2]
+    assert state[1, 5:8].tolist() == [1, 1, 1]
+    assert state[0, 0] == 0
+    assert (state[4] == 255).all()
+
+
+def test_the_mapping_keeps_the_size_filter_the_trace_origin_and_the_filter_support_apart(
+    tmp_path, mapping_rasters, monkeypatch
+):
+    """SAT-14, SAT-15, SAT-16: the mapping publishes which highs the mapping area removed,
+    whether a nearby trace was traced in the same ASTER scene or supplied from a map, and how
+    many cells of each median window held a measured value, without changing its classes."""
+
+    from shapely.geometry import LineString
+
+    from mining_pipeline.core.remote_sensing import aster_geology
+
+    edge = LineString([(500045, 5099055), (503555, 5099055)])
+    supplied = LineString([(500045, 5097255), (503555, 5097255)])
+    traced = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"trace_id": ["AST-STR-0001"], "source_kind": ["ASTER spectral edge"]},
+        geometry=[edge],
+        crs="EPSG:32646",
+    )
+    monkeypatch.setattr(aster_geology, "spectral_structures", lambda *a, **k: traced)
+    traces = tmp_path / "traces.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"STD_CLASS": ["FAULT"]}, geometry=[supplied], crs="EPSG:32646"
+    ).to_file(traces, layer="faults")
+    products, frames, metadata = build_mapping(
+        mapping_rasters,
+        tmp_path / "output",
+        aoi=box(500000, 5096400, 503600, 5100000),
+        epsg=32646,
+        spec={"structures": [{"path": str(traces), "layer": "faults"}]},
+        resolve=Path,
+        fingerprint=lambda *a: None,
+    )
+    by_name = {Path(item["path"]).stem: item for item in products}
+
+    def grid(name):
+        with rasterio.open(by_name[name]["class_path"]) as raster:
+            return raster.read(1)
+
+    context = grid("ASTER_Trace_Context")
+    assert context[10, 30] == 1  # row 10 is the edge's row: traced in this scene only
+    assert context[30, 30] == 2  # row 30 is the supplied fault's row
+    assert context[20, 30] == 0
+    coincidence = grid("ASTER_Spectral_Coincidence")
+    near = context[:40, :40] % 255 > 0
+    assert not ((coincidence == 2) & ~near).any()
+    assert metadata["trace_context_cells"]["same_scene_edge_only"] > 0
+    domains = frames["geological_mapping"]
+    assert {"same_scene_edge_traces", "supplied_traces"} <= set(domains.columns)
+    assert (
+        domains.structure_traces == domains.same_scene_edge_traces + domains.supplied_traces
+    ).all()
+
+    state = grid("ASTER_TIR_Index_Domains_Response_State")
+    domains_grid = grid("ASTER_TIR_Index_Domains")
+    assert ((state == 1) == ((domains_grid != 0) & (domains_grid != 255))).all()
+    assert (state[10:13, 10:13] == 255).all()
+    assert metadata["response_state"]["tir_domains"]["mapped_high_cells"] == int((state == 1).sum())
+
+    with rasterio.open(by_name["ASTER_TIR_Filter_Support"]["path"]) as raster:
+        support = raster.read(1, masked=True)
+    assert support[20, 20] == 9
+    assert support[9, 9] == 8  # its window holds one screened cell
+    assert support[0, 0] == 4  # the raster's edge is not observed ground
+    assert support.mask[10:13, 10:13].all()
+    tir = metadata["filter_support"]["tir"]
+    assert tir["window_cells"] == 9
+    assert tir["cells_with_incomplete_window"] == int(((support < 9) & ~support.mask).sum())
