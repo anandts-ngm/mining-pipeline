@@ -24,7 +24,11 @@ November 2026), in these tiers:
   closest to being a target, with the next two options behind it. Closest is the highest
   persistence among the cells a hole can reach or, where none of them has any, the highest mean
   combined belief; a ground is the connected cells around a peak that stand at or above half its
-  height over the background.
+  height over the background. A specification switches this tier off with
+  ``designs.tiers.exploration_holes`` 0 and the basis it states in ``designs.tiers.basis`` (the
+  owner's decision of 14 December 2026); its run then searches no exploration ground, and where
+  it proposes no other hole it says that the tier is switched off and quotes that basis
+  (:func:`exploration_switched_off`).
 
 A near-miss or best exploration hole is aimed only at ground at least two kinds of evidence read
 (``designs.tiers.minimum_kinds``, the owner's decision of 1 December 2026, as a trench needs two
@@ -62,6 +66,7 @@ __all__ = [
     "aim_values",
     "evidence_kinds",
     "exploration_grounds",
+    "exploration_switched_off",
     "ground_row",
     "kinds_agreeing",
     "kinds_in",
@@ -100,7 +105,8 @@ class HoleTiers:
     at the grounds the calculation already calls near misses. ``deposit_bodies`` names the
     deposit-hypotheses run and area whose glowing bodies the deposit-body holes go through where
     the specification declares no deposit-type link (``body_holes.DeclaredBodies``); none by
-    default."""
+    default. ``exploration_holes`` 0 switches the best exploration holes off (:attr:`explores`),
+    and is refused without a ``basis`` saying why, so an area never loses the tier silently."""
 
     holes_per_near_miss: int = 1
     exploration_grounds: int = 3
@@ -111,11 +117,16 @@ class HoleTiers:
     basis: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
-        for name in (
-            "holes_per_near_miss", "exploration_grounds", "exploration_holes", "minimum_kinds",
-        ):  # fmt: skip
+        for name in ("holes_per_near_miss", "exploration_grounds", "minimum_kinds"):
             if int(getattr(self, name)) < 1:
                 raise ValueError(f"designs.tiers.{name} must be at least one")
+        if int(self.exploration_holes) < 0:
+            raise ValueError("designs.tiers.exploration_holes must be zero or more")
+        if not self.explores and not str(self.basis).strip():
+            raise ValueError(
+                "designs.tiers.exploration_holes 0 switches the best exploration holes off, and "
+                "designs.tiers.basis must say why"
+            )
         if not 0.0 < float(self.half_maximum) < 1.0:
             raise ValueError("designs.tiers.half_maximum must lie strictly between 0 and 1")
         if self.deposit_bodies is not None:
@@ -129,10 +140,32 @@ class HoleTiers:
 
         return cls(**(block or {}))
 
+    @property
+    def explores(self) -> bool:
+        """Whether the run proposes best exploration holes where it proposes no other hole."""
+
+        return int(self.exploration_holes) > 0
+
     def record(self) -> dict[str, Any]:
         values = asdict(self)
         values.pop("basis")
         return values
+
+
+def exploration_switched_off(record: dict[str, Any] | None) -> str | None:
+    """The sentence saying that the area's specification switched the best exploration holes
+    off, quoting the basis it states, read from the tiers' record (``hole_tiers`` in
+    ``Designs_Summary.json``, with its ``settings`` and ``declared_basis``); None where the tier
+    is on, as in every run made before it could be switched off."""
+
+    record = record or {}
+    if (record.get("settings") or {}).get("exploration_holes", 1) != 0:
+        return None
+    basis = str(record.get("declared_basis") or "").strip().rstrip(".")
+    return (
+        "Best exploration holes are switched off in the area's specification "
+        f'(designs.tiers.exploration_holes is 0), on the basis it states: "{basis}".'
+    )
 
 
 #: Why each setting and rule has its default; a specification states its own values' basis in

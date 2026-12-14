@@ -143,10 +143,11 @@ SPEC: dict[str, Any] = {
 }
 
 
-def _run(tmp_path, model, name="run", minimum_depth=30.0):
+def _run(tmp_path, model, name="run", minimum_depth=30.0, tiers=None):
     """The designs stage and the tiers over ``model``, as the calculation runs them, a target
-    volume drilled at its cells at least ``minimum_depth`` below the ground; returns the target
-    designs, the tiers' record and the designs folder."""
+    volume drilled at its cells at least ``minimum_depth`` below the ground, under the tier
+    settings ``tiers`` (``designs.tiers``, the defaults where None); returns the target designs,
+    the tiers' record and the designs folder."""
 
     import geopandas as gpd
 
@@ -161,6 +162,8 @@ def _run(tmp_path, model, name="run", minimum_depth=30.0):
         ).to_file(tmp_path / "boundary.gpkg")
     spec = json.loads(json.dumps(SPEC))
     spec["designs"]["minimum_target_depth_m"] = minimum_depth
+    if tiers is not None:
+        spec["designs"]["tiers"] = tiers
     ctx = Context(
         spec=spec,
         spec_dir=tmp_path,
@@ -444,10 +447,148 @@ def test_dependent_sources_count_as_one_kind_and_unseen_ground_is_not_read():
 def test_the_tier_settings_refuse_what_cannot_be_drawn_and_a_row_without_one_is_a_target():
     assert HoleTiers.declared(None) == HoleTiers()
     assert HoleTiers().minimum_kinds == 2
+    # The best exploration hole and the two options behind it, unless a specification says
+    # otherwise (the owner's decision of 24 November 2026).
+    assert HoleTiers().exploration_holes == 3 and HoleTiers().explores
+    assert HoleTiers().record()["exploration_holes"] == 3
     with pytest.raises(ValueError, match="minimum_kinds"):
         HoleTiers(minimum_kinds=0)
+    with pytest.raises(ValueError, match="holes_per_near_miss"):
+        HoleTiers(holes_per_near_miss=0)
+    with pytest.raises(ValueError, match="exploration_grounds"):
+        HoleTiers(exploration_grounds=0)
     with pytest.raises(ValueError, match="exploration_holes"):
-        HoleTiers(exploration_holes=0)
+        HoleTiers(exploration_holes=-1, basis=BASIS)
     with pytest.raises(ValueError, match="half_maximum"):
         HoleTiers(half_maximum=1.0)
     assert tier_of(float("nan")) == TARGET and tier_of(NEAR_MISS) == NEAR_MISS
+
+
+#: The basis a specification gives for switching the best exploration holes off.
+BASIS = "The owner's decision of 14 December 2026: no exploration holes in this area."
+OFF = {"exploration_holes": 0, "basis": BASIS}
+
+
+def test_switching_the_best_exploration_holes_off_needs_a_stated_basis():
+    """Zero best exploration holes is a decision about an area, so it is refused unless the
+    specification says why (``designs.tiers.basis``), and the run fails before its geology."""
+
+    for basis in ("", "   "):
+        with pytest.raises(ValueError, match="designs.tiers.basis must say why"):
+            HoleTiers(exploration_holes=0, basis=basis)
+        with pytest.raises(ValueError, match="designs.tiers.basis must say why"):
+            HoleTiers.declared({"exploration_holes": 0, "basis": basis})
+    with pytest.raises(ValueError, match="designs.tiers.basis must say why"):
+        HoleTiers.declared({"exploration_holes": 0})
+    off = HoleTiers.declared(OFF)
+    assert not off.explores and off.basis == BASIS
+    assert off.record()["exploration_holes"] == 0 and "basis" not in off.record()
+
+
+def test_a_drill_calculation_refuses_zero_exploration_holes_without_a_basis_before_its_work(
+    tmp_path, monkeypatch
+):
+    from mining_pipeline.engine.workflows import drill_calculation
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("the run went on past its specification's checks")
+
+    spec = json.loads(json.dumps(SPEC))
+    spec["designs"]["tiers"] = {"exploration_holes": 0}
+    monkeypatch.setattr(
+        "mining_pipeline.core.processing_standard.read_specification", lambda *_: spec
+    )
+    monkeypatch.setattr(drill_calculation, "deposit_type_link", lambda ctx: None)
+    monkeypatch.setattr(drill_calculation, "check_body_source", lambda ctx: None)
+    monkeypatch.setattr(drill_calculation, "build_grid", never)
+    with pytest.raises(ValueError, match="designs.tiers.basis must say why"):
+        drill_calculation.execute(tmp_path / "spec.json", tmp_path / "out", stages=["designs"])
+
+
+def test_switched_off_best_exploration_holes_are_neither_sought_nor_proposed(tmp_path, monkeypatch):
+    """Where no target, near-miss or deposit-body hole is proposed and the specification
+    switches the best exploration holes off, no exploration ground is searched, no hole is
+    designed or ranked, and the run says the tier is switched off, quoting its basis, where it
+    would otherwise say that no best exploration hole could be designed."""
+
+    from mining_pipeline.core.drilling import hole_tiers as tiers_module
+    from mining_pipeline.core.drilling.no_hole import why_no_hole
+    from mining_pipeline.engine.workflows import drill_tiers
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("the exploration ground was searched with the tier switched off")
+
+    monkeypatch.setattr(tiers_module, "exploration_grounds", never)
+    monkeypatch.setattr(drill_tiers, "_exploration_holes", never)
+    model = _model(host=0.3, reliability=0.15)
+    # The model that gives the best exploration hole and two options with the tier on.
+    assert model.persistence.max() == 0.0 and model.belief_mean.max() > 0.0
+    designs, record, folder, _, ctx = _run(tmp_path, model, tiers=OFF)
+    assert designs["programme"].empty
+    for name in ("Drill_Programme.csv", "Design_Options.csv", "Predicted_Logs.csv"):
+        assert not (folder / name).exists()
+    assert pd.read_csv(folder / "Hole_Tier_Grounds.csv").empty
+    assert record["tier"] is None and record["tiers"] == [] and record["holes"] == []
+    assert record["aim"] == {} and record["grounds"] == []
+    assert record["settings"]["exploration_holes"] == 0 and record["declared_basis"] == BASIS
+    said = (
+        "Best exploration holes are switched off in the area's specification "
+        f'(designs.tiers.exploration_holes is 0), on the basis it states: "{BASIS[:-1]}".'
+    )
+    assert record["why"].startswith("NO HOLE PROPOSED: no target hole was designed and no near ")
+    assert said in record["why"] and record["why"] in ctx.notes
+    assert "could be designed" not in record["why"]
+    summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
+    assert summary["programme_holes"] == summary["target_holes"] == 0
+    assert summary["hole_tiers"]["settings"]["exploration_holes"] == 0
+    # The drill package, the hole value and the area ranking say why from here.
+    why = why_no_hole(folder.parent, json.loads(json.dumps(SPEC)))
+    assert not why["designed"] and why["proposed"] == []
+    assert why["exploration_switched_off"] == said
+    assert why["statement"].startswith("No hole was designed because the evidence outlines no ")
+    assert why["statement"].endswith(" " + said)
+    assert "could be designed" not in why["statement"]
+
+
+def test_a_run_with_the_tier_on_says_nothing_of_a_switch(tmp_path):
+    """The tiers' record of a run made with the tier on, or before it could be switched off,
+    gives no sentence on it."""
+
+    from mining_pipeline.core.drilling.hole_tiers import exploration_switched_off
+    from mining_pipeline.core.drilling.no_hole import why_no_hole
+
+    assert exploration_switched_off(None) is None and exploration_switched_off({}) is None
+    on = {"settings": HoleTiers().record(), "declared_basis": ""}
+    assert exploration_switched_off(on) is None
+    _, record, folder, _, _ = _run(tmp_path, _model(host=0.3, reliability=0.15))
+    assert record["tier"] == EXPLORATION
+    why = why_no_hole(folder.parent, json.loads(json.dumps(SPEC)))
+    assert why["exploration_switched_off"] is None and "switched off" not in why["statement"]
+
+
+@pytest.mark.parametrize(
+    "factors, second",
+    [((0.9, 1.0, 1.1), 0.0), ((1.0, 1.0, 1.0, 1.0, 2.0), 12.0), ((0.3, 0.3, 0.3, 0.3, 1.0), 0.0)],
+    ids=["target holes", "target and near-miss holes", "near-miss holes"],
+)
+def test_switching_exploration_off_changes_no_run_that_drills_another_tier(
+    tmp_path, factors, second
+):
+    """A run that proposes target or near-miss holes proposes no best exploration hole, so
+    switching the tier off changes nothing it writes but the record of its settings."""
+
+    model = _model(factors, second=second)
+    _, on, on_folder, _, on_ctx = _run(tmp_path, model, name="on")
+    _, off, off_folder, _, off_ctx = _run(tmp_path, model, name="off", tiers=OFF)
+    assert on["holes"] and EXPLORATION not in on["tiers"]
+    tables = sorted(path.name for path in on_folder.iterdir() if path.suffix == ".csv")
+    assert tables == sorted(path.name for path in off_folder.iterdir() if path.suffix == ".csv")
+    for name in tables:
+        assert (on_folder / name).read_bytes() == (off_folder / name).read_bytes(), name
+    assert off["settings"] == {**on["settings"], "exploration_holes": 0}
+    assert off["declared_basis"] == BASIS and on["declared_basis"] == ""
+    unset = ("settings", "declared_basis")
+    assert {k: v for k, v in off.items() if k not in unset} == {
+        k: v for k, v in on.items() if k not in unset
+    }
+    assert off_ctx.notes == on_ctx.notes

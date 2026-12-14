@@ -2303,6 +2303,39 @@ def test_a_run_that_designed_no_hole_is_drawn_with_why_and_names_its_trench_pack
     assert {"collars", "traces", "proposed_trenches", "trench_ends"}.isdisjoint(listed)
 
 
+def test_a_package_of_no_hole_says_the_best_exploration_holes_were_switched_off(tmp_path):
+    """Where the run's specification switched the best exploration holes off and the run
+    proposes no hole, the package says so under WHY NO HOLE WAS DESIGNED and in its Methods,
+    quoting the specification's basis, from the run's own statement (``no_hole``)."""
+
+    from mining_pipeline.core.drilling.hole_tiers import HoleTiers
+    from mining_pipeline.core.drilling.package_trenches import drill_view
+    from mining_pipeline.products.drill_package import summary_lines
+    from mining_pipeline.products.drill_package_outputs import no_hole_methods
+
+    spec, run = _synthetic_run(tmp_path)
+    _no_hole(run)
+    summary_path = run / "06_designs" / "Designs_Summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    basis = "The owner's decision of 14 December 2026: no exploration holes in this area."
+    tiers = HoleTiers.declared({"exploration_holes": 0, "basis": basis})
+    summary["hole_tiers"] = {"settings": tiers.record(), "declared_basis": tiers.basis}
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+    settings = PackageSettings(area="Test Area", declination_date="2026-10-28")
+    scene = drill_view(load_scene(spec, run, settings, tmp_path / "cache"))
+    said = (
+        "Best exploration holes are switched off in the area's specification "
+        "(designs.tiers.exploration_holes is 0), on the basis it states: \"The owner's decision "
+        'of 14 December 2026: no exploration holes in this area".'
+    )
+    assert scene.no_hole["statement"].endswith(" " + said)
+    lines = [" ".join(line.split()) for line in summary_lines(scene)]
+    why = lines.index("WHY NO HOLE WAS DESIGNED")
+    words = " ".join(lines[why:])
+    assert words.count(said) == 1 and "could be designed" not in words
+    assert any(said in line for line in no_hole_methods(scene))
+
+
 def test_a_package_of_holes_leaves_its_trenches_to_the_trench_package(tmp_path):
     import geopandas as gpd
 

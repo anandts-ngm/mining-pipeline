@@ -93,10 +93,12 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from
     check_body_source(ctx)
     check_backtest(spec)
     if "designs" in wanted:
+        from mining_pipeline.core.drilling.hole_tiers import HoleTiers
         from mining_pipeline.core.drilling.survey_design import check_surveys
 
         check_surveys(spec)
         check_declared(spec.get("designs", {}).get("declared") or [])
+        HoleTiers.declared(spec.get("designs", {}).get("tiers"))
     if "sensitivity" in wanted:
         check_variants(ctx)
     build_grid(ctx)

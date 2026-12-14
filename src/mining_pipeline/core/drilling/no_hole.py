@@ -6,7 +6,10 @@ decided them (``Target_Summary.json``), what the search did with each volume
 (``Search_Coverage.csv``), its programme (``Drill_Programme.csv``) and its trenches
 (``Designs_Summary.json``). A programme of near-miss or best exploration holes
 (``hole_tiers``) holds no target hole: the run is said to have designed no target hole, and the
-tier of the holes it proposes instead is named. Whether the declared sources could reach the
+tier of the holes it proposes instead is named. A run whose specification switched the best
+exploration holes off (``designs.tiers.exploration_holes`` 0) and that proposes no hole says so,
+quoting the basis its specification states, from the tiers' record in ``Designs_Summary.json``
+(``hole_tiers.exploration_switched_off``). Whether the declared sources could reach the
 belief cutoff at all is the run's own record (``Target_Summary.json``'s
 ``target_attainability``, :func:`attainability`), said beside the persistence where no target
 volume was outlined. The drill package's summary saying why no hole was
@@ -67,12 +70,19 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
     where it is not given (a variant takes its overrides in it). Returns ``designed`` (whether
     the programme holds a target hole), ``proposed_tier`` and ``proposed`` (the tier and ids of
     the near-miss or best exploration holes proposed instead, None and empty where none),
-    ``statement`` (one sentence), ``reasons`` (one sentence per finding), the persistence the area
+    ``exploration_switched_off`` (the sentence saying that the specification switched the best
+    exploration holes off, with its basis; None where it did not), ``statement`` (one sentence,
+    and where the run proposes no hole and the best exploration holes are switched off, that
+    sentence after it), ``reasons`` (one sentence per finding), the persistence the area
     reached against its bar, each target volume with what the search made of it, the undecided
     volumes and ``attainability`` (:func:`attainability`).
     """
 
-    from mining_pipeline.core.drilling.hole_tiers import TARGET, tier_of
+    from mining_pipeline.core.drilling.hole_tiers import (
+        TARGET,
+        exploration_switched_off,
+        tier_of,
+    )
 
     folder = Path(folder)
     if spec is None:
@@ -162,9 +172,12 @@ def why_no_hole(folder: Path, spec: dict[str, Any] | None = None) -> dict[str, A
         "undecided": undecided.to_dict("records") if len(undecided) else [],
         "trenches": sorted(programme_trenches),
         "attainability": _attainability(summary),
+        "exploration_switched_off": exploration_switched_off(designs.get("hole_tiers")),
     }
     record["reasons"] = _reasons(record, programme_trenches)
     record["statement"] = _statement(record)
+    if not record["designed"] and not others and record["exploration_switched_off"]:
+        record["statement"] += " " + record["exploration_switched_off"]
     return record
 
 

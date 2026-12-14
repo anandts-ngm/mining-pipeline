@@ -11,15 +11,18 @@ hole through each deposit-hypothesis body that glows in the 3-D view and that no
 before it tests (``drill_body_holes``; the owner's request of 30 November 2026). Only where no
 target, near-miss or deposit-body hole is proposed (the owner's decision of 7 December 2026)
 does it design holes aimed at the ground closest to being a target and propose the best of them
-with the next two options behind it as best exploration holes. The programme ranks them in that
-order: target, near-miss and deposit-body holes, or best exploration holes alone. Their forecasts are made and written as the
-target programme's are (``drill_records``), into the same tables after the target holes, each
-row carrying its ``tier``; ``Hole_Tier_Grounds.csv`` lists every ground considered with what
-became of it, and ``Deposit_Body_Holes.csv`` every body of the linked area. Every near miss is
-handed to the trench design, as is every body the deposit-body holes aim at, which it trenches
-where it comes within reach. The base run alone proposes them, as it alone
-draws the contingent plans: the hold-out, the back-test's plan and the sensitivity variants
-compare target holes. No tier hole enters a contingent plan or the economic layer.
+with the next two options behind it as best exploration holes, unless its specification switches
+them off (``designs.tiers.exploration_holes`` 0, with its basis), when it searches no exploration
+ground and says so with that basis where it proposes no hole. The programme ranks them in that
+order: target, near-miss and deposit-body holes, or best exploration holes alone. Their
+forecasts are made and written as the target programme's are (``drill_records``), into the same
+tables after the target holes, each row carrying its ``tier``; ``Hole_Tier_Grounds.csv`` lists
+every ground considered with what became of it, and ``Deposit_Body_Holes.csv`` every body of
+the linked area. Every near miss is handed to the trench design, as is every body the
+deposit-body holes aim at, which it trenches where it comes within reach. The base run alone
+proposes them, as it alone draws the contingent plans: the hold-out, the back-test's plan and
+the sensitivity variants compare target holes. No tier hole enters a contingent plan or the
+economic layer.
 """
 
 from __future__ import annotations
@@ -127,7 +130,7 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
         "tiers": list(by_tier),
         "holes": targeted + others,
         "holes_by_tier": by_tier,
-        "why": _why(ctx, blocks, rows, aim, targeted, bodies["record"]),
+        "why": _why(ctx, blocks, rows, aim, targeted, bodies["record"], base),
         "near_miss": near,
         "aim": aim,
         "grounds": rows,
@@ -234,7 +237,8 @@ def _tier_holes(ctx: Context, targets, designs, settings):
     predicted outcomes, grounds and the streams its deviated paths and grades are drawn from:
     the near-miss holes, kept clear of the target programme's; the deposit-body holes
     (``drill_body_holes``), kept clear of both and of each other; and, where the run has no
-    target, near-miss or deposit-body hole, the best exploration holes. Also every ground's
+    target, near-miss or deposit-body hole and the specification does not switch them off
+    (``HoleTiers.explores``), the best exploration holes. Also every ground's
     row, the exploration aim's record, the near-miss settings, the named near misses with their
     cells (``hole_tiers.named_near_misses``), the deposit-body tier's result and every ground
     searched as a hole declared at it is scored (``drill_declared.DrillRegion`` by region id)."""
@@ -312,7 +316,7 @@ def _tier_holes(ctx: Context, targets, designs, settings):
          (drill_body_holes.STREAM, drill_body_holes.GRADE_STREAM)),
     ]  # fmt: skip
     aim: dict[str, Any] = {}
-    if proposed.empty and not len(programme) and not len(body_holes):
+    if proposed.empty and not len(programme) and not len(body_holes) and settings.explores:
         found, more, aim = exploration_grounds(
             model,
             designs["depth"],
@@ -565,14 +569,22 @@ def _chance(row) -> float:
     return float(row.get("hit_fraction", float("nan")))
 
 
-def _why(ctx: Context, blocks, rows, aim, targeted, bodies: dict[str, Any]) -> str:
+def _why(ctx: Context, blocks, rows, aim, targeted, bodies: dict[str, Any],
+         tiers: dict[str, Any]) -> str:  # fmt: skip
     """The run's note on its proposed holes' tiers, in plain words: what the target volumes, the
     near misses and the ground closest to a target gave, each near-miss or best exploration hole
     with its chance of meeting target, then the deposit-body holes (``bodies``, their tier's
-    record), then every ground considered."""
+    record), then every ground considered. ``tiers`` holds the tiers' settings and the basis the
+    specification states for them, as the run records them, which say where the best
+    exploration holes are switched off."""
 
     from mining_pipeline.core.drilling.collar_sites import marked
-    from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, EXPLORATION, NEAR_MISS
+    from mining_pipeline.core.drilling.hole_tiers import (
+        DEPOSIT_BODY,
+        EXPLORATION,
+        NEAR_MISS,
+        exploration_switched_off,
+    )
 
     tier, proposed = next(
         (
@@ -638,6 +650,12 @@ def _why(ctx: Context, blocks, rows, aim, targeted, bodies: dict[str, Any]) -> s
             "run proposes the deposit-body holes, each testing a deposit-hypothesis body on that "
             "body's own evidence, and no best exploration hole beside them (the owner's decision "
             f"of 7 December 2026).{tail}"
+        )
+    switched_off = exploration_switched_off(tiers)
+    if switched_off:
+        return (
+            "NO HOLE PROPOSED: no target hole was designed and no near miss or "
+            f"deposit-hypothesis body gave a hole. {switched_off}{tail}"
         )
     why = aim.get("why") or "no ground gave a feasible hole"
     return (

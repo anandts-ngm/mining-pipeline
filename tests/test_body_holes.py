@@ -571,6 +571,29 @@ def test_beside_target_holes_the_deposit_body_holes_follow_them(tmp_path):
     assert record["tiers"][0] == TARGET and DEPOSIT_BODY in record["tiers"]
 
 
+def test_switching_exploration_off_changes_no_run_that_drills_the_glowing_bodies(
+    explored, tmp_path
+):
+    """A run whose deposit-body holes are its only holes proposes no best exploration hole
+    beside them, so switching the tier off (``designs.tiers.exploration_holes`` 0, with its
+    basis) changes nothing it writes but the record of its settings."""
+
+    from tests.test_hole_tiers import OFF
+
+    record, folder = explored
+    licence, run = _hypotheses(tmp_path)
+    spec = _spec(licence, run)
+    spec["designs"]["tiers"] = OFF
+    _, off, off_folder = _run(tmp_path, _model(host=0.3, reliability=0.15), spec)
+    assert off["tiers"] == [DEPOSIT_BODY] and off["holes"] == record["holes"]
+    tables = sorted(path.name for path in folder.iterdir() if path.suffix == ".csv")
+    assert tables == sorted(path.name for path in off_folder.iterdir() if path.suffix == ".csv")
+    for name in tables:
+        assert (folder / name).read_bytes() == (off_folder / name).read_bytes(), name
+    assert off["settings"] == {**record["settings"], "exploration_holes": 0}
+    assert off["why"] == record["why"] and off["grounds"] == record["grounds"]
+
+
 def _body(target, factor, band, rank=1):
     return DepositBody(
         target=target,
