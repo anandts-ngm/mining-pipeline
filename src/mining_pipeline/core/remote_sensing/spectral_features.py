@@ -50,6 +50,56 @@ def continuum_depth_sigma(
     return np.where(np.isfinite(continuum_depth(left, centre, right, fraction)), out, np.nan)
 
 
+def feature_bands(centres, good, definition: dict) -> tuple[tuple[int, int, int], float]:
+    """The good bands nearest a declared feature's left, centre and right wavelengths, and the
+    centre's fraction of the way from the left shoulder to the right.
+
+    ``centres`` are the bands' centre wavelengths in micrometres (NaN where unrecorded) and
+    ``good`` whether each may be read. The three must be distinct, increasing and each within
+    the definition's ``max_distance_um`` of its request; the processed feature and the
+    acquisition's spectral look both choose their bands here.
+    """
+
+    requested = np.array(
+        [definition[key] for key in ("left_um", "center_um", "right_um")], dtype=float
+    )
+    tolerance = float(definition["max_distance_um"])
+    if (
+        not np.isfinite(requested).all()
+        or not np.all(np.diff(requested) > 0)
+        or not np.isfinite(tolerance)
+        or tolerance <= 0
+    ):
+        raise ValueError(
+            "feature wavelengths must increase and their matching tolerance must be positive"
+        )
+    centres = np.asarray(centres, dtype=float)
+    candidates = [
+        index
+        for index in range(len(centres))
+        if bool(np.asarray(good)[index]) and np.isfinite(centres[index])
+    ]
+    if len(candidates) < 3:
+        raise ValueError(
+            "continuum removal needs three good bands with recorded centre wavelengths"
+        )
+    left, centre, right = (
+        min(candidates, key=lambda index: abs(centres[index] - wanted)) for wanted in requested
+    )
+    wavelengths = centres[[left, centre, right]]
+    if (
+        len({left, centre, right}) != 3
+        or not np.all(np.diff(wavelengths) > 0)
+        or np.any(np.abs(wavelengths - requested) > tolerance)
+    ):
+        raise ValueError(
+            "good source bands cannot resolve the declared feature within its tolerance"
+        )
+    return (left, centre, right), float(
+        (wavelengths[1] - wavelengths[0]) / (wavelengths[2] - wavelengths[0])
+    )
+
+
 def continuum_band_depth(record: dict, definition: dict, output_dir: Path) -> dict:
     """Measure a declared three-band absorption against its linear reflectance continuum.
 
@@ -64,48 +114,22 @@ def continuum_band_depth(record: dict, definition: dict, output_dir: Path) -> di
     name = definition["name"]
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
         raise ValueError("spectral feature name must be a portable identifier")
-    requested = np.array(
-        [definition[key] for key in ("left_um", "center_um", "right_um")], dtype=float
+    chosen, fraction = feature_bands(
+        [
+            np.nan if band.wavelength_center_um is None else band.wavelength_center_um
+            for band in processing.bands
+        ],
+        [not band.bad_band for band in processing.bands],
+        definition,
     )
-    tolerance = float(definition["max_distance_um"])
-    if (
-        not np.isfinite(requested).all()
-        or not np.all(np.diff(requested) > 0)
-        or not np.isfinite(tolerance)
-        or tolerance <= 0
-    ):
-        raise ValueError(
-            "feature wavelengths must increase and their matching tolerance must be positive"
-        )
-    candidates = [
-        (index, band)
-        for index, band in enumerate(processing.bands)
-        if not band.bad_band and band.wavelength_center_um is not None
-    ]
-    if len(candidates) < 3:
-        raise ValueError(
-            "continuum removal needs three good bands with recorded centre wavelengths"
-        )
-    selected = [
-        min(candidates, key=lambda item: abs(item[1].wavelength_center_um - wanted))
-        for wanted in requested
-    ]
+    selected = [(index, processing.bands[index]) for index in chosen]
     wavelengths = np.array([band.wavelength_center_um for _, band in selected], dtype=float)
-    if (
-        len({index for index, _ in selected}) != 3
-        or not np.all(np.diff(wavelengths) > 0)
-        or np.any(np.abs(wavelengths - requested) > tolerance)
-    ):
-        raise ValueError(
-            "good source bands cannot resolve the declared feature within its tolerance"
-        )
     path = Path(record["path"])
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     destination = output_dir / f"{name}.tif"
     if destination == path.resolve():
         raise ValueError("a spectral feature cannot replace its source cube")
-    fraction = (wavelengths[1] - wavelengths[0]) / (wavelengths[2] - wavelengths[0])
     valid_pixels = 0
     with rasterio.open(path) as source:
         if source.count != len(processing.bands):
