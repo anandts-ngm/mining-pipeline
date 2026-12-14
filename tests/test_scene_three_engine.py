@@ -197,6 +197,62 @@ def test_three_opens_and_outlines_the_piece_of_a_shell_under_the_pointer(tmp_pat
     assert 0 < blocks["small"]["outline"] < blocks["big"]["outline"] < blocks["whole"], result
 
 
+PICK_STRUCTURES = (
+    SETTLED
+    + r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={};
+ const sleep=ms=>new Promise(next=>setTimeout(next,ms));
+ const built=async()=>{for(let k=0;k<200;k++){const [done,shown]=three.stats().bounds;if(done===shown)break;await sleep(25);}return three.stats().bounds;};
+ // The shell's top under the pointer, straight down on its middle, by a pick of the shell alone.
+ const top=()=>{draw();const p=project(0,0,40),hit=three.pick(p.x,p.y,key=>key==='body:0');return hit&&Math.round(10*(hit.point[2]+O[2]))/10;};
+ try{
+  await settled();
+  showGround=showFloor=false;camera.orient(0,0);camera.frame([0-O[0],0-O[1],(0-O[2])*vexag],400);draw();
+  // Opened and at rest: every surface shown has its structure before anything is picked.
+  result.opened=await built();
+  result.surfaceTop=top();
+  // Drawn as blocks while the camera turns: nothing is built until it rests, and then all of it.
+  const yaw=camera.yaw,turning=[];camera.orient(yaw+0.002,camera.pitch);draw();
+  const blocks=document.getElementById('body-blocks');blocks.checked=true;blocks.dispatchEvent(new Event('change'));draw();
+  result.switched=three.stats().bounds;
+  for(let k=2;k<=20;k++){camera.orient(yaw+0.002*k,camera.pitch);draw();await sleep(16);turning.push(three.stats().bounds[0]);}
+  result.turning=turning;
+  camera.orient(yaw,camera.pitch);draw();
+  result.rested=await built();
+  result.blockTop=top();
+  result.glError=canvas.getContext('webgl2').getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='pick-structures';out.textContent=JSON.stringify(result);document.body.append(out);
+},300));
+"""
+)
+
+
+def test_three_builds_the_pick_structures_in_idle_time_and_never_while_the_camera_moves(
+    tmp_path,
+) -> None:
+    """Each surface shown has the bounding volume hierarchy a pick reads built in the browser's
+    idle time once the view has opened and rests, so the reader's first pointer move does not
+    wait for it (it froze Nergui Undur's view for up to a second, 10 December 2026); none is
+    built while the camera turns, after the bodies are drawn again as blocks, until it rests;
+    and a pick then finds what is drawn."""
+
+    browser = require_browser("the pick structures built in idle time")
+    page = before_first_draw(render_scene_html(_pieces_view()), PICK_STRUCTURES)
+    result = browser_result(browser, tmp_path, page, "pick-structures", budget_ms=8000, timeout=120)
+    assert "error" not in result, result["error"]
+    assert result["glError"] == 0, result
+    done, shown = result["opened"]
+    assert shown >= 2 and done == shown, result
+    assert result["switched"][0] < result["switched"][1], result
+    assert set(result["turning"]) == {result["switched"][0]}, result
+    assert result["rested"][0] == result["rested"][1] == result["switched"][1], result
+    # A pick through the structures built in idle time finds the shell's top at the ground,
+    # 40 m, drawn either way.
+    assert result["surfaceTop"] == result["blockTop"] == 40.0, result
+
+
 #: Recorded from before the page's first script runs: each WebGL context asked for (its kind and
 #: its canvas's id) and each WebGL 1 object made (buffers, programs, textures, framebuffers).
 WEBGL_RECORDER = r"""<script>

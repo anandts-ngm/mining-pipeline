@@ -1498,9 +1498,23 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             else if (!blended) { camera.layers.set(LAYER.see); renderer.render(scene, camera); }
             camera.layers.set(LAYER.last); renderer.render(scene, camera);
         }
+        // The camera is moving while it has changed between frames drawn for the screen within the
+        // last REST_MS; once it has rested that long the shown surfaces' pick structures are built
+        // (prepareBounds).
+        const REST_MS = 150;
+        let lastCamera: number[] | null = null, movedAt = -Infinity, restTimer: ReturnType<typeof setTimeout> | undefined;
+        function cameraMoved(f: SceneCameraFrame) {
+            const now = [...Array.from(f.view), ...Array.from(f.projection), f.width, f.height];
+            const moved = !!lastCamera && now.some((value, k) => value !== lastCamera![k]);
+            lastCamera = now;
+            return moved;
+        }
+        const moving = () => performance.now() - movedAt < REST_MS;
         function redraw() {
             if (!frame) return;
+            if (cameraMoved(frame)) { movedAt = performance.now(); clearTimeout(restTimer); restTimer = setTimeout(prepareBounds, REST_MS); }
             paint(prepare(1));
+            if (!moving()) prepareBounds();
         }
         // Row ``row`` (from the top) of the frame cut into ``k`` by ``k`` tiles, each drawn on the
         // canvas at its own size and ``copy(column)`` called while it is there: a picture ``k``
@@ -1705,16 +1719,38 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             if (marker && (!hit || marker.distance < hit.distance)) return marker.pick;
             return hit ? found(hit) : null;
         }
-        // Each shown surface's bounding volume hierarchy, built one surface a task after a frame,
-        // so the first pick need not wait for it.
+        // Each shown surface's bounding volume hierarchy, which a pick reads, is built in the
+        // browser's idle time, as many surfaces as each idle period holds and at least one, once a
+        // frame has been drawn with the camera still and nothing loading: after the page opens,
+        // after a switch between surfaces and blocks, and whenever a layer shown arrives. A pick
+        // that comes first builds what it needs itself (cast) by the same call, so a pick finds
+        // the same either way; building them here only takes the wait off the reader's first
+        // pointer move, which froze Nudengiin Khar's view for 0.25 to 0.5 s and Nergui Undur's
+        // (328 surfaces at its opening view) for 0.7 to 1.0 s (10 December 2026). None is built
+        // while the camera moves, so a turn never waits on one. A page that is never idle (a
+        // browser that gives the idle time to nothing, as headless Chrome under virtual time may
+        // not) still builds one every IDLE_WAIT_MS.
+        const IDLE_WAIT_MS = 500;
+        const idle: (run: (deadline?: IdleDeadline) => void) => unknown = typeof requestIdleCallback === "function" ? run => requestIdleCallback(run, {timeout: IDLE_WAIT_MS}) : run => setTimeout(run, 50);
+        let boundsQueued = false;
         function prepareBounds() {
-            const pending = surfaces().map(mesh => mesh.geometry).filter(shape => !shape.boundsTree);
-            const next = () => { const shape = pending.shift(); if (!shape) return; if (!shape.boundsTree) shape.computeBoundsTree(); setTimeout(next, 0); };
-            setTimeout(next, 0);
+            if (boundsQueued) return;
+            boundsQueued = true;
+            idle(deadline => {
+                boundsQueued = false;
+                if (moving() || loading > 0 || !decoding) return;
+                const waiting = [...new Set(surfaces().map(mesh => mesh.geometry).filter(shape => !shape.boundsTree))];
+                let built = 0;
+                for (const shape of waiting) {
+                    shape.computeBoundsTree(); built++;
+                    if (!deadline || deadline.timeRemaining() <= 0) break;
+                }
+                if (built < waiting.length) prepareBounds();
+            });
         }
 
         return {
-            show, opacity, colour, pick, setCamera, redraw, tileRow, outline, prepareBounds, state, clip, measure,
+            show, opacity, colour, pick, setCamera, redraw, tileRow, outline, state, clip, measure,
             cross, sketch,
             /** Loads still in flight: images, geometry and rings in files beside the page, and the
                 surface decoder while it compiles (the layers written into the page wait for it). */
@@ -1722,9 +1758,12 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             /** Whether see-through surfaces are blended (``blended``); else they are drawn opaque. */
             transparency: blended,
             /** What the last frame drew, over all its renderings, and what is on the graphics card,
-                for measuring; ``samples`` the canvas's multisampling. */
+                for measuring; ``samples`` the canvas's multisampling; ``bounds`` how many of the
+                surfaces shown that a pick reads have their bounding volume hierarchy built, of
+                how many. */
             stats: () => ({calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
-                programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES) as number}),
+                programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES) as number,
+                bounds: ((shown: Mesh3[]) => [shown.filter(mesh => mesh.geometry.boundsTree).length, shown.length])(surfaces())}),
             outlined: () => outlined,
             /** The piece of body ``body`` at or nearest ``point`` (absolute, in true metres), by
                 its cells (SceneCellBodies.pieces); null where its cells have not arrived or none
