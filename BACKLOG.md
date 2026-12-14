@@ -183,6 +183,7 @@ Gaps in what is built, not yet fixed. Remove an item when its fix lands.
 
   The drill and trench plans also adopt the shared outline, IP-line colour, title and north arrow (F12, F13, F17, F18) once the map-page branch is merged.
 - A drill calculation's magnetic halo and IP adjacent options (`target_sources.halo_values`) mark low ground beside any cell at or above the high percentile and above the low level (audit DRL-04, 14 December 2026: a flat member is no longer a halo everywhere). Two questions of method stay with the owner (D): whether the physical floor of a member (`GridMember.least`, `positive`) must also be reached by the high that seeds a halo, which today it need not be, so where the floor is on a low may be halo beside a high the member itself does not read; and whether the drill reader's low (at or below its percentile) should become the deposit evidence's (strictly below), which moves only cells lying exactly at the level. None of the seven current calculations uses the physical floor.
+- A grade run's chance of lying wholly above its cutoff (audit DRL-06, class D, not started). A run now states the length-weighted share expected above the cutoff and its least likely bin, which bounds that chance from above; the chance itself needs the bins' joint distribution, from conditional simulation of the grade model along the path. Proposed as an option off by default, compared with the share on the Zuun holes before any use in a decision.
 
 ### Interpretation: bodies, deposit models and value
 

@@ -487,7 +487,8 @@ def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, 
                 element=str(r.element),
                 cutoff=optional_finite(r.cutoff),
                 unit=str(r.unit),
-                probability=optional_finite(r.probability_mean),
+                expected_share=optional_finite(r.expected_share),
+                probability_min=optional_finite(r.probability_min),
                 expected_grade=optional_finite(r.expected_grade),
             )
         )

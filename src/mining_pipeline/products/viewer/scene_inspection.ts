@@ -219,7 +219,9 @@ const SceneInspection = (() => {
         }
         if (row.kind === "target ground") return format("target in {0} of realisations", percent(row.share));
         if (row.kind === "rock") return format("in {0} of geological models", percent(row.share));
-        return format("P({0} > {1} {2}) {3}; expected {4} {2}", row.element, row.cutoff, row.unit, fraction(row.probability), number(row.expected_grade, 3));
+        // The share of the stretch expected above the cutoff and its least likely bin, not the
+        // chance that the whole stretch lies above it, which the bins' chances do not give.
+        return format("{0} > {1} {2}: expected share {3} of the length, least likely bin {4}; expected {5} {2}", row.element, row.cutoff, row.unit, fraction(row.expected_share), fraction(row.probability_min), number(row.expected_grade, 3));
     }
     // Where a collar's recorded elevation stands against the ground the view draws there (the
     // audit's DEM-04): the drawn ground's height, the recorded elevation less it, and how the

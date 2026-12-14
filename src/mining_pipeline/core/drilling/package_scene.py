@@ -1456,8 +1456,9 @@ def design_expectations(S: PackageScene, d: dict) -> None:
             r.from_m,
             r.to_m,
             "grade",
-            f"P({r.element} > {r.cutoff:g} {r.unit}) {r.probability_mean:.2f}; expected "
-            f"{r.expected_grade:.3g} {r.unit}",
+            f"{r.element} > {r.cutoff:g} {r.unit}: expected share {r.expected_share:.2f} of the "
+            f"length, least likely bin {r.probability_min:.2f}; expected {r.expected_grade:.3g} "
+            f"{r.unit}",
             str(r.statement),
         )
     for el in S.grade_elements:

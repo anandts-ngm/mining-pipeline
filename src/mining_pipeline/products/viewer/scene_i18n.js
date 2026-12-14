@@ -330,7 +330,7 @@ const SceneI18n = (() => {
         'hit fraction {0}; expected {1} m inside': 'тусах хувь {0}; зорилт дотор хүлээгдэх урт {1} m',
         'entry {0}–{1} m, exit {2}–{3} m (P10–P90)': 'орох {0}–{1} m, гарах {2}–{3} m (P10–P90)',
         'target in {0} of realisations': 'хувилбаруудын {0}-д зорилт', 'in {0} of geological models': 'геологийн загваруудын {0}-д',
-        'P({0} > {1} {2}) {3}; expected {4} {2}': 'P({0} > {1} {2}) {3}; хүлээгдэх {4} {2}',
+        '{0} > {1} {2}: expected share {3} of the length, least likely bin {4}; expected {5} {2}': '{0} > {1} {2}: уртын хүлээгдэх хувь {3}, хамгийн бага магадлалтай хэсэг {4}; хүлээгдэх {5} {2}',
         'galena (Pb)': 'галенит (Pb)', 'sphalerite (Zn)': 'сфалерит (Zn)', 'chalcopyrite (Cu)': 'халькопирит (Cu)', 'molybdenite (Mo)': 'молибденит (Mo)',
         'silver in galena and sulphosalts (Ag)': 'галенит ба сульфосолийн доторх мөнгө (Ag)', 'gold with pyrite and arsenopyrite (Au)': 'пирит, арсенопириттэй алт (Au)',
         'scheelite (W)': 'шеелит (W)', 'cassiterite (Sn)': 'касситерит (Sn)', 'bismuthinite (Bi)': 'висмутин (Bi)', 'pyrite (Fe)': 'пирит (Fe)',
