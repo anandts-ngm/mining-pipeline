@@ -169,10 +169,17 @@ def fit_operator(
         )[0]
         if floor < 0:
             slope, floor = float(np.sum(propagated**2 * sigma**2) / np.sum(propagated**4)), 0.0
+        spread = observed.var()
         metrics[output] = {
-            "test_r2": float(1 - residual.var() / observed.var())
-            if observed.var() > 0
+            # The held-out coefficient of determination, one less the residual sum of squares
+            # over the observed spread, so a test half offset from the training half loses it.
+            # The explained variance leaves the residual's mean out and cannot see an offset;
+            # it is reported beside it with the signed mean bias, not used to decide.
+            "test_r2": float(1 - np.mean(residual**2) / spread) if spread > 0 else float("nan"),
+            "test_explained_variance": float(1 - residual.var() / spread)
+            if spread > 0
             else float("nan"),
+            "test_mean_bias": float(np.mean(residual)),
             "residual_rms": float(np.sqrt(np.mean(residual**2))),
             "median_abs_residual_over_sigma": float(np.median(np.abs(residual) / sigma)),
             "reported_over_poisson_sigma_median": float(np.median(ratio)),
