@@ -193,8 +193,8 @@ def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkey
     monkeypatch.setattr(
         base_fits, "estimate_scalar_doi", lambda *a, **k: ({}, {"status": "DISABLED"})
     )
-    monkeypatch.setattr(driver, "_write_residuals", lambda *a, **k: tmp_path / "residuals.parquet")
-    monkeypatch.setattr(driver, "_original_support", lambda *a, **k: tmp_path / "members.parquet")
+    monkeypatch.setattr(driver, "write_residuals", lambda *a, **k: tmp_path / "residuals.parquet")
+    monkeypatch.setattr(driver, "original_support", lambda *a, **k: tmp_path / "members.parquet")
     monkeypatch.setattr(base_fits, "_scalar_inversion", scalar)
     monkeypatch.setattr(base_fits, "_vector_inversion", vector)
     with pytest.raises(VectorReached):

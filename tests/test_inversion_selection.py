@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.magnetics import numerical_inversion as inversion
+from mining_pipeline.core.magnetics import observation_tables
 from mining_pipeline.core.magnetics.contracts import CampaignSettings
 
 EPSG = 32649
@@ -118,7 +119,7 @@ def test_exported_residuals_use_the_actual_averaged_receiver_positions(survey_fr
             inversion_observation_selection="block",
         ),
     )
-    path = inversion._write_residuals(
+    path = observation_tables.write_residuals(
         survey_frame,
         prepared["indices"],
         prepared["observed"],
@@ -159,7 +160,7 @@ def _two_line_bin(survey_frame, tmp_path, order):
         target_epsg=EPSG, max_inversion_observations=10_000, inversion_observation_selection="block"
     )
     prepared = inversion._prepare(frame, settings)
-    residuals = inversion._write_residuals(
+    residuals = observation_tables.write_residuals(
         frame,
         prepared["indices"],
         prepared["observed"],
@@ -167,7 +168,7 @@ def _two_line_bin(survey_frame, tmp_path, order):
         tmp_path / "residuals.parquet",
         prepared=prepared,
     )
-    members = inversion._write_members(frame, prepared, tmp_path / "members.parquet")
+    members = observation_tables.write_members(frame, prepared, tmp_path / "members.parquet")
     return frame, prepared, pd.read_parquet(residuals), pd.read_parquet(members)
 
 
