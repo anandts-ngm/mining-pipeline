@@ -12,7 +12,7 @@ Each finding is verified against current main and resolved in its own worktree, 
 
 | Group | Findings | Status |
 |---|---|---|
-| Retention and run safety (REP) | 17 | in progress |
+| Retention and run safety (REP) | 17 | 8 merged (af8f61cb: retention fails closed, record checks, no deletion through links); 8 in progress; 1 waits on the owner (REP-17) |
 | Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | in progress |
 | Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | in progress |
 | Geophysics (IP, MAG, RAD) | 26 | next, once the first three are merged |
