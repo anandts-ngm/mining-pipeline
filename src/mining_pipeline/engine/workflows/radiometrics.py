@@ -135,7 +135,9 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
         "levelling": "from the unlevelled pair (k_pct, eth_ppm)",
         "method": "K_d = (K - K_s) / K_s, K_s = (mean K / mean eTh) * eTh over the gridded cells, "
         "survey-wide (Saunders et al. 1987)",
-        "sigma": "(1 + K_d) times the two grids' relative kriging sigmas, for comparing places",
+        "sigma": "(1 + K_d) times the two grids' relative kriging sigmas combined as if "
+        "independent, for comparing places; the onboard analysis correlates the nuclides' "
+        "counting errors, which this leaves out, so it may be too small or too large",
     }
     tags["f_parameter"] = {
         **common,
@@ -143,7 +145,9 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
         "unit": "%",
         "levelling": "from the unlevelled grids (k_pct, eu_ppm, eth_ppm)",
         "method": "F = K * eU / eTh (Efimov 1978)",
-        "relative_sigma": "the three grids' relative kriging sigmas combined as if independent",
+        "relative_sigma": "the three grids' relative kriging sigmas combined as if "
+        "independent; the onboard analysis correlates the nuclides' counting errors (U with Th "
+        "negatively), which this leaves out, so it may be too small or too large",
     }
     tags["ternary"] = {
         **common,
