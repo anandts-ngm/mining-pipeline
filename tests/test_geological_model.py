@@ -792,3 +792,83 @@ def test_geological_gis_and_scene_share_full_surface_geometry(tmp_path, monkeypa
         actual = np.asarray([np.asarray(p.exterior.coords)[:3] for p in polygons])
         np.testing.assert_array_equal(actual, mesh.points[faces])
     assert dense, "The fixture must exercise the former QGIS-only simplification"
+
+
+def _two_cover_geology(margin_code: str, interior_code: str):
+    """Two Quaternary units: one only in the model's margin, one inside the block."""
+
+    import geopandas as gpd
+    from shapely.geometry import Point, box
+
+    frame_box = box(BLOCK[0] - 600, BLOCK[1] - 600, BLOCK[2] + 600, BLOCK[3] + 600)
+    plug = Point(600_300.0, 5_000_300.0).buffer(220.0, 64)
+    margin_cover = box(BLOCK[0] - 190, BLOCK[1] + 100, BLOCK[0] - 10, BLOCK[3] - 100)
+    interior_cover = box(600_650.0, 5_000_650.0, 601_050.0, 5_001_050.0)
+    sediments = frame_box.difference(plug).difference(margin_cover).difference(interior_cover)
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "Индекс": [margin_code, interior_code, "γJ", "D₂"],
+            "age_value": ["Quaternary", "Quaternary", "Jurassic", "Middle Devonian"],
+            "utga_description": [
+                "Дөрөвдөгчийн хурдас",
+                "Дөрөвдөгчийн хурдас",
+                "Боржин интрузив",
+                "Занар, элсэн чулуу",
+            ],
+        },
+        geometry=[margin_cover, interior_cover, plug, sediments],
+        crs=f"EPSG:{EPSG}",
+    )
+
+
+def _cover_thickness(tmp_path, geology, prefix):
+    import rasterio
+
+    model = gm.build_geological_model(
+        geology,
+        tmp_path / prefix,
+        data_prefix=prefix,
+        target_epsg=EPSG,
+        extent_xy=BLOCK,
+        terrain_of=_terrain,
+        settings=gm.ModelSettings(
+            cell_m=50.0,
+            margin_m=200.0,
+            depth_m=200.0,
+            contact_spacing_m=80.0,
+            orientation_spacing_m=320.0,
+            scenarios=False,
+        ),
+    )
+    assert model is not None
+    with rasterio.open(model.bedrock) as dataset:
+        thickness = np.flipud(dataset.read(2))
+        left, bottom = dataset.bounds.left, dataset.bounds.bottom
+        cell = dataset.res[0]
+    return model, thickness, left, bottom, cell
+
+
+def test_every_mapped_cover_unit_contributes_its_thickness(tmp_path):
+    """STR-09: the cover model read only the first cover code, so a second mapped Quaternary unit
+    was modelled as exposed bedrock. Both cover footprints must carry the mapped-edge taper, the
+    result must not depend on which code sorts first, and bedrock stays bare."""
+
+    pytest.importorskip("gempy")
+    model, thickness, left, bottom, cell = _cover_thickness(
+        tmp_path, _two_cover_geology("Q₁", "Q₂"), "Covers"
+    )
+    _relabelled, swapped, *_ = _cover_thickness(tmp_path, _two_cover_geology("Q₂", "Q₁"), "Swapped")
+
+    def at(grid, easting, northing):
+        return float(grid[int((northing - bottom) // cell), int((easting - left) // cell)])
+
+    # The interior unit's centre is 200 m from its edge: the 15 m assumed thickness.
+    assert at(thickness, 600_850.0, 5_000_850.0) == pytest.approx(15.0)
+    # The unit confined to the margin is 180 m wide: 90 m from its edge at its centre line.
+    assert at(thickness, BLOCK[0] - 100.0, 5_000_600.0) == pytest.approx(15.0, abs=3.0)
+    assert at(thickness, 600_300.0, 5_000_300.0) == 0.0  # mapped intrusion: bedrock control
+    assert at(thickness, 600_300.0, 5_000_900.0) == 0.0  # mapped sediments: bedrock control
+    np.testing.assert_array_equal(thickness, swapped)
+    recorded = model.manifest["cover_model"]
+    assert sorted(recorded["mapped_cover_units"]) == ["Q₁", "Q₂"]
+    assert recorded["written_as_unit"] == model.units[0].code

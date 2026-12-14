@@ -1532,6 +1532,9 @@ def build_geological_model(
         )
     if len(bedrock_units) < 2 or not len(contacts):
         return None
+    # Every mapped cover unit is written as one undifferentiated cover layer (index 0, named by
+    # the youngest cover code), but each one's footprint feeds the cover thickness, so a cover
+    # unit that sorts second is never modelled as exposed bedrock.
     units = (*cover_units[:1], *bedrock_units)  # model order, youngest first
     index_of = {unit.code: index for index, unit in enumerate(units)}
 
@@ -1594,7 +1597,7 @@ def build_geological_model(
 
     def covered(bedrock_grid, scenario_settings):
         # The cover: a layer from the ground down to the thickness field; the bedrock beneath it.
-        cover = cover_model(cover_units[:1], polygons, drill_summary, scenario_settings)
+        cover = cover_model(cover_units, polygons, drill_summary, scenario_settings)
         thickness = (
             cover.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
             if cover_units
@@ -2012,6 +2015,11 @@ def build_geological_model(
             "contradictions and unstable predictions are explicitly unqualified. "
             "The correction returns continuously to the baseline at the radius",
             "assumed_thickness_m": settings.cover_thickness_m,
+            "mapped_cover_units": [unit.code for unit in cover_units],
+            "written_as_unit": cover_units[0].code if cover_units else None,
+            "internal_edges": "each mapped cover unit tapers from its own mapped edge, also where "
+            "it meets another cover unit (assumed; whether cover thins at a boundary between two "
+            "cover units is not established by the map)",
             "influence_radius_m": settings.log_influence_m,
             "holes_pinning": int(len(cover.pins)) if cover._inverse is not None else 0,
             "distinct_candidate_locations": int(len(cover.pins)),
