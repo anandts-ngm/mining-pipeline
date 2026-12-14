@@ -764,6 +764,10 @@ def proximal_highs(
     if not mapped.any():
         return []
     level = float(np.quantile(field_values[mapped], 1.0 - top_share))
+    # Where the top share's level is the lowest mapped value, every mapped cell would be "high":
+    # the surface has no contrast there, and a peak or centroid drawn from it would be arbitrary.
+    if level <= float(field_values[mapped].min()):
+        return []
     labels, count = ndimage.label(mapped & (field_values >= level))
     grid_x, grid_y = np.meshgrid(xs, ys)
     cell_area = (
@@ -801,7 +805,8 @@ def proximal_vector(
     index). The mean gradient over the mapped cells gives a compass azimuth; its consistency is
     the length of the mean gradient over the mean gradient length (one when every cell points
     the same way, near zero when directions cancel, as they do around several separate highs).
-    The highs are :func:`proximal_highs`.
+    A flat surface has neither, and a mean gradient that cancels exactly has no azimuth. The
+    highs are :func:`proximal_highs`.
     """
 
     gx, gy = _gradients(field_values, xs, ys)
@@ -813,14 +818,21 @@ def proximal_vector(
         "top_share": top_share,
         "highs": proximal_highs(field_values, xs, ys, top_share=top_share),
     }
-    if not ok.any():
+    mean_x, mean_y = (float(gx[ok].mean()), float(gy[ok].mean())) if ok.any() else (0.0, 0.0)
+    length = float(np.hypot(gx[ok], gy[ok]).mean()) if ok.any() else 0.0
+    # No gradient anywhere (a flat surface) has no direction and no consistency to state. A
+    # mean gradient that cancels to nothing (slopes facing each other) has no direction either:
+    # atan2(0, 0) would report north. The tolerance is the arithmetic's, not a contrast level.
+    if length <= 0.0:
         record.update(azimuth_deg=None, consistency=None)
         return record
-    mean_x, mean_y = float(gx[ok].mean()), float(gy[ok].mean())
-    length = float(np.hypot(gx[ok], gy[ok]).mean())
+    resultant = float(np.hypot(mean_x, mean_y))
+    cancelled = resultant <= 1e-12 * length
     record.update(
-        azimuth_deg=round(math.degrees(math.atan2(mean_x, mean_y)) % 360.0, 1),
-        consistency=float(np.hypot(mean_x, mean_y) / length) if length > 0 else 0.0,
+        azimuth_deg=None
+        if cancelled
+        else round(math.degrees(math.atan2(mean_x, mean_y)) % 360.0, 1),
+        consistency=0.0 if cancelled else resultant / length,
     )
     return record
 

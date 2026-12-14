@@ -276,6 +276,55 @@ def test_separate_proximal_highs_are_reported_apart_not_averaged():
     assert record["highs"] == zonation.proximal_highs(field, xs, ys)
 
 
+def test_a_flat_surface_has_no_high_and_no_direction():
+    """CHEM-14: a uniform field has no contrast, so it has no proximal high (not the first
+    corner over all 25 cells) and no direction (not north at consistency 0)."""
+
+    xs = np.arange(5) * 10.0
+    ys = np.arange(5) * 10.0
+    flat = np.full((5, 5), 0.3)
+    assert zonation.proximal_highs(flat, xs, ys) == []
+    record = zonation.proximal_vector(flat, xs, ys)
+    assert record["highs"] == [] and record["azimuth_deg"] is None
+    assert record["consistency"] is None
+    empty = zonation.proximal_vector(np.full((5, 5), np.nan), xs, ys)
+    assert empty["highs"] == [] and empty["azimuth_deg"] is None
+
+
+def test_opposing_slopes_cancel_to_no_direction():
+    xs = np.arange(9) * 10.0
+    ys = np.arange(5) * 10.0
+    gx, _ = np.meshgrid(xs, ys)
+    ridge = -np.abs(gx - 40.0)
+    record = zonation.proximal_vector(ridge, xs, ys)
+    assert record["azimuth_deg"] is None and record["consistency"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("slope", "azimuth"),
+    [((1.0, 0.0), 90.0), ((0.0, 1.0), 0.0), ((-1.0, 0.0), 270.0), ((0.0, -1.0), 180.0)],
+)
+def test_a_cardinal_slope_gives_its_azimuth(slope, azimuth):
+    xs = np.arange(6) * 10.0
+    ys = np.arange(6) * 10.0
+    gx, gy = np.meshgrid(xs, ys)
+    record = zonation.proximal_vector(slope[0] * gx + slope[1] * gy, xs, ys)
+    assert record["azimuth_deg"] == pytest.approx(azimuth)
+    assert record["consistency"] == pytest.approx(1.0)
+
+
+def test_a_top_share_whose_level_is_the_lowest_value_is_no_high():
+    xs = np.arange(10) * 10.0
+    ys = np.arange(10) * 10.0
+    field = np.full((10, 10), 1.0)
+    field[5, 5] = 2.0
+    # The top tenth's level ties with the lowest value, so every cell would be "high".
+    assert zonation.proximal_highs(field, xs, ys, minimum_cells=1) == []
+    field[0, :] = 0.0
+    highs = zonation.proximal_highs(field, xs, ys, minimum_cells=1)
+    assert len(highs) == 1 and highs[0]["cells"] == 90, "a plateau above lower ground stays"
+
+
 def test_affinity_votes_only_with_measured_ratios():
     ratios = [
         AffinityRatio("K_Rb", "K", "Rb", "Sn-W", "below", 150.0, "test"),
