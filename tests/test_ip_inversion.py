@@ -216,6 +216,13 @@ def test_inversion_recovers_the_chargeable_block_and_writes_its_products(inverte
     assert (
         line.metadata["dc"]["normalised_rms"] < 1.6 and line.metadata["ip"]["normalised_rms"] < 2.5
     )
+    # The repetition record reads the fit's own residuals: as fitted it is the fit's misfit.
+    for fit in ("dc", "ip"):
+        repeated = line.metadata["repetition"][fit]
+        assert repeated["readings"] > 0 and repeated["quadripoles"] <= repeated["readings"]
+        assert repeated["objective_normalised_rms"] == pytest.approx(
+            line.metadata[fit]["objective_normalised_rms"], rel=1e-9
+        )
     cells = line.cells
     assert {
         "along_m",

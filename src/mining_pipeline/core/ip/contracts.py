@@ -578,6 +578,19 @@ class InversionSettings:
             self.chargeable_min_by_definition_mv_v.get(definition, self.chargeable_min_mv_v)
         )
 
+    def data_objective(self, residual):
+        """Each normalised residual's term of the data misfit the fits minimise under
+        ``data_loss``: its square, or under Huber loss its square up to ``huber_threshold`` and
+        linear beyond, as ``misfit.HuberDataMisfit`` sums it."""
+
+        import numpy as np
+
+        residual = np.asarray(residual, dtype=float)
+        c = self.huber_threshold
+        if self.data_loss == "huber":
+            return np.where(np.abs(residual) <= c, residual**2, 2 * c * np.abs(residual) - c**2)
+        return residual**2
+
 
 #: Settings that only shape products made from a fitted section, never the fit itself. A
 #: checkpointed fit does not depend on them, so changing one reuses the fit.

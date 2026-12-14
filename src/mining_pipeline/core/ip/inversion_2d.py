@@ -22,6 +22,7 @@ from .geometry import (
 from .inversion import solve_models
 from .model_support import electrical_model_support
 from .quality import REPEAT_SPREAD_DC, assess_readings, qc_summary
+from .repeats import repetition
 from .results import (
     REMOTE_CORRECTED,
     attach_fit,
@@ -300,6 +301,7 @@ def invert_line(
         },
         **inversion_metadata(fitted, settings, background_rho, in_core, mesh.cell_volumes[active]),
         "qc": qc_summary(qc),
+        "repetition": repetition(frame, settings),
         "chargeable_zones": {
             "threshold_mv_v": threshold,
             "floor_mv_v": settings.chargeable_floor(chargeability),

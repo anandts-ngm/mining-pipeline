@@ -55,6 +55,7 @@ from .model_support import (
 )
 from .quality import assess_readings, qc_summary
 from .readers import read_line, remote_electrodes
+from .repeats import repetition
 from .results import (
     POSTERIOR_RATIO_CHARGEABILITY,
     POSTERIOR_RATIO_CONDUCTIVITY,
@@ -1110,6 +1111,13 @@ def _invert_lines_3d(
         "depth_core_m": depth,
         **support_metadata,
         "qc": qc_summary(qc),
+        "repetition": {
+            "dc": repetition(frame, settings)["dc"],
+            "ip": {
+                group.scope: repetition(frame[frame["line_id"].isin(group.lines)], settings)["ip"]
+                for group in groups
+            },
+        },
         "body_doi_support": "reported_per_body" if np.isfinite(first.doi).any() else "unknown",
         "chargeable_threshold_mv_v": first.threshold,
         "chargeable_floor_mv_v": settings.chargeable_floor(first.group.definition),

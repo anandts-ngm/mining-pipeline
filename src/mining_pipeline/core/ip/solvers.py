@@ -32,13 +32,7 @@ def fit_metrics(observed, predicted, uncertainty, *, iterations, limit, settings
         residual.size > 0 and np.isfinite(residual).all() and (np.asarray(uncertainty) > 0).all()
     )
     nrms = float(np.sqrt(np.mean(residual**2))) if valid else None
-    c = settings.huber_threshold
-    objective = (
-        np.where(np.abs(residual) <= c, residual**2, 2 * c * np.abs(residual) - c**2)
-        if settings.data_loss == "huber"
-        else residual**2
-    )
-    phi = float(np.sum(objective)) if valid else None
+    phi = float(np.sum(settings.data_objective(residual))) if valid else None
     objective_nrms = float(np.sqrt(phi / residual.size)) if phi is not None else None
     fit = valid and objective_nrms is not None and objective_nrms <= settings.maximum_nrms
     status = (

@@ -3,9 +3,15 @@
 A crew sometimes re-measures part of a line and downloads it as a second receiver file beside
 the first (at Nergui Undur ``HRG-1_davtalt.bin``, "davtalt" being Mongolian for repeat). A repeat
 is recognised by its electrode geometry, not its name: every quadripole it holds was measured in
-the line's own receiver file. It is compared with the line and never inverted beside it, so each
-quadripole enters the inversion once, and the differences between the two measurements are an
-empirical check on the error model.
+the line's own receiver file. It is compared with the line and never inverted beside it, so a
+repeat file adds no reading to the inversion, and the differences between the two measurements
+are an empirical check on the error model.
+
+A quadripole the line's own file measured more than once still enters the fit once per reading,
+each as an observation of its own: the misfit target counts them all, and a repeated reading
+shares its geometry, its contacts and its timing with the others. ``repetition`` records how far
+that carries a fit's misfit (IP-03); weighting the repeats as one observation is a change of the
+statistical method, left to the owner.
 """
 
 from __future__ import annotations
@@ -164,3 +170,46 @@ def repeat_statistics(line_readings, repeat_readings) -> dict[str, Any]:
             "uncertainty or data selection is changed by the comparison."
         ),
     }
+
+
+def repetition(frame, settings) -> dict[str, dict[str, Any]]:
+    """How much of each fit (``dc``, ``ip``) of ``frame``'s fitted readings rests on repeated
+    quadripoles: the readings fitted (those with a normalised residual), the distinct
+    quadripoles among them (by line and electrode chainages, ``quadripoles``), and the fit's
+    objective normalised misfit as fitted, every reading one observation, beside the same
+    misfit with each quadripole one observation, its readings sharing one vote.
+
+    A diagnostic of a fit already made, not a fit: the status reads every reading, and whether
+    a repeat holds new information or shares its errors is not known from the readings."""
+
+    keys = quadripoles(frame)
+    lines = frame["line_id"].astype(str).tolist() if "line_id" in frame else [""] * len(frame)
+    numbered: dict[tuple, int] = {}
+    identity = np.array(
+        [
+            numbered.setdefault((line, *key), len(numbered))
+            for line, key in zip(lines, keys, strict=True)
+        ],
+        dtype=int,
+    )
+    record: dict[str, dict[str, Any]] = {}
+    for fit, column in (("dc", "dc_normalised_residual"), ("ip", "ip_normalised_residual")):
+        residual = frame[column].to_numpy(float) if column in frame else np.zeros(0)
+        fitted = np.isfinite(residual)
+        _, group, counts = np.unique(identity[fitted], return_inverse=True, return_counts=True)
+        terms = settings.data_objective(residual[fitted])
+        votes = 1.0 / counts[group] if group.size else np.zeros(0)
+        as_fitted = float(np.sqrt(terms.mean())) if terms.size else None
+        one_vote = float(np.sqrt((terms * votes).sum() / votes.sum())) if terms.size else None
+        record[fit] = {
+            "readings": int(fitted.sum()),
+            "quadripoles": int(counts.size),
+            "readings_in_repeated_quadripoles": int(counts[counts > 1].sum()),
+            "most_readings_of_one_quadripole": int(counts.max()) if counts.size else 0,
+            "objective_normalised_rms": as_fitted,
+            "objective_normalised_rms_one_vote_per_quadripole": one_vote,
+            "within_tolerance_one_vote_per_quadripole": (
+                bool(one_vote <= settings.maximum_nrms) if one_vote is not None else None
+            ),
+        }
+    return record
