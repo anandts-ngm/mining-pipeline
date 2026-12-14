@@ -322,3 +322,11 @@ def test_the_chance_test_says_what_its_surrogates_keep_and_what_they_do_not():
         {"null": {"draws": 999, "seed": 0, "null_best_share_p95": None, "zones": 0}}
     )
     assert "keeps the values" not in text and "overlaps are not kept" in text
+    # The library's own basis, which runs record and packages quote, says the same.
+    from mining_pipeline.core.methodology import methodology_resource_path
+
+    basis = ms.load_library(methodology_resource_path("mineral_systems.json")).null.basis
+    assert "keeps the values themselves" not in basis
+    assert "does not keep the indicators' own values or their anomaly maps" in basis
+    assert "relative to this surrogate model alone" in basis
+    assert "not independent of each other" in basis
