@@ -47,6 +47,8 @@ __all__ = [
     "GROUP",
     "OPERATION",
     "ZonationRun",
+    "index_rule_notes",
+    "support_words",
     "zonation_layout",
     "methods",
     "read_zonation_run",
@@ -365,6 +367,31 @@ def _ratio_label(name: str) -> str:
     return name.replace("_", "/")
 
 
+def support_words(counts: dict) -> list[str]:
+    """What a surface leaves out, from the states of its samples (``zonation_sheets.
+    state_counts``): a sample whose quantity has no value is not on the map, so the surface rests
+    on detections and bounds alone, and may lean either way where those left out cluster."""
+
+    left = int(counts.get("indeterminate", 0)) + int(counts.get("absent", 0))
+    if not left:
+        return []
+    parts = []
+    below = int(counts.get("below_detection", 0))
+    if below:
+        parts.append(f"{below} below detection with no recorded limit")
+    if counts.get("indeterminate"):
+        parts.append(f"{counts['indeterminate']} with both elements below detection")
+    other = int(counts.get("absent", 0)) - below
+    if other:
+        parts.append(f"{other} not analysed for it")
+    return [
+        f"{left} {'sample gives' if left == 1 else 'samples give'} it no value "
+        f"({', '.join(parts)}) and {'is' if left == 1 else 'are'} left out: the surface "
+        "is drawn from the measured and bounded samples only, and may lean either way where "
+        "those left out cluster."
+    ]
+
+
 def _surface_notes(population: PopulationZonation, surface: Surface, counts: dict) -> list[str]:
     quantity, facts = surface.quantity, surface.summary
     variogram = facts.get("variogram", {})
@@ -376,7 +403,7 @@ def _surface_notes(population: PopulationZonation, surface: Surface, counts: dic
             f", {counts['lower']} bounded below and {counts['upper']} bounded above (hollow "
             "triangles pointing the way the true value lies)"
         )
-    notes = [measured + "."]
+    notes = [measured + ".", *support_words(counts)]
     if surface.method == "normal_score":
         notes.append(
             f"Normal-score simple kriging on a {variogram.get('model', 'spherical')} variogram "
@@ -405,6 +432,33 @@ def _surface_notes(population: PopulationZonation, surface: Surface, counts: dic
     return notes
 
 
+def index_rule_notes(population) -> list[str]:
+    """What the index map must say where the run that made it let two ratios sharing an
+    element steer it together, as runs before 9 December 2026 did: the current rule
+    (``zonation.proximity_index``) takes only the better mapped of them, so the sealed index is
+    drawn with the rule it was made by, not presented as meeting the current one."""
+
+    quantities = {
+        surface.quantity.name: surface.quantity
+        for surface in population.surfaces
+        if surface.quantity.name in population.index_quantities
+    }
+    names = [name for name in population.index_quantities if name in quantities]
+    notes = []
+    for position, first in enumerate(names):
+        for second in names[position + 1 :]:
+            common = [e for e in quantities[first].elements if e in quantities[second].elements]
+            if common:
+                shared = ", ".join(common)
+                notes.append(
+                    f"{_ratio_label(first)} and {_ratio_label(second)} share {shared}: two ratios "
+                    f"with an element in common are correlated through it, so this index counts "
+                    f"{shared} twice. The run that made it took both; the current rule takes only "
+                    "the better mapped of them, and a new run would draw a different index."
+                )
+    return notes
+
+
 def _index_notes(population: PopulationZonation, highs: list[dict], cells: int) -> list[str]:
     """The index map's notes; ``cells``, on every how many cells its arrows stand
     (``zonation_sheets.drawn_vectors``)."""
@@ -413,6 +467,7 @@ def _index_notes(population: PopulationZonation, highs: list[dict], cells: int) 
     notes = [
         f"The index is the mean kriged normal score of {names}, each signed so that positive "
         "reads proximal by its declared direction.",
+        *index_rule_notes(population),
         f"Arrows point up the index, {drawing.arrow_spacing_words(population, cells)}; "
         "numbered stars mark the peaks of the separate areas in its highest tenth, highest "
         "first.",

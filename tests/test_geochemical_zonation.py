@@ -1053,3 +1053,61 @@ def test_a_proximity_index_map_thins_its_arrows_to_stand_apart_on_the_page():
             # Where the map keeps every arrow it does not say the layer holds as many.
             assert words == "one every 4 cells along each axis (48.40 m apart)"
         plt.close(figure)
+
+
+def test_a_delivered_index_of_ratios_sharing_an_element_says_so_on_its_map():
+    """CHEM-06: a sealed index made when two ratios sharing copper could both steer it must
+    not be drawn as if it met the rule that now bars the second."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products.geochemistry_zonation import index_rule_notes
+
+    def population(*names):
+        quantities = {
+            "Cu_Zn": zonation.Quantity("Cu_Zn", "Cu", "Zn", proximal="high"),
+            "Mo_Cu": zonation.Quantity("Mo_Cu", "Mo", "Cu", proximal="high"),
+            "Pb_Zn": zonation.Quantity("Pb_Zn", "Pb", "Zn", proximal="low"),
+            "Mo_Bi": zonation.Quantity("Mo_Bi", "Mo", "Bi", proximal="high"),
+        }
+        return SimpleNamespace(
+            index_quantities=names,
+            surfaces=[SimpleNamespace(quantity=quantities[name]) for name in quantities],
+        )
+
+    (note,) = index_rule_notes(population("Cu_Zn", "Mo_Cu"))
+    assert "Cu/Zn and Mo/Cu share Cu" in note and "counts Cu twice" in note
+    assert index_rule_notes(population("Cu_Zn", "Mo_Bi")) == []
+    assert index_rule_notes(population("Mo_Cu")) == []
+
+
+def test_a_surface_says_what_its_samples_left_out_from_their_states():
+    """CHEM-07: Mo results below detection with no recorded limit give Mo/Cu no value and no
+    bound, so the words of its map must say the surface rests on detections, not that the
+    nondetects enter as bounds."""
+
+    from mining_pipeline.products.geochemistry_zonation import support_words
+    from mining_pipeline.products.zonation_sheets import state_counts
+
+    points = pd.DataFrame(
+        {
+            "Mo_Cu_state": ["measured"] * 3 + ["lower", "upper", "indeterminate"] + ["absent"] * 3,
+            "Mo_below_detection": [False] * 5 + [True, True, True, False],
+            "Cu_below_detection": [False] * 5 + [True, False, False, False],
+            "Zn_below_detection": [True] * 9,
+        }
+    )
+    counts = state_counts(points, "Mo_Cu")
+    assert counts == {
+        "measured": 3,
+        "lower": 1,
+        "upper": 1,
+        "indeterminate": 1,
+        "absent": 3,
+        "below_detection": 2,
+    }
+    (words,) = support_words(counts)
+    assert words.startswith("4 samples give it no value")
+    assert "2 below detection with no recorded limit" in words
+    assert "1 with both elements below detection" in words and "1 not analysed" in words
+    assert support_words({"measured": 5, "lower": 0, "upper": 0}) == []

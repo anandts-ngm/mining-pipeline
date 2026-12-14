@@ -287,13 +287,42 @@ def draw_overlays(axes, *, traces: pd.DataFrame, trench_lines: pd.DataFrame) -> 
         )
 
 
+def state_counts(points: pd.DataFrame, name: str) -> dict[str, int]:
+    """How many samples hold the quantity ``name`` measured, bounded below or above, and how
+    many give it no value: ``indeterminate`` (a limit on both sides) and ``absent``, of which
+    ``below_detection`` had an element of it below detection without a usable limit. The words
+    of a map are made from these, so they say what the surface was drawn from, not what its
+    specification hoped."""
+
+    state = points[f"{name}_state"]
+    counts = {
+        key: int(state.eq(key).sum())
+        for key in ("measured", "lower", "upper", "indeterminate", "absent")
+    }
+    flags = [column for column in points.columns if column.endswith("_below_detection")]
+    elements = [column.removesuffix("_below_detection") for column in flags]
+    parts = [
+        flag
+        for flag, element in zip(flags, elements, strict=True)
+        if element in name.split("_") or element == name
+    ]
+    below = (
+        points[parts].fillna(False).astype(bool).any(axis=1)
+        if parts
+        else pd.Series(False, index=points.index)
+    )
+    counts["below_detection"] = int((state.eq("absent") & below).sum())
+    return counts
+
+
 def draw_samples(
     axes, points: pd.DataFrame, name: str, scale, *, size: float = 9.0
 ) -> dict[str, int]:
-    """Measured values on ``scale``; bounds as hollow triangles pointing the way the truth lies."""
+    """Measured values on ``scale``; bounds as hollow triangles pointing the way the truth lies.
+    Returns :func:`state_counts`."""
 
     state = points[f"{name}_state"]
-    counts = {key: int(state.eq(key).sum()) for key in ("measured", "lower", "upper")}
+    counts = state_counts(points, name)
     measured = points[state.eq("measured")]
     if len(measured):
         colours = color_ramps.colourize(measured[f"{name}_value"].to_numpy(float), scale)
