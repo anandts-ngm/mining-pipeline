@@ -135,37 +135,68 @@ const SceneCellBodies = (() => {
     function pieceSurface(c, labels, piece) {
         return faces(c, n => labels[n] === piece, (i, j, k) => !holds(c, i, j, k) || labels[(k * c.ny + j) * c.nx + i] !== piece);
     }
-    /** Where a line from ``start`` along the unit vector ``along`` (absolute metres) passes into
-        or out of the body's held cells, in metres from its start, nearest first, a start inside a
-        held cell giving 0 first: walked cell by cell (Amanatides and Woo, 1987). */
+    /** A run along a line shorter than this, held or not, is no run: the walk steps one axis at
+        a time, so a line passing through the edge or corner where cells meet visits a cell
+        beside it for no length (or for the few nanometres rounding leaves), which would cut one
+        stretch into two that touch or add one of no length. A display tolerance only: the
+        sketch writes depths to the decimetre and draws far coarser. */
+    const CONTACT_M = 1e-6;
+    /** Where a line from ``start`` along the unit vector ``along`` (absolute metres) lies inside
+        the body's held cells: its stretches, nearest first, a start inside a held cell starting
+        one at 0, walked cell by cell (Amanatides and Woo, 1987). A cell holds the points from
+        its lowest corner up to, not on, its highest, as ``cellAt`` and SceneModelCells.locate
+        find a point's cell, so a line along a face lies in the cell above that face only, and
+        one along the box's upper face in none of its cells. Where the line passes from cell to
+        cell through an edge or a corner, the stretch goes on: a run shorter than CONTACT_M is
+        neither a stretch nor a gap between two. */
     function crossings(c, start, along) {
-        const low = c.origin, n = [c.nx, c.ny, c.nz], high = [0, 1, 2].map(k => low[k] + n[k] * c.cell);
-        // The stretch of the line inside the box (slab test).
+        const low = c.origin, n = [c.nx, c.ny, c.nz], cell = [0, 0, 0], step = [0, 0, 0];
+        // The stretch of the line inside the box (slab test); along an axis it does not move
+        // along, it lies in the cells whose span holds its start, or in none.
         let enter = 0, leave = Infinity;
         for (let k = 0; k < 3; k++) {
             if (Math.abs(along[k]) < 1e-12) {
-                if (start[k] < low[k] || start[k] > high[k])
+                cell[k] = Math.floor((start[k] - low[k]) / c.cell);
+                if (cell[k] < 0 || cell[k] >= n[k])
                     return [];
                 continue;
             }
-            const a = (low[k] - start[k]) / along[k], b = (high[k] - start[k]) / along[k];
+            step[k] = along[k] > 0 ? 1 : -1;
+            const a = (low[k] - start[k]) / along[k], b = (low[k] + n[k] * c.cell - start[k]) / along[k];
             enter = Math.max(enter, Math.min(a, b));
             leave = Math.min(leave, Math.max(a, b));
         }
         if (!(enter < leave))
             return [];
-        const out = [], at = [0, 1, 2].map(k => start[k] + along[k] * (enter + 1e-9));
-        const cell = [0, 1, 2].map(k => Math.min(n[k] - 1, Math.max(0, Math.floor((at[k] - low[k]) / c.cell))));
-        const step = [0, 1, 2].map(k => along[k] > 0 ? 1 : along[k] < 0 ? -1 : 0);
+        // The cell the line enters along each axis it moves along: where it enters on a face
+        // between two cells of that axis, the one it moves into.
+        for (let k = 0; k < 3; k++) {
+            if (!step[k])
+                continue;
+            const f = (start[k] + along[k] * enter - low[k]) / c.cell;
+            cell[k] = Math.min(n[k] - 1, Math.max(0, step[k] > 0 ? Math.floor(f) : Math.ceil(f) - 1));
+        }
         const next = [0, 1, 2].map(k => step[k] === 0 ? Infinity : (low[k] + (cell[k] + (step[k] > 0 ? 1 : 0)) * c.cell - start[k]) / along[k]);
         const delta = [0, 1, 2].map(k => step[k] === 0 ? Infinity : c.cell / Math.abs(along[k]));
-        let was = false, t = enter;
-        for (;;) {
-            const now = holds(c, cell[0], cell[1], cell[2]);
-            if (now !== was) {
-                out.push(t);
-                was = now;
+        // Where the line passes from one kind of cell to another, as [distance, kind]: 0 not
+        // held, 1 held, 2 held and beyond the depth of investigation; not held before the first.
+        const changes = [];
+        const kindAt = (t, kind) => {
+            const last = changes.at(-1);
+            if ((last?.[1] ?? 0) === kind)
+                return;
+            if (last && t - last[0] < CONTACT_M) {
+                changes.pop();
+                if ((changes.at(-1)?.[1] ?? 0) !== kind)
+                    changes.push([last[0], kind]);
             }
+            else
+                changes.push([t, kind]);
+        };
+        let t = enter;
+        for (;;) {
+            const at = (cell[2] * c.ny + cell[1]) * c.nx + cell[0];
+            kindAt(t, !bit(c.held, at) ? 0 : beyondAt(c, at) ? 2 : 1);
             const axis = next[0] <= next[1] && next[0] <= next[2] ? 0 : next[1] <= next[2] ? 1 : 2;
             t = next[axis];
             if (t >= leave)
@@ -175,8 +206,19 @@ const SceneCellBodies = (() => {
             if (cell[axis] < 0 || cell[axis] >= n[axis])
                 break;
         }
-        if (was)
-            out.push(leave);
+        kindAt(Math.min(t, leave), 0);
+        const out = [];
+        changes.forEach(([from, kind], k) => {
+            if (!kind)
+                return;
+            const part = { from, to: changes[k + 1][0], beyond: kind === 2 }, open = out.at(-1);
+            if (open && open.to === from) {
+                open.parts.push(part);
+                open.to = part.to;
+            }
+            else
+                out.push({ from, to: part.to, parts: [part] });
+        });
         return out;
     }
     /** The middle of the top face of the held cell whose top lies least far below the ground
@@ -214,5 +256,5 @@ const SceneCellBodies = (() => {
         }
         return [best[0], best[1], best[2]];
     }
-    return { read, surfaces, bounds, pieces, cellAt, pieceSurface, crossings, top };
+    return { read, surfaces, bounds, pieces, cellAt, pieceSurface, crossings, top, CONTACT_M };
 })();

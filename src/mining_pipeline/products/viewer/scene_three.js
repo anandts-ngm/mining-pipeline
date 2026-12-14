@@ -1346,10 +1346,10 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             droppers = dropperPoints.length ? frameLines(dropperPoints, F.droppers) : null;
         }
         // ------------------------------------------------------------------ the sketched holes
-        // Where a straight line passes into or out of each body shown, read from its cells
-        // (SceneCellBodies.crossings): the hole sketch's preview (SceneSketch). Every crossing of
-        // the whole line beyond its start is given, so the sketch can tell from their count
-        // whether the start lies inside. A body shown whose cells are still arriving is pending.
+        // Where a straight line lies inside each body shown, read from its cells
+        // (SceneCellBodies.crossings): the hole sketch's preview (SceneSketch). Each stretch of
+        // the whole line beyond its start is given, in its parts within and beyond the depth of
+        // investigation. A body shown whose cells are still arriving is pending.
         function cross(start, along) {
             syncBodies();
             const hits = [], pending = [], length = Math.hypot(...along) || 1;
@@ -1361,9 +1361,9 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                         pending.push(`body:${i}`);
                     return;
                 }
-                const distances = SceneCellBodies.crossings(built.cells, start, unit);
-                if (distances.length)
-                    hits.push({ key: `body:${i}`, distances });
+                const stretches = SceneCellBodies.crossings(built.cells, start, unit);
+                if (stretches.length)
+                    hits.push({ key: `body:${i}`, body: i, stretches });
             });
             return { hits, pending };
         }

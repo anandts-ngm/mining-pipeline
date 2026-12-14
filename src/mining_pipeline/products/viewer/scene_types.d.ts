@@ -1485,14 +1485,19 @@ type SceneEngineApi = {
     /** The measured line between its two points (scene-relative, in true metres), drawn through
         whatever lies in front of it; null for none. */
     measure(points: Vec3[] | null): void;
-    /** Where the straight line from ``start`` along ``along`` (absolute, in true metres) meets
-        the cells of each shell and deposit body shown (SceneCellBodies.crossings): each one's
-        key and the distance from ``start`` of every crossing of the whole line beyond it,
-        nearest first; and the keys of those shown whose cells are still arriving. */
-    cross(start: Vec3, along: Vec3): {hits: {key: string; distances: number[]}[]; pending: string[]};
+    /** Where the straight line from ``start`` along ``along`` (absolute, in true metres) lies
+        inside the cells of each shell and deposit body shown (SceneCellBodies.crossings); and the
+        keys of those shown whose cells are still arriving. */
+    cross(start: Vec3, along: Vec3): {hits: SceneLineHit[]; pending: string[]};
     /** The holes sketched in the view (SceneSketch), drawn until the next call; none for none. */
     sketch(drawings: SketchDrawing[]): void;
 };
+
+/** A body a straight line passes through: its key (``body:<i>``), its index among the scene's
+    bodies and the line's stretches inside its cells (SceneCellBodies.crossings), in metres from
+    the line's start, nearest first, each in its parts within and beyond the depth of
+    investigation. */
+type SceneLineHit = {key: string; body: number; stretches: ReturnType<typeof SceneCellBodies.crossings>};
 
 /** A hole sketched in the view as the engine draws it (SceneSketch): its straight path from collar
     to toe, the pieces of it its dashes are drawn over and its stretches inside the shells and

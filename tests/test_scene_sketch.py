@@ -76,6 +76,210 @@ def test_the_sketch_takes_a_rig_for_a_hole_as_rig_accepts_does(tmp_path):
     assert any(any(row) for row in taken) and not all(all(row) for row in taken)
 
 
+def _licences() -> dict[str, Any]:
+    """Licences as the drill calculation reads them, each a shapely geometry whose ``covers`` of
+    a trace decides ``inside_boundary`` (planning.declared_design): a square with a square hole,
+    two squares apart, and a diamond of slanting sides at a licence's own coordinates."""
+
+    from shapely.geometry import MultiPolygon, Polygon
+
+    def square(x: float, y: float, side: float) -> list[tuple[float, float]]:
+        return [(x, y), (x + side, y), (x + side, y + side), (x, y + side)]
+
+    e, n = 350000.0, 5010000.0
+    return {
+        "holed": Polygon(square(0, 0, 10), [square(4, 4, 2)]),
+        "apart": MultiPolygon([Polygon(square(0, 0, 10)), Polygon(square(20, 0, 10))]),
+        "diamond": Polygon([(e, n), (e + 70.7, n + 70.7), (e, n + 141.4), (e - 70.7, n + 70.7)]),
+    }
+
+
+#: Traces in plan, (from, to), on each licence of ``_licences``: through the hole's corners, its
+#: inside and its sides, touching one corner, along and across the outer sides, ending on a side
+#: or a millimetre either side of it, across the gap between two parts and along slanting sides.
+TRACES: dict[str, list[tuple[tuple[float, float], tuple[float, float]]]] = {
+    "holed": [
+        ((1, 1), (9, 9)), ((0, 0), (10, 10)), ((4, 4), (6, 6)), ((1, 2), (9, 8)), ((5, 1), (5, 9)),
+        ((1, 7), (7, 1)), ((4, 1), (4, 9)), ((6, 1), (6, 9)), ((4, 4), (6, 4)), ((1, 1), (3, 1)),
+        ((4, 3.999), (6, 3.999)), ((4, 4.001), (6, 4.001)),
+        ((0, 2), (0, 5)), ((10, 2), (10, 5)), ((0, 0), (10, 0)), ((10, 2), (10, 12)),
+        ((9, 5), (10, 5)), ((9, 5), (10.001, 5)), ((9, 5), (9.999, 5)), ((-0.001, 5), (5, 5)),
+        ((1, 1), (1, 1)), ((5, 5), (5, 5)), ((0, 0), (0, 0)), ((10, 5), (10, 5)),
+    ],
+    "apart": [
+        ((5, 5), (25, 5)), ((10, 5), (20, 5)), ((21, 1), (29, 9)), ((10, 0), (10, 10)),
+        ((30, 0), (30, 10)), ((0, 10), (30, 10)),
+    ],
+    "diamond": [
+        ((350000.0, 5010000.0), (350070.7, 5010070.7)),
+        ((350000.0, 5010000.0), (350000.0, 5010141.4)),
+        ((350000.0, 5010000.0), (350035.35, 5010035.35)),
+        ((350000.0, 5010010.0), (350070.7, 5010070.7)),
+        ((350000.0, 5010010.0), (350071.7, 5010070.7)),
+        ((349929.3, 5010070.7), (350070.7, 5010070.7)),
+        ((350000.0, 5009999.999), (350000.0, 5010100.0)),
+    ],
+}  # fmt: skip
+
+
+def test_the_sketch_holds_a_trace_to_the_licence_as_the_drill_calculation_does(tmp_path):
+    """The sketch takes a trace as inside the licence exactly where the drill calculation's
+    boundary covers it (shapely's ``covers``: the boundary's sides and corners included, its holes
+    not): on the rings the view carries of it (``outline_rings``), for each trace, reflected and
+    reversed. A trace through a hole's two corners, or between two parts, leaves the licence; one
+    along an outer side or a hole's side, or touching a hole's corner, does not, whichever side."""
+
+    from shapely.affinity import scale
+    from shapely.geometry import LineString
+
+    from mining_pipeline.products.scene_compose import outline_rings
+
+    node = require_node("the hole sketch's licence check")
+    cases, expected = [], []
+    for name, geometry in _licences().items():
+        for mirror in (1.0, -1.0):
+            shape = scale(geometry, xfact=mirror, yfact=1.0, origin=(0, 0))
+            rings = [[[float(x), float(y)] for x, y in ring] for ring in outline_rings(shape)]
+            for a, b in TRACES[name]:
+                for start, end in ((a, b), (b, a)):
+                    start, end = (mirror * start[0], start[1]), (mirror * end[0], end[1])
+                    cases.append([rings, start, end])
+                    expected.append(bool(shape.covers(LineString([start, end]))))
+    script = (
+        viewer_scripts("scene_sketch.js")
+        + f"const cases={json.dumps(cases)};"
+        + "console.log(JSON.stringify(cases.map(([rings,a,b])=>SceneSketch.covers(rings,a,b))));"
+    )
+    taken = json.loads(run_node(node, tmp_path, script).stdout)
+    differ = [
+        (case[1:], want)
+        for case, want, got in zip(cases, expected, taken, strict=True)
+        if want != got
+    ]
+    assert not differ, differ
+    first = {trace: expected[2 * k] for k, trace in enumerate(TRACES["holed"])}
+    assert not first[(1, 1), (9, 9)] and not first[(0, 0), (10, 10)]
+    assert first[(0, 2), (0, 5)] and first[(10, 2), (10, 5)] and first[(1, 7), (7, 1)]
+
+
+def test_the_sketch_reads_the_licence_on_the_hole_as_its_download_writes_it(tmp_path):
+    """The licence row reads the hole as the download writes it (positions to the centimetre),
+    as the drill calculation will: a collar a few millimetres inside a side that the download
+    moves onto it or past it is read where it is written, and a collar on a side is inside."""
+
+    from shapely.geometry import LineString, Point, Polygon
+
+    from mining_pipeline.core.drilling.trajectories import directions
+
+    node = require_node("the hole sketch's licence check")
+    e, n = 350000.0, 5010000.0
+    licences = {
+        "whole": Polygon([(e, n), (e + 100, n), (e + 100, n + 100), (e, n + 100)]),
+        "inset": Polygon([(e + 0.003, n), (e + 100, n), (e + 100, n + 100), (e + 0.003, n + 100)]),
+    }
+    holes = [
+        ("inset", e + 0.004, 90.0, -60.0, 100.0),
+        ("inset", e + 0.006, 90.0, -60.0, 100.0),
+        ("whole", e - 0.004, 0.0, -60.0, 60.0),
+        ("whole", e - 0.006, 0.0, -60.0, 60.0),
+        ("whole", e + 100.004, 180.0, -60.0, 60.0),
+        ("whole", e + 99.996, 0.0, -60.0, 300.0),
+        ("whole", e + 50.0, 0.0, -90.0, 100.0),
+    ]
+    cases = [
+        [
+            [[list(map(float, xy)) for xy in licences[name].exterior.coords]],
+            {"hole_id": "SK-01", "easting": east, "northing": n + 50.0, "azimuth_deg": azimuth,
+             "dip_deg": dip, "length_m": length, "region_id": "TV01", "basis": ""},
+        ]
+        for name, east, azimuth, dip, length in holes
+    ]  # fmt: skip
+    script = (
+        viewer_scripts("scene_sketch.js")
+        + f"const cases={json.dumps(cases)};"
+        + "console.log(JSON.stringify(cases.map(([rings,hole])=>[SceneSketch.declared([hole])[0],"
+        + "SceneSketch.licence(rings,hole)])));"
+    )
+    taken = json.loads(run_node(node, tmp_path, script).stdout)
+    verdicts = []
+    for (name, *_), (written, verdict) in zip(holes, taken, strict=True):
+        collar = np.array([written["easting"], written["northing"]])
+        vector = directions(written["azimuth_deg"], -written["dip_deg"])[:2]
+        end = collar + vector * written["length_m"]
+        boundary = licences[name]
+        want = (
+            "collar"
+            if not boundary.covers(Point(collar))
+            else "inside"
+            if boundary.covers(LineString([collar, end]))
+            else "trace"
+        )
+        assert verdict == want, (name, written, verdict, want)
+        verdicts.append(verdict)
+    assert verdicts == ["collar", "inside", "inside", "collar", "inside", "trace", "inside"]
+
+
+def test_the_sketch_says_which_part_of_a_crossing_lies_beyond_the_depth_of_investigation(
+    tmp_path,
+):
+    """A vertical hole through a column of three held cells whose middle one lies beyond its
+    shell's depth of investigation crosses the shell once, over the column's 30 m, in three
+    labelled parts adding to it; a hole ending in the middle cell in two. A shell all within
+    says so in one word. A deposit-hypothesis body, whose cells its own run admitted and the
+    view carries no depth of investigation of, says it was judged by that run, and a body the
+    view judges nowhere says it was not judged; in English and in Mongolian."""
+
+    from mining_pipeline.products.scene_compose import cell_record
+    from tests.test_scene_cell_bodies import cell_scripts
+
+    node = require_node("the hole sketch's crossings")
+    column = np.ones((3, 1, 1), bool)
+    middle = np.zeros_like(column)
+    middle[1] = True
+    masks = [
+        cell_mask(column, (0.0, 0.0, 0.0), 10.0, beyond=middle),
+        cell_mask(column, (0.0, 0.0, 0.0), 10.0),
+        cell_record([[5.0, 5.0, 5.0], [5.0, 5.0, 15.0], [5.0, 5.0, 25.0]], 10.0),
+        cell_mask(column, (0.0, 0.0, 0.0), 10.0),
+    ]
+    basis = {"inside_doi_basis": "sensitivity_doi_ip_index at most 0.4"}
+    bodies = [basis, basis, {"deposit": {"target": "DB01"}}, {}]
+    checks = f"""
+const masks={json.dumps(masks)},bodies={json.dumps(bodies)},out={{}};
+(async()=>{{const hits=[];for(const [i,mask] of masks.entries()){{const cells=await SceneCellBodies.read(mask);
+ hits.push({{key:`body:${{i}}`,body:i,stretches:SceneCellBodies.crossings(cells,[5,5,30],[0,0,-1])}});}}
+ for(const length of [100,15]){{const rows=SceneSketch.stretches(hits,bodies,length,-90,key=>key);
+  out[length]=rows.map(r=>[r.key,r.from_m,r.to_m,r.vertical_from_m,r.vertical_to_m,r.parts.map(p=>[p.from_m,p.to_m,p.support])]);
+  out['en'+length]=rows.map(SceneSketch.support);SceneI18n.set('mn');out['mn'+length]=rows.map(SceneSketch.support);SceneI18n.set('en');}}
+ require('node:fs').writeFileSync({json.dumps(str(tmp_path / "rows.json"))},JSON.stringify(out));}})()
+ .catch(error=>{{console.error(error);process.exitCode=1;}});
+"""
+    run_node(node, tmp_path, cell_scripts("scene_cell_bodies.js", "scene_sketch.js") + checks)
+    out = json.loads((tmp_path / "rows.json").read_text(encoding="utf8"))
+    whole = [[0, 10, "within"], [10, 20, "beyond"], [20, 30, "within"]]
+    assert out["100"] == [
+        ["body:0", 0, 30, 0, 30, whole],
+        ["body:1", 0, 30, 0, 30, [[0, 30, "within"]]],
+        ["body:2", 0, 30, 0, 30, [[0, 30, "upstream"]]],
+        ["body:3", 0, 30, 0, 30, [[0, 30, "unjudged"]]],
+    ]
+    for row in out["100"]:
+        assert sum(to - start for start, to, _ in row[5]) == row[2] - row[1]
+    assert out["15"][0] == ["body:0", 0, 15, 0, 15, [[0, 10, "within"], [10, 15, "beyond"]]]
+    within, beyond = "within the depth of investigation", "beyond the depth of investigation"
+    assert out["en100"] == [
+        f"{within}: 0.0–10.0; {beyond}: 10.0–20.0; {within}: 20.0–30.0",
+        within,
+        "judged by the run that formed the body",
+        "not judged in this view",
+    ]
+    assert out["en15"][0] == f"{within}: 0.0–10.0; {beyond}: 10.0–15.0"
+    assert out["mn100"][0] == (
+        "судалгааны гүнд: 0.0–10.0; судалгааны гүнээс цааш: 10.0–20.0; судалгааны гүнд: 20.0–30.0"
+    )
+    assert all(re.search("[Ѐ-ӿ]", text) for text in out["mn100"]), out["mn100"]
+
+
 def _proposed(hole_id: str, run: str, region: str, tier: str) -> dict:
     """A proposed vertical hole outside the licence, of drill run ``run`` aimed at ``region``."""
 
@@ -102,8 +306,9 @@ def _runs(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _view(runs: tuple[Path, Path]) -> dict:
-    """Flat ground at RL 0 west of easting 100 rising at one in two east of it, over a body of
-    10 m cells 100 m square in plan from 20 m to 80 m deep, in a licence 200 m square; with a
+    """Flat ground at RL 0 west of easting 100 rising at one in two east of it, over a shell of
+    10 m cells 100 m square in plan from 20 m to 80 m deep, those below 60 m beyond its depth of
+    investigation, in a licence 200 m square; with a
     target hole of the first drill run and a deposit-body hole of the second, and each run's
     rules. The view's ground is not either run's terrain."""
 
@@ -134,7 +339,11 @@ def _view(runs: tuple[Path, Path]) -> dict:
     body = scene["bodies"][0]
     for key in ("vertices", "faces"):
         body.pop(key)
-    body["cell_mask"] = cell_mask(np.ones((6, 10, 10), bool), (-50.0, -50.0, -80.0), 10.0)
+    held = np.ones((6, 10, 10), bool)
+    beyond = np.zeros_like(held)
+    beyond[:2] = True
+    body["cell_mask"] = cell_mask(held, (-50.0, -50.0, -80.0), 10.0, beyond=beyond)
+    body["inside_doi_basis"] = "sensitivity_doi_ip_index at most 0.4"
     scene["drillholes"] = [
         _proposed("AR-01", "drill-a", "TV01", "target"),
         _proposed("AR-DB01", "drill-b", "DB01", "deposit body"),
@@ -188,6 +397,7 @@ decoderReady.then(() => new Promise(next => {const wait=()=>{draw();if(three.pen
   const inclined=rows();
   check(inclined.length===1&&inclined[0][0]==='Chargeability ≥ 12.5 mV/V','the inclined hole crosses the body: '+JSON.stringify(inclined));
   result.inclined=inclined[0].slice(1);
+  result.beyondNote=text().includes('A stretch beyond the depth of investigation lies in cells the readings constrain too weakly to draw as a body, which the view draws faint.');
   set('sketch-length-value',300,'input');
   check(facts()['Licence boundary']==='Collar inside; the trace leaves the licence in plan','a longer hole leaves the licence');
   const drawn=sketch.drawings();
@@ -229,6 +439,7 @@ decoderReady.then(() => new Promise(next => {const wait=()=>{draw();if(three.pen
   document.querySelector('[data-language="mn"]').click();draw();
   check(panel.querySelector('.head b').textContent==='Цооногийн ноорог','the panel in Mongolian: '+panel.querySelector('.head b').textContent);
   result.mongolian=await settled();
+  set('sketch-hole',0);result.mongolianRows=rows();
   document.querySelector('[data-language="en"]').click();draw();
   let caught=null;
   HTMLAnchorElement.prototype.click=function(){caught=[this.download,this.href];};
@@ -269,10 +480,27 @@ def test_a_hole_sketched_in_the_view_reads_its_drill_calculations_rules_and_down
     )
     assert result.get("passed"), result
     # From (-60, 0) east at 45 degrees down, the hole meets the body's top 20 m deep, 28.3 m
-    # along it, and leaves through its base 80 m deep, 113.1 m along; a vertical hole crosses
-    # from 20 m to 80 m both along it and below the collar.
-    assert result["inclined"] == ["28.3–113.1", "20.0–80.0"]
-    assert result["vertical"] == ["20.0–80.0", "20.0–80.0"]
+    # along it, passes beyond its depth of investigation 60 m deep, 84.9 m along, and leaves
+    # through its base 80 m deep, 113.1 m along; a vertical hole crosses from 20 m to 80 m both
+    # along it and below the collar. The crossing keeps its whole stretch, and the row says
+    # which part of it lies beyond the depth of investigation, as the view draws it faint.
+    within, beyond = "within the depth of investigation", "beyond the depth of investigation"
+    assert result["inclined"] == [
+        "28.3–113.1",
+        "20.0–80.0",
+        f"{within}: 28.3–84.9; {beyond}: 84.9–113.1",
+    ]
+    assert result["vertical"] == [
+        "20.0–80.0",
+        "20.0–80.0",
+        f"{within}: 20.0–60.0; {beyond}: 60.0–80.0",
+    ]
+    assert result["beyondNote"]
+    assert result["mongolianRows"][0][1:] == [
+        "28.3–113.1",
+        "20.0–80.0",
+        "судалгааны гүнд: 28.3–84.9; судалгааны гүнээс цааш: 84.9–113.1",
+    ]
 
     # Aimed at no region yet, the hole is read by no drill calculation: its rules are not read,
     # though the licence is.
