@@ -88,11 +88,11 @@ type SceneMeshRecord = {
 
 type SceneGeologySurface = EvidenceRecord & SceneMeshRecord & {name: string; colour: Colour; visible_default?: boolean};
 
-/** A picture laid on the ground (licence_scene.ground_picture): the satellite natural colour, a
-    picture of the ground, not data (``role`` ``optical_context``), over its ``extent`` on the
-    terrain, its PNG north row first, written into the page or in a file beside it. A view
-    written before 9 December 2026 held other ground images too, which a page of today does not
-    read. */
+/** An image that may lie on the ground, one at a time: the satellite natural colour
+    (licence_scene.ground_picture), a picture of the ground, not data (``role``
+    ``optical_context``), or a magnetic grid in the magnetics package's colours
+    (licence_scene.magnetic_pictures), data (``role`` ``derived``); over its ``extent`` on the
+    terrain, its PNG north row first, written into the page or in a file beside it. */
 type SceneSurface = EvidenceRecord & {
     name: string;
     /** ``ground``: laid on the terrain. */
@@ -102,14 +102,20 @@ type SceneSurface = EvidenceRecord & {
     /** Its pixels across and up, and the ground cell each stands for in metres. */
     pixels?: [number, number];
     cell_m?: [number, number];
-    /** ``picture``: a picture of the ground, not data (image_kinds.ImageKind), which the view
-     *  draws pixel by pixel as it draws every image. */
+    /** ``picture``: a picture of the ground, not data; ``surface``: a magnetic grid, data
+     *  (image_kinds.ImageKind). The view draws either pixel by pixel as it draws every image. */
     image_kind?: string;
     /** The run it is of, the scene chosen and why, and the attribution its data licence asks. */
     run_id?: string;
     selection?: {scene?: string; file?: string; acquired?: string | null; basis?: string; usable_share?: Record<string, number>};
     attribution?: string;
-    legend?: {note?: string};
+    /** A magnetic grid's product, its survey as its sheet names it and its file. */
+    quantity?: string;
+    survey?: string;
+    grid?: string;
+    /** The picture's note; a magnetic grid's colour scale too, and its sheet's notes. */
+    legend?: TexturedLegend;
+    notes?: string[];
     visible_default?: boolean;
 };
 

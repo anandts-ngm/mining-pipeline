@@ -17,9 +17,10 @@
    It draws what the view's drawing standard lets it draw (the owner's decisions of 9 December
    2026): model cells, measurements and mapped or designed vectors as they are, every body on its
    cells' faces (SceneCellBodies); only the terrain (triangles between the DEM's cell heights), the
-   holes' paths and the relief's shading are interpolated, and nothing is smoothed. The one image
-   laid on the ground is the satellite picture (the owner's decision of 11 December 2026), a
-   picture of the ground and not data, drawn pixel by pixel as every image is. It draws with the
+   holes' paths and the relief's shading are interpolated, and nothing is smoothed. One image at a
+   time is laid on the ground: the satellite picture (the owner's decision of 11 December 2026),
+   a picture of the ground and not data, or one of the magnetic grids (the owner's decision of 14
+   December 2026), each drawn pixel by pixel as every image is. It draws with the
    GLSL the rest of the view holds: every line, a hole's trace and sleeves, the outlines, the
    boundary, the trenches' lines and rims, the frame and the measured line (SceneLines), a hole's
    tracks (SceneDrillLogs.GLSL), the sample markers' growth far off and the trenches' cut in the
@@ -284,10 +285,12 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
         // The ground is the grey relief, unlit by anything but the sun, which shades it. Its normal
         // is taken at the vertical exaggeration (its height's slope stretched by it).
         //
-        // The one image laid on it is the satellite picture (licence_scene.ground_picture, the
-        // owner's decision of 11 December 2026): the natural colour over its extent (``box``,
-        // west, south, east, north, scene-relative), read north row first as it is stored, the
-        // grey relief beyond it and wherever it holds no value. It is lit by the same sun as the
+        // One image at a time is laid on it, the one the reader chose: the satellite picture
+        // (licence_scene.ground_picture, the owner's decision of 11 December 2026) or a magnetic
+        // grid in its colours (licence_scene.magnetic_pictures, the owner's decision of 14
+        // December 2026), over its extent (``box``, west, south, east, north, scene-relative),
+        // read north row first as it is stored, the grey relief beyond it and wherever it holds
+        // no value. It is lit by the same sun as the
         // relief, in linear light over the light flat ground receives, as the packages shade
         // their satellite backgrounds (satellite_background): flat ground keeps the picture's
         // colours, a slope turned to the sun brightens and one turned away darkens, so the relief
@@ -306,14 +309,15 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
   if(uv.x>=0.&&uv.x<=1.&&uv.y>=0.&&uv.y<=1.){vec4 c=texture2D(map,uv);
    if(c.a>0.)rgb=mix(rgb,srgbOf(min(linearOf(min(c.rgb/c.a,1.))*(light/${flatLight.toFixed(4)}),1.)),c.a);}}
  float a=alpha;if(a<=0.)discard;${SEE_OUTPUT}}`;
-        // The picture laid on the ground, if the view has one, read the first time it is shown and
-        // let go while it is hidden or the ground is not drawn (syncGround); meanwhile, or where it
-        // could not be read, the ground is the grey relief. One that could not be read is read
-        // again once it has been hidden and shown. A fill of the mapped geology takes no picture.
-        const PICTURE = (S.surfaces ?? []).find(record => record.category === "ground" && !!record.image) ?? null;
-        let pictureShown = false, pictureFailed = false, pictureLoad: object | null = null;
-        const look = {map: {value: null as InstanceType<typeof THREE.Texture> | null}, hasMap: {value: 0},
-            box: {value: PICTURE ? [PICTURE.extent[0] - O[0], PICTURE.extent[1] - O[1], PICTURE.extent[2] - O[0], PICTURE.extent[3] - O[1]] : [0, 0, 1, 1]}};
+        // The pictures that may lie on the ground (``picture:k``), of which the one chosen
+        // (``pictureChosen``, none at -1) is read the first time it is shown and let go while it
+        // is hidden, another is chosen or the ground is not drawn (syncGround): only one is held
+        // at a time. Meanwhile, or where it could not be read, the ground is the grey relief. One
+        // that could not be read is read again once it has been hidden and shown. A fill of the
+        // mapped geology takes no picture.
+        const PICTURES = (S.surfaces ?? []).filter(record => record.category === "ground" && !!record.image);
+        let pictureChosen = -1, pictureHeld = -1, pictureFailed = false, pictureLoad: object | null = null;
+        const look = {map: {value: null as InstanceType<typeof THREE.Texture> | null}, hasMap: {value: 0}, box: {value: [0, 0, 1, 1]}};
         const noPicture = () => ({map: {value: null}, hasMap: {value: 0}, box: {value: [0, 0, 1, 1]}});
         const anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
         // Drawn as a section's image is (texturedTexture): close up each pixel is a block of its
@@ -329,18 +333,23 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
             return uploadedOnce(texture, image);
         }
         function loadPicture() {
-            if (!PICTURE || look.map.value || pictureLoad || pictureFailed) return;
-            const token = {};
-            pictureLoad = token; loading++;
+            if (pictureHeld !== pictureChosen) { releasePicture(); pictureFailed = false; }
+            const record = PICTURES[pictureChosen];
+            if (!record || look.map.value || pictureLoad || pictureFailed) return;
+            const token = {}, [west, south, east, north] = record.extent;
+            pictureLoad = token; pictureHeld = pictureChosen; loading++;
             const finish = (image: HTMLImageElement | null) => {
                 loading--;
                 if (pictureLoad === token) {
                     pictureLoad = null;
-                    if (image) { look.map.value = pictureTexture(image); look.hasMap.value = 1; } else pictureFailed = true;
+                    if (image) {
+                        look.map.value = pictureTexture(image); look.hasMap.value = 1;
+                        look.box.value = [west - O[0], south - O[1], east - O[0], north - O[1]];
+                    } else pictureFailed = true;
                 }
                 o.changed();
             };
-            SceneAssets.load<string>(PICTURE.image).then(uri => {
+            SceneAssets.load<string>(record.image).then(uri => {
                 if (pictureLoad !== token) { finish(null); return; }
                 const image = new Image();
                 image.onload = () => finish(image);
@@ -349,7 +358,7 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
             }, () => finish(null));
         }
         function releasePicture() {
-            pictureLoad = null;
+            pictureLoad = null; pictureHeld = -1;
             look.map.value?.dispose(); look.map.value = null; look.hasMap.value = 0;
         }
         // The ground's shape: the page's ground mesh over the terrain (its nodes, normals and the
@@ -412,7 +421,7 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
         function syncGround(seeing: boolean) {
             if (groundShown && !ground) { const shape = groundShape(); if (shape) ground = buildGround(shape); }
             if (ground) placeGround(ground, groundShown, seeing);
-            if (ground && groundShown && pictureShown) loadPicture(); else releasePicture();
+            if (ground && groundShown && pictureChosen >= 0) loadPicture(); else releasePicture();
         }
 
         // ------------------------------------------------------------------ shells and bodies
@@ -1294,7 +1303,10 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             else if (kind === "overlay") set(overlayShown);
             else if (kind === "boundary") boundaryShown = on;
             else if (key === "ground") groundShown = on;
-            else if (key === "picture") { pictureShown = on; if (!on) pictureFailed = false; }
+            else if (kind === "picture") {
+                if (on) pictureChosen = index;
+                else if (pictureChosen === index) { pictureChosen = -1; pictureFailed = false; }
+            }
             else if (kind === "geology") set(geologyShown);
             else if (key === "grid" || key === "floor") { if (on) framingShown.add(key); else framingShown.delete(key); }
             else if (key === "blocks") drawAsBlocks(on);

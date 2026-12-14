@@ -327,7 +327,7 @@ function leaveFocus(){if(!focused)return;const back=focused.pose;focused=null;th
 // The layers shown whose geometry is still in its file are loaded once, the first time they are
 // shown (SceneEngineApi.state); a load that failed is tried again once its layer has been switched
 // off and on. The status line under the tree says what is loading or failed.
-function layerLoadStatus(){const states=[...[...meshes.filter((_,i)=>visible[i]),...textured.filter(m=>texturedVisible[m.toggle])].map(m=>m.geometry),...(showPicture?[pictureState]:[])];
+function layerLoadStatus(){const states=[...[...meshes.filter((_,i)=>visible[i]),...textured.filter(m=>texturedVisible[m.toggle])].map(m=>m.geometry),...(pictureChosen>=0?[pictureState]:[])];
  const text=states.includes('error')?say('A layer switched on could not be loaded or verified. Switch it off and on to retry.'):states.includes('loading')?say('Loading the layers switched on…'):'';
  const panel=document.getElementById('layer-status');if(panel&&panel.textContent!==text)panel.textContent=text;
  markLoadingRows();}
@@ -391,8 +391,14 @@ const GROUND_CELLS=GRID?GRID.supported.reduce((sum,ok)=>sum+ok,0):0;
 // (licence_scene.ground_picture): the satellite natural colour, a picture of the ground, not
 // data, listed under Ground and shown when the page opens unless the view says otherwise (the
 // owner's decision of 11 December 2026). Hidden, the ground is the grey relief.
-const PICTURE=GROUND_CELLS>0?(S.surfaces||[]).find(record=>record.category==='ground'&&!!record.image)??null:null;
-let showPicture=!!PICTURE&&PICTURE.visible_default!==false,pictureState: GeometryState='idle';
+// The images that may lie on the ground, one at a time (the owner's decision of 14 December
+// 2026): the satellite picture, a picture of the ground (image kind ``picture``), and the magnetic
+// grids, data in the magnetics package's colours (licence_scene.magnetic_pictures). The page opens
+// on the one its writer shows at opening, by the processing standard the satellite picture, else
+// on the grey relief (``pictureChosen`` -1).
+const PICTURES=GROUND_CELLS>0?(S.surfaces||[]).filter(record=>record.category==='ground'&&!!record.image):[];
+const isPhoto=(record: SceneSurface)=>record.image_kind==='picture';
+let pictureChosen=PICTURES.findIndex(record=>record.visible_default),pictureState: GeometryState='idle';
 // Every layer is listed under the sub-area the view assigned it (a shell under the area heading
 // its inversion), or under the licence-wide group ('') where no single area holds it.
 function layerArea(record: {area?: string | undefined; scope_area?: string | undefined} | undefined){return record?.area||record?.scope_area||'';}
@@ -694,7 +700,7 @@ function draw(){syncIsolation();if(contextLost||applyingRestoredState||switching
  // While an IP line's details are open its curtains alone are drawn of the IP sections shown.
  const line=openLine();textured.forEach(m=>engine.show(`textured:${m.index}`,!!texturedVisible[m.toggle]&&(!line||S.textured![m.index].line_id===undefined||S.textured![m.index].line_id===line)));
  (S.overlays||[]).forEach((_,oi)=>engine.show(`overlay:${oi}`,!!overlayVisible[oi]));
- engine.show('boundary',showBoundary);engine.show('ground',groundOpacity>0&&GROUND_CELLS>0);engine.opacity('ground',groundOpacity);engine.show('picture',showPicture);
+ engine.show('boundary',showBoundary);engine.show('ground',groundOpacity>0&&GROUND_CELLS>0);engine.opacity('ground',groundOpacity);PICTURES.forEach((_,k)=>engine.show(`picture:${k}`,pictureChosen===k));
  engine.show('grid',showGround);engine.show('floor',showFloor);engine.show('blocks',bodiesAsBlocks);engine.droppers(droppers());
  engine.clip(clip);engine.measure(measurePoints.length===2?measurePoints:null);syncModels();
  engine.sketch(sketch.drawings());
@@ -988,8 +994,8 @@ function texturedRows(category: string,area: string | null=null){return (texture
 const groupOpen: Record<string, boolean>={};
 // The layer ticks a group switches, the same found in a group's markup, and the selector that
 // finds a tick again once the tree is rebuilt.
-const LAYER_TICKS='input[data-i],input[data-g],input[data-ov],input[data-tx],input[data-holes],input[data-proposed],input#bnd,input#sat';
-const HOLDS_LAYER=/<input[^>]*(?:data-(?:i|g|ov|tx|holes|proposed)="|id="(?:bnd|sat)")/;
+const LAYER_TICKS='input[data-i],input[data-g],input[data-ov],input[data-tx],input[data-holes],input[data-proposed],input#bnd';
+const HOLDS_LAYER=/<input[^>]*(?:data-(?:i|g|ov|tx|holes|proposed)="|id="bnd")/;
 // A group of the layer tree, drawn as a node of Blueprint's tree (the owner's decision of 4
 // December 2026): a heading that folds, with the tick that switches its layers and how many of
 // them are shown, "3 of 12", after its name (syncGroups). A group holding no layer tick (only
@@ -1074,7 +1080,8 @@ function displayNotes(note: (text: string)=>string){let html='';
  html+=note(say(LOOK_NOTE));
  html+=note(say("Presentation only: the labels give way to one another so that none covers another: the sub-areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. Every deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others'. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name, that model's weight as a percentage and its band of evidence, and, where its run ranks barren ground first, barren ground first with barren ground's weight after them; the full name is on the label's hover and in the body's details."));
  if(TER)html+=note(format("Presentation only: the ground is the terrain, drawn in grey and lit from the north-west as a hillshade is. The ground opacity, under Display, fades the whole ground alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.",Math.round(100*groundOverSolids)));
- if(PICTURE)html+=note(say("Presentation only: the satellite image, under Ground, is laid on the terrain over its own extent and lit by the same sun as the grey relief, in linear light over the light flat ground receives, as the packages shade their satellite backgrounds: flat ground keeps the picture's colours, a slope turned to the sun brightens and one turned away darkens, so the relief still reads. Close up each of its pixels is a block of its own colour, never blended with its neighbours, as a model's cells are; far off they are averaged; the ground beyond it, and wherever it holds no value, is grey. It fades with the ground."));
+ if(PICTURES.some(isPhoto))html+=note(say("Presentation only: the satellite image, under Ground, is laid on the terrain over its own extent and lit by the same sun as the grey relief, in linear light over the light flat ground receives, as the packages shade their satellite backgrounds: flat ground keeps the picture's colours, a slope turned to the sun brightens and one turned away darkens, so the relief still reads. Close up each of its pixels is a block of its own colour, never blended with its neighbours, as a model's cells are; far off they are averaged; the ground beyond it, and wherever it holds no value, is grey. It fades with the ground."));
+ if(PICTURES.some(record=>!isPhoto(record)))html+=note(say("The magnetic grids under Ground are data, not pictures: one at a time takes the satellite image's place on the terrain, each of its cells a block of its own colour on the colour scale the magnetics package draws it on, never blended with its neighbours, and lit by the same sun as the relief, so its colours are the bar's on flat ground. Where its run marked a merged cell inferred, and beyond the grid, the ground is grey."));
  if((S.overlays||[]).some(ov=>ov.fill))html+=note(say("Presentation only: a geological map's areas are filled on the ground in their classes' colours, each edged by a thin line, and fade with the ground."));
  if(textured.some(m=>m.marker))html+=note(format("Presentation only: far off, the sample markers grow about their ground points until the smallest is {0} pixels across, those above a population's fence growing as much and staying the larger, so that a licence-wide view shows every sample; close up each is drawn at its own size.",MARKER_PX));
  if(textured.some(m=>!isTrench(m)))html+=note(say("Presentation only: a section's picture is drawn pixel by pixel as its note says it was made, each pixel a block of its own colour never blended with its neighbours. Far off, where several pixels fall in one pixel of the screen, it is drawn from levels each the average of the one above, so that a licence-wide view does not show one pixel in many for each pixel of the screen; a class picture is never averaged."));
@@ -1172,8 +1179,11 @@ function treeHtml(){
  const geologyGroups=[...new Set([...GEOLOGY_GROUPS,...(S.overlays||[]).filter(ov=>categoryOf(ov,'overlay')==='geology').map(ov=>ov.geology_group||'Geology')])];
  html+=group('layers-geology','Geology',geologyGroups.map((name,k)=>group(`layers-geology-${k}`,name,areaGroups(`layers-geology-${k}`,geology(name)),'method-group')).join(''));
  html+=group('layers-geochemistry','Geochemistry',areaGroups('layers-geochemistry',area=>texturedRows('geochemistry',area)+texturedRows('other',area)));
- // What is laid on the ground: the satellite picture, a picture of the ground, not data.
- if(PICTURE)html+=group('layers-ground','Ground',`<div class="row"><label><input id="sat" type="checkbox" ${showPicture?'checked':''}> ${escapeHTML(say(PICTURE_TITLE))} <small>${escapeHTML(pictureDate())}</small></label></div>`);
+ // What is laid on the ground, one at a time: the satellite picture, the grey relief alone, or a
+ // magnetic grid. Ground has no tick of its own, since its choices are not layers to switch together.
+ if(PICTURES.length){const choice=(id: string,k: number,text: string,small: string)=>`<div class="row"><label><input id="${id}" type="radio" name="ground-picture" ${pictureChosen===k?'checked':''}> ${escapeHTML(text)}${small?` <small>${escapeHTML(small)}</small>`:''}</label></div>`;
+  const rows=(photo: boolean)=>PICTURES.map((record,k)=>isPhoto(record)===photo?choice(`pic-${k}`,k,pictureTitle(record),photo?pictureDate(record):say(record.survey||'')):'').join('');
+  html+=group('layers-ground','Ground',rows(true)+choice('pic-none',-1,say('Grey relief'),'')+rows(false));}
  // The licence's own frame, its boundary and its sub-areas' outlines (the outline layers of no
  // other part of the tree), is shown or hidden under Display with the view's other aids.
  const boundary=(S.boundary||[]).length&&!localHole?`<div class="row"><label><input id="bnd" type="checkbox" ${showBoundary?'checked':''}> ${escapeHTML(say('Licence boundary'))}</label></div>`:'';
@@ -1197,7 +1207,12 @@ function wireHud(){
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  toggleOf('by-model',v=>{colourByModel=v;recolourDeposits();});toggleOf('label-all',v=>{labelEverything=v;});toggleOf('body-blocks',v=>{bodiesAsBlocks=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
- toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});toggleOf('sat',v=>{showPicture=v;});
+ toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
+ // A choice unticked (by the legend, a link or a restored view) leaves the grey relief.
+ hud.querySelectorAll<HTMLInputElement>('input[name="ground-picture"]').forEach(radio=>radio.addEventListener('change',()=>{const k=radio.id==='pic-none'?-1:+radio.id.slice(4);
+  if(radio.checked)pictureChosen=k;else if(pictureChosen===k)pictureChosen=-1;
+  hud.querySelectorAll<HTMLInputElement>('input[name="ground-picture"]').forEach(other=>{other.checked=other.id===(pictureChosen<0?'pic-none':`pic-${pictureChosen}`);});
+  updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt((e.target as HTMLInputElement).dataset.g!,10)]=(e.target as HTMLInputElement).checked;updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-tx]').forEach(cb=>cb.addEventListener('change',e=>{texturedVisible[(e.target as HTMLInputElement).dataset.tx!]=(e.target as HTMLInputElement).checked;updateLegend();draw();}));
@@ -1301,10 +1316,14 @@ function tierLegend(shown: typeof holes){const tiers=new Set<string>(shown.map(o
 // The picture laid on the ground as the tree and the legend name it, and the date of its scene
 // (the scene's id where no date is recorded), which stays as recorded.
 const PICTURE_TITLE='Satellite image (Sentinel-2 natural colour)';
-function pictureDate(){return PICTURE?.selection?.acquired||PICTURE?.selection?.scene||'';}
-// Its legend: its name, the run it is of, how it is drawn from the reflectance, that it is a
-// picture of the ground and not data, and the attribution its data licence asks for.
-function pictureLegend(){const p=PICTURE!,row=(text: string)=>`<div><small>${escapeHTML(text)}</small></div>`;
+function pictureTitle(record: SceneSurface){return isPhoto(record)?say(PICTURE_TITLE):say(record.name);}
+function pictureDate(record: SceneSurface){return record.selection?.acquired||record.selection?.scene||'';}
+// Its legend. The satellite picture's: its name, the run it is of, how it is drawn from the
+// reflectance, that it is a picture of the ground and not data, and the attribution its data
+// licence asks for. A magnetic grid's: its quantity, survey and colour bar on the magnetics
+// package's scale, the run's note on where and how the grid was predicted, its run and file.
+function pictureLegend(p: SceneSurface){const row=(text: string)=>`<div><small>${escapeHTML(text)}</small></div>`;
+ if(!isPhoto(p))return `<div class="entry"><b>${escapeHTML(pictureTitle(p))}</b>${p.survey?`<div>${escapeHTML(say(p.survey))}</div>`:''}${stretchHTML(p.legend?[p.legend]:[])}${(p.notes||[]).map(text=>row(say(text))).join('')}${p.run_id?row(format('Run {0}',p.run_id)):''}${p.grid?row(p.grid):''}</div>`;
  return `<div class="entry"><b>${escapeHTML(say(PICTURE_TITLE))}</b><div>${escapeHTML(say(p.name))}</div>${p.run_id?row(format('Run {0}',p.run_id)):''}${p.legend?.note?row(say(p.legend.note)):''}${p.attribution?row(say(p.attribution)):''}</div>`;}
 // What the sleeves in the bodies' colours on the holes mean, while any is shown, with a swatch
 // of each colour shown.
@@ -1490,7 +1509,8 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
   entries.push({key:'proposed-trenches',order:legendOrder('drilling',300000),ticks:[...new Set(planned.map(toggleTick))],
    html:`<div class="entry"><b>${escapeHTML(say('Proposed trenches'))} (${shownPlanned.length||planned.length})</b><div><span class="sw" style="background:${css(c)}"></span>${escapeHTML(say('Proposed trench: planned, not dug'))}</div><div><small>${escapeHTML(say("Cut into the ground at the design's depth and width, its walls upright for their lowest 1.52 m, pits as square pits, nothing where nothing is dug; far off a line along what is dug, ticked at each bench and squared at each pit. Labelled with its id."))}</small></div></div>`});}
  // The picture laid on the ground: what it is, of which date and run, and that it is no data.
- if(PICTURE&&(showPicture||hidden.has('picture')))entries.push({key:'picture',order:legendOrder('ground',0),ticks:['#sat'],html:showPicture?pictureLegend():title(say(PICTURE_TITLE))});
+ const kept=pictureChosen>=0?pictureChosen:PICTURES.findIndex((_,k)=>held('picture',`#pic-${k}`));
+ if(kept>=0&&(pictureChosen>=0||hidden.has('picture')))entries.push({key:'picture',order:legendOrder('ground',0),ticks:[`#pic-${kept}`],html:pictureChosen>=0?pictureLegend(PICTURES[kept]):title(pictureTitle(PICTURES[kept]))});
  // A dashed outline's swatch is a row of its dashes (lineSwatch).
  const outlines=new Map<string, {classes: SceneOverlay['classes']; dashed: boolean; ticks: string[]; category: string; first: number}>();
  (S.overlays||[]).forEach((ov,oi)=>{const name=ov.name||ov.title||'',key=`outline:${name}`,tick=`input[data-ov="${oi}"]`;if(!overlayVisible[oi]&&!held(key,tick))return;
@@ -1939,7 +1959,7 @@ const replayable=(args: unknown)=>Array.isArray(args)&&args.every(arg=>arg===nul
 for(const [method,args] of restoredState?.cameraActions||[])if(['rotate','pan','zoom'].includes(method)&&replayable(args))(camera as unknown as CameraMethods)[method](...args);
 if(restoredState){
  applyingRestoredState=true;
- for(const item of restoredState.controls||[]){const control=document.querySelector<HTMLInputElement>(item.selector);if(!control)continue;if(control.type==='checkbox')control.checked=!!item.checked;else control.value=item.value;control.dispatchEvent(new Event(control.type==='range'?'input':'change'));}
+ for(const item of restoredState.controls||[]){const control=document.querySelector<HTMLInputElement>(item.selector);if(!control)continue;if(control.type==='checkbox'||control.type==='radio')control.checked=!!item.checked;else control.value=item.value;control.dispatchEvent(new Event(control.type==='range'?'input':'change'));}
  if(restoredState.panel!==undefined)panels.show(typeof restoredState.panel==='string'?restoredState.panel:null);
  applyingRestoredState=false;
 }
@@ -1955,7 +1975,7 @@ function linkLayers(){const out: {tag: string; tick: string; shown: boolean}[]=[
  (S.overlays||[]).forEach((ov,oi)=>add(`o|${ov.name||ov.title||''}|${layerArea(ov)}`,`input[data-ov="${oi}"]`,!!overlayVisible[oi]));
  if(AREAS.length)Object.keys(holeAreaOn).forEach(area=>add(`h|${area}`,`input[data-holes="${CSS.escape(area)}"]`,holeAreaOn[area]!==false));else add('holes','#hol',showHoles);
  Object.keys(proposedAreaOn).forEach(area=>add(`p|${area}`,`input[data-proposed="${CSS.escape(area)}"]`,proposedAreaOn[area]!==false));
- add('boundary','#bnd',showBoundary);if(PICTURE)add('picture','#sat',showPicture);if(S.bodies.some(bd=>bd.surface))add('blocks','#body-blocks',bodiesAsBlocks);
+ add('boundary','#bnd',showBoundary);PICTURES.forEach((record,k)=>add(isPhoto(record)?'picture':`picture|${record.quantity||record.name}`,`#pic-${k}`,pictureChosen===k));if(S.bodies.some(bd=>bd.surface))add('blocks','#body-blocks',bodiesAsBlocks);
  if(S.bodies.some(bd=>bd.deposit))add('labels','#label-all',labelEverything);return out;}
 const openedLayers=new Map(linkLayers().map(layer=>[layer.tag,layer.shown]));
 // Where the camera stands, in the coordinate system's metres, as a link and a linked view say it.

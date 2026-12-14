@@ -11,8 +11,9 @@ interpolated continuous surface already, which the owner agreed on 2 December 20
 between the centres of its cells: the deposit maps, the geochemical zonation's surfaces and the
 magnetic grids (``between_centres``). On a sheet it is drawn by
 ``map_sheets.draw_surface``, which interpolates the values themselves between the centres at
-the page's resolution; the 3-D view draws no surface (the owner's decisions of 9 December
-2026). Its raster stays data: moved between coordinate systems by cell and drawn in QGIS by
+the page's resolution. The 3-D view draws no surface but the magnetic grids it may lay on its
+ground, and those cell by cell, each pixel a block, as it draws every image (the owner's
+decisions of 9 and 14 December 2026). Its raster stays data: moved between coordinate systems by cell and drawn in QGIS by
 nearest cell, the values every number is quoted from.
 
 A picture is context the data are read against, never read itself: the terrain's hillshade and

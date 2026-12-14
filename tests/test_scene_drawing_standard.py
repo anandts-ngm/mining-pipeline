@@ -472,8 +472,10 @@ def test_the_view_draws_cells_and_vectors_raw_and_smooths_nothing():
     The satellite picture laid on the ground (the owner's decision of 11 December 2026), a
     picture of the ground and not data, is drawn pixel by pixel like everything else, by the
     owner's decision of the same day, though the packages and QGIS blend a picture between its
-    pixels; the satellite run is the one run of a field on the ground the view reads, for that
-    picture alone."""
+    pixels. In its place one of the magnetic grids may lie on the ground (the owner's decision of
+    14 December 2026), through the same texture, so drawn pixel by pixel too, cell by cell from
+    the run's GeoTIFF; the satellite run and the magnetics runs are the runs of a field on the
+    ground the view reads."""
 
     from mining_pipeline.engine.phase_registry import operation_spec
 
@@ -488,6 +490,8 @@ def test_the_view_draws_cells_and_vectors_raw_and_smooths_nothing():
         code = (VIEWER / name).read_text(encoding="utf-8")
         assert "magFilter" in code and not re.search(r"magFilter\s*=\s*THREE\.Linear", code), name
     assert re.search(r"function pictureTexture\([^}]*magFilter\s*=\s*THREE\.NearestFilter", three)
+    # Every image on the ground, the satellite picture or a magnetic grid, is read through it.
+    assert three.count("pictureTexture(") == 2
     inputs = operation_spec("interpretation.scene").run_folder_inputs
     assert "satellite_run" in inputs
     for run in ("mineral_systems_run", "zonation_run", "deposit_maps_run"):

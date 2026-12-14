@@ -10,8 +10,10 @@ A grid is drawn between the centres of its cells (``between_centres``, the owner
 2 December 2026): a magnetic grid is an interpolated continuous surface, so its cells drawn whole
 show the grid, not the field. The sheets draw its colours interpolated bilinearly between the
 cell centres as an image alone, without contours, a map page of the shared layout
-(``sheet_package.map_page``); the 3-D view draws no magnetic grid (the owner's decisions of 9
-December 2026). The GeoTIFF keeps the cells, the values.
+(``sheet_package.map_page``). The 3-D view lays the licence field's residual intensity, reduction
+to the pole and tilt derivative on its ground one at a time, in the sheets' colours on the same
+scale but cell by cell, each cell a block (``licence_scene.magnetic_pictures``, the owner's
+decision of 14 December 2026), and contours none. The GeoTIFF keeps the cells, the values.
 """
 
 from __future__ import annotations

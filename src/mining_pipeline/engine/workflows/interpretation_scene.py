@@ -195,9 +195,13 @@ def execute(
     Sentinel-2 natural colour on the ground as a picture, shown when the page opens unless
     ``satellite_image_shown`` is off (``licence_scene.ground_picture``, the owner's decision of
     11 December 2026); without one, or where it holds no natural colour, the ground is the grey
-    relief alone. The view lays no other image on its ground (the owner's decisions of 9 December
-    2026): the run's other layers, the mineral-system, zonation and deposit maps, the magnetic
-    and IP grids and their outlines stay in their packages and QGIS projects. ``run_id`` is the
+    relief alone. In its place the reader may lay one of the magnetic grids of the first of
+    ``magnetics_runs`` that gridded a field, as the magnetics package draws them
+    (``licence_scene.magnetic_pictures``, the owner's decision of 14 December 2026), one image at
+    a time. The view lays no other image on its ground (the owner's decisions of 9 December
+    2026): the satellite run's other layers, the mineral-system, zonation and deposit maps, the
+    other magnetic grids, the IP grids and their outlines stay in their packages and QGIS
+    projects. ``run_id`` is the
     view's own run, which the page names; a view drawn outside a run names its output folder.
     """
 
@@ -240,6 +244,7 @@ def execute(
         if satellite_run is not None
         else None
     )
+    magnetic, magnetic_facts = licence_scene.magnetic_pictures(magnetics_runs, spec.epsg, extent)
 
     models = _models(
         magnetics_runs, ip_volume_runs, output, terrain, spec, areas, deposit_hypotheses_run
@@ -305,6 +310,7 @@ def execute(
         register=register["register"] if register and register["origin"] else None,
         collars_only=bool(collars_only),
         picture=picture,
+        magnetic=magnetic_facts,
     )
     notes += _not_drawn_notes(register)
     notes += _proposal_notes(proposed, proposals, planned["runs"]) + models["notes"]
@@ -332,7 +338,7 @@ def execute(
         "method": "licence",
         "scene_notes": notes,
         "textured": textured,
-        "surfaces": [picture] if picture is not None else [],
+        "surfaces": [*([picture] if picture is not None else []), *magnetic],
         "geology": modelled_faults(drill_runs),
         "title": title,
         "focus_areas": focus_areas,
@@ -410,6 +416,7 @@ def execute(
         "deposit_crossings": crossings,
         "geology": geology_facts,
         "satellite_image": _picture_facts(picture),
+        "magnetic_ground_images": magnetic_facts or None,
         **models["facts"],
         "historical": _historical_facts(drill_specs, history, past["records"], trenches),
         "layers": {
@@ -422,6 +429,7 @@ def execute(
             ),
             "overlays": list(dict.fromkeys(overlay["name"] for overlay in overlays)),
             "ground_image": picture["name"] if picture is not None else None,
+            "magnetic_ground_images": [record["name"] for record in magnetic],
             "holes": holes,
             "log_channels": channels,
             "pxrf_tracks": pxrf,
@@ -576,9 +584,12 @@ def _notes(
     register: str | None = None,
     collars_only: bool = False,
     picture: dict | None = None,
+    magnetic: dict | None = None,
 ) -> list[str]:
     """The notes the page shows behind About, for what the view draws; ``picture`` is the
-    satellite picture laid on the ground (``licence_scene.ground_picture``), if any."""
+    satellite picture laid on the ground (``licence_scene.ground_picture``), if any, and
+    ``magnetic`` what the view records of the magnetic grids it may lay there instead
+    (``licence_scene.magnetic_pictures``), if any."""
 
     from mining_pipeline.products import color_ramps
     from mining_pipeline.products.ip_section_display import (
@@ -590,31 +601,9 @@ def _notes(
     from mining_pipeline.products.scene_compose import BEYOND_DOI_OPACITY
 
     notes = [
-        (
-            f"Ground: {terrain.name}, the raster the 2-D packages draw on, drawn as grey relief "
-            "shaded by its slopes, with the satellite image laid on it (the owner's decision of "
-            "11 December 2026). The view draws model cells, measurements and mapped or designed "
-            "vectors as they are; only the terrain (flat triangles between the heights of its "
-            "grid), the surfaces of the shells and bodies (straight between their model's cell "
-            "centres), the hung 2.5-D IP sections (between their model's cell centres, as the IP "
-            "package draws them), the hole paths (minimum-curvature desurvey) and the relief "
-            "shading are interpolated, and nothing is smoothed; the satellite image, a picture, is drawn "
-            "pixel by pixel like the model cells. The satellite run's other layers, the "
-            "mineral-system, zonation and deposit maps and the magnetic and IP grids, "
-            "interpolated surfaces, and their outlines stay in their packages and QGIS projects."
-            if picture is not None
-            else f"Ground: {terrain.name}, the raster the 2-D packages draw on, drawn as grey "
-            "relief shaded by its slopes, with no image laid on it (the owner's decision of 9 "
-            "December 2026). The view draws model cells, measurements and mapped or designed "
-            "vectors as they are; only the terrain (flat triangles between the heights of its "
-            "grid), the surfaces of the shells and bodies (straight between their model's cell "
-            "centres), the hung 2.5-D IP sections (between their model's cell centres, as the IP "
-            "package draws them), the hole paths (minimum-curvature desurvey) and the relief "
-            "shading are interpolated, and nothing is smoothed. The satellite, mineral-system, zonation and "
-            "deposit maps and the magnetic and IP grids, interpolated surfaces, and their "
-            "outlines stay in their packages and QGIS projects."
-        ),
+        _ground_note(terrain, satellite=picture is not None, magnetic=bool(magnetic)),
         *_picture_notes(picture),
+        *_magnetic_notes(magnetic),
         "Shells and bodies: every magnetic and IP shell, at every level its run drew, and every "
         "certain core, widest extent, coincidence volume and deposit-hypothesis body is drawn as "
         "the surface where its model's values as inverted cross its level, the values taken to "
@@ -684,6 +673,81 @@ def _notes(
             "A historical hole located on its map whose depth was never recorded is drawn as its "
             "collar only: a short post standing on the ground at the collar, named as any hole, "
             "with nothing drawn below the ground."
+        )
+    return notes
+
+
+#: What the ground note says the view interpolates, the same with any image on the ground.
+_INTERPOLATED = (
+    "The view draws model cells, measurements and mapped or designed vectors as they are; only "
+    "the terrain (flat triangles between the heights of its grid), the surfaces of the shells and "
+    "bodies (straight between their model's cell centres), the hung 2.5-D IP sections (between "
+    "their model's cell centres, as the IP package draws them), the hole paths (minimum-curvature "
+    "desurvey) and the relief shading are interpolated, and nothing is smoothed"
+)
+
+
+def _ground_note(terrain: Path, *, satellite: bool, magnetic: bool) -> str:
+    """The note behind About on the ground: the terrain drawn as grey relief, the images that
+    may lie on it (the satellite picture, the magnetic grids, one at a time) and what stays in
+    the packages."""
+
+    ground = (
+        f"Ground: {terrain.name}, the raster the 2-D packages draw on, drawn as grey relief shaded "
+        "by its slopes"
+    )
+    if satellite and magnetic:
+        return (
+            f"{ground}, with the satellite image laid on it (the owner's decision of 11 December "
+            "2026) or, in its place, one of the magnetic grids (the owner's decision of 14 "
+            f"December 2026). {_INTERPOLATED}; the satellite image, a picture, and the magnetic "
+            "grids, data, are drawn pixel by pixel like the model cells. The satellite run's "
+            "other layers, the mineral-system, zonation and deposit maps, the other magnetic "
+            "grids and the IP grids, interpolated surfaces, and their outlines stay in their "
+            "packages and QGIS projects."
+        )
+    if magnetic:
+        return (
+            f"{ground}, with one of the magnetic grids laid on it where the reader chooses one "
+            f"(the owner's decision of 14 December 2026). {_INTERPOLATED}; the magnetic grids, "
+            "data, are drawn pixel by pixel like the model cells. The satellite, mineral-system, "
+            "zonation and deposit maps, the other magnetic grids and the IP grids, interpolated "
+            "surfaces, and their outlines stay in their packages and QGIS projects."
+        )
+    if satellite:
+        return (
+            f"{ground}, with the satellite image laid on it (the owner's decision of 11 December "
+            f"2026). {_INTERPOLATED}; the satellite image, a picture, is drawn pixel by pixel "
+            "like the model cells. The satellite run's other layers, the mineral-system, zonation "
+            "and deposit maps and the magnetic and IP grids, interpolated surfaces, and their "
+            "outlines stay in their packages and QGIS projects."
+        )
+    return (
+        f"{ground}, with no image laid on it (the owner's decision of 9 December 2026). "
+        f"{_INTERPOLATED}. The satellite, mineral-system, zonation and deposit maps and the "
+        "magnetic and IP grids, interpolated surfaces, and their outlines stay in their packages "
+        "and QGIS projects."
+    )
+
+
+def _magnetic_notes(magnetic: dict | None) -> list[str]:
+    """The notes behind About on the magnetic grids the view may lay on its ground: whose and
+    how they are drawn, and the magnetics runs whose grids it does not draw; none without them."""
+
+    if not magnetic:
+        return []
+    notes = [
+        f"Magnetic grids under Ground: those of run {magnetic['run_id']}, read and coloured as "
+        "the magnetics package's licence sheets draw them, on the same colour scale, a merged "
+        "cell the run marked inferred left blank. They are data, gridded from the readings or "
+        "computed from that grid, not measurements at a point: each cell is drawn as a block of "
+        "its colour, and the view quotes no value from them. Grey relief, under Ground, takes "
+        "them off."
+    ]
+    if magnetic["not_drawn"]:
+        notes.append(
+            "The grids of the view's other magnetics runs are not laid on the ground, the first "
+            f"run given that gridded a field being drawn: {', '.join(magnetic['not_drawn'])}."
         )
     return notes
 

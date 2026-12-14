@@ -39,7 +39,6 @@ from mining_pipeline.products import (
     color_ramps,
     geology_map,
     magnetic_grids,
-    magnetic_maps,
     map_sheets,
     package_outputs,
     sheet_labels,
@@ -48,6 +47,7 @@ from mining_pipeline.products import (
     table1,
 )
 from mining_pipeline.products import magnetics_package_layers as layers
+from mining_pipeline.products.magnetic_fields import SCOPE_LABELS, licence_grid, licence_scope
 from mining_pipeline.products.magnetics_package_layers import LINE_COLOUR
 from mining_pipeline.products.magnetics_package_notes import (
     LICENCE_NAMED_PICKS,
@@ -59,7 +59,6 @@ from mining_pipeline.products.magnetics_package_notes import (
     _inclination,
     _int,
     _json_list,
-    _merged_label,
     _number,
     _page_record,
     _picks_note,
@@ -99,8 +98,6 @@ DEFAULT_DETAIL_QUANTITIES = (
 EULER_MARKERS = {0.0: "D", 1.0: "o", 2.0: "s", 3.0: "^"}
 #: Readings are counted in cells of this size on the coverage sheet: one hectare.
 DENSITY_CELL_M = 100.0
-#: Where the coverage sheet's two maps and a detail area's Euler map lie on the page.
-_SCOPE_LABELS = {"airborne": "Airborne block", "ground": "Walking block"}
 
 
 DetailArea = sheet_package.AreaOutline
@@ -151,7 +148,7 @@ class _Detail:
 
     @property
     def label(self) -> str:
-        return f"{_SCOPE_LABELS[self.scope]} {self.block_id}" if self.scope else ""
+        return f"{SCOPE_LABELS[self.scope]} {self.block_id}" if self.scope else ""
 
     @property
     def view(self) -> tuple[float, float, float, float]:
@@ -223,7 +220,7 @@ def write_package(
     """
 
     run = read_run(Path(run_folder), spec.epsg)
-    scope = next((name for name in ("merged", "airborne", "ground") if name in run.grids), None)
+    scope = licence_scope(run)
     if scope is None:
         raise ValueError(f"{run.folder} holds no magnetic grid")
     available = sorted(run.grids[scope], key=magnetic_grids.order_key)
@@ -461,48 +458,21 @@ def _detail(run: MagneticRun, spec: PackageSpec, name: str, geometry) -> _Detail
 
 # ---- grid sheets ---------------------------------------------------------------------------------
 def _field_sheet(c: _Context, name: str, sheet: str):
-    import rasterio
-
     scope = c.licence_scope
-    path = c.run.grids[scope][name]
-    with rasterio.open(path) as dataset:
-        values = dataset.read(1, masked=True).filled(np.nan).astype(float)
-        transform, tags, crs = dataset.transform, dataset.tags(), dataset.crs
-    blank = (
-        magnetic_maps.inferred_cells(c.run.inferred_mask, values.shape, transform)
-        if scope == "merged"
-        else None
-    )
-    if blank is not None:
-        values[blank] = np.nan
-    extent = _extent(transform, values.shape)
-    colour_scale = magnetic_grids.scale(name, values)
-    product = grid_product(name)
-    label = (
-        _merged_label(c.run)
-        if scope == "merged"
-        else f"{_SCOPE_LABELS[scope].removesuffix(' block')} survey"
-    )
+    field = licence_grid(c.run, name, scope)
     picks = _licence_picks(c, name)
-    notes = [
-        _surface_note(tags, name, prefix="merged_" if scope == "merged" else ""),
-        magnetic_maps.inferred_note(tags) if blank is not None else "",
-        *_rtp_note(c.run, scope, name),
-        _resolution_note(c, scope),
-        _picks_note(c, picks),
-        _relief_note(c),
-    ]
+    notes = [*field.notes, _resolution_note(c, scope), _picks_note(c, picks), _relief_note(c)]
     frame = magnetic_grids.map_frame(c.frame)
     figure, axes = magnetic_grids.draw_sheet(
-        values=values,
-        extent=extent,
-        product=product,
-        colour_scale=colour_scale,
+        values=field.values,
+        extent=_extent(field.transform, field.values.shape),
+        product=grid_product(name),
+        colour_scale=field.scale,
         boundary=c.boundary,
         outline=_union(c.run.coverage.values()),
         outline_label="Survey coverage",
         project=c.project,
-        place=label,
+        place=field.survey,
         epsg=c.epsg,
         notes=notes,
         frame=frame,
@@ -513,14 +483,13 @@ def _field_sheet(c: _Context, name: str, sheet: str):
         marks=lambda axes: _mark_picks(axes, picks),
     )
     _name_picks(axes, picks.nsmallest(LICENCE_NAMED_PICKS, "rank") if len(picks) else picks)
-    c.stretches[(scope, name)] = colour_scale
+    c.stretches[(scope, name)] = field.scale
     raster = _keep_grid(
-        c, sheet, name, path, values, (transform, crs, tags), colour_scale, layers.LICENCE,
-        visible=name == c.quantities[0],
+        c, sheet, name, field.path, field.values, (field.transform, field.crs, field.tags),
+        field.scale, layers.LICENCE, visible=name == c.quantities[0],
     )  # fmt: skip
-    c.records.append(
-        _grid_record(scope, None, name, path, colour_scale, values, transform) | {"raster": raster}
-    )
+    record = _grid_record(scope, None, name, field.path, field.scale, field.values, field.transform)
+    c.records.append(record | {"raster": raster})
     return figure
 
 

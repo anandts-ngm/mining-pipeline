@@ -167,8 +167,10 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const context=canvas.getContext('webgl2');
   const settle=async()=>{for(let k=0;k<200;k++){draw();if(three.pending()===0&&three.state('picture')!=='loading')break;await new Promise(r=>setTimeout(r,25));}};
   await settle();
-  const tick=document.getElementById('sat'),legend=()=>document.getElementById('legend-layers')?.textContent??'';
+  const tick=document.getElementById('pic-0'),grey=document.getElementById('pic-none'),legend=()=>document.getElementById('legend-layers')?.textContent??'';
   result.tick=tick?tick.checked:null;result.group=document.querySelector('#layers-ground>summary .title')?.textContent??null;
+  result.choices=[...document.querySelectorAll('input[name="ground-picture"]')].map(radio=>radio.id);
+  result.groupSwitch=!!document.querySelector('#layers-ground>summary input');
   result.state=three.state('picture');result.legend=legend().includes('Satellite image (Sentinel-2 natural colour)');
   // Looking straight down with the ground opaque, the colour drawn at a point of the ground.
   const pixel=(e,n)=>{const z=terrainZ(e,n);camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],12);draw();
@@ -177,8 +179,8 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   showGround=showFloor=false;camera.orient(0,0);
   result.on=pixel(__ON__);result.clear=pixel(__CLEAR__);result.beyond=pixel(__BEYOND__);
   result.edge=[__EDGE__].map(([e,n])=>pixel(e,n));
-  // Its tick switched off: the picture is let go and the ground is the grey relief.
-  if(tick){tick.click();await settle();}
+  // Grey relief chosen: the picture is let go and the ground is the grey relief.
+  if(grey){grey.click();await settle();}result.greyChosen=!!grey?.checked&&!tick?.checked;
   result.hiddenState=three.state('picture');result.hidden=pixel(__ON__);result.hiddenLegend=legend().includes('Satellite image (Sentinel-2 natural colour)');
   result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
@@ -277,6 +279,11 @@ def test_a_satellite_run_lays_its_natural_colour_on_the_ground_shown_at_opening(
     result = _opened_with_picture(tmp_path, facts)
     assert result["tick"] is True and result["group"] == "Ground" and result["legend"] is True
     assert result["state"] == "ready"
+    # One choice of the ground's image at a time, and without magnetics runs no magnetic one:
+    # the satellite picture or the grey relief.
+    assert result["choices"] == ["pic-0", "pic-none"] and result["groupSwitch"] is False
+    assert facts["magnetic_ground_images"] is None
+    assert facts["layers"]["magnetic_ground_images"] == []
     # On the picture the ground takes its colour, lit by the gentle slope within a few levels;
     # where it holds no value and beyond it the ground is the grey relief, as it is everywhere
     # once the picture is hidden.
@@ -288,6 +295,7 @@ def test_a_satellite_run_lays_its_natural_colour_on_the_ground_shown_at_opening(
         abs(result["on"][0] - result["hidden"][0]) + abs(result["on"][2] - result["hidden"][2]) > 30
     )
     assert result["hiddenState"] == "idle" and result["hiddenLegend"] is False
+    assert result["greyChosen"] is True
     # Close up each of its pixels is a block of its own colour, as every image in the view is
     # (the owner's decision of 11 December 2026): across the edge of its clear columns the
     # ground steps from the grey to the picture's colour, the same 1 m from the edge as 4 m.
@@ -346,6 +354,253 @@ def test_a_satellite_run_without_natural_colour_over_the_view_leaves_the_ground_
         assert facts["runs"]["satellite"] == run.name
         assert "with no image laid on it" in payload["scene_notes"][0]
         assert not any(note.startswith("Satellite image") for note in payload["scene_notes"])
+
+
+#: A gridded magnetics run's licence field: a merged field of 20 m cells over the middle of the
+#: test licence, 30 by 30, whose north-west 5 by 5 cells the run marked inferred and wrote a
+#: million nT into, which would set the stretch were they drawn.
+MAGNETIC_WEST, MAGNETIC_NORTH, MAGNETIC_CELL, MAGNETIC_CELLS = WEST + 200.0, SOUTH + 800.0, 20.0, 30
+MAGNETIC_INFERRED = 1.0e6
+
+
+def _magnetic_field() -> dict[str, np.ndarray]:
+    rows, columns = np.mgrid[0:MAGNETIC_CELLS, 0:MAGNETIC_CELLS].astype(float)
+    residual = 40.0 * np.sin(columns / 4.0) - 3.0 * rows
+    return {
+        "residual_tmi": residual,
+        "reduced_to_pole": 1.2 * residual + 5.0,
+        "tilt_derivative": np.degrees(np.arctan(np.cos(rows / 3.0) * 2.0)),
+        "analytic_signal": np.abs(residual) / 50.0,
+    }
+
+
+def _gridded_magnetics_run(folder: Path, run_id: str) -> Path:
+    """A ``magnetics.process`` run that gridded a merged field (:func:`_magnetic_field`), its
+    inferred cells marked and holding :data:`MAGNETIC_INFERRED`, reduced to the pole at 65
+    degrees."""
+
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.products import magnetic_maps
+    from tests.helpers.rasters import write_raster
+
+    folder.mkdir(parents=True)
+    transform = from_origin(MAGNETIC_WEST, MAGNETIC_NORTH, MAGNETIC_CELL, MAGNETIC_CELL)
+    tags = {
+        "merged_prediction_surface": "terrain-draped",
+        "merged_prediction_clearance_m": "40",
+        "merged_inferred_beyond_m": "100",
+        "merged_inferred_marked_area_ha": "1",
+        "merged_area_ha": "36",
+    }
+    for name, values in _magnetic_field().items():
+        written = values.copy()
+        written[:5, :5] = MAGNETIC_INFERRED
+        write_raster(
+            folder / f"MAG_Phase11_Magnetic_{magnetic_maps.MERGED_TAG}_{name}_v01.tif",
+            written.astype("float32"), crs=f"EPSG:{EPSG}", transform=transform, nodata=-9999.0,
+            tags=tags,
+        )  # fmt: skip
+    mask = np.zeros((MAGNETIC_CELLS, MAGNETIC_CELLS), dtype="uint8")
+    mask[:5, :5] = 1
+    path, _ = magnetic_maps.merged_support_paths(folder, "MAG")
+    write_raster(path, mask, crs=f"EPSG:{EPSG}", transform=transform, nodata=0)
+    (folder / "Operation_Facts.json").write_text(json.dumps({"operation": "magnetics.process"}))
+    (folder / "MAG_Phase11_Magnetic_Campaign_Manifest_v01.json").write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "metrics": {"merged_rtp_inclination_deg": 65.0, "merged_bins_ground": 10},
+                "checks": {"rtp_assumption_supported": True},
+            }
+        )
+    )
+    return folder
+
+
+MAGNETIC_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(async()=>{
+ const result={};
+ try {
+  const context=canvas.getContext('webgl2');
+  const settle=async()=>{for(let k=0;k<200;k++){draw();if(three.pending()===0&&three.state('picture')!=='loading')break;await new Promise(r=>setTimeout(r,25));}};
+  const legend=()=>document.getElementById('legend-layers')?.textContent??'';
+  const chosen=()=>[...document.querySelectorAll('input[name="ground-picture"]')].filter(radio=>radio.checked).map(radio=>radio.id);
+  await settle();
+  result.choices=[...document.querySelectorAll('input[name="ground-picture"]')].map(radio=>[radio.id,radio.parentElement.textContent.trim()]);
+  result.opened=chosen();
+  const pixel=(e,n)=>{const z=terrainZ(e,n);camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],12);draw();
+   const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
+   const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
+  showGround=showFloor=false;camera.orient(0,0);
+  result.atOpening=pixel(__CELL__);
+  // The residual field chosen: the satellite picture gives way to it.
+  document.getElementById('pic-1').click();await settle();
+  result.residual={chosen:chosen(),state:three.state('picture'),cell:pixel(__CELL__),inferred:pixel(__INFERRED__),
+   legend:legend().includes('Residual total magnetic intensity (nT)'),satellite:legend().includes('Satellite image (Sentinel-2 natural colour)'),
+   note:legend().includes('Taken from the equivalent-source model on the terrain draped 40 m above the smoothed DEM.')};
+  document.getElementById('pic-3').click();await settle();
+  result.tilt={chosen:chosen(),state:three.state('picture'),cell:pixel(__CELL__)};
+  document.getElementById('pic-none').click();await settle();
+  result.none={chosen:chosen(),state:three.state('picture'),cell:pixel(__CELL__),legend:legend().includes('Tilt derivative (degrees)')};
+  result.glError=context.getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='magnetic-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},100));
+"""
+
+
+def test_the_view_lays_the_magnetic_grids_on_the_ground_one_at_a_time_as_the_package_draws_them(
+    tmp_path,
+):
+    """Given magnetics runs, the view offers the residual field, its reduction to the pole and the
+    tilt derivative of the first run that gridded a field as the ground's image, one at a time
+    beside the satellite picture and the grey relief, the satellite picture shown at opening (the
+    owner's decision of 14 December 2026). Each is the run's licence field as the magnetics
+    package's licence sheet reads it, its inferred cells blank, coloured on that sheet's colour
+    scale cell by cell, with that sheet's notes; the analytic signal the run also made is not
+    offered, and a later run's grids are named as not drawn."""
+
+    import base64
+    import io
+
+    from PIL import Image
+
+    from mining_pipeline.core.datasets.scene_transport import read_scene_payload
+    from mining_pipeline.engine.workflows.interpretation_scene import execute
+    from mining_pipeline.products import color_ramps, magnetic_grids
+    from mining_pipeline.products.magnetic_fields import licence_grid
+    from mining_pipeline.products.magnetics_run import read_run
+    from tests.helpers.natural_colour import satellite_run
+
+    first = _gridded_magnetics_run(tmp_path / "mag-first", "mag-first")
+    second = _gridded_magnetics_run(tmp_path / "mag-second", "mag-second")
+    inverted = _magnetics_run(tmp_path / "mag-inverted", ["block_North"], {})
+    satellite = satellite_run(tmp_path / "satellite", west=PICTURE_WEST, north=PICTURE_NORTH)
+    facts = execute(
+        _spec(tmp_path), tmp_path / "out", satellite_run=satellite,
+        magnetics_runs=[inverted, first, second],
+    )  # fmt: skip
+    payload = read_scene_payload(tmp_path / "out" / facts["html"])
+    satellite_picture, *magnetic = payload["surfaces"]
+    assert satellite_picture["visible_default"] is True
+    assert [picture["name"] for picture in magnetic] == [
+        "Residual total magnetic intensity (nT)",
+        "Reduced to the pole (nT)",
+        "Tilt derivative (degrees)",
+    ]
+    field = _magnetic_field()
+    run = read_run(first, EPSG)
+    for picture in magnetic:
+        name = picture["quantity"]
+        assert picture["category"] == "ground" and picture["image_kind"] == "surface"
+        assert picture["role"] == "derived" and picture["visible_default"] is False
+        assert (
+            picture["run_id"] == "mag-first" and picture["survey"] == "Merged UAV and walking field"
+        )
+        assert picture["grid"] == f"MAG_Phase11_Magnetic_Merged_{name}_v01.tif"
+        # The package's licence sheet's scale, over the measured cells alone: the inferred
+        # cells' million nT do not reach it.
+        sheet = licence_grid(run, name)
+        measured = field[name].astype("float32").astype(float)
+        measured[:5, :5] = np.nan
+        scale = magnetic_grids.scale(name, measured)
+        assert sheet.scale == scale
+        assert (picture["legend"]["minimum"], picture["legend"]["maximum"]) == (
+            pytest.approx(scale.minimum),
+            pytest.approx(scale.maximum),
+        )
+        assert picture["legend"]["normalization"] == scale.normalization
+        assert picture["legend"]["palette"] == color_ramps.PALETTE_NAMES[scale.palette]
+        assert scale.maximum < 1000.0
+        assert picture["notes"] == [note for note in sheet.notes if note]
+        # One pixel a cell, the cells' own colours on that scale, the inferred cells clear.
+        assert picture["extent"] == [
+            MAGNETIC_WEST,
+            MAGNETIC_NORTH - MAGNETIC_CELLS * MAGNETIC_CELL,
+            MAGNETIC_WEST + MAGNETIC_CELLS * MAGNETIC_CELL,
+            MAGNETIC_NORTH,
+        ]
+        assert picture["pixels"] == [MAGNETIC_CELLS, MAGNETIC_CELLS]
+        assert picture["cell_m"] == [MAGNETIC_CELL, MAGNETIC_CELL]
+        encoded = picture["image"].split(",", 1)[1]
+        image = np.asarray(Image.open(io.BytesIO(base64.b64decode(encoded))).convert("RGBA"))
+        assert (image == color_ramps.colourize(measured, scale)).all()
+        assert (image[:5, :5, 3] == 0).all() and (image[5:, 5:, 3] == 255).all()
+    notes = magnetic[0]["notes"]
+    assert (
+        notes[0]
+        == "Taken from the equivalent-source model on the terrain draped 40 m above the smoothed DEM."
+    )
+    assert notes[1].startswith("Cells more than 100 m from any reading (1 ha of 36 ha)")
+    assert magnetic[1]["notes"][-1].startswith(
+        "Reduced to the pole at the IGRF-14 inclination of 65.0"
+    )
+    # A scene node of kind raster, derived, never a measurement or a body.
+    nodes = [node for node in payload["nodes"] if node["display"]["collection"] == "surfaces"]
+    assert [node["role"] for node in nodes] == ["optical_context", "derived", "derived", "derived"]
+    assert facts["magnetic_ground_images"] == {
+        "run_id": "mag-first",
+        "field": "merged",
+        "survey": "Merged UAV and walking field",
+        "grids": {name: f"MAG_Phase11_Magnetic_Merged_{name}_v01.tif" for name in
+                  ("residual_tmi", "reduced_to_pole", "tilt_derivative")},
+        "not_drawn": ["mag-second"],
+    }  # fmt: skip
+    scene_notes = payload["scene_notes"]
+    assert "or, in its place, one of the magnetic grids" in scene_notes[0]
+    assert any(
+        note.startswith("Magnetic grids under Ground: those of run mag-first")
+        for note in scene_notes
+    )
+    assert any(note.endswith("gridded a field being drawn: mag-second.") for note in scene_notes)
+    # In the page: one choice at a time, the satellite picture at opening, then a magnetic grid
+    # in its place, its legend the grid's bar and notes, then the grey relief.
+    centre = (MAGNETIC_WEST + 310.0, MAGNETIC_NORTH - 310.0)
+    corner = (MAGNETIC_WEST + 30.0, MAGNETIC_NORTH - 30.0)
+    checks = MAGNETIC_CHECKS.replace("__CELL__", f"{centre[0]:.1f},{centre[1]:.1f}").replace(
+        "__INFERRED__", f"{corner[0]:.1f},{corner[1]:.1f}"
+    )
+    page = tmp_path / "out" / facts["html"]
+    browser = require_browser("the magnetic grids on the view's ground")
+    path = page.with_name("magnetic.html")
+    result = browser_result(
+        browser, tmp_path, before_first_draw(page.read_text(encoding="utf-8"), checks),
+        "magnetic-result", budget_ms=8000, path=path, url=path.as_uri(),
+    )  # fmt: skip
+    assert "error" not in result, result
+    assert result["glError"] == 0
+    assert [choice for choice, _ in result["choices"]] == [
+        "pic-0",
+        "pic-none",
+        "pic-1",
+        "pic-2",
+        "pic-3",
+    ]
+    labels = [" ".join(label.split()) for _, label in result["choices"]]
+    assert labels[1:] == [
+        "Grey relief",
+        "Residual total magnetic intensity (nT) Merged UAV and walking field",
+        "Reduced to the pole (nT) Merged UAV and walking field",
+        "Tilt derivative (degrees) Merged UAV and walking field",
+    ]
+    assert result["opened"] == ["pic-0"]
+    residual = result["residual"]
+    assert residual["chosen"] == ["pic-1"] and residual["state"] == "ready"
+    assert residual["legend"] and not residual["satellite"] and residual["note"]
+    # The cell at the point in its colour on the package's scale (the gentle slope lights it
+    # within a few levels); the inferred corner the grey relief.
+    measured = field["residual_tmi"].astype("float32").astype(float)
+    measured[:5, :5] = np.nan
+    expected = color_ramps.colourize(measured, magnetic_grids.scale("residual_tmi", measured))
+    assert residual["cell"] == pytest.approx(expected[15, 15, :3].tolist(), abs=8)
+    assert residual["cell"] != pytest.approx(result["atOpening"], abs=8)
+    assert residual["inferred"] == pytest.approx(result["none"]["cell"], abs=3)
+    assert result["tilt"]["chosen"] == ["pic-3"] and result["tilt"]["state"] == "ready"
+    assert result["tilt"]["cell"] != pytest.approx(residual["cell"], abs=3)
+    assert result["none"]["chosen"] == ["pic-none"] and result["none"]["state"] == "idle"
+    assert max(result["none"]["cell"]) - min(result["none"]["cell"]) < 25
+    assert not result["none"]["legend"]
 
 
 def _stepped_line(chargeable: float = 20.0):

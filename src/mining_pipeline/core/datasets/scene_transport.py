@@ -15,9 +15,11 @@ from mining_pipeline.strict_json import parse_json
 MAX_SCENE_ASSET_PAYLOAD_BYTES = 16 * 1024 * 1024
 _PREFIX = "window.SceneAssets.receive("
 _SUFFIX = ");\n"
-#: A view's ``surfaces`` are the pictures laid on its ground: since the owner's decision of 11
-#: December 2026 at most the satellite natural colour (``licence_scene.ground_picture``), an
-#: image without values. A view written before the owner's decisions of 9 December 2026 holds
+#: A view's ``surfaces`` are the images that may lie on its ground, one at a time: the satellite
+#: natural colour (``licence_scene.ground_picture``, the owner's decision of 11 December 2026) and
+#: the magnetic grids in their package's colours (``licence_scene.magnetic_pictures``, the owner's
+#: decision of 14 December 2026), images without values. A view written before the owner's
+#: decisions of 9 December 2026 holds
 #: other ground images with value grids, shells drawn as surfaces (``GEOMETRY_FIELDS``) and
 #: model cells with tents (``EARLIER_MODEL_CELL_FIELDS``). No view is written with them now, but
 #: the pages written then are still recorded deliverables (``config/deliverables``) that ``site

@@ -2,8 +2,10 @@
 
 The view computes nothing of its runs but the shells of a magnetics scope whose run kept its
 models and drew none (:func:`model_shells`). Its ground is the packages' terrain raster drawn as grey shaded
-relief, with the satellite natural colour laid on it where a satellite run is given
-(:func:`ground_picture`), a picture of the ground the page lights by the relief. The magnetic and IP shells are drawn as their models' own cells
+relief, with one image at a time laid on it: the satellite natural colour where a satellite run
+is given (:func:`ground_picture`), a picture of the ground, or a magnetic grid of the magnetics
+runs in the magnetics package's colours (:func:`magnetic_pictures`), data; the page lights either
+by the relief. The magnetic and IP shells are drawn as their models' own cells
 at the levels their runs wrote. A 2.5-D IP section hangs below its line as the IP package draws
 it: chargeability and resistivity interpolated between the model's cell centres, in full colour,
 with the package's depth of investigation line and chargeable contour, re-hung from the
@@ -48,6 +50,8 @@ __all__ = [
     "assemblage_channels",
     "geochemistry_layers",
     "ground_picture",
+    "MAGNETIC_PICTURES",
+    "magnetic_pictures",
     "layer_area",
     "licence_wide",
     "licence_wide_ground",
@@ -639,6 +643,130 @@ def ground_picture(run: Path, epsg: int, extent, *, within, shown: bool) -> dict
         "legend": {"note": GROUND_PICTURE_NOTE.format(maximum=NATURAL_COLOUR_MAXIMUM)},
         "visible_default": bool(shown),
     }
+
+
+#: The magnetic grids the view offers as its ground picture, one at a time beside the satellite
+#: picture and the grey relief, in this order (the owner's decision of 14 December 2026): the
+#: residual total magnetic intensity, its reduction to the pole and the tilt derivative, those of
+#: them the run gridded.
+MAGNETIC_PICTURES = ("residual_tmi", "reduced_to_pole", "tilt_derivative")
+
+
+def magnetic_pictures(runs: Sequence[Path], epsg: int, extent) -> tuple[list[dict], dict]:
+    """The magnetic grids of :data:`MAGNETIC_PICTURES` the view lays on its ground, one at a
+    time, and what the view records of them.
+
+    They are the licence field of the first of ``runs`` (``magnetics.process`` runs' scientific
+    folders, in the order the view is given them) that gridded one, read as the magnetics
+    package's licence sheets read it (``magnetic_fields.licence_grid``: the merged field, else
+    the flown, else the walking survey's, a merged cell the run marked inferred left blank),
+    coloured on the colour scale those sheets draw it on (``color_ramps.colourize`` over
+    ``magnetic_grids.scale``) and cut to the view's ``extent`` (west, south, east, north) and the
+    cells holding a value, one pixel a cell. A grid longer than :data:`GROUND_PICTURE_SIDE` cells
+    a side is drawn every k-th cell, never blended, and says so. Each is data
+    (``ImageKind.SURFACE``, role ``derived``: gridded from the readings or computed from that
+    grid), which the page draws pixel by pixel as it draws every image and opens hidden; its
+    legend is that scale and its ``notes`` those its sheet gives it: where the grid was predicted
+    and how it meets that surface, the inferred cells left blank and the reduction to the pole's
+    inclination and assumption.
+
+    The facts name the run drawn, its field and each grid drawn, and the other runs that gridded
+    a field, which the view does not draw; none where no run gridded one. A folder holding no
+    campaign manifest (a run that only inverted) has no grid to draw."""
+
+    from mining_pipeline.core.magnetics.interpretation import grid_product
+    from mining_pipeline.products.image_kinds import ImageKind
+    from mining_pipeline.products.magnetic_fields import licence_grid, licence_scope
+    from mining_pipeline.products.magnetics_run import read_run
+
+    gridded = [
+        run
+        for run in (read_run(Path(folder), epsg) for folder in runs if _holds_manifest(folder))
+        if licence_scope(run) is not None
+    ]
+    if not gridded:
+        return [], {}
+    drawn, scope = gridded[0], licence_scope(gridded[0])
+    pictures = []
+    for name in (name for name in MAGNETIC_PICTURES if name in drawn.grids[str(scope)]):
+        field = licence_grid(drawn, name, scope)
+        cut = _cut(field.values, field.transform, extent)
+        if cut is None:
+            continue
+        values, box, step = cut
+        height, width = values.shape
+        product = grid_product(name)
+        thinned = (
+            f"The grid is {field.values.shape[1]:,} by {field.values.shape[0]:,} cells; the view "
+            f"draws every {step}th cell of it, never blended."
+            if step > 1
+            else ""
+        )
+        pictures.append(
+            {
+                "name": f"{product.title} ({product.unit})",
+                "category": "ground",
+                "extent": [float(value) for value in box],
+                "image": png_data_uri(color_ramps.colourize(values, field.scale)),
+                "pixels": [int(width), int(height)],
+                "cell_m": [(box[2] - box[0]) / width, (box[3] - box[1]) / height],
+                "image_kind": ImageKind.SURFACE.value,
+                "role": "derived",
+                "run_id": drawn.run_id,
+                "quantity": name,
+                "survey": field.survey,
+                "grid": field.path.name,
+                "legend": legend(field.scale),
+                "notes": [note for note in (*field.notes, thinned) if note],
+                "visible_default": False,
+            }
+        )
+    facts = {
+        "run_id": drawn.run_id,
+        "field": scope,
+        "survey": pictures[0]["survey"] if pictures else None,
+        "grids": {picture["quantity"]: picture["grid"] for picture in pictures},
+        "not_drawn": [run.run_id for run in gridded[1:]],
+    }
+    return pictures, facts
+
+
+def _holds_manifest(folder) -> bool:
+    from mining_pipeline.products.magnetics_run import MANIFEST_SUFFIX
+
+    return any(Path(folder).glob(f"*{MANIFEST_SUFFIX}"))
+
+
+def _cut(values: np.ndarray, transform, extent) -> tuple[np.ndarray, tuple, int] | None:
+    """The cells of a north-up grid inside ``extent`` (west, south, east, north) cut to those
+    holding a value, every k-th cell where more than :data:`GROUND_PICTURE_SIDE` lie along a
+    side, their extent (west, south, east, north) and k; ``None`` where none holds a value."""
+
+    west, south, east, north = (float(value) for value in extent)
+    left_edge, top_edge = ~transform * (west, north)
+    right_edge, bottom_edge = ~transform * (east, south)
+    rows, columns = values.shape
+    inside = np.full(values.shape, False)
+    inside[
+        max(0, math.floor(top_edge)) : min(rows, math.ceil(bottom_edge)),
+        max(0, math.floor(left_edge)) : min(columns, math.ceil(right_edge)),
+    ] = True
+    held = np.isfinite(values) & inside
+    if not held.any():
+        return None
+    found_rows, found_columns = np.flatnonzero(held.any(axis=1)), np.flatnonzero(held.any(axis=0))
+    top, left = int(found_rows[0]), int(found_columns[0])
+    span = max(int(found_rows[-1]) + 1 - top, int(found_columns[-1]) + 1 - left)
+    step = math.ceil(span / GROUND_PICTURE_SIDE)
+    cut = values[top : int(found_rows[-1]) + 1 : step, left : int(found_columns[-1]) + 1 : step]
+    bottom, right = top + cut.shape[0] * step, left + cut.shape[1] * step
+    box = (
+        transform.c + left * transform.a,
+        transform.f + bottom * transform.e,
+        transform.c + right * transform.a,
+        transform.f + top * transform.e,
+    )
+    return cut, box, step
 
 
 def _shell_kind(shell: dict) -> tuple[str, str, float | None]:
