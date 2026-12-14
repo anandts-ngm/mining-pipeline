@@ -671,12 +671,19 @@ window.addEventListener('load',()=>setTimeout(()=>{
   shellTick.click();result.shellOff=[visible[shell],visible[top]];
   const depositLabels=()=>[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title,l.className]);
   result.labels=depositLabels();
-  // The barren-first body, too weak to glow, is named only while the pointer is over it, while
-  // its details are open or while Label everything (under Display, off at opening) is on.
+  // Every body is named at opening, the barren-first one too weak to glow too, while Label every
+  // anomaly body (under Display) is on, as it opens. Switched off, the barren-first body is named
+  // only while the pointer is over it or its details are open; a link records the switch only
+  // while it is off, and opens the page with it off.
   const named=()=>{draw();return [...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent.slice(0,2)).sort();};
-  const everything=document.getElementById('label-all');result.labelAllOff=!!everything&&!everything.checked;
+  const everything=document.getElementById('label-all');result.labelAllOn=!!everything&&everything.checked;
+  const labelsTag=SceneLink.tag('labels'),recorded=()=>{const state=linkState();return [state.on.includes(labelsTag),state.off.includes(labelsTag)];};
+  result.linkOn=recorded();
+  everything.checked=false;everything.dispatchEvent(new Event('change'));result.namedOff=named();result.linkOff=recorded();
   highlightUnder('body:'+other);result.namedHover=named();highlightUnder(null);result.namedAway=named();
   inspector.inspect('body:'+other);result.namedOpen=named();window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));result.namedClosed=named();
+  const offLink=linkState();everything.checked=true;everything.dispatchEvent(new Event('change'));
+  applyLink(offLink);result.linkApplied=[everything.checked,labelEverything,named()];
   everything.checked=true;everything.dispatchEvent(new Event('change'));draw();result.labelsAll=depositLabels();
   result.labelStyles=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent.slice(0,2),parseFloat(getComputedStyle(l).fontSize),parseFloat(getComputedStyle(l).opacity)]);
   // A barren-first body that glows is named in the same style, its band in its label.
@@ -740,9 +747,11 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     evidence (the full name, the weights and barren ground first on its label's hover), in one
     style whatever its run ranks first and whether it glows or not (the owner's decision of 4
     December 2026; the consistency audit of 7 December 2026, F02), and written always where it
-    glows (the owner's request of 7 December 2026); one too weak to glow is named only while the
-    pointer is over it, while its details are open or while Label everything, under Display, is
-    on (the owner's request of 9 December 2026). Nothing in the tree, the
+    glows (the owner's request of 7 December 2026); one too weak to glow is named too while Label
+    every anomaly body, under Display, is on, as it is when the page opens (the owner's decision
+    of 14 December 2026), and with it off only while the pointer is over it or its details are
+    open (the owner's request of 9 December 2026); a link records the switch only when it is off.
+    Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
     the bodies barren ground leads; a body's details give its rank, its band of evidence, how it
     is drawn and why, the run's ranking with Bayes factors and weights, and the model it was drawn
@@ -790,16 +799,20 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     label, named = holding["rows"][0]
     assert label == "Holds anomaly body" and named == text, holding
     assert not any(row[0].startswith("Holds") for row in [*lower["rows"], *whole["rows"]])
-    # At opening the body a deposit model leads, which glows, is named, and the barren-first one,
-    # too weak to glow, is not (the owner's request of 9 December 2026): it is named while the
-    # pointer is over it and while its details are open, and with Label everything on.
-    assert [label[0][:2] for label in result["labels"]] == ["#1"], result["labels"]
-    assert result["labelAllOff"], result
+    # At opening both bodies are named, the barren-first one too weak to glow too (the owner's
+    # decision of 14 December 2026). With Label every anomaly body off the barren-first one is
+    # named only while the pointer is over it and while its details are open (the owner's request
+    # of 9 December 2026). A link records the switch only when it is off and opens with it off.
+    assert sorted(label[0][:2] for label in result["labels"]) == ["#1", "#2"], result["labels"]
+    assert result["labelAllOn"], result
+    assert result["linkOn"] == [False, False] and result["linkOff"] == [False, True], result
+    assert result["namedOff"] == ["#1"], result
     assert result["namedHover"] == result["namedOpen"] == ["#1", "#2"], result
     assert result["namedAway"] == result["namedClosed"] == ["#1"], result
-    # With Label everything on both are named alike, each by its leading deposit model's Bayes
-    # factor and band; the barren-first one's hover says barren ground is first, with its weight.
-    # The checks below run with it on.
+    assert result["linkApplied"] == [False, False, ["#1"]], result
+    # With the switch on both are named alike, each by its leading deposit model's Bayes factor
+    # and band; the barren-first one's hover says barren ground is first, with its weight. The
+    # checks below run with it on.
     labels = sorted(result["labelsAll"])
     assert labels[0] == [
         "#1 Porphyry Cu-Mo · BF 5.4 (positive)", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"

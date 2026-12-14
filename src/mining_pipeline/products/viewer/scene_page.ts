@@ -109,11 +109,11 @@ let showGround=true,showDepths=false,showBoundary=true,labelHistorical=true;
 // This switch, under Display and on when the page opens (the owner's request of 9 December
 // 2026), fills it in that model's colour instead.
 let colourByModel=true;
-// A deposit body too weak to glow is named only while the pointer is over it or its details are
-// open (the owner's request of 9 December 2026), so the names the view opens with are those of
-// the bodies worth a look; this switch, under Display and off when the page opens, names every
-// body.
-let labelEverything=false;
+// Every deposit body shown is named, whatever its Bayes factor (the owner's decision of 14
+// December 2026); this switch, under Display and on when the page opens, thins the names off to
+// those of the bodies that glow, one too weak to glow then named only while the pointer is over it
+// or its details are open (the owner's request of 9 December 2026).
+let labelEverything=true;
 // Every shell and body is drawn as the surface where its model's values cross its level between
 // the cell centres, nothing smoothed; this switch, under Display and off when the page opens,
 // draws each as its model's cells as inverted instead (the owner's decision of 10 December 2026).
@@ -745,9 +745,9 @@ function outlineReach(points: number[][]){let x0=Infinity,y0=Infinity,x1=-Infini
 // its order is offset by more than any area ranks bodies.
 const BARREN_LABEL_ORDER=100000;
 // A body is too weak to glow by the band its page records; a page that records none (written
-// before 30 November 2026) names every body. One too weak to glow is named, and its dropper
-// labelled, only while the pointer is over it, while its details are open or while Label
-// everything is on (``unnamed``).
+// before 30 November 2026) names every body. With Label every anomaly body off, one too weak to
+// glow is named, and its dropper labelled, only while the pointer is over it or its details are
+// open (``unnamed``).
 function tooWeak(i: number){const d=S.bodies[i].deposit,band=d?.glow??d?.evidence;return band!=null&&!GLOW[band];}
 function unnamed(i: number){return !labelEverything&&tooWeak(i)&&hoveredBody!==`body:${i}`&&openFeature()!==`body:${i}`;}
 function drawLabels(){const host=document.getElementById('labels')!;const candidates: LabelCandidate[]=[];
@@ -789,10 +789,10 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  // body its run ranks barren ground first takes its place after the others' (the owner's choice
  // of 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model
  // first keep their places; its full name is the label's hover and heads its details. Every
- // body that glows is named whenever it is shown (the owner's request of 7 December 2026), and
- // one too weak to glow only while the pointer is over it, while its details are open or while
- // Label everything is on (the owner's request of 9 December 2026), each name in the one style
- // and size: a name whose places beside its body are taken moves to the nearest
+ // body is named whenever it is shown, whatever its Bayes factor (the owner's decision of 14
+ // December 2026); with Label every anomaly body off, one too weak to glow only while the pointer
+ // is over it or its details are open (the owner's request of 9 December 2026), each name in the
+ // one style and size: a name whose places beside its body are taken moves to the nearest
  // clear row within SceneLabels.REACH, led back to its body by a line, and only where none is
  // clear is written over the labels there, though never under a panel (SceneLabels.place,
  // ``always``). Its dot is its leading deposit model's colour, whatever the body is filled in.
@@ -1062,7 +1062,7 @@ function qualifications(){let html='';const note=(text: string)=>`<div class="gr
  if(S.bodies.some(bd=>(bd.depth_to_top_m??0)>0))html+=note(say(DROPPER_NOTE));
  return html+displayNotes(note);}
 // How the depth-to-top droppers are drawn (bodyTop), in one note.
-const DROPPER_NOTE="Depth-to-top droppers, under Display and off when the page opens, are drawn from every shell, deposit body and coincidence volume shown: from the middle of the top face of its cell that lies least far below the ground up to the ground, labelled with its depth to top counted on its cells, a deposit body's after its name; a body whose top is at the ground has none. A deposit body too weak to glow is labelled only while the pointer is over it, while its details are open or while Label everything is on.";
+const DROPPER_NOTE="Depth-to-top droppers, under Display and off when the page opens, are drawn from every shell, deposit body and coincidence volume shown: from the middle of the top face of its cell that lies least far below the ground up to the ground, labelled with its depth to top counted on its cells, a deposit body's after its name; a body whose top is at the ground has none. With Label every anomaly body off, a deposit body too weak to glow is labelled only while the pointer is over it or its details are open.";
 // How the lines (SceneLines), the holes and focus are drawn, in one note.
 const LOOK_NOTE="Presentation only: every line keeps one width on the screen: the licence boundary a thin black line and the sub-areas' outlines a thin dashed black one, neither cased, then, each narrower than the one before and with a dark casing, the survey lines and the tracks and routes; a stretch of a line the ground or a body hides is not drawn; a snapshot draws a line as many times wider as its picture is larger. A drill hole is a line of one width on the screen however near it is. Focus, in a body's details, glides to the body, fades the rest, and opens the ground above it; Esc leaves.";
 // What the page does to show the data that changes no value: each note says so.
@@ -1182,7 +1182,7 @@ function treeHtml(){
  if(S.bodies.some(bd=>bd.surface))display+=`<div class="row"><label title="${escapeHTML(say("On: every shell and body is drawn as its model's cells as inverted, each cell whose value reaches its level a whole block. Off: as the surface where its model's values cross its level between the cell centres, nothing smoothed."))}"><input id="body-blocks" type="checkbox" ${bodiesAsBlocks?'checked':''}> ${escapeHTML(say('Show bodies as blocks'))} (${escapeHTML(say('raw, true cells'))})</label></div>`;
  if(GROUND_CELLS>0)display+=`<div class="row"><label>${escapeHTML(say('Ground opacity'))} <input id="alp" type="range" min="0" max="1" step="0.05" value="${groundOpacity}"></label></div>`;
  if(S.bodies.some((_,i)=>modelColour(i)))display+=`<div class="row"><label title="${escapeHTML(say("Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label."))}"><input id="by-model" type="checkbox" ${colourByModel?'checked':''}> ${escapeHTML(say('Colour bodies by deposit model'))}</label></div>`;
- if(S.bodies.some(bd=>bd.deposit))display+=`<div class="row"><label title="${escapeHTML(say("Off: a deposit-hypothesis body too weak to glow is named only while the pointer is over it or its details are open."))}"><input id="label-all" type="checkbox" ${labelEverything?'checked':''}> ${escapeHTML(say('Label everything'))}</label></div>`;
+ if(S.bodies.some(bd=>bd.deposit))display+=`<div class="row"><label title="${escapeHTML(say("On when the page opens: every deposit-hypothesis body is named, whatever its Bayes factor. Off: a body too weak to glow is named only while the pointer is over it or its details are open."))}"><input id="label-all" type="checkbox" ${labelEverything?'checked':''}> ${escapeHTML(say('Label every anomaly body'))}</label></div>`;
  display+=boundary+overlayRows('context');
  display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(say(localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'))}</label></div>`;
  if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
@@ -1378,7 +1378,7 @@ function marksEntry(): LegendEntry | null{
   say("Drawn see-through in its shell's colour, over the shell.")));
  if(glowing)rows.push(row(['very strong','strong','positive'].map(glowSwatch).join(''),say("White glow, in three strengths: a deposit-hypothesis body's evidence"),
   say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour.")));
- // A deposit body is labelled, its dot before its name, while it glows or Label everything is on.
+ // A deposit body is labelled, its dot before its name, while Label every anomaly body is on or it glows.
  const labelled=deposits.find(i=>labelEverything||!tooWeak(i));
  if(labelled!==undefined)rows.push(row(`<span class="sw dot" style="background:${css(modelColour(labelled)??meshes[labelled].colour)}"></span>`,say("Coloured dot on a label: the body's leading deposit model"),
   say("In its leading deposit model's colour, whatever the body is filled in.")));
@@ -1458,7 +1458,7 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
    +`<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
    +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(say(band==='none'?EVIDENCE_NONE:SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
    +(barren?`<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing',barren,barrenGlowing))}</div>`:'')
-   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. A body too weak to glow is labelled only while the pointer is over it or its details are open, or while Label everything, under Display, is on. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
+   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Every body is labelled, whatever its Bayes factor; with Label every anomaly body, under Display, off, one too weak to glow is labelled only while the pointer is over it or its details are open. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
    +(dotted?`<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>`:'')+'</div>'});}
  else if(hidden.has('deposits'))entries.push({key:'deposits',order:legendOrder('deposits',0),ticks:[],html:title(say('Deposit-hypothesis bodies'))});
  // The certain cores and widest extents shown share one entry, a row each.
@@ -1944,8 +1944,9 @@ if(restoredState){
  applyingRestoredState=false;
 }
 // A link to the view (SceneLink): the address records the camera, the vertical exaggeration,
-// the language, the panel open and the layers shown, each
-// layer by a tag of what it is and only where it differs from how the page opens.
+// the language, the panel open and the layers shown, each layer by a tag of what it is and only
+// where it differs from how the page opens, and so too the switches Show bodies as blocks and
+// Label every anomaly body.
 function bodyLinkKey(bd: SceneBody){return ['b',bd.deposit?`${bd.deposit.run} ${bd.deposit.target}`:'',bd.scope||'',bd.quantity||'',String(bd.level??''),bd.level_kind||'',String(bd.percentile??''),bd.name,...(bd.certainty?[bd.certainty]:[])].join('|');}
 function linkLayers(){const out: {tag: string; tick: string; shown: boolean}[]=[],add=(key: string,tick: string,shown: boolean)=>out.push({tag:SceneLink.tag(key),tick,shown});
  S.bodies.forEach((bd,i)=>add(bodyLinkKey(bd),`input[data-i="${i}"]`,!!visible[i]));
@@ -1954,7 +1955,8 @@ function linkLayers(){const out: {tag: string; tick: string; shown: boolean}[]=[
  (S.overlays||[]).forEach((ov,oi)=>add(`o|${ov.name||ov.title||''}|${layerArea(ov)}`,`input[data-ov="${oi}"]`,!!overlayVisible[oi]));
  if(AREAS.length)Object.keys(holeAreaOn).forEach(area=>add(`h|${area}`,`input[data-holes="${CSS.escape(area)}"]`,holeAreaOn[area]!==false));else add('holes','#hol',showHoles);
  Object.keys(proposedAreaOn).forEach(area=>add(`p|${area}`,`input[data-proposed="${CSS.escape(area)}"]`,proposedAreaOn[area]!==false));
- add('boundary','#bnd',showBoundary);if(PICTURE)add('picture','#sat',showPicture);if(S.bodies.some(bd=>bd.surface))add('blocks','#body-blocks',bodiesAsBlocks);return out;}
+ add('boundary','#bnd',showBoundary);if(PICTURE)add('picture','#sat',showPicture);if(S.bodies.some(bd=>bd.surface))add('blocks','#body-blocks',bodiesAsBlocks);
+ if(S.bodies.some(bd=>bd.deposit))add('labels','#label-all',labelEverything);return out;}
 const openedLayers=new Map(linkLayers().map(layer=>[layer.tag,layer.shown]));
 // Where the camera stands, in the coordinate system's metres, as a link and a linked view say it.
 function linkPose(): LinkPose{const t=camera.target;return {pivot:[t[0]+O[0],t[1]+O[1],t[2]/vexag+O[2]],yaw:camera.yaw,pitch:camera.pitch,distance:camera.distance,shift:camera.shift};}

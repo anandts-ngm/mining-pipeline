@@ -154,7 +154,8 @@ def _dropper_view() -> dict:
 
 
 DROPPERS = r"""
-  groundOpacity=0;showGround=showFloor=false;showDepths=false;
+  // Label every anomaly body, on when the page opens, off: the weak body named only as below.
+  groundOpacity=0;showGround=showFloor=false;showDepths=false;labelEverything=false;
   camera.orient(0,1.25);camera.frame([0-O[0],0-O[1],(-150-O[2])*vexag],1400);
   // Half way up each body's dropper, over the top it rises from.
   const middle=i=>{const top=bodyTop(i);return [top[0],top[1],-120];};
@@ -172,10 +173,10 @@ DROPPERS = r"""
   highlightUnder('body:3');result.atGroundHover=droppers().length;highlightUnder(null);
   showDepths=true;const data=pixels();result.drawn=[0,1,2].map(i=>near(data,base,middle(i)));result.labels=depths();
   // The weak body's dropper is labelled while the pointer is over it, while its details are open
-  // and while Label everything is on, as its name is.
+  // and while Label every anomaly body is on, as its name is.
   highlightUnder('body:1');result.hovered=depths();highlightUnder(null);
   inspector.inspect('body:1');result.inspected=depths();window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
-  labelEverything=true;result.everything=depths();labelEverything=false;
+  labelEverything=true;result.everything=depths();
   // Hidden, a body takes its dropper with it.
   visible[0]=false;const hidden=pixels();result.hidden=near(hidden,base,middle(0));visible[0]=true;
   result.atGround=bodyTop(3);
@@ -189,8 +190,9 @@ def test_every_shown_body_that_records_its_top_has_a_dropper_labelled_as_it_is_n
     """Depth-to-top droppers, off when the page opens, draw a line from the top of every shown
     body that records its depth to top, deposit bodies and coincidence volumes alike, up to the
     ground (the owner's request of 9 December 2026). Each is labelled with that depth as the body
-    is named, a deposit body's on its name: a body too weak to glow only while the pointer rests
-    on it, while its details are open or while Label everything is on. A body whose top is at the
+    is named, a deposit body's on its name: a body too weak to glow, with Label every anomaly
+    body off, only while the pointer is over it or its details are open, and with it on (as the
+    page opens) always. A body whose top is at the
     ground has none, as its dropper would be a point and its label would stand on its name.
     With the droppers off, a deposit body has its dropper and its depth on its name while the
     pointer is over it (the owner's approval of 14 December 2026)."""
