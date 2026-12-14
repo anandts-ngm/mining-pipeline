@@ -934,6 +934,34 @@ def test_a_rock_chip_population_too_small_for_its_percentiles_judges_nothing():
     assert not pd.isna(flags.iloc[0]) and not bool(flags.iloc[0])
 
 
+def test_an_over_range_chip_is_judged_by_what_its_ceiling_settles():
+    """CHEM-03: a chip over a ceiling is known only to exceed it. Under a percentile it may lie
+    on either side (1.1 or 300 ppm are both over a ceiling of 1), so it is unknown there, not
+    below; at or over a ceiling at or above the percentile it reaches it."""
+
+    cuts = CUTS.kind_cuts("geochemistry")
+    values = [1.0, *np.arange(2.0, 21.0)]
+    low = _population("Au", values)
+    low["over_range"] = [True, *([False] * 19)]
+    judged = sources.judged_rocks([("assay/rock_chip", low, _fences())], cuts)
+    strong = judged.strong_ppm.iloc[0]
+    assert strong == pytest.approx(np.percentile(values, 90))
+    assert pd.isna(judged.moderate.iloc[0]) and pd.isna(judged.strong.iloc[0])
+    assert judged.strong.iloc[1:].notna().all(), "the measured chips are judged as before"
+
+    high = _population("Au", [*np.arange(1.0, 20.0), 50.0])
+    high["over_range"] = [*([False] * 19), True]
+    judged = sources.judged_rocks([("assay/rock_chip", high, _fences())], cuts)
+    assert bool(judged.strong.iloc[-1]) and bool(judged.moderate.iloc[-1])
+
+    tied = [*np.arange(1.0, 18.0), 18.0, 18.0, 20.0]
+    at = _population("Au", tied)
+    at["over_range"] = [*([False] * 18), True, False]
+    judged = sources.judged_rocks([("assay/rock_chip", at, _fences())], cuts)
+    assert judged.strong_ppm.iloc[0] == pytest.approx(18.0)
+    assert bool(judged.strong.iloc[18]), "over a ceiling at the percentile reaches it"
+
+
 # --------------------------------------------------------------------------- mineral systems
 
 

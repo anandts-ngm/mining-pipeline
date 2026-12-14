@@ -691,7 +691,9 @@ def judged_rocks(
     not read, because chips taken from mineralised outcrop stand above any background fence. A
     population with fewer than ``rock_minimum_results`` results of an element judges none of
     them; a result below detection is below a percentile its limit lies under, and unknown
-    otherwise. Returns the results with ``population``, ``moderate_ppm``, ``strong_ppm``, the
+    otherwise. An over-range result (``over_range``) exceeds its ceiling, so it reaches a
+    percentile its ceiling is at or above, and is unknown under one, where its true value may
+    lie on either side. Returns the results with ``population``, ``moderate_ppm``, ``strong_ppm``, the
     flags ``moderate`` and ``strong`` (missing where unknown) and ``reliability`` as for
     :func:`judged_samples`.
     """
@@ -704,6 +706,11 @@ def judged_rocks(
             censored = group["censored"].to_numpy(bool)
             value = group["value_ppm"].to_numpy(float)
             limit = group["limit_ppm"].to_numpy(float)
+            over = (
+                group["over_range"].to_numpy(bool)
+                if "over_range" in group
+                else np.zeros(len(group), bool)
+            )
             measured = np.where(censored, limit, value)
             measured = measured[np.isfinite(measured)]
             frame = pd.DataFrame(
@@ -723,8 +730,9 @@ def judged_rocks(
                 level_ppm = math.nan
                 if measured.size >= cuts["rock_minimum_results"]:
                     level_ppm = float(np.percentile(measured, cuts[f"rock_{level}_percentile"]))
-                    detected = ~censored & np.isfinite(value)
+                    detected = ~censored & ~over & np.isfinite(value)
                     flags[detected] = value[detected] >= level_ppm
+                    flags[over & np.isfinite(value) & (value >= level_ppm)] = True
                     flags[censored & np.isfinite(limit) & (limit < level_ppm)] = False
                 frame[f"{level}_ppm"] = level_ppm
                 frame[level] = flags
