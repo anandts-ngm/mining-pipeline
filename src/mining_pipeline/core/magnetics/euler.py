@@ -160,7 +160,9 @@ def solutions_for_grids(
     at the cell under each solution. The equation itself treats the observation surface as
     level, the usual approximation for draped data. Depth below ground uses the ground directly
     above each solution; depth below the observation surface is kept as well because that is
-    what the equation delivered.
+    what the equation delivered. A solution with no terrain above it has no depth below ground,
+    so the rule that keeps only sources more than a cell below the ground cannot judge it: it is
+    left out, and the table's ``attrs["solutions_without_ground"]`` counts it.
     """
 
     import pandas as pd
@@ -181,6 +183,7 @@ def solutions_for_grids(
             rows.append(solution)
     frame = pd.DataFrame(rows)
     if frame.empty:
+        frame.attrs["solutions_without_ground"] = 0
         return frame
     ground = np.asarray(
         terrain_of(frame["easting"].to_numpy(float), frame["northing"].to_numpy(float)), dtype=float
@@ -200,7 +203,10 @@ def solutions_for_grids(
     # A source the equation places above the ground, or within one cell of it, is a fit to
     # noise rather than a body.
     cell = float(abs(eastings[1] - eastings[0])) if len(eastings) > 1 else 0.0
-    frame = frame[~(frame["depth_below_ground_m"] <= cell)].reset_index(drop=True)
+    depth = frame["depth_below_ground_m"].to_numpy(float)
+    unsupported = int((~np.isfinite(depth)).sum())
+    frame = frame[np.isfinite(depth) & (depth > cell)].reset_index(drop=True)
+    frame.attrs["solutions_without_ground"] = unsupported
     frame["meaning"] = [
         STRUCTURAL_INDEX_MEANING.get(float(v), f"structural index {float(v):g}")
         for v in frame["structural_index"].to_numpy(float)

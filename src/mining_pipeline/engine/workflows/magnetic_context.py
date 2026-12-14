@@ -54,6 +54,9 @@ def euler_support(
         window_cells=settings.euler_window_cells,
     )
     state.metrics["euler_solutions"] = int(len(frame))
+    state.metrics["euler_solutions_without_ground"] = int(
+        frame.attrs.get("solutions_without_ground", 0)
+    )
     if not len(frame):
         return None, None
     for index, group in frame.groupby("structural_index"):
