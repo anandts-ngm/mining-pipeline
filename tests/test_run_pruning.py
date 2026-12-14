@@ -582,3 +582,96 @@ def test_the_prune_command_deletes_nothing_with_an_unreadable_register(runs, mon
     assert deleted.exit_code == 2
     assert "PruneRefused" in deleted.output
     assert _all_runs_remain(made)
+
+
+def _shared_database(runs: Runs) -> dict[str, Path]:
+    """One licence's drill database read by two others' packages, one through its folder and
+    one through a file named by path, and a ranking across licences reading the first package;
+    the ranking alone is registered, and no run reads the unrelated run."""
+
+    made = {"db": runs.run("nu", "db-r1")}
+    made["bkh"] = runs.run("bkh", "bkh-pkg-r1", reads=made["db"])
+    made["nkh"] = runs.run(
+        "nkh", "nkh-pkg-r1", by_path=made["db"] / "phases" / "02" / "literal.csv"
+    )
+    made["ranking"] = runs.run("rank", "ranking-r1", reads=made["bkh"])
+    made["unrelated"] = runs.run("nu", "other-r1")
+    specs = runs.work / "specs"
+    made["register"] = _register(specs / "deliverables" / "test_licence.json", made["ranking"])
+    return made
+
+
+def test_the_impact_of_a_changed_run_reaches_every_reader_in_every_work_root(runs, monkeypatch):
+    """A plan within one licence's graph missed the packages and ranking of other licences
+    reading its drill database (REP-13); the impact view lists them all, by folder and by file,
+    with the register that names the ranking, and changes nothing."""
+
+    from mining_pipeline.engine.storage.run_impact import plan_impact
+
+    made = _shared_database(runs)
+    spy = Spy()
+    monkeypatch.setattr(run_pruning.paths, "remove_tree", spy)
+    before = {path: path.stat().st_mtime_ns for path in runs.work.rglob("*") if path.is_file()}
+
+    report = plan_impact(["db-r1"], [runs.work / "roots"], specifications=[runs.work / "specs"])
+
+    readers = {item["run_id"]: item for item in report["readers"]}
+    assert set(readers) == {"bkh-pkg-r1", "nkh-pkg-r1", "ranking-r1"}
+    assert readers["ranking-r1"]["reads_through"] == ["db-r1", "bkh-pkg-r1"]
+    assert readers["ranking-r1"]["named_by"] == [made["register"].as_posix()]
+    assert all(item["disposition"] is None for item in readers.values())
+    assert "without_disposition" not in report
+    assert spy.calls == []
+    after = {path: path.stat().st_mtime_ns for path in runs.work.rglob("*") if path.is_file()}
+    assert after == before
+
+
+def test_each_reader_needs_a_disposition_and_a_hold_keeps_its_reading(runs):
+    from mining_pipeline.engine.storage.run_impact import plan_impact
+
+    made = _shared_database(runs)
+    hold = "kept on the database it was delivered with, as a comparison"
+
+    report = plan_impact(
+        ["db-r1"],
+        [runs.work / "roots"],
+        specifications=[runs.work / "specs"],
+        dispositions={"ranking-r1": hold, str(made["nkh"]): "refresh", "gone-r1": "x"},
+    )
+
+    assert report["without_disposition"] == [made["bkh"].as_posix()]
+    assert report["dispositions_naming_no_reader"] == ["gone-r1"]
+    readers = {item["run_id"]: item for item in report["readers"]}
+    assert readers["ranking-r1"]["disposition"] == hold
+    # A hold refreshes nothing: the ranking still names the run it read, as it was.
+    recorded = json.loads((made["ranking"] / "run_manifest.json").read_text(encoding="utf-8"))
+    assert recorded["phases"][0]["facts"]["sealed_run_inputs"]["terrain_run"]["run_id"] == (
+        "bkh-pkg-r1"
+    )
+
+
+def test_a_reader_outside_the_roots_given_is_found_through_its_note(runs):
+    from mining_pipeline.engine.storage.run_impact import plan_impact
+
+    made = _shared_database(runs)
+
+    report = plan_impact(["db-r1"], [runs.root("nu")], specifications=[runs.work / "specs"])
+
+    readers = {item["run_id"] for item in report["readers"]}
+    assert {"bkh-pkg-r1", "nkh-pkg-r1"} <= readers
+    assert any("not under the roots given" in warning for warning in report["warnings"])
+    assert made["ranking"].exists()
+
+
+def test_the_impact_command_fails_while_a_reader_has_no_disposition(runs, tmp_path):
+    _shared_database(runs)
+    dispositions = tmp_path / "dispositions.json"
+    dispositions.write_text(json.dumps({"ranking-r1": "hold"}), encoding="utf-8")
+    command = ["runs", "impact", str(runs.work / "roots"), "--run", "db-r1"]
+    command += ["--specs", str(runs.work / "specs")]
+
+    listed = CliRunner().invoke(app, command)
+    judged = CliRunner().invoke(app, [*command, "--dispositions", str(dispositions)])
+
+    assert listed.exit_code == 0, listed.output
+    assert judged.exit_code == 1 and "without_disposition" in judged.output
