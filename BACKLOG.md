@@ -553,6 +553,28 @@ Gaps in what is built, not yet fixed. Remove an item when its fix lands.
   - The 3-D view's notes name the owner's decisions as well (`licence_scene.LICENCE_WIDE_GROUND` and the page's own words in `products/viewer/scene_i18n.ts`), each with a Mongolian entry to change with it.
 - Only the IP packages' line pages are checked to keep every part inside the page's margins (`tests/helpers/sheets.beyond_margins`: the titles' left and right edges, the top of the project's title, 9.4 mm below the page's top edge, and the footer's foot). The other map-sheet pages, the drill and trench packages' frame (`package_frame`) and the Methods and Sources sheets are not, so a part of one may still print in the outer 4 to 5 mm most printers leave blank, as the line sheets' plan title did until 5 December 2026 (the line sheets were removed on 9 December 2026). The footer itself (`map_sheets.footer`, its baseline 0.2 in up) reaches down to 4.7 mm from the page's foot, at the edge of that band, on every map-sheet page; raising it moves the foot of every package's figures (`section_frame.FOOTER_IN` and each package's own bottom margin).
 
+- The glossary (the owner's decision of 14 December 2026; Glossary in architecture.md). Stage 1 is built: `products/glossary.json` holds 64 terms in English and Mongolian, read and checked by `products/glossary.py`. Neither the view nor any package shows it yet. Stage 2, the wiring (proposal in `C:\MINING_PIPELINE_WORK\design\glossary_20261214\stage2_plan.md`):
+  - The scene writer puts the glossary in the page payload, from one serialisation in `products/glossary.py`, with no TypeScript copy of its words.
+  - The view underlines the terms of its explanatory text by the same rule as `Glossary.spans`, which a node test holds equal over every dictionary string. JavaScript's `\w` is ASCII-only, so the word test needs `\p{L}`.
+  - A body label's band word and model name link to their entries by the scene's data, not by text.
+  - A Glossary panel sits beside About.
+  - Each package ends with a "Terms used" page, selected by `used_in` from its figures' text. `sheet_package` collects that text with the walk `unreadable_text` already does. The page has to deny the words the JORC Code reserves, so it needs its own wording rule in place of `hypothesis_evidence_pages.check_wording`.
+- Every glossary entry is a draft (`review: "draft"`) until a company geologist has checked its English and Mongolian. The least-sure Mongolian is listed in the scratch coverage report (`C:\MINING_PIPELINE_WORK\design\glossary_20261214\coverage_report.md`), and a reviewed entry has no field yet for who reviewed it and when. The view shows terms the glossary does not explain yet:
+  - percentile and population of the surface samples;
+  - the different kinds of threshold;
+  - strike, alteration, fault and lineament;
+  - historical hole, logged interval and channel sample;
+  - satellite pixel and mineral system;
+  - licence and detail area.
+- The view's own words give the bounds of the bands of evidence as numbers, where `core/interpretation/deposit_bands.py` holds them, and so does `deposit_hypotheses.DIMENSION_NOTES`. They appear in the Glow guide card (`scene_guide.ts`), the legend entries ("a Bayes factor of 3 to 20", "20 to 150", "above 150"), and the notes on proposed drill holes, proposed trenches and deposit-hypothesis bodies, in both languages. "Above 150" also says less than the code, which counts 150 itself as very strong.
+- The view's dictionary words one thing two ways in four places (found 14 December 2026):
+  - chargeability is "цэнэгжих чадвар" in 5 strings and "цэнэглэгдэх чадвар" in 12;
+  - "Mineralisation" is "Эрдэсжилт" but "Mineralization" is "Хүдэржилт";
+  - an anomaly is "гажил" in the bodies' names but "аномали" in "Soil anomalies" and 12 more;
+  - the Labels note says a deposit body's label gives "that model's weight as a percentage", where `scene_inspection.depositLabel` writes its Bayes factor ("BF").
+- The deposit models' Mongolian short names ("Порфирын Cu-Mo", …) are held only in `scene_i18n.ts`; Python holds the full labels' Mongolian alone (`area_ranking_words.MODEL_MONGOLIAN`). So the glossary's Mongolian name of each deposit model is a copy of the view's word, which `tests/test_glossary.py` holds equal. They belong beside `SHORT_NAMES` in `products/model_names.py`, from which the view and the glossary would both take them.
+- The tests read the view's dictionary three ways: `tests/helpers/viewer_words.py` parses it, `tests/test_area_ranking.py` searches its raw text for a quoted pair, and `tests/test_scene_drawing_standard.py` scans its raw text. The last two would read it through the helper.
+
 ### Intake, runs, chains and the site
 
 - Outside Windows, `processes.process_running` reads only whether a process of a lock's recorded id exists, not when it was created, so after a restart a lock whose id another process was given is taken as held: a chain waits on it and `runs locks` will not remove it. The workstation and CI run Windows, where the creation time is read.

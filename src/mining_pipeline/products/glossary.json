@@ -1,0 +1,1846 @@
+{
+  "format_version": "1.0.0",
+  "about": "Plain explanations of the terms the 3-D view and the packages show, in English and Mongolian, for a reader who is not a geologist. Each term is defined once. Every entry is a draft until a company geologist has checked its wording (review). products/glossary.py reads and checks this file and fills in what an entry refers to rather than restating it: a deposit model's names and references from the deposit catalogue and products/model_names.py, a magnetic grid's name and reference from core/magnetics/interpretation.py, and the bounds of the bands of evidence from core/interpretation/deposit_bands.py.",
+  "groups": [
+    {"id": "bodies", "name": {"en": "Bodies and evidence", "mn": "Биет ба нотолгоо"}},
+    {"id": "deposit_models", "name": {"en": "Deposit models", "mn": "Ордын загварууд"}},
+    {"id": "geophysics", "name": {"en": "Geophysics", "mn": "Геофизик"}},
+    {"id": "drilling", "name": {"en": "Drilling and trenching", "mn": "Өрөмдлөг ба суваг"}},
+    {"id": "samples", "name": {"en": "Samples and geological maps", "mn": "Дээж ба геологийн зураг"}},
+    {"id": "reporting", "name": {"en": "The view and reporting", "mn": "Харагдац ба тайлагнал"}}
+  ],
+  "terms": [
+    {
+      "id": "anomaly_body",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Anomaly body", "mn": "Гажлын биет"},
+      "aliases": {
+        "en": ["anomaly body", "anomaly bodies", "deposit-hypothesis body", "deposit-hypothesis bodies", "deposit body", "deposit bodies"],
+        "mn": ["гажлын биет", "ордын таамаглалын биет", "ордын биет"]
+      },
+      "what": {
+        "en": "A volume underground where an inversion model shows unusually high magnetic susceptibility or chargeability, which the pipeline scores against the deposit models.",
+        "mn": "Урвуу бодлогын загварт соронзон мэдрэх чадвар эсвэл цэнэгжих чадвар нь ер бусын өндөр гарсан газрын доорх эзлэхүүн бөгөөд түүнийг ордын загваруудтай харьцуулан үнэлдэг."
+      },
+      "why": {
+        "en": "It marks ground the survey found different from its surroundings, the places where it is worth asking whether a deposit could lie.",
+        "mn": "Энэ нь хэмжилтээр орчноосоо ялгарсан газрыг тэмдэглэх тул орд байж болох эсэхийг асуух нь зүйтэй газрууд юм."
+      },
+      "not": {
+        "en": "It is not mineralisation and not a deposit: it is a contrast in a model built from readings, and only drilling and assays can show what rock it is.",
+        "mn": "Энэ нь эрдэсжилт ч биш, орд ч биш: хэмжилтээс бүтээсэн загвар дахь ялгарал бөгөөд ямар чулуулаг болохыг зөвхөн өрөмдлөг ба шинжилгээ харуулна."
+      },
+      "more": {
+        "en": "Each body is cut from one magnetic or IP inversion model, from its cells at or above a high level of the model and within its depth of investigation. The deposit-hypotheses run scores each body's evidence against every deposit model the licence finds plausible and against barren ground. Under the JORC Code a body is exploration information.",
+        "mn": "Биет бүрийг нэг соронзон эсвэл ӨТ урвуу бодлогын загвараас, загварын өндөр түвшинд буюу түүнээс дээш, судалгааны гүн дотор орших нүднүүдээс тасалж авна. Ордын таамаглалын ажиллагаа биет бүрийн нотолгоог тусгай зөвшөөрлийн боломжтой гэж үзсэн ордын загвар бүр болон хүдэржилтгүй чулуулагтай харьцуулан үнэлнэ. JORC кодын дагуу биет нь хайгуулын мэдээлэл юм."
+      },
+      "basis": {
+        "published": ["Joint Ore Reserves Committee (2012). Australasian Code for Reporting of Exploration Results, Mineral Resources and Ore Reserves (The JORC Code), 2012 Edition, Clause 18."],
+        "pipeline": {"architecture": ["Body inventory", "Deposit hypotheses"], "code": ["products/scene_deposits.py"]}
+      },
+      "shown": ["view", "products/hypothesis_evidence_pages.py"],
+      "review": "draft"
+    },
+    {
+      "id": "shell",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Model shell", "mn": "Загварын бүрхүүл"},
+      "aliases": {
+        "en": ["model shell", "model shells", "shell", "shells"],
+        "mn": ["загварын бүрхүүл", "бүрхүүл"]
+      },
+      "what": {
+        "en": "The surface around all the cells of an inversion model whose value is at or above one level, such as all ground above a given magnetic susceptibility.",
+        "mn": "Урвуу бодлогын загварын утга нь нэг түвшинд буюу түүнээс дээш байгаа бүх нүдийг хүрээлэх гадаргуу, жишээ нь соронзон мэдрэх чадвар нь тодорхой утгаас дээш бүх газар."
+      },
+      "why": {
+        "en": "Shells show the whole shape of a model at a level; each anomaly body is one piece of a shell, and a shell's details name the bodies it holds.",
+        "mn": "Бүрхүүл нь загварын нэг түвшин дэх бүх хэлбэрийг харуулна; гажлын биет бүр бүрхүүлийн нэг хэсэг бөгөөд бүрхүүлийн дэлгэрэнгүйд түүний агуулсан биетүүдийг нэрлэнэ."
+      },
+      "not": {
+        "en": "A shell is not a rock boundary or the outline of ore: it is drawn from the model, and it moves if the level is changed.",
+        "mn": "Бүрхүүл нь чулуулгийн хил ч биш, хүдрийн хүрээ ч биш: загвараас зурсан бөгөөд түвшинг өөрчилбөл байрлал нь өөрчлөгдөнө."
+      },
+      "more": {
+        "en": "Shells are drawn on their model's cells, nothing smoothed, and open hidden in the view. They are coloured by their level on a fixed scale, so one colour is one value in every shell and area.",
+        "mn": "Бүрхүүлийг загварынх нь нүднүүд дээр, юу ч тэгшитгэлгүйгээр зурах бөгөөд харагдац нээгдэхэд нуугдсан байна. Тэдгээрийг тогтмол шкал дээрх түвшнээр нь будах тул нэг өнгө бүх бүрхүүл, талбайд нэг утгыг илэрхийлнэ."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Drawing standard of the 3-D view"], "code": ["products/scene_solids.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "glow",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Glow", "mn": "Гэрэлтэлт"},
+      "aliases": {
+        "en": ["glow", "glows", "glowing"],
+        "mn": ["гэрэлт"]
+      },
+      "what": {
+        "en": "The white halo drawn round an anomaly body, brighter the more strongly its evidence favours its leading deposit model over barren ground.",
+        "mn": "Гажлын биетийн эргэн тойронд зурсан цагаан гэрэлтэлт бөгөөд биетийн нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас хэр хүчтэй илүүд үзнэ, төдий чинээ тод байна."
+      },
+      "why": {
+        "en": "A body glows from a Bayes factor of {positive_from}, and the drill calculation proposes a deposit-body hole through every body that glows.",
+        "mn": "Байесийн фактор нь {positive_from} буюу түүнээс их бол биет гэрэлтэх бөгөөд өрөмдлөгийн тооцоо гэрэлтэж буй биет бүрийг дайрах ордын биетийн цооног санал болгоно."
+      },
+      "not": {
+        "en": "The glow says how strong the evidence is, not how much metal a body holds or how likely a deposit is.",
+        "mn": "Гэрэлтэлт нь нотолгоо хэр хүчтэйг харуулна, биетэд хэр их металл байгааг ч, орд байх магадлалыг ч биш."
+      },
+      "more": {
+        "en": "No glow below {positive_from}, a faint glow from {positive_from} (positive evidence), a bright glow from {strong_from} (strong) and the brightest from {very_strong_from} (very strong). A body whose run ranks barren ground first glows by its factor all the same, and its label says that barren ground is first.",
+        "mn": "Фактор {positive_from} хүрэхгүй бол гэрэлтэхгүй, {positive_from} буюу түүнээс их бол бүдэг (эерэг нотолгоо), {strong_from} буюу түүнээс их бол тод (хүчтэй), {very_strong_from} буюу түүнээс их бол хамгийн тод (маш хүчтэй) гэрэлтэнэ. Ажиллагаа нь хүдэржилтгүй чулуулгийг нэгдүгээрт эрэмбэлсэн биет ч фактороороо адил гэрэлтэх бөгөөд шошго нь хүдэржилтгүй чулуулаг нэгдүгээрт байгааг заана."
+      },
+      "basis": {
+        "published": ["Kass, R.E. and Raftery, A.E. (1995). Bayes factors. Journal of the American Statistical Association 90, 773-795, section 3.2."],
+        "pipeline": {"architecture": ["Deposit hypotheses", "Drawing standard of the 3-D view"], "code": ["core/interpretation/deposit_bands.py"]}
+      },
+      "shown": ["view", "products/deposit_hypotheses.py"],
+      "review": "draft"
+    },
+    {
+      "id": "bayes_factor",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Bayes factor", "mn": "Байесийн фактор"},
+      "aliases": {
+        "en": ["Bayes factor", "Bayes factors", "BF"],
+        "mn": ["Байесийн фактор"]
+      },
+      "what": {
+        "en": "How many times more likely a body's evidence would be if the body were its leading deposit model than if it were barren ground.",
+        "mn": "Биет нь хүдэржилтгүй чулуулаг байснаас тэргүүлэх ордын загвар байсан тохиолдолд түүний нотолгоо хэдэн дахин илүү магадлалтай болохыг илэрхийлэх тоо."
+      },
+      "why": {
+        "en": "It ranks the bodies of each area, sets how brightly each glows and decides which bodies get a deposit-body hole.",
+        "mn": "Үүгээр талбай бүрийн биетүүдийг эрэмбэлж, биет бүр хэр тод гэрэлтэхийг тогтоож, аль биетүүдэд ордын биетийн цооног санал болгохыг шийднэ."
+      },
+      "not": {
+        "en": "It is not the chance that a deposit is there: it says how far the evidence moves the odds, which start small because most ground holds no deposit.",
+        "mn": "Энэ нь орд байх магадлал биш: нотолгоо магадлалын харьцааг хэр өөрчлөхийг заана, харин ихэнх газарт орд байдаггүй тул эхлэлийн магадлал бага байдаг."
+      },
+      "more": {
+        "en": "BF on a body's label is this number. Below 1 the evidence fits barren ground better than the deposit model. The bands follow Kass and Raftery (1995): weak below {weak_below}, positive from {positive_from}, strong from {strong_from} and very strong from {very_strong_from}. The factor rests on the deposit catalogue's drafted likelihoods, and under the JORC Code it is exploration information.",
+        "mn": "Биетийн шошгон дээрх BF нь энэ тоо. 1-ээс бага бол нотолгоо ордын загвараас илүү хүдэржилтгүй чулуулагт тохирно. Зэрэглэлүүд нь Kass, Raftery (1995)-ийн шкалыг дагана: {weak_below} хүрэхгүй бол сул, {positive_from} буюу түүнээс их бол эерэг, {strong_from} буюу түүнээс их бол хүчтэй, {very_strong_from} буюу түүнээс их бол маш хүчтэй. Фактор нь ордын каталогийн төсөл үнэний хувь бүхий функцуудад тулгуурлах бөгөөд JORC кодын дагуу хайгуулын мэдээлэл юм."
+      },
+      "basis": {
+        "published": ["Kass, R.E. and Raftery, A.E. (1995). Bayes factors. Journal of the American Statistical Association 90, 773-795, section 3.2."],
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py"]}
+      },
+      "shown": ["view", "products/deposit_hypotheses.py", "products/drill_package_bodies.py"],
+      "review": "draft"
+    },
+    {
+      "id": "weak_evidence",
+      "group": "bodies",
+      "scientific": true,
+      "refers": {"evidence_band": "weak"},
+      "term": {"mn": "Сул"},
+      "aliases": {
+        "en": ["weak evidence"],
+        "mn": ["нотолгоо сул"]
+      },
+      "what": {
+        "en": "The band of a body whose leading deposit model's Bayes factor is below {weak_below}, or was not recorded: evidence not worth more than a bare mention.",
+        "mn": "Тэргүүлэх ордын загварын Байесийн фактор нь {weak_below} хүрэхгүй, эсвэл бүртгэгдээгүй биетийн зэрэглэл: дурдахаас цаашгүй нотолгоо."
+      },
+      "why": {
+        "en": "A weak body does not glow and gets no deposit-body hole, though it stays in the view and keeps its rank.",
+        "mn": "Сул биет гэрэлтэхгүй бөгөөд ордын биетийн цооног авахгүй, гэхдээ харагдацад үлдэж, эрэмбээ хадгална."
+      },
+      "not": {
+        "en": "Weak does not show that the ground is barren: the evidence may be thin rather than against a deposit.",
+        "mn": "Сул гэдэг нь газар хүдэржилтгүй болохыг харуулахгүй: нотолгоо ордын эсрэг биш, зүгээр л хангалтгүй байж болно."
+      },
+      "more": {
+        "en": "Below 1 the evidence fits barren ground better than the deposit model; from 1 up to {weak_below} it fits the deposit model slightly better, too little to count.",
+        "mn": "1-ээс бага бол нотолгоо ордын загвараас илүү хүдэржилтгүй чулуулагт тохирно; 1-ээс {weak_below} хүртэл ордын загварт арай илүү тохирох боловч тооцох хэмжээнд хүрэхгүй."
+      },
+      "basis": {
+        "published": ["Kass, R.E. and Raftery, A.E. (1995). Bayes factors. Journal of the American Statistical Association 90, 773-795, section 3.2."],
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "positive_evidence",
+      "group": "bodies",
+      "scientific": true,
+      "refers": {"evidence_band": "positive"},
+      "term": {"mn": "Эерэг"},
+      "aliases": {
+        "en": ["positive evidence"],
+        "mn": ["нотолгоо эерэг"]
+      },
+      "what": {
+        "en": "The band of a Bayes factor from {positive_from} up to {strong_from}: the evidence favours the leading deposit model over barren ground, but not strongly.",
+        "mn": "{positive_from} буюу түүнээс их, {strong_from} хүрэхгүй Байесийн факторын зэрэглэл: нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас илүүд үзэх боловч хүчтэй биш."
+      },
+      "why": {
+        "en": "From this band up a body glows, faintly, and the drill calculation proposes a deposit-body hole through it.",
+        "mn": "Энэ зэрэглэлээс эхлэн биет бүдгээр гэрэлтэх бөгөөд өрөмдлөгийн тооцоо түүнийг дайрах ордын биетийн цооног санал болгоно."
+      },
+      "not": {
+        "en": "Positive evidence does not make a deposit likely: most ground holds none, so a deposit can still be unlikely after it.",
+        "mn": "Эерэг нотолгоо орд байх магадлалтай гэсэн үг биш: ихэнх газарт орд байдаггүй тул түүний дараа ч орд байх магадлал бага хэвээр байж болно."
+      },
+      "basis": {
+        "published": ["Kass, R.E. and Raftery, A.E. (1995). Bayes factors. Journal of the American Statistical Association 90, 773-795, section 3.2."],
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "strong_evidence",
+      "group": "bodies",
+      "scientific": true,
+      "refers": {"evidence_band": "strong"},
+      "term": {"mn": "Хүчтэй"},
+      "aliases": {
+        "en": ["strong evidence"],
+        "mn": ["нотолгоо хүчтэй"]
+      },
+      "what": {
+        "en": "The band of a Bayes factor from {strong_from} up to {very_strong_from}: the evidence clearly favours the leading deposit model over barren ground.",
+        "mn": "{strong_from} буюу түүнээс их, {very_strong_from} хүрэхгүй Байесийн факторын зэрэглэл: нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас тодорхой илүүд үзнэ."
+      },
+      "why": {
+        "en": "The body glows brightly and gets a deposit-body hole, the brighter bodies' holes being proposed first.",
+        "mn": "Биет тод гэрэлтэж, ордын биетийн цооног авах бөгөөд илүү тод биетүүдийн цооногийг түрүүлж санал болгоно."
+      },
+      "not": {
+        "en": "Strong evidence for a deposit model is not proof of mineralisation: it rests on drafted likelihoods and on what the survey could see.",
+        "mn": "Ордын загварын хүчтэй нотолгоо нь эрдэсжилтийн баталгаа биш: энэ нь төсөл үнэний хувь бүхий функцууд болон хэмжилтийн харж чадсан зүйлд тулгуурладаг."
+      },
+      "basis": {
+        "published": ["Kass, R.E. and Raftery, A.E. (1995). Bayes factors. Journal of the American Statistical Association 90, 773-795, section 3.2."],
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "very_strong_evidence",
+      "group": "bodies",
+      "scientific": true,
+      "refers": {"evidence_band": "very strong"},
+      "term": {"mn": "Маш хүчтэй"},
+      "aliases": {
+        "en": ["very strong evidence"],
+        "mn": ["нотолгоо маш хүчтэй"]
+      },
+      "what": {
+        "en": "The band of a Bayes factor of {very_strong_from} or more: the evidence very strongly favours the leading deposit model over barren ground.",
+        "mn": "{very_strong_from} буюу түүнээс их Байесийн факторын зэрэглэл: нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас маш хүчтэй илүүд үзнэ."
+      },
+      "why": {
+        "en": "The body glows brightest, and the deposit-body holes are proposed brightest body first.",
+        "mn": "Биет хамгийн тод гэрэлтэх бөгөөд ордын биетийн цооногуудыг хамгийн тод биетээс эхлэн санал болгоно."
+      },
+      "not": {
+        "en": "It is still exploration information under the JORC Code, not a deposit, and one hole through the body can change it.",
+        "mn": "Энэ нь JORC кодын дагуу хайгуулын мэдээлэл хэвээр, орд биш бөгөөд биетийг дайрсан ганц цооног үүнийг өөрчилж болно."
+      },
+      "basis": {
+        "published": ["Kass, R.E. and Raftery, A.E. (1995). Bayes factors. Journal of the American Statistical Association 90, 773-795, section 3.2."],
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "barren_ground",
+      "group": "bodies",
+      "scientific": true,
+      "refers": {"deposit_model": "barren_lithology"},
+      "term": {"mn": "Хүдэржилтгүй чулуулаг"},
+      "aliases": {
+        "en": ["barren ground"],
+        "mn": ["хүдэржилтгүй"]
+      },
+      "what": {
+        "en": "Ordinary rock that holds no deposit of any kind in the catalogue, which is what most magnetic and chargeable bodies turn out to be.",
+        "mn": "Каталогийн аль ч төрлийн орд агуулаагүй энгийн чулуулаг бөгөөд ихэнх соронзон ба цэнэглэгдэх биетүүд ийм чулуулаг байдаг."
+      },
+      "why": {
+        "en": "Every body is scored against barren ground as well as the deposit models, so a body counts only if a deposit explains its readings better than ordinary rock.",
+        "mn": "Биет бүрийг ордын загваруудаас гадна хүдэржилтгүй чулуулагтай харьцуулан үнэлдэг тул орд нь түүний хэмжилтийг энгийн чулуулгаас илүү сайн тайлбарлах үед л биет тооцогдоно."
+      },
+      "not": {
+        "en": "Barren ground ranked first does not prove a body holds no metal; it means ordinary rock explains its readings at least as well as any deposit model.",
+        "mn": "Хүдэржилтгүй чулуулаг нэгдүгээрт эрэмбэлэгдсэн нь биетэд металл байхгүйг батлахгүй; энгийн чулуулаг түүний хэмжилтийг аль ч ордын загвартай адил буюу илүү сайн тайлбарлана гэсэн үг."
+      },
+      "more": {
+        "en": "The catalogue lets barren rock take any shape and anything from strong magnetism to none, because rock units vary so much, and gives it a large share of the starting weight, because most ground is barren.",
+        "mn": "Чулуулгийн нэгжүүд маш олон янз байдаг тул каталог хүдэржилтгүй чулуулгийг ямар ч хэлбэртэй, хүчтэй соронзонгоос огт соронзонгүй хүртэл байж болохоор тодорхойлж, ихэнх газар хүдэржилтгүй байдаг тул эхлэлийн жингийн их хувийг өгдөг."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py"]}
+      },
+      "shown": ["view", "products/deposit_hypotheses.py", "products/area_ranking_words.py"],
+      "review": "draft"
+    },
+    {
+      "id": "deposit_model",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Deposit model", "mn": "Ордын загвар"},
+      "aliases": {
+        "en": ["deposit model", "deposit models"],
+        "mn": ["ордын загвар"]
+      },
+      "what": {
+        "en": "A described type of ore deposit, such as a porphyry or a skarn, with the shape, depth and readings such a deposit would be expected to show.",
+        "mn": "Порфир эсвэл скарн зэрэг ордын тодорхойлсон төрөл бөгөөд ийм орд ямар хэлбэр, гүн, хэмжилтийн утгатай байх төлөвтэйг тодорхойлно."
+      },
+      "why": {
+        "en": "Each body's evidence is compared with what every plausible deposit model expects, which says what kind of deposit, if any, the body might be.",
+        "mn": "Биет бүрийн нотолгоог боломжтой ордын загвар бүрийн хүлээгдэж буй шинжтэй харьцуулдаг тул биет ямар төрлийн орд байж болох, эсвэл огт биш болохыг заана."
+      },
+      "not": {
+        "en": "A deposit model named for a body is a hypothesis to test, not a finding that the body is that kind of deposit.",
+        "mn": "Биетэд нэрлэсэн ордын загвар нь шалгах таамаглал бөгөөд биет тухайн төрлийн орд болох нь тогтоогдсон гэсэн үг биш."
+      },
+      "more": {
+        "en": "The deposit catalogue describes each model once for every licence, each likelihood beside its published basis, and a licence names the models it finds plausible, each with a starting weight. The likelihoods are drafted judgement awaiting review.",
+        "mn": "Ордын каталог загвар бүрийг бүх тусгай зөвшөөрөлд нэг удаа тодорхойлж, үнэний хувь бүхий функц бүрийг хэвлэн нийтлэгдсэн үндэслэлийнх нь хажууд бичдэг бөгөөд тусгай зөвшөөрөл бүр боломжтой гэж үзсэн загваруудаа эхлэлийн жинтэйгээр нэрлэнэ. Үнэний хувь бүхий функцууд нь хянагдахыг хүлээж буй төсөл үнэлгээ юм."
+      },
+      "basis": {
+        "published": ["Cox, D.P. and Singer, D.A. (eds.) (1986). Mineral deposit models. U.S. Geological Survey Bulletin 1693."],
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py"]}
+      },
+      "shown": ["view", "products/deposit_hypotheses.py"],
+      "review": "draft"
+    },
+    {
+      "id": "leading_deposit_model",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Leading deposit model", "mn": "Тэргүүлэх ордын загвар"},
+      "aliases": {
+        "en": ["leading deposit model", "leading model"],
+        "mn": ["тэргүүлэх ордын загвар"]
+      },
+      "what": {
+        "en": "Of the deposit models scored for a body, the one its run ranks highest, leaving barren ground aside.",
+        "mn": "Биетэд үнэлсэн ордын загваруудаас хүдэржилтгүй чулуулгийг тооцохгүйгээр ажиллагааны хамгийн дээгүүр эрэмбэлсэн нь."
+      },
+      "why": {
+        "en": "A body is named, coloured and scored by it: its label gives this model's short name and its Bayes factor.",
+        "mn": "Биетийг үүгээр нэрлэж, будаж, үнэлдэг: шошго нь энэ загварын товч нэр ба Байесийн факторыг өгнө."
+      },
+      "not": {
+        "en": "Leading does not mean likely: barren ground can still be ranked above it, and its lead over the next model can be small.",
+        "mn": "Тэргүүлэх гэдэг нь магадлалтай гэсэн үг биш: хүдэржилтгүй чулуулаг түүнээс дээгүүр эрэмбэлэгдсэн байж болох ба дараагийн загвараас давуу тал нь бага байж болно."
+      },
+      "more": {
+        "en": "A body's details give every model's relative weight, which shows how far ahead the leading model is.",
+        "mn": "Биетийн дэлгэрэнгүйд загвар бүрийн харьцангуй жинг өгөх тул тэргүүлэх загвар хэр зөрүүтэй тэргүүлж байгааг харуулна."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["products/scene_deposits.py"]}
+      },
+      "shown": ["view", "products/deposit_hypotheses.py"],
+      "review": "draft"
+    },
+    {
+      "id": "relative_weight",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Relative weight", "mn": "Харьцангуй жин"},
+      "aliases": {
+        "en": ["relative weight", "relative weights", "weight", "weights"],
+        "mn": ["харьцангуй жин"]
+      },
+      "what": {
+        "en": "Each model's share of the total weight among the models a run scored for a body, barren ground included, the shares adding up to one.",
+        "mn": "Ажиллагааны биетэд үнэлсэн загваруудын (хүдэржилтгүй чулуулаг үүнд багтана) нийт жин дэх загвар бүрийн хувь бөгөөд хувиудын нийлбэр нэг болно."
+      },
+      "why": {
+        "en": "It shows how the evidence and the starting weights share belief between the deposit models and barren ground.",
+        "mn": "Нотолгоо болон эхлэлийн жин итгэл үнэмшлийг ордын загварууд ба хүдэржилтгүй чулуулгийн хооронд хэрхэн хуваарилж байгааг харуулна."
+      },
+      "not": {
+        "en": "A weight is not a calibrated chance of a deposit: it rests on assumed starting weights and on drafted likelihoods.",
+        "mn": "Жин нь шалгаж тохируулсан орд байх магадлал биш: таамагласан эхлэлийн жин болон төсөл үнэний хувь бүхий функцуудад тулгуурладаг."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_hypotheses.py"]}
+      },
+      "shown": ["view", "products/deposit_hypotheses.py"],
+      "review": "draft"
+    },
+    {
+      "id": "prior",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Prior", "mn": "Априори магадлал"},
+      "aliases": {
+        "en": ["prior", "priors", "starting weights"],
+        "mn": ["априори", "эхлэлийн жин"]
+      },
+      "what": {
+        "en": "The weight a licence gives each deposit model, and barren ground, before any of a body's own evidence is read.",
+        "mn": "Биетийн өөрийн нотолгоог уншихаас өмнө тусгай зөвшөөрөл ордын загвар бүр болон хүдэржилтгүй чулуулагт өгсөн жин."
+      },
+      "why": {
+        "en": "The evidence moves these weights up or down; where a body has little evidence its weights stay close to them.",
+        "mn": "Нотолгоо эдгээр жинг өсгөж эсвэл бууруулна; нотолгоо цөөн биетийн жин тэдгээрт ойр хэвээр үлдэнэ."
+      },
+      "not": {
+        "en": "A prior is a stated judgement from the region's geology and the deposit types known nearby, not something measured at the body.",
+        "mn": "Априори магадлал нь бүс нутгийн геологи болон ойролцоо мэдэгдэж буй ордын төрлүүдэд үндэслэсэн илэрхий үнэлгээ бөгөөд биет дээр хэмжсэн зүйл биш."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py"]}
+      },
+      "shown": ["view", "products/deposit_hypotheses.py"],
+      "review": "draft"
+    },
+    {
+      "id": "rank_in_area",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Rank in its area", "mn": "Талбай дахь эрэмбэ"},
+      "aliases": {
+        "en": ["rank in its area"],
+        "mn": ["талбай дахь эрэмбэ"]
+      },
+      "what": {
+        "en": "A body's place among the bodies of its area by its leading deposit model's Bayes factor, highest first, so #1 has the strongest evidence there.",
+        "mn": "Талбайн биетүүдийн дунд тэргүүлэх ордын загварын Байесийн фактороор нь, өндрөөс нь эхлэн эрэмбэлсэн биетийн байр бөгөөд #1 нь тэнд хамгийн хүчтэй нотолгоотой."
+      },
+      "why": {
+        "en": "It orders where to look first within an area, and the body list and the labels give it.",
+        "mn": "Энэ нь талбай дотор юуг түрүүлж харахыг эрэмбэлэх бөгөөд биетийн жагсаалт ба шошгууд үүнийг өгнө."
+      },
+      "not": {
+        "en": "A rank compares bodies within one area only, so #1 in one area is not better than #2 in another, and bodies of equal factor share a rank.",
+        "mn": "Эрэмбэ нь зөвхөн нэг талбайн биетүүдийг харьцуулдаг тул нэг талбайн #1 нь өөр талбайн #2-оос илүү гэсэн үг биш бөгөөд ижил фактортой биетүүд нэг эрэмбийг хуваалцана."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "outside_the_areas",
+      "group": "bodies",
+      "scientific": true,
+      "term": {"en": "Outside the areas", "mn": "Талбайнуудаас гадна"},
+      "aliases": {
+        "en": ["outside the areas", "outside the detail areas"],
+        "mn": ["талбайнуудаас гадна"]
+      },
+      "what": {
+        "en": "Said of a body that lies in none of the licence's detail areas, which is ranked only among the other bodies that lie in none.",
+        "mn": "Тусгай зөвшөөрлийн нарийвчилсан талбайнуудын алинд нь ч ороогүй биетийг хэлэх бөгөөд түүнийг зөвхөн аль нэг талбайд ороогүй бусад биетүүдийн дунд эрэмбэлнэ."
+      },
+      "why": {
+        "en": "Its rank, such as #9 outside the areas, must not be read as ninth within an area.",
+        "mn": "Түүний эрэмбийг, жишээ нь «#9 талбайнуудаас гадна»-г, аль нэг талбайн есдүгээр гэж уншиж болохгүй."
+      },
+      "not": {
+        "en": "Lying outside the areas says nothing about a body's evidence; it only names the group the body is ranked in.",
+        "mn": "Талбайнуудаас гадна байх нь биетийн нотолгооны талаар юу ч хэлэхгүй; зөвхөн түүнийг эрэмбэлсэн бүлгийг нэрлэнэ."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "porphyry_cu_mo",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "porphyry_cu_mo"},
+      "term": {"mn": "Порфирын Cu-Mo"},
+      "aliases": {"en": [], "mn": ["Порфирын Cu-Mo"]},
+      "what": {
+        "en": "A very large, low-grade deposit of copper and molybdenum, sometimes with gold, in a mesh of thin veins in and around a buried intrusion.",
+        "mn": "Далд интрузив ба түүний орчмын нарийн судлуудын торонд агуулагдах зэс, молибден, заримдаа алттай, маш том, бага агуулгатай орд."
+      },
+      "why": {
+        "en": "It is looked for as a magnetic core with a chargeable, pyrite-bearing halo beside or around it.",
+        "mn": "Үүнийг соронзон цөм, түүний хажууд эсвэл эргэн тойронд пирит агуулсан цэнэглэгдэх хүрээтэй байдлаар хайдаг."
+      },
+      "not": {
+        "en": "It names a type of deposit that a body's readings fit best, not a deposit found, and not the porphyry rock named on geological maps.",
+        "mn": "Энэ нь биетийн хэмжилтэд хамгийн сайн тохирох ордын төрлийг нэрлэх бөгөөд олдсон орд ч биш, геологийн зураг дээр нэрлэгддэг порфир чулуулаг ч биш."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "porphyry_mo",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "porphyry_mo"},
+      "term": {"mn": "Порфирын Mo"},
+      "aliases": {"en": [], "mn": ["Порфирын Mo"]},
+      "what": {
+        "en": "A large deposit of molybdenum, with some tungsten and copper, in a mesh of quartz veins around and above a small buried intrusion.",
+        "mn": "Жижиг далд интрузивийн эргэн тойрон ба дээд хэсэгт кварцын судлуудын торонд агуулагдах молибден, бага зэрэг вольфрам, зэстэй том орд."
+      },
+      "why": {
+        "en": "It is looked for as a magnetic low beside the intrusion with a chargeable pyrite halo around and above it.",
+        "mn": "Үүнийг интрузивийн хажуудах соронзон бага утга, түүний эргэн тойрон ба дээд хэсэгт пиритийн цэнэглэгдэх хүрээтэй байдлаар хайдаг."
+      },
+      "not": {
+        "en": "A body named Porphyry Mo is a hypothesis about what its readings fit best, not a molybdenum deposit found.",
+        "mn": "Порфирын Mo гэж нэрлэсэн биет нь түүний хэмжилтэд юу хамгийн сайн тохирохыг илэрхийлэх таамаглал бөгөөд олдсон молибдений орд биш."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "buried_intrusion",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "buried_intrusion"},
+      "term": {"mn": "Далд интрузив"},
+      "aliases": {"en": [], "mn": ["Далд интрузив"]},
+      "what": {
+        "en": "The top of a buried body of granite-like rock that may hold molybdenum, tungsten and tin in and around its roof.",
+        "mn": "Дээд хэсэг ба түүний орчимд молибден, вольфрам, цагаан тугалга агуулж болох, боржин төст чулуулгийн далд биетийн орой."
+      },
+      "why": {
+        "en": "It is looked for as a broad body whose top lies below the ground and which continues deeper than the survey can see.",
+        "mn": "Үүнийг орой нь газрын гадаргаас доор орших, хэмжилтийн харж чадах гүнээс цааш үргэлжилдэг өргөн биет байдлаар хайдаг."
+      },
+      "not": {
+        "en": "A body that fits it is not shown to be an intrusion or to carry metal; only drilling can show either.",
+        "mn": "Үүнд тохирсон биет интрузив болох нь ч, металл агуулах нь ч тогтоогдоогүй; аль алиныг нь зөвхөн өрөмдлөг харуулна."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "cu_au_skarn",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "cu_au_skarn"},
+      "term": {"mn": "Cu скарн"},
+      "aliases": {"en": [], "mn": ["Cu скарн"]},
+      "what": {
+        "en": "Copper, with some gold and molybdenum, in rock formed where a hot intrusion met limestone or other lime-rich rock.",
+        "mn": "Халуун интрузив шохойн чулуу эсвэл шохойлог бусад чулуулагтай харилцан үйлчилсэн газарт үүссэн чулуулаг дахь зэс, бага зэрэг алт, молибден."
+      },
+      "why": {
+        "en": "It is looked for as lenses along an intrusion's contact that read magnetic and chargeable together.",
+        "mn": "Үүнийг интрузивийн хил заагийн дагуух, соронзон бөгөөд цэнэглэгдэх шинжийг хамт харуулах линз хэлбэрийн биетүүд байдлаар хайдаг."
+      },
+      "not": {
+        "en": "A body that fits it is not a skarn found, and skarn rock itself is often barren.",
+        "mn": "Үүнд тохирсон биет нь олдсон скарн биш бөгөөд скарн чулуулаг өөрөө ихэвчлэн хүдэржилтгүй байдаг."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "fe_zn_skarn",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "fe_zn_skarn"},
+      "term": {"mn": "Fe-Zn скарн"},
+      "aliases": {"en": [], "mn": ["Fe-Zn скарн"]},
+      "what": {
+        "en": "Iron and zinc, with lead and silver, in rock formed where an intrusion met lime-rich beds.",
+        "mn": "Интрузив шохойлог давхаргатай харилцан үйлчилсэн газарт үүссэн чулуулаг дахь төмөр, цайр, хар тугалга, мөнгө."
+      },
+      "why": {
+        "en": "It is looked for as strongly magnetic lenses along contacts and beds, chargeable where sulphides go with the magnetite.",
+        "mn": "Үүнийг хил зааг ба давхаргын дагуух хүчтэй соронзон линзүүд, магнетиттэй хамт сульфид байгаа газарт цэнэглэгдэх байдлаар хайдаг."
+      },
+      "not": {
+        "en": "Strong magnetism fits it, but plain magnetic rock fits that too, so magnetism alone does not show this deposit.",
+        "mn": "Хүчтэй соронзон шинж үүнд тохирох боловч энгийн соронзон чулуулаг ч мөн тохирох тул зөвхөн соронзон шинж энэ ордыг харуулахгүй."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "polymetallic_vein",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "polymetallic_vein"},
+      "term": {"mn": "Олон металлын судал"},
+      "aliases": {"en": [], "mn": ["Олон металлын судал"]},
+      "what": {
+        "en": "Silver, lead and zinc, sometimes with copper, in steep veins or in flat sheets that replaced beds.",
+        "mn": "Эгц судлууд эсвэл давхаргыг орлосон хавтгай давхаргууд дахь мөнгө, хар тугалга, цайр, заримдаа зэс."
+      },
+      "why": {
+        "en": "Veins are narrow but long, so they are looked for as thin, steep, chargeable bodies with little or no magnetism.",
+        "mn": "Судлууд нарийн боловч урт тул тэдгээрийг нимгэн, эгц, цэнэглэгдэх, соронзон шинж бага буюу огт байхгүй биетүүд байдлаар хайдаг."
+      },
+      "not": {
+        "en": "A body that fits it is not a vein found, and an inversion model blurs a narrow vein into a wider, weaker body.",
+        "mn": "Үүнд тохирсон биет нь олдсон судал биш бөгөөд урвуу бодлогын загвар нарийн судлыг илүү өргөн, сул биет болгон бүдгэрүүлдэг."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "epithermal_ag_au",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "epithermal_ag_au"},
+      "term": {"mn": "Эпитермал Ag-Au"},
+      "aliases": {"en": [], "mn": ["Эпитермал Ag-Au"]},
+      "what": {
+        "en": "Gold and silver in quartz veins laid down by hot water not far below the ancient ground surface.",
+        "mn": "Эртний газрын гадаргаас төдийлөн гүн биш хэсэгт халуун усаар тогтсон кварцын судлууд дахь алт ба мөнгө."
+      },
+      "why": {
+        "en": "It is looked for as steep veins along faults, often resistive and only weakly chargeable, where alteration has removed the rock's magnetism.",
+        "mn": "Үүнийг хагарлын дагуух эгц судлууд, ихэвчлэн эсэргүүцэл ихтэй, сул цэнэглэгдэх, хувирал чулуулгийн соронзон шинжийг арилгасан газар байдлаар хайдаг."
+      },
+      "not": {
+        "en": "A body that fits it is not a vein found; whether it holds gold or silver only drilling and assays can tell.",
+        "mn": "Үүнд тохирсон биет нь олдсон судал биш; алт, мөнгө агуулах эсэхийг зөвхөн өрөмдлөг ба шинжилгээ тогтооно."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "greisen",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "greisen"},
+      "term": {"mn": "Грейзен Sn-W"},
+      "aliases": {"en": [], "mn": []},
+      "what": {
+        "en": "Tin and tungsten in the top of a granite that hot fluids turned into a rock of quartz and mica.",
+        "mn": "Халуун уусмал кварц ба гялтгануурын чулуулаг болгон хувиргасан боржингийн дээд хэсэг дэх цагаан тугалга, вольфрам."
+      },
+      "why": {
+        "en": "It is looked for at the top of a non-magnetic granite, as a small body that is chargeable and resistive.",
+        "mn": "Үүнийг соронзон биш боржингийн оройд, цэнэглэгдэх бөгөөд эсэргүүцэл ихтэй жижиг биет байдлаар хайдаг."
+      },
+      "not": {
+        "en": "A body that fits it is not a greisen found; greisen is told from other altered granite only by its rock and assays.",
+        "mn": "Үүнд тохирсон биет нь олдсон грейзен биш; грейзенийг бусад хувирсан боржингоос зөвхөн чулуулаг ба шинжилгээгээр нь ялгана."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "intrusion_related_gold",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "intrusion_related_gold"},
+      "term": {"mn": "Интрузитэй холбоотой Au"},
+      "aliases": {"en": [], "mn": ["Интрузитэй холбоотой Au"]},
+      "what": {
+        "en": "Gold in thin, closely spaced quartz veins in and above the top of a granite that is poor in magnetite.",
+        "mn": "Магнетит багатай боржингийн орой ба түүний дээд хэсэгт орших нарийн, ойр ойрхон зэрэгцсэн кварцын судлууд дахь алт."
+      },
+      "why": {
+        "en": "It is looked for as weakly magnetic granite with chargeable, pyrrhotite-bearing rock around it.",
+        "mn": "Үүнийг сул соронзон боржин, түүнийг хүрээлсэн пирротин агуулсан цэнэглэгдэх чулуулагтай байдлаар хайдаг."
+      },
+      "not": {
+        "en": "A body that fits it is not gold found; the veins hold little sulphide, so the gold itself barely shows in a survey.",
+        "mn": "Үүнд тохирсон биет нь олдсон алт биш; судлууд бага сульфидтэй тул алт өөрөө хэмжилтэд бараг илэрдэггүй."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "cu_zn_vms",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "cu_zn_vms"},
+      "term": {"mn": "Cu-Zn массив сульфид"},
+      "aliases": {"en": [], "mn": ["Cu-Zn массив сульфид"]},
+      "what": {
+        "en": "Copper and zinc in lenses of almost solid sulphide minerals laid down on an ancient sea floor by volcanic hot springs.",
+        "mn": "Галт уулын халуун рашаанаар эртний далайн ёроолд тогтсон, бараг цул сульфид эрдсийн линзүүд дэх зэс ба цайр."
+      },
+      "why": {
+        "en": "It is looked for as flat or folded lenses that are strongly chargeable and conductive, and magnetic where they hold pyrrhotite or magnetite.",
+        "mn": "Үүнийг хүчтэй цэнэглэгдэх, цахилгаан сайн дамжуулах, пирротин эсвэл магнетит агуулсан бол соронзон, хавтгай эсвэл атираат линзүүд байдлаар хайдаг."
+      },
+      "not": {
+        "en": "VMS stands for volcanogenic massive sulphide, a type of deposit; a body that fits it is not massive sulphide found.",
+        "mn": "VMS нь галт уулын гаралтай массив сульфид гэсэн ордын төрлийн товчлол; үүнд тохирсон биет нь олдсон массив сульфид биш."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "pyritic_replacement",
+      "group": "deposit_models",
+      "scientific": true,
+      "refers": {"deposit_model": "pyritic_silicified_replacement"},
+      "term": {"mn": "Пириттэй орлуулалт"},
+      "aliases": {"en": [], "mn": ["Пириттэй орлуулалт"]},
+      "what": {
+        "en": "Silver and gold, with lead and zinc, spread through beds that hot fluids turned to silica and pyrite, often far out from an intrusion.",
+        "mn": "Халуун уусмал цахиур ба пирит болгон хувиргасан давхаргуудад тархсан мөнгө, алт, хар тугалга, цайр бөгөөд ихэвчлэн интрузиваас алслагдсан байдаг."
+      },
+      "why": {
+        "en": "It is looked for as flat or gently dipping sheets that are chargeable and resistive, where the rock has lost its magnetism.",
+        "mn": "Үүнийг цэнэглэгдэх бөгөөд эсэргүүцэл ихтэй, чулуулаг нь соронзон шинжээ алдсан, хавтгай эсвэл зөөлөн налуу давхаргууд байдлаар хайдаг."
+      },
+      "not": {
+        "en": "Pyrite is chargeable and common in barren rock too, so a chargeable body that fits this model does not by that show silver or gold.",
+        "mn": "Пирит цэнэглэгдэх бөгөөд хүдэржилтгүй чулуулагт ч түгээмэл байдаг тул энэ загварт тохирсон цэнэглэгдэх биет мөнгө, алт агуулахыг үүгээр харуулахгүй."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_models.py", "products/model_names.py"]}
+      },
+      "shown": ["view", "products/model_names.py"],
+      "review": "draft"
+    },
+    {
+      "id": "inversion",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Inversion", "mn": "Урвуу бодлого"},
+      "aliases": {
+        "en": ["inversion", "inversions", "inversion model", "inversion models"],
+        "mn": ["урвуу бодлого"]
+      },
+      "what": {
+        "en": "A calculation that works back from readings taken at the surface or from the air to a 3-D model of the ground that would give those readings.",
+        "mn": "Газрын гадарга дээр эсвэл агаараас авсан хэмжилтээс эргэн тооцож, тэдгээр хэмжилтийг өгөх газрын 3D загварыг гаргах тооцоо."
+      },
+      "why": {
+        "en": "Every shell and anomaly body in the view is a piece of an inversion model, so the bodies are only as good as the readings and settings behind it.",
+        "mn": "Харагдац дахь бүрхүүл, гажлын биет бүр урвуу бодлогын загварын хэсэг тул биетүүд түүний ард байгаа хэмжилт ба тохиргооноос илүү сайн байж чадахгүй."
+      },
+      "not": {
+        "en": "An inversion model is one of many models that fit the same readings, not a picture of the rock, and it is smooth where the rock may change sharply.",
+        "mn": "Урвуу бодлогын загвар нь ижил хэмжилтэд тохирох олон загварын нэг бөгөөд чулуулгийн зураг биш, чулуулаг огцом өөрчлөгддөг газарт ч жигд байдаг."
+      },
+      "more": {
+        "en": "Because many models fit the same readings, the inversion chooses a smooth one; its sensitivity ensemble runs it again with other settings to show which parts stay.",
+        "mn": "Ижил хэмжилтэд олон загвар тохирдог тул урвуу бодлого жигд загварыг сонгоно; мэдрэмжийн ансамбль түүнийг өөр тохиргоотойгоор дахин бодож аль хэсэг нь тогтвортой болохыг харуулна."
+      },
+      "basis": {
+        "published": [
+          "Li, Y. and Oldenburg, D.W. (1996). 3-D inversion of magnetic data. Geophysics 61(2), 394-408.",
+          "Li, Y. and Oldenburg, D.W. (2000). 3-D inversion of induced polarization data. Geophysics 65(6), 1931-1945."
+        ],
+        "pipeline": {"architecture": ["Magnetic processing", "DC/IP processing"]}
+      },
+      "shown": ["view", "products/inversion_figures.py"],
+      "review": "draft"
+    },
+    {
+      "id": "model_cell",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Model cell", "mn": "Загварын нүд"},
+      "aliases": {
+        "en": ["model cell", "model cells"],
+        "mn": ["загварын нүд"]
+      },
+      "what": {
+        "en": "One of the equal blocks an inversion divides the ground into, each given one value of the property it models.",
+        "mn": "Урвуу бодлого газрыг хуваадаг ижил хэмжээтэй блокуудын нэг бөгөөд тус бүрд загварчилж буй шинж чанарын нэг утга өгнө."
+      },
+      "why": {
+        "en": "Volumes, depths and the bodies themselves are counted on the cells, so a body is never finer than its cells.",
+        "mn": "Эзлэхүүн, гүн болон биетүүдийг өөрсдийг нь нүднүүд дээр тоолдог тул биет нүднээсээ нарийн байж чадахгүй."
+      },
+      "not": {
+        "en": "A cell's value is the model's one figure for the whole block, not a measurement made there.",
+        "mn": "Нүдний утга нь бүхэл блокийн загварын нэг утга бөгөөд тэнд хийсэн хэмжилт биш."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Drawing standard of the 3-D view", "Body inventory"], "code": ["products/scene_compose.py"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "depth_of_investigation",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Depth of investigation", "mn": "Судалгааны гүн"},
+      "aliases": {
+        "en": ["depth of investigation", "DOI"],
+        "mn": ["судалгааны гүн"]
+      },
+      "what": {
+        "en": "The depth below which a survey's readings barely shape its model, so the model there shows the inversion's assumptions more than the ground.",
+        "mn": "Хэмжилт загварыг бараг тодорхойлохоо больдог гүн бөгөөд түүнээс доош загвар газрыг бус урвуу бодлогын таамаглалыг илүү харуулна."
+      },
+      "why": {
+        "en": "Cells beyond it are drawn faint and never make a body, since the readings constrain them too weakly.",
+        "mn": "Түүнээс цаашх нүднүүдийг бүдгээр зурж, хэзээ ч биет болгохгүй, учир нь хэмжилт тэдгээрийг хангалттай тодорхойлдоггүй."
+      },
+      "not": {
+        "en": "It is not the depth below which there is nothing: rock and metal may lie deeper, unseen by this survey.",
+        "mn": "Энэ нь түүнээс доош юу ч байхгүй гүн биш: чулуулаг, металл илүү гүнд, энэ хэмжилтэд харагдахгүй байж болно."
+      },
+      "more": {
+        "en": "The pipeline judges each cell by how strongly the readings, weighed by their errors, respond to it, ranked within the model's own core; the measure is that of Christiansen and Auken (2012). On an IP section it is the thin black line.",
+        "mn": "Нүд бүрийг алдаагаар нь жинлэсэн хэмжилт түүнд хэр хүчтэй хариу үзүүлэхээр, загварын өөрийн цөм дотор эрэмбэлж үнэлнэ; хэмжүүр нь Christiansen, Auken (2012)-ийнх. ӨТ огтлол дээр энэ нь нарийн хар шугам."
+      },
+      "basis": {
+        "published": [
+          "Christiansen, A.V. and Auken, E. (2012). A global measure for depth of investigation. Geophysics 77(4), WB171-WB177.",
+          "Oldenburg, D.W. and Li, Y. (1999). Estimating depth of investigation in DC resistivity and IP surveys. Geophysics 64(2), 403-416."
+        ],
+        "pipeline": {"architecture": ["Depth of investigation"], "code": ["core/sensitivity_doi.py"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "residual_tmi",
+      "group": "geophysics",
+      "scientific": true,
+      "refers": {"magnetic_grid": "residual_tmi"},
+      "term": {"mn": "Үлдэгдэл бүрэн соронзон орны эрчим"},
+      "aliases": {
+        "en": ["TMI anomaly", "residual field"],
+        "mn": ["үлдэгдэл бүрэн соронзон орны эрчим"]
+      },
+      "what": {
+        "en": "The strength of the Earth's magnetic field as measured, less the part that comes from deep in the Earth, leaving what the rocks near the surface add.",
+        "mn": "Хэмжсэн дэлхийн соронзон орны эрчмээс дэлхийн гүнээс үүсэх хэсгийг хасаж, гадаргын ойролцоох чулуулгийн нэмэрийг үлдээсэн хэмжигдэхүүн."
+      },
+      "why": {
+        "en": "Rocks rich in magnetite raise or lower it, so its highs and lows map where such rocks lie.",
+        "mn": "Магнетит ихтэй чулуулаг үүнийг өсгөж эсвэл бууруулдаг тул түүний өндөр, бага утгууд ийм чулуулаг хаана байгааг зурагладаг."
+      },
+      "not": {
+        "en": "A magnetic high is not ore: many plain rocks are magnetic, and many deposits are not.",
+        "mn": "Соронзон өндөр утга нь хүдэр биш: олон энгийн чулуулаг соронзон байдаг, олон орд соронзон биш байдаг."
+      },
+      "more": {
+        "en": "TMI stands for total magnetic intensity. The part from deep in the Earth is the IGRF model of the main field, and the residual is given in nanotesla (nT).",
+        "mn": "TMI нь бүрэн соронзон орны эрчим (total magnetic intensity)-ийн товчлол. Дэлхийн гүнээс үүсэх хэсэг нь үндсэн орны IGRF загвар бөгөөд үлдэгдлийг нанотесла (nT)-гаар өгнө."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["2-D grids and map sheets"], "code": ["core/magnetics/interpretation.py"]}
+      },
+      "shown": ["view", "products/magnetic_maps.py", "products/inversion_figures.py"],
+      "review": "draft"
+    },
+    {
+      "id": "reduced_to_pole",
+      "group": "geophysics",
+      "scientific": true,
+      "refers": {"magnetic_grid": "reduced_to_pole"},
+      "term": {"mn": "Туйлд шилжүүлсэн орон"},
+      "aliases": {
+        "en": ["reduction to the pole"],
+        "mn": ["туйлд шилжүүлсэн"]
+      },
+      "what": {
+        "en": "The magnetic map recalculated as if it had been measured at the magnetic pole, so that each anomaly lies straight over the rock that causes it.",
+        "mn": "Соронзон зургийг соронзон туйл дээр хэмжсэн мэт дахин тооцсон хувилбар бөгөөд гажил бүр түүнийг үүсгэсэн чулуулгийн яг дээр байрлана."
+      },
+      "why": {
+        "en": "Away from the pole an anomaly is shifted and paired with a low beside it; this map puts the high back over its source.",
+        "mn": "Туйлаас хол газарт гажил шилжиж, хажуудаа бага утгатай хос болдог; энэ зураг өндөр утгыг эх үүсвэрийнх нь дээр буцааж байрлуулна."
+      },
+      "not": {
+        "en": "It assumes the rocks are magnetised along today's field; where they keep an older magnetisation, an anomaly can still be out of place.",
+        "mn": "Энэ нь чулуулгийг одоогийн орны дагуу соронзлогдсон гэж үздэг; эртний соронзлолоо хадгалсан газарт гажил буруу байрлалтай хэвээр байж болно."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["2-D grids and map sheets"], "code": ["core/magnetics/interpretation.py"]}
+      },
+      "shown": ["view", "products/magnetics_package_notes.py", "products/color_ramps.py"],
+      "review": "draft"
+    },
+    {
+      "id": "tilt_derivative",
+      "group": "geophysics",
+      "scientific": true,
+      "refers": {"magnetic_grid": "tilt_derivative"},
+      "term": {"mn": "Хазайлтын уламжлал"},
+      "aliases": {
+        "en": [],
+        "mn": ["хазайлтын уламжлал"]
+      },
+      "what": {
+        "en": "A map made from the magnetic field that is positive over magnetic rocks, negative beside them and near zero at their edges, whatever their strength.",
+        "mn": "Соронзон орноос гаргасан зураг бөгөөд хүч чадлаас үл хамааран соронзон чулуулгийн дээр эерэг, хажууд нь сөрөг, захад нь тэгтэй ойролцоо байна."
+      },
+      "why": {
+        "en": "It shows the outlines of weakly and strongly magnetic rocks alike, which helps trace contacts and faults.",
+        "mn": "Сул ба хүчтэй соронзон чулуулгийн хүрээг адилхан харуулдаг тул хил зааг, хагарлыг мөрдөхөд тусална."
+      },
+      "not": {
+        "en": "Its zero line is an estimate of an edge from the field, not a mapped contact or fault.",
+        "mn": "Түүний тэг шугам нь соронзон орноос тооцсон захын үнэлгээ бөгөөд зураглагдсан хил зааг эсвэл хагарал биш."
+      },
+      "more": {
+        "en": "It is an angle, given in degrees from -90 to 90.",
+        "mn": "Энэ нь өнцөг бөгөөд -90-ээс 90 хүртэл градусаар өгнө."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["2-D grids and map sheets"], "code": ["core/magnetics/interpretation.py"]}
+      },
+      "shown": ["view", "products/geology_sheets.py"],
+      "review": "draft"
+    },
+    {
+      "id": "magnetic_susceptibility",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Magnetic susceptibility", "mn": "Соронзон мэдрэх чадвар"},
+      "aliases": {
+        "en": ["magnetic susceptibility", "susceptibility"],
+        "mn": ["соронзон мэдрэх чадвар"]
+      },
+      "what": {
+        "en": "How strongly a rock becomes magnetic in the Earth's field, set mostly by how much magnetite it holds.",
+        "mn": "Чулуулаг дэлхийн соронзон оронд хэр хүчтэй соронзлогдохыг илэрхийлэх шинж бөгөөд голчлон агуулсан магнетитын хэмжээгээр тодорхойлогдоно."
+      },
+      "why": {
+        "en": "The magnetic inversions model it, and a body of high susceptibility can mark magnetite-rich rock such as some skarns and porphyry cores.",
+        "mn": "Соронзон урвуу бодлого үүнийг загварчилдаг бөгөөд өндөр мэдрэх чадвартай биет нь зарим скарн, порфирын цөм зэрэг магнетит ихтэй чулуулгийг тэмдэглэж болно."
+      },
+      "not": {
+        "en": "High susceptibility shows magnetite, not copper or gold, and most magnetic rock holds no deposit.",
+        "mn": "Өндөр мэдрэх чадвар нь зэс, алтыг бус магнетитыг харуулах бөгөөд ихэнх соронзон чулуулагт орд байдаггүй."
+      },
+      "more": {
+        "en": "It has no unit and is given in the SI system.",
+        "mn": "Энэ нь нэгжгүй хэмжигдэхүүн бөгөөд SI системээр өгнө."
+      },
+      "basis": {
+        "published": [
+          "Telford, W.M., Geldart, L.P. and Sheriff, R.E. (1990). Applied Geophysics, 2nd edition. Cambridge University Press, chapter 3.",
+          "Clark, D.A. (2014). Magnetic effects of hydrothermal alteration in porphyry copper and iron-oxide copper-gold systems: a review. Tectonophysics 624-625, 46-65."
+        ],
+        "pipeline": {"architecture": ["Magnetic processing"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "magnetisation_amplitude",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Magnetisation amplitude (MVI)", "mn": "Соронзлолын далайц (MVI)"},
+      "aliases": {
+        "en": ["magnetisation amplitude", "MVI"],
+        "mn": ["соронзлолын далайц"]
+      },
+      "what": {
+        "en": "The strength of magnetisation from an inversion that lets each cell be magnetised in any direction, not only along today's field.",
+        "mn": "Нүд бүрийг зөвхөн одоогийн орны дагуу бус дурын чиглэлд соронзлогдохыг зөвшөөрдөг урвуу бодлогоос гарсан соронзлолын хүч."
+      },
+      "why": {
+        "en": "Rocks that keep an older magnetisation are placed better by it than by a susceptibility model.",
+        "mn": "Эртний соронзлолоо хадгалсан чулуулгийг мэдрэх чадварын загвараас илүү зөв байрлуулдаг."
+      },
+      "not": {
+        "en": "It is a model, not a measured rock property; MVI stands for magnetisation vector inversion.",
+        "mn": "Энэ нь загвар бөгөөд хэмжсэн чулуулгийн шинж биш; MVI нь соронзлолын векторын урвуу бодлого (magnetisation vector inversion)-ын товчлол."
+      },
+      "basis": {
+        "published": ["Ellis, R.G., de Wet, B. and Macleod, I.N. (2012). Inversion of magnetic data from remanent and induced sources. ASEG Extended Abstracts 2012, 1-4."],
+        "pipeline": {"architecture": ["Magnetic processing"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "chargeability",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Chargeability", "mn": "Цэнэгжих чадвар"},
+      "aliases": {
+        "en": ["chargeability", "chargeable"],
+        "mn": ["цэнэгжих чадвар", "цэнэглэгдэх", "цэнэглэгдэлт"]
+      },
+      "what": {
+        "en": "How much electric charge rock stores for a moment when a current passed through it is switched off.",
+        "mn": "Чулуулгаар дамжуулсан гүйдлийг таслахад чулуулаг хэр их цахилгаан цэнэгийг богино хугацаанд хадгалахыг илэрхийлэх шинж."
+      },
+      "why": {
+        "en": "Sulphide minerals such as pyrite and chalcopyrite raise it, so a chargeable body can mark sulphide-bearing rock.",
+        "mn": "Пирит, халькопирит зэрэг сульфид эрдсүүд үүнийг өсгөдөг тул цэнэглэгдэх биет сульфид агуулсан чулуулгийг тэмдэглэж болно."
+      },
+      "not": {
+        "en": "A chargeable body is not necessarily ore: pyrite with no metal of value, graphite and some clays are chargeable too.",
+        "mn": "Цэнэглэгдэх биет заавал хүдэр байх албагүй: үнэ цэнэтэй металлгүй пирит, графит, зарим шавар ч цэнэглэгдэх чадвартай."
+      },
+      "more": {
+        "en": "It is given in millivolts per volt (mV/V). The chargeable threshold drawn on an IP section is the level its run counts as chargeable.",
+        "mn": "Үүнийг милливольт/вольт (mV/V)-оор өгнө. ӨТ огтлол дээр зурсан цэнэглэгдэлтийн босго нь ажиллагааны цэнэглэгдэх гэж тооцох түвшин юм."
+      },
+      "basis": {
+        "published": [
+          "Seigel, H.O. (1959). Mathematical formulation and type curves for induced polarization. Geophysics 24, 547-565.",
+          "Telford, W.M., Geldart, L.P. and Sheriff, R.E. (1990). Applied Geophysics, 2nd edition. Cambridge University Press, chapter 9."
+        ],
+        "pipeline": {"architecture": ["DC/IP processing"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "induced_polarisation",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Induced polarisation (IP)", "mn": "Өдөөгдсөн туйлшрал (ӨТ)"},
+      "aliases": {
+        "en": ["IP", "induced polarisation"],
+        "mn": ["өдөөгдсөн туйлшрал", "ӨТ"]
+      },
+      "what": {
+        "en": "A survey that passes electric current into the ground and measures how the ground stores and releases charge, giving chargeability and resistivity.",
+        "mn": "Газарт цахилгаан гүйдэл дамжуулж, газар цэнэгийг хэрхэн хуримтлуулж, буцааж ялгаруулахыг хэмждэг судалгаа бөгөөд цэнэгжих чадвар ба хувийн цахилгаан эсэргүүцлийг өгнө."
+      },
+      "why": {
+        "en": "It is how the pipeline sees sulphide-bearing rock below the surface.",
+        "mn": "Энэ нь гадаргаас доорх сульфид агуулсан чулуулгийг илрүүлэх гол арга."
+      },
+      "not": {
+        "en": "IP readings are not samples: they measure electrical behaviour, which sulphides, clays, graphite and water all affect.",
+        "mn": "ӨТ-ийн хэмжилт нь дээж биш: сульфид, шавар, графит, ус бүгд нөлөөлдөг цахилгаан шинжийг хэмждэг."
+      },
+      "basis": {
+        "published": ["Telford, W.M., Geldart, L.P. and Sheriff, R.E. (1990). Applied Geophysics, 2nd edition. Cambridge University Press, chapter 9."],
+        "pipeline": {"architecture": ["DC/IP processing"]}
+      },
+      "shown": ["view", "products/ip_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "resistivity",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Resistivity", "mn": "Хувийн цахилгаан эсэргүүцэл"},
+      "aliases": {
+        "en": ["resistivity", "resistive", "conductivity", "conductive"],
+        "mn": ["хувийн цахилгаан эсэргүүцэл", "хувийн эсэргүүцэл", "эсэргүүцэл ихтэй", "цахилгаан дамжуулах чанар", "дамжуулагч"]
+      },
+      "what": {
+        "en": "How strongly rock resists an electric current; conductivity is the same property turned round, how easily current flows.",
+        "mn": "Чулуулаг цахилгаан гүйдлийг хэр хүчтэй эсэргүүцэхийг илэрхийлэх шинж; цахилгаан дамжуулах чанар нь эсрэгээрээ, гүйдэл хэр амархан урсахыг илэрхийлнэ."
+      },
+      "why": {
+        "en": "Massive sulphides, graphite and wet clay conduct well while quartz-rich and silicified rock resists, so it helps tell chargeable bodies apart.",
+        "mn": "Массив сульфид, графит, нойтон шавар сайн дамжуулдаг бол кварц ихтэй, цахиуржсан чулуулаг эсэргүүцэл ихтэй байдаг тул цэнэглэгдэх биетүүдийг ялгахад тусална."
+      },
+      "not": {
+        "en": "Low resistivity does not mean ore: water in fractures and clay lower it as well.",
+        "mn": "Бага эсэргүүцэл хүдэр гэсэн үг биш: ан цав дахь ус болон шавар ч үүнийг бууруулдаг."
+      },
+      "more": {
+        "en": "Resistivity is given in ohm-metres. A joint 3-D IP model draws its chargeable ground split into conductive and resistive by it.",
+        "mn": "Хувийн эсэргүүцлийг ом-метрээр өгнө. Хамтарсан 3D ӨТ загвар цэнэглэгдэх бүсээ үүгээр дамжуулагч ба эсэргүүцэл ихтэй гэж хуваан зурна."
+      },
+      "basis": {
+        "published": ["Telford, W.M., Geldart, L.P. and Sheriff, R.E. (1990). Applied Geophysics, 2nd edition. Cambridge University Press, chapter 8."],
+        "pipeline": {"architecture": ["DC/IP processing"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "ip_section",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "IP section", "mn": "ӨТ огтлол"},
+      "aliases": {
+        "en": ["IP section", "IP sections"],
+        "mn": ["ӨТ огтлол", "ӨТ-ийн огтлол"]
+      },
+      "what": {
+        "en": "A vertical slice of the ground under one IP survey line, coloured by the chargeability or resistivity its inversion gives along it.",
+        "mn": "Нэг ӨТ хэмжилтийн шугамын доорх газрын босоо огтлол бөгөөд урвуу бодлогын өгсөн цэнэгжих чадвар эсвэл хувийн эсэргүүцлээр будсан."
+      },
+      "why": {
+        "en": "It shows how deep a line's chargeable ground goes, with its depth of investigation and its chargeable threshold drawn on it.",
+        "mn": "Шугамын цэнэглэгдэх бүс хэр гүн үргэлжилж байгааг судалгааны гүн ба цэнэглэгдэлтийн босготой нь хамт харуулна."
+      },
+      "not": {
+        "en": "A section shows the model under its own line only; the ground between lines is not measured by it.",
+        "mn": "Огтлол нь зөвхөн өөрийн шугамын доорх загварыг харуулна; шугамуудын хоорондох газрыг тэр хэмжээгүй."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["DC/IP processing", "DC/IP section package"], "code": ["products/ip_section_display.py"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "sensitivity_ensemble",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Sensitivity ensemble", "mn": "Мэдрэмжийн ансамбль"},
+      "aliases": {
+        "en": ["sensitivity ensemble", "ensemble"],
+        "mn": ["мэдрэмжийн ансамбл", "ансамбл"]
+      },
+      "what": {
+        "en": "The same inversion run several more times with the readings' errors and the model's smoothing set higher and lower, to see which parts of the model stay.",
+        "mn": "Хэмжилтийн алдаа ба загварын жигдрүүлэлтийг өндөр, бага болгон тохируулж нэг урвуу бодлогыг хэд хэдэн удаа дахин бодож, загварын аль хэсэг тогтвортой болохыг харах арга."
+      },
+      "why": {
+        "en": "Parts of a body that every member draws are well supported by the readings; parts only some members draw are not.",
+        "mn": "Ансамблийн бүх гишүүний зурсан биетийн хэсэг хэмжилтээр сайн батлагдсан, зөвхөн зарим гишүүний зурсан хэсэг тийм биш."
+      },
+      "not": {
+        "en": "The members are chosen variations, not random draws, so the share of members that draw a cell is not a probability.",
+        "mn": "Гишүүд нь санамсаргүй сонголт биш, зориуд сонгосон хувилбарууд тул нүдийг зурсан гишүүдийн хувь нь магадлал биш."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Body inventory", "Drawing standard of the 3-D view"], "code": ["products/scene_certainty.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "certain_core",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Certain core", "mn": "Тодорхой цөм"},
+      "aliases": {
+        "en": ["certain core"],
+        "mn": ["тодорхой цөм"]
+      },
+      "what": {
+        "en": "The part of a shell that every member of its sensitivity ensemble draws at the shell's level.",
+        "mn": "Мэдрэмжийн ансамблийн бүх гишүүн бүрхүүлийн түвшинд зурдаг бүрхүүлийн хэсэг."
+      },
+      "why": {
+        "en": "It is the ground the model shows however its uncertain settings are chosen.",
+        "mn": "Энэ нь загварын тодорхой бус тохиргоог яаж ч сонгосон загварт харагдах газар юм."
+      },
+      "not": {
+        "en": "Certain here means stable across the ensemble, not certain to hold a deposit or even the rock it suggests.",
+        "mn": "Энд тодорхой гэдэг нь ансамбль даяар тогтвортой гэсэн утгатай бөгөөд орд, бүр санал болгож буй чулуулаг нь байх нь тодорхой гэсэн үг биш."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Drawing standard of the 3-D view"], "code": ["products/scene_certainty.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "widest_extent",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Widest extent", "mn": "Хамгийн өргөн хүрээ"},
+      "aliases": {
+        "en": ["widest extent"],
+        "mn": ["хамгийн өргөн хүрээ"]
+      },
+      "what": {
+        "en": "The ground that at least one member of its sensitivity ensemble draws at the shell's level.",
+        "mn": "Мэдрэмжийн ансамблийн дор хаяж нэг гишүүн бүрхүүлийн түвшинд зурдаг газар."
+      },
+      "why": {
+        "en": "It shows how far a body could reach if the model's uncertain settings were chosen differently.",
+        "mn": "Загварын тодорхой бус тохиргоог өөрөөр сонговол биет хэр хол хүрч болохыг харуулна."
+      },
+      "not": {
+        "en": "The body is not that large: this is the outer limit the models allow, not an estimate of its size.",
+        "mn": "Биет тийм том биш: энэ нь загваруудын зөвшөөрөх гадна хязгаар бөгөөд хэмжээний үнэлгээ биш."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Drawing standard of the 3-D view"], "code": ["products/scene_certainty.py"]}
+      },
+      "shown": ["view"],
+      "review": "draft"
+    },
+    {
+      "id": "coincidence",
+      "group": "geophysics",
+      "scientific": true,
+      "term": {"en": "Coincidence volume", "mn": "Давхцлын эзлэхүүн"},
+      "aliases": {
+        "en": ["coincidence volume", "coincidence volumes", "coincidence", "magnetic and chargeable coincidence"],
+        "mn": ["давхцал", "давхцлын"]
+      },
+      "what": {
+        "en": "Ground that lies inside a magnetic body and a chargeable body at once.",
+        "mn": "Соронзон биет ба цэнэглэгдэх биетийн аль алиных нь дотор нэгэн зэрэг орших газар."
+      },
+      "why": {
+        "en": "Several deposit models expect magnetic and chargeable rock together, such as magnetite with sulphide in a skarn, so the overlap is worth a look.",
+        "mn": "Хэд хэдэн ордын загвар соронзон ба цэнэглэгдэх чулуулгийг хамт байхыг хүлээдэг, жишээ нь скарн дахь магнетит ба сульфид, тиймээс давхцал анхаарал татахуйц."
+      },
+      "not": {
+        "en": "Two methods agreeing does not show ore: one rock unit can be both magnetic and chargeable.",
+        "mn": "Хоёр аргын давхцал хүдрийг харуулахгүй: нэг чулуулгийн нэгж соронзон бөгөөд цэнэглэгдэх байж болно."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Drawing standard of the 3-D view"], "code": ["products/scene_coincidence.py"]}
+      },
+      "shown": ["view", "products/scene_coincidence.py"],
+      "review": "draft"
+    },
+    {
+      "id": "drill_calculation",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Drill calculation", "mn": "Өрөмдлөгийн тооцоо"},
+      "aliases": {
+        "en": ["drill calculation", "drill calculations"],
+        "mn": ["өрөмдлөгийн тооцоо", "өрмийн тооцоо"]
+      },
+      "what": {
+        "en": "The pipeline's calculation that weighs a licence's evidence over many plausible models of its ground, finds the target volumes and designs the holes and trenches that would test them.",
+        "mn": "Тусгай зөвшөөрлийн нотолгоог газрын олон боломжит загвар дээр жинлэж, зорилтот эзлэхүүнийг олж, тэдгээрийг шалгах цооног, сувгийг төлөвлөдөг тооцоо."
+      },
+      "why": {
+        "en": "Every proposed hole and trench in the view and in a drill package comes from a drill calculation run.",
+        "mn": "Харагдац болон өрөмдлөгийн багц дахь санал болгож буй цооног, суваг бүр өрөмдлөгийн тооцооны ажиллагаанаас гардаг."
+      },
+      "not": {
+        "en": "It proposes where to drill and what each hole should test; it does not predict that a hole will find metal, and its targets are exploration information under the JORC Code.",
+        "mn": "Энэ нь хаана өрөмдөж, цооног бүр юуг шалгахыг санал болгодог; цооног металл олно гэж таамаглахгүй бөгөөд түүний зорилтууд JORC кодын дагуу хайгуулын мэдээлэл юм."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Evidence combination and drill calculation"], "code": ["engine/workflows/drill_calculation.py"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "proposed_hole",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Proposed hole", "mn": "Санал болгож буй цооног"},
+      "aliases": {
+        "en": ["proposed hole", "proposed holes", "proposed drill hole", "proposed drill holes"],
+        "mn": ["санал болгож буй цооног", "санал болгож буй өрмийн цооног", "санал болгосон цооног"]
+      },
+      "what": {
+        "en": "A drill hole the drill calculation has designed but nobody has drilled, drawn along its planned straight path.",
+        "mn": "Өрөмдлөгийн тооцоогоор зураг төсөл гаргасан боловч хараахан өрөмдөөгүй цооног бөгөөд төлөвлөсөн шулуун чиглэлийн дагуу зурсан."
+      },
+      "why": {
+        "en": "Its details say what it is aimed at and what it is predicted to cross, which is what drilling it would test.",
+        "mn": "Дэлгэрэнгүй нь юу руу чиглэсэн, юуг дайрна гэж таамагласныг заадаг бөгөөд үүнийг өрөмдөж шалгана."
+      },
+      "not": {
+        "en": "Its path is a plan, not a survey, and its predicted intervals are forecasts over many plausible models, not rock that has been seen.",
+        "mn": "Түүний чиглэл нь хэмжилт биш төлөвлөгөө бөгөөд таамагласан интервалууд нь олон боломжит загвар дээрх таамаглал, харсан чулуулаг биш."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Evidence combination and drill calculation", "Drill design package"], "code": ["products/proposed_holes.py"]}
+      },
+      "shown": ["view", "products/proposed_holes.py"],
+      "review": "draft"
+    },
+    {
+      "id": "target_volume",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Target volume", "mn": "Зорилтот эзлэхүүн"},
+      "aliases": {
+        "en": ["target volume", "target hole", "target holes"],
+        "mn": ["зорилтот эзлэхүүн", "зорилтот цооног"]
+      },
+      "what": {
+        "en": "Ground the drill calculation finds favourable in enough of its many plausible models of the licence to be worth aiming a hole at.",
+        "mn": "Өрөмдлөгийн тооцоо тусгай зөвшөөрлийн олон боломжит загварын хангалттай олонд нь таатай гэж үзсэн, цооног чиглүүлэх нь зүйтэй газар."
+      },
+      "why": {
+        "en": "Target holes are aimed at it; the other kinds of hole are proposed beside the targets or where there are none.",
+        "mn": "Зорилтот цооногуудыг түүн рүү чиглүүлдэг; бусад төрлийн цооногийг зорилтуудын хажуугаар эсвэл зорилт байхгүй газар санал болгоно."
+      },
+      "not": {
+        "en": "A target is ground worth testing, not a deposit, and a target hole can miss mineralisation that is there.",
+        "mn": "Зорилт нь шалгах нь зүйтэй газар бөгөөд орд биш, зорилтот цооног байгаа эрдэсжилтийг алгасаж болно."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Evidence combination and drill calculation"], "code": ["core/drilling/hole_tiers.py"]}
+      },
+      "shown": ["view", "products/drill_package_tiers.py"],
+      "review": "draft"
+    },
+    {
+      "id": "predicted_interval",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Predicted target interval", "mn": "Таамагласан зорилтот интервал"},
+      "aliases": {
+        "en": ["predicted target interval", "predicted intervals"],
+        "mn": ["таамагласан зорилтот интервал", "таамагласан интервал"]
+      },
+      "what": {
+        "en": "The stretch of a proposed hole's path where the hole is expected to be inside its target, as the plausible models place the target.",
+        "mn": "Боломжит загваруудын зорилтыг байрлуулснаар санал болгож буй цооног зорилт дотроо байх төлөвтэй чиглэлийн хэсэг."
+      },
+      "why": {
+        "en": "It is drawn as the wider sleeve on the hole and says at what depths to expect the target.",
+        "mn": "Үүнийг цооног дээр илүү өргөн ханцуйгаар зурдаг бөгөөд зорилтыг ямар гүнд хүлээхийг заана."
+      },
+      "not": {
+        "en": "It is a forecast, not logged rock: the hole may meet the target earlier, later or not at all.",
+        "mn": "Энэ нь таамаглал, бүртгэсэн чулуулаг биш: цооног зорилттой эрт, хожуу тааралдах эсвэл огт тааралдахгүй байж болно."
+      },
+      "more": {
+        "en": "It runs from the median entry to the median exit over the drill calculation's plausible models.",
+        "mn": "Энэ нь өрөмдлөгийн тооцооны боломжит загваруудын медиан орох цэгээс медиан гарах цэг хүртэл үргэлжилнэ."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Evidence combination and drill calculation"], "code": ["products/proposed_holes.py"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "near_miss",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Near miss", "mn": "Зорилтод ойртсон газар"},
+      "aliases": {
+        "en": ["near miss", "near misses", "near-miss hole", "near-miss holes", "NM"],
+        "mn": ["зорилтод ойртсон газар"]
+      },
+      "what": {
+        "en": "Ground that came close to being a target in the drill calculation without clearing its bar; its holes and trenches carry NM in their ids.",
+        "mn": "Өрөмдлөгийн тооцоонд зорилт болоход ойртсон боловч босгыг давж чадаагүй газар; түүний цооног, сувгийн дугаарт NM орно."
+      },
+      "why": {
+        "en": "A near miss still gets a hole at any depth, so promising ground is tested even when no target clears the bar.",
+        "mn": "Зорилтод ойртсон газарт гүнээс үл хамааран цооног санал болгодог тул аль ч зорилт босгыг давахгүй байсан ч ирээдүйтэй газрыг шалгана."
+      },
+      "not": {
+        "en": "A near-miss hole is not a target hole, and its ground is not a smaller deposit but ground the plausible models disagree about.",
+        "mn": "Зорилтод ойртсон газрын цооног нь зорилтот цооног биш бөгөөд түүний газар жижиг орд биш, харин боломжит загварууд санал зөрсөн газар юм."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Evidence combination and drill calculation"], "code": ["core/drilling/hole_tiers.py"]}
+      },
+      "shown": ["view", "products/drill_package_tiers.py"],
+      "review": "draft"
+    },
+    {
+      "id": "deposit_body_hole",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Deposit-body hole", "mn": "Ордын биетийн цооног"},
+      "aliases": {
+        "en": ["deposit-body hole", "deposit-body holes", "deposit-body trench", "DB"],
+        "mn": ["ордын биетийн цооног", "ордын биетийн сувг"]
+      },
+      "what": {
+        "en": "A hole proposed through an anomaly body that glows, brightest body first; its ids carry DB.",
+        "mn": "Гэрэлтэж буй гажлын биетийг дайруулан санал болгосон цооног бөгөөд хамгийн тод биетээс эхэлнэ; дугаарт нь DB орно."
+      },
+      "why": {
+        "en": "It tests a deposit model directly: what the hole finds in the body moves that model's weight up or down.",
+        "mn": "Энэ нь ордын загварыг шууд шалгана: цооногийн биетээс олсон зүйл тухайн загварын жинг өсгөж эсвэл бууруулна."
+      },
+      "not": {
+        "en": "It is not a target hole: it follows the deposit-hypothesis evidence rather than the drill calculation's targets, and a glowing body can be barren.",
+        "mn": "Энэ нь зорилтот цооног биш: өрөмдлөгийн тооцооны зорилтыг бус ордын таамаглалын нотолгоог дагадаг бөгөөд гэрэлтэж буй биет хүдэржилтгүй байж болно."
+      },
+      "more": {
+        "en": "A body whose run ranks barren ground first still gets a hole on its evidence, after the holes of the bodies whose run ranks a deposit model first. Where a glowing body comes within a trench's depth of the ground, it is trenched as well.",
+        "mn": "Ажиллагаа нь хүдэржилтгүй чулуулгийг нэгдүгээрт эрэмбэлсэн биетэд ч нотолгоонд нь үндэслэн цооног санал болгох бөгөөд ордын загварыг нэгдүгээрт эрэмбэлсэн биетүүдийн цооногийн дараа орно. Гэрэлтэж буй биет газрын гадаргаас сувгийн гүнд багтах бол түүнийг мөн сувгаар шалгана."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Evidence combination and drill calculation"], "code": ["core/drilling/body_holes.py", "core/interpretation/deposit_bands.py"]}
+      },
+      "shown": ["view", "products/drill_package_tiers.py"],
+      "review": "draft"
+    },
+    {
+      "id": "best_exploration_hole",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Best exploration hole", "mn": "Хамгийн сайн хайгуулын цооног"},
+      "aliases": {
+        "en": ["best exploration hole", "best exploration holes", "EX"],
+        "mn": ["хамгийн сайн хайгуулын цооног"]
+      },
+      "what": {
+        "en": "A hole aimed at the ground closest to being a target, proposed only where the calculation proposes no target, near-miss or deposit-body hole; its ids carry EX.",
+        "mn": "Зорилт болоход хамгийн ойр газар руу чиглэсэн цооног бөгөөд тооцоо зорилтот, зорилтод ойртсон газрын эсвэл ордын биетийн цооног санал болгоогүй үед л санал болгоно; дугаарт нь EX орно."
+      },
+      "why": {
+        "en": "It says where one hole would teach most when the evidence points nowhere in particular.",
+        "mn": "Нотолгоо тодорхой газар заахгүй үед нэг цооног хаана хамгийн их мэдээлэл өгөхийг заана."
+      },
+      "not": {
+        "en": "It is not a target: it is the best of weak options, and its ground may well be barren.",
+        "mn": "Энэ нь зорилт биш: сул сонголтуудын хамгийн сайн нь бөгөөд түүний газар хүдэржилтгүй байх магадлалтай."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Evidence combination and drill calculation"], "code": ["core/drilling/hole_tiers.py"]}
+      },
+      "shown": ["view", "products/drill_package_tiers.py"],
+      "review": "draft"
+    },
+    {
+      "id": "hole_class",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Hole class", "mn": "Цооногийн ангилал"},
+      "aliases": {
+        "en": ["resource hole", "exploration hole", "not worth drilling", "not worth digging"],
+        "mn": ["нөөцийн цооног", "хайгуулын цооног", "өрөмдөх үнэ цэнэгүй", "ухах үнэ цэнэгүй"]
+      },
+      "what": {
+        "en": "The hole-value run's verdict on a proposed hole: a resource hole, an exploration hole worth its cost for what it would teach, or not worth drilling.",
+        "mn": "Цооногийн үнэ цэнийн ажиллагааны санал болгож буй цооногт өгсөн дүгнэлт: нөөцийн цооног, мэдээллээрээ зардлаа нөхөх хайгуулын цооног, эсвэл өрөмдөх үнэ цэнэгүй."
+      },
+      "why": {
+        "en": "Holes are ranked by class first and then by the value of their information less their cost.",
+        "mn": "Цооногуудыг эхлээд ангиллаар, дараа нь мэдээллийн үнэ цэнээс зардлыг хассанаар эрэмбэлнэ."
+      },
+      "not": {
+        "en": "A resource hole is not a Mineral Resource, and an exploration hole in this sense is not the drill calculation's best exploration hole.",
+        "mn": "Нөөцийн цооног нь ашигт малтмалын баялаг биш бөгөөд энэ утгаараа хайгуулын цооног нь өрөмдлөгийн тооцооны хамгийн сайн хайгуулын цооног биш."
+      },
+      "more": {
+        "en": "A resource hole tests a target the deposit-value run already judges worth pursuing; an exploration hole tests no such target, and what it would teach is worth more than it costs.",
+        "mn": "Нөөцийн цооног нь ордын үнэ цэнийн ажиллагаа хөөцөлдөх үнэ цэнэтэй гэж аль хэдийн дүгнэсэн зорилтыг шалгана; хайгуулын цооног ийм зорилтыг шалгахгүй боловч өгөх мэдээлэл нь зардлаасаа илүү үнэтэй."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Value of drill holes"], "code": ["core/economics/information_value.py"]}
+      },
+      "shown": ["view", "products/drill_package_value.py"],
+      "review": "draft"
+    },
+    {
+      "id": "value_of_information",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Value of information", "mn": "Мэдээллийн үнэ цэнэ"},
+      "aliases": {
+        "en": ["value of information", "value of its information"],
+        "mn": ["мэдээллийн үнэ цэнэ"]
+      },
+      "what": {
+        "en": "How much a hole's result is expected to improve the decision about its target, in US dollars, before the hole's cost is taken off.",
+        "mn": "Цооногийн үр дүн зорилтын талаарх шийдвэрийг хэр сайжруулах төлөвтэйг ам.доллараар илэрхийлсэн дүн бөгөөд цооногийн зардлыг хасаагүй."
+      },
+      "why": {
+        "en": "A hole is worth drilling for what it teaches only where this value exceeds its cost.",
+        "mn": "Энэ үнэ цэнэ зардлаас давсан үед л цооногийг өгөх мэдээллийнх нь төлөө өрөмдөх нь зүйтэй."
+      },
+      "not": {
+        "en": "It is not the value of metal the hole might find, and the values of holes aimed at one target are alternatives, not to be added together.",
+        "mn": "Энэ нь цооногийн олж болох металлын үнэ цэнэ биш бөгөөд нэг зорилт руу чиглэсэн цооногуудын үнэ цэнэ нь бие биеэ орлох хувилбарууд тул нэмэхгүй."
+      },
+      "basis": {
+        "published": ["Eidsvik, J., Mukerji, T. and Bhattacharjya, D. (2015). Value of Information in the Earth Sciences. Cambridge University Press, chapters 3-4."],
+        "pipeline": {"architecture": ["Value of drill holes"], "code": ["core/economics/information_value.py"]}
+      },
+      "shown": ["view", "products/area_ranking.py"],
+      "review": "draft"
+    },
+    {
+      "id": "base_rate",
+      "group": "drilling",
+      "scientific": true,
+      "term": {"en": "Base rate", "mn": "Суурь давтамж"},
+      "aliases": {
+        "en": ["base rate", "base rates"],
+        "mn": ["суурь давтамж"]
+      },
+      "what": {
+        "en": "How often ground of a given size holds a deposit of a given type, from published counts of deposits in well-explored regions.",
+        "mn": "Тодорхой хэмжээний газарт тодорхой төрлийн орд хэр олон тохиолддогийг сайтар судлагдсан бүс нутгуудын ордын хэвлэгдсэн тооллогоос гаргасан үзүүлэлт."
+      },
+      "why": {
+        "en": "It is where the chance of a deposit starts before any evidence is read, and the evidence moves it from there.",
+        "mn": "Нотолгоог уншихаас өмнөх орд байх магадлал үүнээс эхэлдэг бөгөөд нотолгоо түүнийг тэндээс өөрчилнө."
+      },
+      "not": {
+        "en": "It is not a chance measured on this licence; values are given at a low and a high published rate because the true rate is uncertain.",
+        "mn": "Энэ нь энэ тусгай зөвшөөрөл дээр хэмжсэн магадлал биш; жинхэнэ давтамж тодорхойгүй тул үнэ цэнийг хэвлэгдсэн бага ба өндөр давтамжаар өгдөг."
+      },
+      "basis": {
+        "published": ["Singer, D.A., Berger, V.I., Menzie, W.D. and Berger, B.R. (2005). Porphyry copper deposit density. Economic Geology 100(3), 491-514."],
+        "pipeline": {"architecture": ["Value before drilling"], "code": ["core/economics/mine_economics.py"]}
+      },
+      "shown": ["view", "products/area_ranking_words.py"],
+      "review": "draft"
+    },
+    {
+      "id": "trench",
+      "group": "drilling",
+      "scientific": false,
+      "term": {"en": "Trench", "mn": "Суваг"},
+      "aliases": {
+        "en": ["trench", "trenches", "dug trench", "stepped trench"],
+        "mn": ["суваг", "сувг"]
+      },
+      "what": {
+        "en": "A long, shallow ditch dug across the ground to expose the rock under the soil, sampled along its length.",
+        "mn": "Хөрсний доорх чулуулгийг ил гаргахын тулд газрыг хөндлөн ухсан урт, гүехэн шуудуу бөгөөд уртын дагуу нь дээж авна."
+      },
+      "why": {
+        "en": "Where a body or target comes near the surface, a trench tests it more cheaply than a hole.",
+        "mn": "Биет эсвэл зорилт газрын гадаргад ойртсон газарт суваг түүнийг цооногоос хямд шалгана."
+      },
+      "not": {
+        "en": "A proposed trench is a design, not a dug one, and a trench sees only the top few metres of rock.",
+        "mn": "Санал болгож буй суваг нь ухсан суваг биш зураг төсөл бөгөөд суваг чулуулгийн зөвхөн дээд хэдэн метрийг л харна."
+      },
+      "more": {
+        "en": "On steeper ground a trench is dug as a stepped trench, and where it is too steep for that, as pits.",
+        "mn": "Илүү эгц газарт сувгийг шатлалтай суваг хэлбэрээр, түүнээс ч эгц газарт шурф хэлбэрээр ухна."
+      },
+      "basis": {
+        "published": ["Marjoribanks, R. (2010). Geological Methods in Mineral Exploration and Mining, 2nd edition. Springer, chapter 4."],
+        "pipeline": {"architecture": ["Evidence combination and drill calculation", "Trench logs"]}
+      },
+      "shown": ["view", "products/trench_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "collar",
+      "group": "drilling",
+      "scientific": false,
+      "term": {"en": "Collar", "mn": "Амсар"},
+      "aliases": {
+        "en": ["collar", "collars", "collar RL"],
+        "mn": ["амсар", "амср"]
+      },
+      "what": {
+        "en": "The point on the ground where a drill hole starts.",
+        "mn": "Өрмийн цооног эхэлдэг газрын гадарга дээрх цэг."
+      },
+      "why": {
+        "en": "A hole's position, direction and depths are all measured from its collar.",
+        "mn": "Цооногийн байршил, чиглэл, гүнийг бүгдийг амсраас нь хэмжинэ."
+      },
+      "more": {
+        "en": "Collar RL is the collar's height above sea level, its reduced level.",
+        "mn": "Амсрын өндөр (collar RL) нь амсрын далайн түвшнээс дээших өндөр юм."
+      },
+      "basis": {
+        "published": ["Marjoribanks, R. (2010). Geological Methods in Mineral Exploration and Mining, 2nd edition. Springer."],
+        "pipeline": {"architecture": ["Drillhole database"]}
+      },
+      "shown": ["view", "products/drill_database.py"],
+      "review": "draft"
+    },
+    {
+      "id": "azimuth",
+      "group": "drilling",
+      "scientific": false,
+      "term": {"en": "Azimuth", "mn": "Азимут"},
+      "aliases": {
+        "en": ["azimuth"],
+        "mn": ["азимут"]
+      },
+      "what": {
+        "en": "The compass direction a drill hole or a line points in, in degrees clockwise from north.",
+        "mn": "Өрмийн цооног эсвэл шугамын чиглэсэн зүг, хойд зүгээс цагийн зүүний дагуу градусаар хэмжсэн."
+      },
+      "why": {
+        "en": "With the dip it sets where a hole goes underground and whether it crosses its target.",
+        "mn": "Налуутай хамт цооног газар доор хаашаа явах, зорилтоо дайрах эсэхийг тодорхойлно."
+      },
+      "more": {
+        "en": "A grid azimuth is measured from the map grid's north, which differs a little from true north.",
+        "mn": "Торын азимутыг зургийн торын хойд зүгээс хэмждэг бөгөөд жинхэнэ хойд зүгээс бага зэрэг ялгаатай."
+      },
+      "basis": {
+        "published": ["Marjoribanks, R. (2010). Geological Methods in Mineral Exploration and Mining, 2nd edition. Springer."],
+        "pipeline": {"architecture": ["Drillhole database"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "dip",
+      "group": "drilling",
+      "scientific": false,
+      "term": {"en": "Dip", "mn": "Налуу"},
+      "aliases": {
+        "en": ["dip"],
+        "mn": ["уналын өнцөг"]
+      },
+      "what": {
+        "en": "The angle below the horizontal at which a drill hole goes down, or at which a bed, vein or fault slopes into the ground.",
+        "mn": "Өрмийн цооногийн доош чиглэсэн, эсвэл давхарга, судал, хагарлын газар руу налсан өнцөг бөгөөд хэвтээ хавтгайгаас доош хэмжинэ."
+      },
+      "why": {
+        "en": "A hole is best drilled across a body rather than along it, which the hole's dip and the body's dip decide.",
+        "mn": "Цооногийг биетийн дагуу бус хөндлөн өрөмдөх нь хамгийн зөв бөгөөд үүнийг цооногийн болон биетийн налуу тодорхойлно."
+      },
+      "more": {
+        "en": "A hole's dip is often written as a negative number, such as -60 for 60 degrees below the horizontal.",
+        "mn": "Цооногийн налууг ихэвчлэн сөрөг тоогоор бичдэг, жишээ нь -60 гэдэг нь хэвтээ хавтгайгаас 60 градус доош гэсэн үг."
+      },
+      "basis": {
+        "published": ["Marjoribanks, R. (2010). Geological Methods in Mineral Exploration and Mining, 2nd edition. Springer."],
+        "pipeline": {"architecture": ["Drillhole database"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "pxrf",
+      "group": "samples",
+      "scientific": true,
+      "term": {"en": "pXRF", "mn": "pXRF"},
+      "aliases": {
+        "en": ["pXRF"],
+        "mn": ["pXRF"]
+      },
+      "what": {
+        "en": "A hand-held instrument that reads the elements in rock, soil or core in seconds by shining X-rays at it; pXRF stands for portable X-ray fluorescence.",
+        "mn": "Чулуулаг, хөрс эсвэл кернд рентген туяа тусгаж, түүний элементүүдийг хэдхэн секундэд уншдаг гар багаж; pXRF нь зөөврийн рентген флуоресценц (portable X-ray fluorescence)-ийн товчлол."
+      },
+      "why": {
+        "en": "It gives many quick readings along trenches, core and soil grids, far more than laboratory assays could at the same cost.",
+        "mn": "Суваг, керн, хөрсний торын дагуу олон хурдан хэмжилт өгдөг бөгөөд ижил зардлаар лабораторийн шинжилгээнээс хамаагүй олон."
+      },
+      "not": {
+        "en": "A pXRF reading is less exact than a laboratory assay, reads only the surface it touches, and cannot measure gold at the levels that matter.",
+        "mn": "pXRF-ийн хэмжилт лабораторийн шинжилгээнээс нарийвчлал муутай, зөвхөн хүрсэн гадаргуугаа уншдаг бөгөөд алтыг ач холбогдолтой агуулгад хэмжиж чаддаггүй."
+      },
+      "basis": {
+        "published": ["Lemière, B. (2018). A review of pXRF (field portable X-ray fluorescence) applications for applied geochemistry. Journal of Geochemical Exploration 188, 350-363."],
+        "pipeline": {"architecture": ["Surface pXRF populations"]}
+      },
+      "shown": ["view", "products/pxrf.py"],
+      "review": "draft"
+    },
+    {
+      "id": "assay",
+      "group": "samples",
+      "scientific": true,
+      "term": {"en": "Assay", "mn": "Шинжилгээ"},
+      "aliases": {
+        "en": ["assay", "assays", "assayed"],
+        "mn": ["шинжилгээ"]
+      },
+      "what": {
+        "en": "A laboratory measurement of how much of each element a sample holds.",
+        "mn": "Дээжид элемент бүр хэр их агуулагдаж байгааг тодорхойлсон лабораторийн хэмжилт."
+      },
+      "why": {
+        "en": "Only assays of drilled or trenched samples can show mineralisation and its grade; the rest of the view points to where to take them.",
+        "mn": "Зөвхөн өрөмдсөн эсвэл сувагласан дээжийн шинжилгээ эрдэсжилт ба түүний агуулгыг харуулж чадна; харагдацын бусад зүйл тэдгээрийг хаанаас авахыг заана."
+      },
+      "not": {
+        "en": "An assay measures its sample, not the ground around it: one rich sample does not make a deposit.",
+        "mn": "Шинжилгээ нь дээжээ хэмждэг, түүний орчмын газрыг биш: нэг баян дээж орд болгохгүй."
+      },
+      "basis": {
+        "published": ["Joint Ore Reserves Committee (2012). Australasian Code for Reporting of Exploration Results, Mineral Resources and Ore Reserves (The JORC Code), 2012 Edition, Table 1, Section 1."],
+        "pipeline": {"architecture": ["Surface laboratory assay populations", "Drillhole database"]}
+      },
+      "shown": ["view", "products/geochemistry_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "ppm",
+      "group": "samples",
+      "scientific": false,
+      "term": {"en": "ppm", "mn": "ppm"},
+      "aliases": {
+        "en": ["ppm"],
+        "mn": ["ppm"]
+      },
+      "what": {
+        "en": "Parts per million: grams of an element in a tonne of rock, so 10,000 ppm is one per cent.",
+        "mn": "Сая дахь хэсэг: нэг тонн чулуулаг дахь элементийн граммын тоо бөгөөд 10,000 ppm нь нэг хувь болно."
+      },
+      "why": {
+        "en": "Most element readings are given in ppm, and a grade in grams per tonne is the same number.",
+        "mn": "Ихэнх элементийн хэмжилтийг ppm-ээр өгдөг бөгөөд тонн дахь граммаар илэрхийлсэн агуулга нь ижил тоо байна."
+      },
+      "not": {
+        "en": "A concentration in ppm says nothing of how many tonnes of such rock there are.",
+        "mn": "ppm-ээр илэрхийлсэн агуулга ийм чулуулаг хэдэн тонн байгааг огт хэлэхгүй."
+      },
+      "basis": {
+        "published": ["Rollinson, H.R. (1993). Using Geochemical Data: Evaluation, Presentation, Interpretation. Longman, Harlow."]
+      },
+      "shown": ["view", "products/geochemistry_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "rock_unit",
+      "group": "samples",
+      "scientific": true,
+      "term": {"en": "Rock unit", "mn": "Чулуулгийн нэгж"},
+      "aliases": {
+        "en": ["rock unit", "rock units"],
+        "mn": ["чулуулгийн нэгж"]
+      },
+      "what": {
+        "en": "A body of rock of one kind and age that a geological map draws as one area, with its own code and colour.",
+        "mn": "Геологийн зураг дээр өөрийн код, өнгөтэй нэг талбай болгон зурсан нэг төрөл, настай чулуулгийн бүрдэл."
+      },
+      "why": {
+        "en": "Deposit models expect particular host rocks, so the unit a body lies in counts as evidence.",
+        "mn": "Ордын загварууд тодорхой агуулагч чулуулгийг хүлээдэг тул биет аль нэгжид оршиж байгаа нь нотолгоо болно."
+      },
+      "not": {
+        "en": "A map unit is the mapper's reading of what lies at the surface, not a measurement, and the rock can change below it.",
+        "mn": "Зургийн нэгж нь гадаргад юу байгааг зураглагчийн тайлбарласан зүйл бөгөөд хэмжилт биш, доор нь чулуулаг өөрчлөгдөж болно."
+      },
+      "basis": {
+        "published": ["Salvador, A. (ed.) (1994). International Stratigraphic Guide, 2nd edition. International Union of Geological Sciences and Geological Society of America."],
+        "pipeline": {"architecture": ["Structural measurements and the geology package"], "code": ["products/scene_geology.py"]}
+      },
+      "shown": ["view", "products/scene_geology.py"],
+      "review": "draft"
+    },
+    {
+      "id": "unit_code",
+      "group": "samples",
+      "scientific": true,
+      "term": {"en": "Geological unit code", "mn": "Геологийн нэгжийн код"},
+      "aliases": {
+        "en": ["unit codes", "age"],
+        "mn": ["нас"]
+      },
+      "what": {
+        "en": "The short label of a rock unit on a geological map, whose capital letter gives its geological period, such as D for Devonian or Q for Quaternary.",
+        "mn": "Геологийн зураг дээрх чулуулгийн нэгжийн товч тэмдэглэгээ бөгөөд том үсэг нь геологийн галавыг заана, жишээ нь D нь девон, Q нь дөрөвдөгч галав."
+      },
+      "why": {
+        "en": "The code ties a coloured area on the map or the ground to its description, and its age shows which rocks are older.",
+        "mn": "Код нь зураг эсвэл газар дээрх өнгөт талбайг тайлбартай нь холбох бөгөөд нас нь аль чулуулаг илүү эртнийхийг харуулна."
+      },
+      "not": {
+        "en": "A code names the mapper's unit, not a measured age, and the same code can stand for different rocks on maps of different authors or scales.",
+        "mn": "Код нь зураглагчийн нэгжийг нэрлэх бөгөөд хэмжсэн нас биш, өөр зохиогч эсвэл масштабын зураг дээр ижил код өөр чулуулгийг илэрхийлж болно."
+      },
+      "more": {
+        "en": "A small number after the letter gives the early, middle or late part of the period, such as D₂ for the Middle Devonian. Greek letters stand for intrusive rocks, such as γ for granite and δ for diorite. Small letters before a Quaternary code say how the sediment was laid down, and a query mark means the code was read uncertainly from its source map.",
+        "mn": "Үсгийн ард байх жижиг тоо нь галавын эхэн, дунд, төгсгөл хэсгийг заана, жишээ нь D₂ нь дунд девон. Грек үсгүүд интрузив чулуулгийг илэрхийлнэ, жишээ нь γ нь боржин, δ нь диорит. Дөрөвдөгч галавын кодын өмнөх жижиг үсгүүд хурдас хэрхэн тогтсоныг заах бөгөөд асуултын тэмдэг нь кодыг эх зургаас тодорхой бус уншсаныг илэрхийлнэ."
+      },
+      "basis": {
+        "published": ["Cohen, K.M., Finney, S.C., Gibbard, P.L. and Fan, J.-X. (2013, updated). The ICS International Chronostratigraphic Chart. Episodes 36, 199-204."],
+        "pipeline": {"code": ["products/geology_map.py"]}
+      },
+      "shown": ["view", "products/inversion_figures.py"],
+      "review": "draft"
+    },
+    {
+      "id": "mineralisation",
+      "group": "samples",
+      "scientific": true,
+      "term": {"en": "Mineralisation", "mn": "Эрдэсжилт"},
+      "aliases": {
+        "en": ["mineralisation", "mineralization", "mineralised", "mineralized"],
+        "mn": ["эрдэсжилт", "эрдэсжсэн", "хүдэржилт", "хүдэржсэн"]
+      },
+      "what": {
+        "en": "Metal-bearing minerals found in rock, in whatever amount.",
+        "mn": "Чулуулагт ямар ч хэмжээгээр агуулагдах металл агуулсан эрдсүүд."
+      },
+      "why": {
+        "en": "Holes and trenches look for it, and only logged or assayed mineralisation is direct evidence of metal in the ground.",
+        "mn": "Цооног, суваг үүнийг хайдаг бөгөөд зөвхөн бүртгэсэн эсвэл шинжилгээ хийсэн эрдэсжилт газарт металл байгаагийн шууд нотолгоо болно."
+      },
+      "not": {
+        "en": "Mineralisation is not a deposit, since most of it is too small or too poor to mine, and a geophysical anomaly is not mineralisation.",
+        "mn": "Эрдэсжилт нь орд биш, учир нь ихэнх нь олборлоход хэт бага эсвэл ядуу байдаг бөгөөд геофизикийн гажил нь эрдэсжилт биш."
+      },
+      "basis": {
+        "published": ["Joint Ore Reserves Committee (2012). Australasian Code for Reporting of Exploration Results, Mineral Resources and Ore Reserves (The JORC Code), 2012 Edition, Clause 18."],
+        "pipeline": {"architecture": ["Deposit models against the drilled holes"]}
+      },
+      "shown": ["view", "products/drill_package.py"],
+      "review": "draft"
+    },
+    {
+      "id": "exploration_results",
+      "group": "reporting",
+      "scientific": true,
+      "term": {"en": "Exploration results", "mn": "Хайгуулын үр дүн"},
+      "aliases": {
+        "en": ["exploration results", "exploration information", "JORC Code"],
+        "mn": ["хайгуулын үр дүн", "хайгуулын мэдээлэл", "JORC"]
+      },
+      "what": {
+        "en": "The JORC Code's name for data and information from exploration that do not amount to a Mineral Resource or an Ore Reserve.",
+        "mn": "Ашигт малтмалын баялаг эсвэл нөөц болж хүрээгүй хайгуулын өгөгдөл, мэдээллийг JORC кодонд ингэж нэрлэдэг."
+      },
+      "why": {
+        "en": "Every body, score, map and proposed hole in the view and its packages is exploration information of this kind, as the company reports under the JORC Code.",
+        "mn": "Харагдац ба түүний багцуудын биет, үнэлгээ, зураг, санал болгож буй цооног бүр ийм төрлийн хайгуулын мэдээлэл бөгөөд компани JORC кодын дагуу тайлагнадаг."
+      },
+      "not": {
+        "en": "No tonnage, grade or chance of a deposit may be read from them; a Mineral Resource needs drilling, assays and a Competent Person's estimate.",
+        "mn": "Тэдгээрээс тоннаж, агуулга эсвэл орд байх магадлалыг уншиж болохгүй; ашигт малтмалын баялгийг тогтооход өрөмдлөг, шинжилгээ болон Мэргэшсэн этгээдийн (Competent Person) үнэлгээ шаардлагатай."
+      },
+      "basis": {
+        "published": ["Joint Ore Reserves Committee (2012). Australasian Code for Reporting of Exploration Results, Mineral Resources and Ore Reserves (The JORC Code), 2012 Edition, Clauses 18 and 20."]
+      },
+      "shown": ["view", "products/hypothesis_evidence_pages.py"],
+      "review": "draft"
+    },
+    {
+      "id": "vertical_exaggeration",
+      "group": "reporting",
+      "scientific": false,
+      "term": {"en": "Vertical exaggeration", "mn": "Босоо томруулалт"},
+      "aliases": {
+        "en": ["vertical exaggeration"],
+        "mn": ["босоо томруулалт"]
+      },
+      "what": {
+        "en": "How many times the view stretches heights and depths against distances across the ground, to make gentle relief and thin bodies easier to see.",
+        "mn": "Хэвтээ зайтай харьцуулахад өндөр, гүнийг харагдац хэдэн дахин сунгаж байгааг илэрхийлэх бөгөөд намхан рельеф, нимгэн биетийг харахад хялбар болгоно."
+      },
+      "why": {
+        "en": "At a setting above one, slopes look steeper and bodies look taller and steeper than they are.",
+        "mn": "Нэгээс их утгад налуу илүү эгц, биетүүд бодит байдлаасаа илүү өндөр, эгц харагдана."
+      },
+      "not": {
+        "en": "It changes the picture only: the depths, sizes and volumes in the details are counted on the model's cells at true scale.",
+        "mn": "Энэ нь зөвхөн дүрслэлийг өөрчилнө: дэлгэрэнгүй дэх гүн, хэмжээ, эзлэхүүнийг загварын нүднүүд дээр бодит масштабаар тоолдог."
+      },
+      "basis": {
+        "pipeline": {"architecture": ["Drawing standard of the 3-D view"]}
+      },
+      "shown": ["view", "products/drill_package_long.py"],
+      "review": "draft"
+    }
+  ]
+}
