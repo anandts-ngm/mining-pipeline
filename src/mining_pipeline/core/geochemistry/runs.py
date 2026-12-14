@@ -33,6 +33,9 @@ NO_GATE = (
     "the run records no laboratory gate (it was made before pXRF elements were judged against "
     "the laboratory); run pxrf.process again"
 )
+#: Why an element of a pXRF run whose gate lists it without a verdict, or not at all, is held
+#: out.
+NO_VERDICT = "the run's laboratory gate gives no verdict for this element"
 
 
 @dataclass
@@ -135,10 +138,10 @@ class Population:
             standard_rule,
         )
 
-        if self.gate.empty:
+        passing = self.gate[_flag(self.gate.passes)] if len(self.gate) else self.gate
+        if passing.empty:
             return {}
         rule = standard_rule()
-        passing = self.gate[_flag(self.gate.passes)]
         r = pd.to_numeric(passing.r, errors="coerce")
         low = pd.to_numeric(passing.r_low, errors="coerce")
         return {
@@ -244,13 +247,38 @@ def read_pxrf_run(folder: Path) -> list[Population]:
 
 
 def _gate(gates: pd.DataFrame, population: str, values: pd.DataFrame) -> pd.DataFrame:
-    """A pXRF population's gate as its run wrote it. A run made before the gate judged nothing,
-    so each of its elements is held out with that reason."""
+    """A pXRF population's gate as its run wrote it, with one verdict for each element it
+    reports. A run made before the gate judged nothing, so each of its elements is held out
+    with that reason.
 
-    if len(gates):
-        return gates[gates.pxrf_population == population].reset_index(drop=True)
+    Only a single positive verdict of its own lets an element through: one the table does not
+    list for this population, lists without a verdict or lists more than once is held out, for
+    an absent or contradictory judgement shows no agreement with the laboratory, and an element
+    that is neither excluded nor given a reliability would count as a whole laboratory result.
+    """
+
     elements = list(dict.fromkeys(values.element.astype(str)))
-    return pd.DataFrame({"element": elements, "passes": False, "reason": NO_GATE})
+    if not len(gates):
+        return pd.DataFrame({"element": elements, "passes": False, "reason": NO_GATE})
+    own = gates[gates.pxrf_population == population].reset_index(drop=True)
+    own = own.assign(element=own.element.astype(str))
+    stated = own.passes.astype("string").str.strip().str.casefold()
+    unjudged = ~stated.isin(["true", "false"]).fillna(False).astype(bool)
+    own["passes"] = _flag(own.passes) & ~unjudged
+    own["reason"] = own.reason.astype(object).where(~unjudged, NO_VERDICT)
+    counts = own.element.value_counts()
+    own = own.drop_duplicates("element").reset_index(drop=True)
+    repeated = own.element.map(counts).gt(1)
+    own.loc[repeated, "passes"] = False
+    own.loc[repeated, "reason"] = [
+        f"the run's laboratory gate gives {counts[element]} verdicts for this element"
+        for element in own.element[repeated]
+    ]
+    missing = [element for element in elements if element not in set(own.element)]
+    absent = pd.DataFrame({"element": missing, "passes": False, "reason": NO_VERDICT})
+    if not missing:
+        return own
+    return pd.concat([own, absent.reindex(columns=own.columns)], ignore_index=True)
 
 
 def _pxrf_records(folder: Path) -> dict[str, dict[str, Any]]:

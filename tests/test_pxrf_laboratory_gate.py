@@ -507,3 +507,46 @@ def test_a_campaign_taking_every_element_takes_its_declared_ones_first_and_no_ba
     assert intake_elements(cast(Any, spec), [readings]) == ("Cu", "Zn", "As", "Ba", "Zr")
     spec.take_all_elements = False
     assert intake_elements(cast(Any, spec), [readings]) == ("Cu", "Zn")
+
+
+def _gated(rows: list[dict], population: str = "soil") -> tuple[set[str], dict[str, float | None]]:
+    """What a population whose run wrote the gate ``rows`` holds out and how much the
+    elements it lets through count as, read as every consumer reads them."""
+
+    from mining_pipeline.core.geochemistry.runs import Population, _gate
+
+    values = pd.DataFrame({"element": ["Cu", "Mo", "Zn"], "sample_id": ["a", "a", "a"]})
+    gates = pd.DataFrame(
+        rows, columns=["pxrf_population", "element", "passes", "r", "r_low", "reason"]
+    )
+    frame = pd.DataFrame()
+    held = Population(
+        key=f"pxrf/{population}", name=population, method="pXRF", run_id="run", values=values,
+        fences=frame, controls=frame, duplicates=frame, gate=_gate(gates, population, values),
+    )  # fmt: skip
+    return set(held.excluded), held.reliability()
+
+
+def _row(element, passes, *, population="soil", r=0.9, low=0.8):
+    return {"pxrf_population": population, "element": element, "passes": passes, "r": r,
+            "r_low": low, "reason": f"{element} fixture"}  # fmt: skip
+
+
+def test_an_element_the_gate_gives_no_single_positive_verdict_counts_for_nothing():
+    """CHEM-09: an absent or contradictory gate verdict shows no agreement with the laboratory,
+    so the element is held out rather than counted as a whole laboratory result."""
+
+    everything = {"Cu", "Mo", "Zn"}
+    complete = [_row("Cu", True), _row("Mo", False), _row("Zn", True)]
+    excluded, reliability = _gated(complete)
+    assert excluded == {"Mo"} and set(reliability) == {"Cu", "Zn"}
+
+    assert _gated([_row("Mo", False)]) == (everything, {}), "one unrelated element's row"
+    assert _gated([_row("Cu", True, population="other")]) == (everything, {}), "no own rows"
+    assert _gated([]) == (everything, {}), "a run from before the gate"
+    excluded, reliability = _gated([*complete, _row("Cu", False)])
+    assert excluded == {"Cu", "Mo"} and set(reliability) == {"Zn"}, "contradictory verdicts"
+    excluded, _ = _gated([_row("Cu", None), _row("Mo", True), _row("Zn", True)])
+    assert excluded == {"Cu"}, "a row without a verdict"
+    _, reliability = _gated([_row("Cu", True, low=None), _row("Mo", True), _row("Zn", True)])
+    assert reliability["Cu"] is None, "read_samples then holds it out"
