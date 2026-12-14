@@ -113,3 +113,24 @@ def test_geological_section_leaves_unknown_terrain_column_blank(tmp_path):
     alpha = np.frombuffer(image.alpha, dtype="uint8").reshape(image.height, image.width)
     assert alpha[:, 0].all()
     assert not alpha[:, 1].any()
+
+
+def test_a_scene_ground_read_between_cells_says_so_and_a_cell_value_does_not(tmp_path):
+    """DEM-04: a scene's ground read bilinearly is a surface between the DEM's cell centres, not
+    the DEM's own value there, so its nodes are flagged as interpolated; a node at a cell
+    centre, a node read from its own cell where a neighbour is missing, and a nearest-cell
+    reading are the DEM's own values. Nothing moves: the heights are the same either way."""
+
+    path = tmp_path / "terrain.tif"
+    rows = np.array([[100, 110, 120], [100, 110, 120], [100, 110, np.nan]], dtype="float32")
+    write_raster(path, rows, crs=f"EPSG:{EPSG}", transform=from_origin(500000, 5500030, 10, 10))
+    east = np.array([500005.0, 500010.0, 500015.0, 500025.0])
+    north = np.array([5500025.0, 5500025.0, 5500020.0, 5500006.0])
+    bilinear = SceneRasterTerrain(path, epsg=EPSG, fallback=np.nan, bilinear=True)
+    read = bilinear.sample_metadata(east, north)
+    np.testing.assert_allclose(read["elevation"][:3], [100.0, 105.0, 110.0])
+    assert read["derived_interpolated"].tolist() == [False, True, True, False]
+    assert read["observed_valid"].tolist() == [True, True, True, False]
+    nearest = SceneRasterTerrain(path, epsg=EPSG, fallback=np.nan)
+    assert not nearest.sample_metadata(east, north)["derived_interpolated"].any()
+    np.testing.assert_array_equal(read["elevation"], bilinear.native(east, north))

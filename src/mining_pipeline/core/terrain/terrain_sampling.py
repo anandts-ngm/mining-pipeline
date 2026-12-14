@@ -73,6 +73,13 @@ class RasterTerrain:
         self.block = block
 
     def __call__(self, eastings, northings):
+        return self.read(eastings, northings)[0]
+
+    def read(self, eastings, northings):
+        """The elevations at the points, as :meth:`__call__` gives them, and whether each was
+        read between the cell centres around it (``bilinear``, its four cells valid and the
+        point off a centre) rather than taken from a cell's own value."""
+
         x, y = np.broadcast_arrays(np.asarray(eastings, float), np.asarray(northings, float))
         shape = x.shape
         x, y = x.ravel(), y.ravel()
@@ -88,9 +95,11 @@ class RasterTerrain:
             & (col < self.width)
         )
         output = np.full(x.size, self.fallback, float)
+        between = np.zeros(x.size, dtype=bool)
         indices = np.flatnonzero(valid)
         row, col = row[valid], col[valid]
         sampled = self._cells(np.floor(row).astype(int), np.floor(col).astype(int))
+        blended_at = np.zeros(sampled.size, dtype=bool)
         if self.bilinear:
             # Cell centres sit at half-integer pixel positions.
             u, v = col - 0.5, row - 0.5
@@ -102,9 +111,11 @@ class RasterTerrain:
             bottom = (1 - fu) * self._cells(r1, c0) + fu * self._cells(r1, c1)
             blended = (1 - fv) * top + fv * bottom
             sampled = np.where(np.isfinite(blended), blended, sampled)
+            blended_at = np.isfinite(blended) & ((fu > 0) | (fv > 0))
         finite = np.isfinite(sampled)
         output[indices[finite]] = sampled[finite] + self.offset
-        return output.reshape(shape)
+        between[indices[finite & blended_at]] = True
+        return output.reshape(shape), between.reshape(shape)
 
     def _cells(self, rows, cols):
         if self.array is not None:
@@ -155,12 +166,16 @@ class SceneRasterTerrain:
         return np.where(np.isfinite(values), values, self.fallback)
 
     def sample_metadata(self, eastings, northings):
-        values = self.native(eastings, northings)
+        """The elevations with how each was had: ``observed_valid`` where the raster covers the
+        point, ``derived_interpolated`` where it was read between cell centres rather than
+        being a cell's own value (``RasterTerrain.read``), and the source it came from."""
+
+        values, between = self.native.read(eastings, northings)
         finite = np.isfinite(values)
         return {
             "elevation": values,
             "observed_valid": finite,
-            "derived_interpolated": np.zeros_like(finite),
+            "derived_interpolated": finite & between,
             "source_index": np.where(finite, 0, -1),
         }
 

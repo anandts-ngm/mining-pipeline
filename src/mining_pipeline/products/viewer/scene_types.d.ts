@@ -1346,7 +1346,15 @@ type InspectionOptions = {
     /** The key of the feature the reader chose among those stacked under a click's point (the
         hover card's), where it is not the nearest; null opens the nearest. */
     chosen?: (clientX: number, clientY: number) => string | null;
+    /** The ground the view draws at an easting and northing (the page's drawnGroundAt), which a
+        collar's details set beside its recorded elevation; null beyond the terrain grid. */
+    ground?: (east: number, north: number) => DrawnGround | null;
 };
+
+/** The drawn ground at a point: the height of the triangle of the terrain grid the ground is
+    drawn with there (SceneThree.groundTriangle), whether that cell is drawn, and whether any node
+    the height is read from was filled for display or read between the DEM's cells. */
+type DrawnGround = {z: number; drawn: boolean; filled: boolean; interpolated: boolean};
 
 /** An embedded image as a data URI, vector rings, a layer's geometry or a 3-D model's cells. */
 type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneModelCellsRecord;

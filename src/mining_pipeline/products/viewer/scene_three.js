@@ -1133,11 +1133,13 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             // three nodes.
             const corner = (p, i, j, upper) => {
                 const tx = (p[0] - gx[i]) / (gx[i + 1] - gx[i]), ty = (p[1] - gy[j]) / (gy[j + 1] - gy[j]);
-                const sw = j * nx + i, se = sw + 1, nw = sw + nx, ne = nw + 1;
-                const weights = upper ? [[sw, 1 - ty], [nw, ty - tx], [ne, tx]] : [[sw, 1 - tx], [se, tx - ty], [ne, ty]];
+                const sw = j * nx + i, corners = [sw, sw + 1, sw + nx, sw + nx + 1], weights = groundTriangle(tx, ty, upper);
                 let z = 0;
                 const n = [0, 0, 0];
-                for (const [node, w] of weights) {
+                for (let q = 0; q < 4; q++) {
+                    const node = corners[q], w = weights[q];
+                    if (!w)
+                        continue;
                     z += w * nodes.positions[3 * node + 2];
                     for (let k = 0; k < 3; k++)
                         n[k] += w * nodes.normals[3 * node + k];
@@ -2168,5 +2170,14 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     casingColour: piece.meshes[0]?.material?.uniforms.lineCasing?.value ?? null, stretches: piece.stretches })) })),
         };
     }
-    return { context, create };
+    // The weights of a ground cell's south-west, south-east, north-west and north-east nodes at a
+    // point (tx, ty) across it, each 0 to 1 from its south-west node, on the flat triangle the
+    // ground is drawn with there: every cell is split along its diagonal from the south-west to
+    // the north-east node, ``upper`` its north-west half (where ty exceeds tx unless said). The
+    // engine hangs things on the same triangles (scene_grid.drawn_ground), and the page reads
+    // the drawn ground's height at a collar by them.
+    function groundTriangle(tx, ty, upper = ty > tx) {
+        return upper ? [1 - ty, 0, ty - tx, tx] : [1 - tx, tx - ty, 0, ty];
+    }
+    return { context, create, groundTriangle };
 })();

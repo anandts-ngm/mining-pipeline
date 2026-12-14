@@ -902,6 +902,59 @@ assert.deepEqual(omitted,[[5,5],[6,5],[5,6],[6,6]],'only the cells round the uns
     run_node(node, tmp_path, prefix + page[start:end] + checks, name="terrain.js", timeout=20)
 
 
+def test_a_collar_shows_how_far_its_recorded_elevation_stands_from_the_drawn_ground(tmp_path):
+    """DEM-04: on a sloping DEM, a collar placed at the height of the cell holding it stands off
+    the ground the view draws through the cell's corners. Its details give the drawn ground, the
+    recorded elevation less it and how the terrain there was read, and nothing of the hole
+    moves; where the terrain does not cover the cell, the ground is said not to be drawn there
+    rather than read from the display fill."""
+
+    node = require_node("a collar shows its separation from the drawn ground")
+    scene = _scene()
+    count = 11
+    x, y = np.meshgrid(np.arange(count) * 10.0, np.arange(count) * 10.0)
+    plane = 1000.0 + 0.1 * x + 0.05 * y
+    filled = np.zeros((count, count), dtype=bool)
+    filled[10, 10] = True
+    between = np.ones((count, count), dtype=bool)
+    scene["terrain"] = {
+        "nx": count,
+        "ny": count,
+        "extent": [0, 0, 100, 100],
+        "z": base64.b64encode(plane.astype("<f4").tobytes()).decode(),
+        "display_fallback": filled.ravel().tolist(),
+        "observed_valid": (~filled).ravel().tolist(),
+        "derived_interpolated": between.ravel().tolist(),
+        "min": float(plane.min()),
+        "max": float(plane.max()),
+    }
+    page = render_scene_html(scene)
+    start, end = page.index("const TER = "), page.index("function groundNodes(")
+    checks = r"""
+const assert=require('node:assert/strict');
+const hole={id:'P-1',kind:'proposed',e:43,n:27,z:1000+0.1*45+0.05*25,azimuth_deg:90,dip_deg:-60,depth_m:100};
+const before=JSON.stringify(hole);
+const rows=Object.fromEntries(SceneInspection.drillDetails(hole,32649,drawnGroundAt).sections.find(s=>s.title==='Collar details').rows);
+assert.equal(rows['Elevation'],'1,005.75 m');
+assert.equal(rows['Drawn ground'],'1,005.65 m','the plane through the cell corners at the collar');
+assert.equal(rows['Recorded elevation less the drawn ground'],'+0.1 m');
+assert.equal(rows['Terrain at the collar'],'Read between DEM cells (bilinear)');
+assert.equal(JSON.stringify(hole),before,'the collar is not moved');
+const corner=Object.fromEntries(SceneInspection.drillDetails({...hole,e:97,n:98},32649,drawnGroundAt).sections.find(s=>s.title==='Collar details').rows);
+assert.equal(corner['Drawn ground'],'Not drawn here: the terrain does not cover this cell');
+assert.ok(!('Recorded elevation less the drawn ground' in corner));
+const beyond=Object.fromEntries(SceneInspection.drillDetails({...hole,e:300},32649,drawnGroundAt).sections.find(s=>s.title==='Collar details').rows);
+assert.equal(beyond['Drawn ground'],'None: the collar lies beyond the terrain grid');
+"""
+    prefix = (
+        viewer_scripts("scene_three.js", "scene_inspection.js")
+        + ";const S="
+        + json.dumps(scene)
+        + ";function b64f(s){const b=Buffer.from(s,'base64');return new Float32Array(b.buffer,b.byteOffset,b.length/4);}"
+    )
+    run_node(node, tmp_path, prefix + page[start:end] + checks, name="collar.js", timeout=20)
+
+
 def test_browser_pending_calibration_reports_raw_threshold_and_intended_physical_unit(tmp_path):
     node = require_node(
         "browser pending calibration reports raw threshold and intended physical unit"
