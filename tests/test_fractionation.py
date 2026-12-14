@@ -110,3 +110,69 @@ def test_a_censored_indicator_does_not_set_the_ceiling():
     )
     screen = fractionation.screen_pegmatites(frame)
     assert screen.indicator_max_ppm["Li"] == 12.0
+
+
+def _over(rows, over):
+    frame = _results(rows)
+    frame["over_limit"] = [(sample, element) in over for sample, element, *_ in rows]
+    return frame
+
+
+def test_a_sample_of_other_elements_is_not_called_infertile():
+    """CHEM-15: a copper-only result says nothing of fractionation, so the screen says it was
+    not tested rather than that the ground is not fractionated."""
+
+    screen = fractionation.screen_pegmatites(_results([("S1", "Cu", 120.0, False, False)]))
+    assert screen.verdict.startswith("not tested")
+    assert "not fractionated" not in screen.verdict
+
+
+def test_an_over_range_lithium_is_a_sufficient_lower_bound():
+    rows = [("S1", "Li", 2_000.0, False, False), ("S1", "Cu", 10.0, False, False)]
+    screen = fractionation.screen_pegmatites(_over(rows, {("S1", "Li")}))
+    assert "rare-element contents" in screen.verdict
+    assert "not rare-element bearing" not in screen.verdict
+
+
+def test_evolved_ratios_without_lithium_caesium_or_tantalum_do_not_report_them_as_zero():
+    rows = []
+    for sample in ("S1", "S2"):
+        rows += [
+            (sample, "K", 10_000.0, False, False),
+            (sample, "Rb", 400.0, False, False),  # K/Rb = 25
+            (sample, "Zr", 30.0, False, False),
+            (sample, "Hf", 3.0, False, False),  # Zr/Hf = 10
+        ]
+    screen = fractionation.screen_pegmatites(_results(rows))
+    assert screen.verdict.startswith("fractionated")
+    assert "Li 0" not in screen.verdict and "not tested" in screen.verdict
+    for element in ("Li", "Cs", "Ta"):
+        assert element in screen.verdict
+
+
+def test_one_measured_ratio_settles_neither_evolved_nor_not():
+    rows: list[tuple[str, str, float | None, bool, bool]] = [
+        ("S1", "K", 20_000.0, False, False),
+        ("S1", "Rb", 100.0, False, False),  # K/Rb = 200, not fertile
+        ("S1", "Li", 40.0, False, False),
+        ("S1", "Cs", 5.0, False, False),
+        ("S1", "Ta", 1.0, False, False),
+    ]
+    screen = fractionation.screen_pegmatites(_results(rows))
+    assert screen.verdict.startswith("not tested")
+
+
+def test_two_well_supported_end_members_keep_their_verdicts():
+    barren = []
+    for sample in ("S1", "S2"):
+        barren += [
+            (sample, "K", 20_000.0, False, False),
+            (sample, "Rb", 100.0, False, False),  # K/Rb = 200
+            (sample, "Nb", 40.0, False, False),
+            (sample, "Ta", 1.0, False, False),  # Nb/Ta = 40
+            (sample, "Li", 40.0, False, False),
+            (sample, "Cs", 5.0, False, False),
+        ]
+    assert fractionation.screen_pegmatites(_results(barren)).verdict.startswith(
+        "not fractionated and not rare-element bearing"
+    )

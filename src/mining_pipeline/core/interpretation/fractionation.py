@@ -239,6 +239,7 @@ def screen_pegmatites(results: pd.DataFrame) -> FractionationScreen:
     table = fractionation_table(results)
     summary: dict[str, dict[str, float | int | str | None]] = {}
     fertile_ratios = 0
+    judged_ratios = 0
     for spec in RATIOS:
         if spec.name not in table:
             continue
@@ -259,10 +260,12 @@ def screen_pegmatites(results: pd.DataFrame) -> FractionationScreen:
             "fertile_count": passing,
             "basis": spec.basis,
         }
+        judged_ratios += bool(len(measured))
         if len(measured) and passing > len(measured) / 2:
             fertile_ratios += 1
 
     indicator_max: dict[str, float | None] = {}
+    reached: dict[str, float] = {}
     for element in INDICATORS:
         column = f"{element}_ppm"
         if column in table:
@@ -270,24 +273,56 @@ def screen_pegmatites(results: pd.DataFrame) -> FractionationScreen:
                 ~table[f"{element}_censored"] & ~table[f"{element}_over_limit"], column
             ].dropna()
             indicator_max[element] = float(measured_only.max()) if len(measured_only) else None
+            # An over-range result is at least its ceiling, so it shows a content was reached.
+            at_least = table.loc[~table[f"{element}_censored"], column].dropna()
+            if len(at_least):
+                reached[element] = float(at_least.max())
 
-    lithium = indicator_max.get("Li") or 0.0
-    caesium = indicator_max.get("Cs") or 0.0
-    tantalum = indicator_max.get("Ta") or 0.0
     # Rare-element grade needs contents an order of magnitude above these, so the ceiling the
-    # samples reached is the statement, not the ratios on their own.
-    rich = lithium >= 1000.0 or caesium >= 100.0 or tantalum >= 50.0
-    if rich and fertile_ratios >= 2:
+    # samples reached is the statement, not the ratios on their own. A content that was not
+    # measured is unknown, never zero: only measured maxima of all three can say "not rich".
+    grade = {"Li": 1000.0, "Cs": 100.0, "Ta": 50.0}
+    rich = any(reached.get(element, 0.0) >= level for element, level in grade.items())
+    untested = [element for element in grade if indicator_max.get(element) is None]
+    contents = "rich" if rich else "poor" if not untested else "untested"
+    # Two of the three ratios must be evolved. Ratios not measured could be either, so "not
+    # evolved" needs enough measured ratios to rule two evolved ones out.
+    unjudged = len(RATIOS) - judged_ratios
+    ratios = (
+        "evolved"
+        if fertile_ratios >= 2
+        else "not evolved"
+        if fertile_ratios + unjudged < 2
+        else "untested"
+    )
+    missing = (
+        f"{', '.join(untested)} not measured" if untested else "the ratios not measured enough"
+    )
+    if contents == "rich" and ratios == "evolved":
         verdict = "rare-element fertile: ratios and contents agree"
-    elif fertile_ratios >= 2:
+    elif ratios == "evolved" and contents == "poor":
+        lithium, caesium, tantalum = (indicator_max[element] or 0.0 for element in grade)
         verdict = (
             "fractionated but not rare-element fertile at the samples taken: the ratios evolved, "
             f"the contents did not (Li {lithium:,.0f}, Cs {caesium:,.0f}, Ta {tantalum:,.0f} ppm)"
         )
-    elif rich:
+    elif ratios == "evolved":
+        verdict = f"fractionated; rare-element contents not tested ({missing})"
+    elif contents == "rich" and ratios == "not evolved":
         verdict = "rare-element contents without evolved ratios: check the sample population"
-    else:
+    elif contents == "rich":
+        verdict = (
+            "rare-element contents; whether the ratios evolved is not tested (fewer than two "
+            "ratios measured)"
+        )
+    elif contents == "poor" and ratios == "not evolved":
         verdict = "not fractionated and not rare-element bearing at the samples taken"
+    else:
+        parts = [
+            *([f"{', '.join(untested)} not measured"] if untested else []),
+            *(["fewer than two ratios measured"] if ratios == "untested" else []),
+        ]
+        verdict = f"not tested: {'; '.join(parts)}"
     return FractionationScreen(
         samples=int(len(table)),
         table=table,
