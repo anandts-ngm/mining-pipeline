@@ -581,7 +581,7 @@ def load_run_manifest(
     return manifest
 
 
-def _run_folder_records(inputs: object) -> Iterator[dict[str, Any]]:
+def run_folder_records(inputs: object) -> Iterator[dict[str, Any]]:
     """Each run record of an operation's ``sealed_run_inputs``; an external delivery has none."""
 
     for value in inputs.values() if isinstance(inputs, dict) else ():
@@ -596,7 +596,7 @@ def bound_run_folders(phases: object) -> Iterator[tuple[object, object]]:
     for phase in phases if isinstance(phases, list) else ():
         facts = phase.get("facts") if isinstance(phase, dict) else None
         inputs = facts.get("sealed_run_inputs") if isinstance(facts, dict) else None
-        for record in _run_folder_records(inputs):
+        for record in run_folder_records(inputs):
             yield record.get("run_id"), record.get("runs_root")
 
 
@@ -632,7 +632,7 @@ def record_consumer(
                 f"cannot note in bound run {bound.run_dir} that run {consumer.run_id} binds it"
             ) from exc
 
-    for record in _run_folder_records(dict(sealed_run_inputs)):
+    for record in run_folder_records(dict(sealed_run_inputs)):
         bound = RunLayout(Path(str(record["runs_root"])), str(record["run_id"]))
         leave_note(bound)
         if sha256_file(bound.manifest_path) != record["manifest_sha256"]:

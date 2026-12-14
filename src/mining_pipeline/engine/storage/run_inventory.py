@@ -87,8 +87,17 @@ def runs_read_by_path(entries: Iterable[InputSnapshotEntry]) -> list[RunLayout]:
     records, laid out like runs, are not taken for runs.
     """
 
+    return [layout for layout, _ in phases_read_by_path(entries)]
+
+
+def phases_read_by_path(
+    entries: Iterable[InputSnapshotEntry],
+) -> list[tuple[RunLayout, frozenset[str]]]:
+    """Each run ``runs_read_by_path`` finds, with the ids of the sealed phases whose files the
+    snapshot lists."""
+
     by_folder: dict[str, RunLayout | None] = {}
-    found: dict[str, RunLayout] = {}
+    found: dict[str, tuple[RunLayout, set[str]]] = {}
     for entry in entries:
         text = entry.resolved_path or entry.configured_path
         if not text or comparison_key(text) is None:
@@ -99,9 +108,13 @@ def runs_read_by_path(entries: Iterable[InputSnapshotEntry]) -> list[RunLayout]:
             run = run_holding(Path(text))
             by_folder[key] = run.layout if run is not None and is_runs_root(run.runs_root) else None
         bound = by_folder[key]
-        if bound is not None:
-            found.setdefault(cast(str, comparison_key(str(bound.run_dir))), bound)
-    return list(found.values())
+        if bound is None:
+            continue
+        _, phases = found.setdefault(cast(str, comparison_key(str(bound.run_dir))), (bound, set()))
+        inside = Path(os.path.abspath(text)).relative_to(os.path.abspath(bound.run_dir)).parts
+        if len(inside) > 2 and inside[0] == "phases":
+            phases.add(inside[1])
+    return [(layout, frozenset(phases)) for layout, phases in found.values()]
 
 
 def _child_folders(folder: Path) -> list[Path]:

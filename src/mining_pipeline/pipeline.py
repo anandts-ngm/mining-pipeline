@@ -264,14 +264,19 @@ def _execute(
             raise InputSnapshotError(
                 "configured inputs could not be inventoried: " + "; ".join(failed)
             )
+        operation.check_declarations(snapshot)
         prepare_staging_phase(layout, operation.id)
         result = operation.run(ctx)
         if _input_snapshot(operation, cache) != snapshot:
             raise InputSnapshotError("configured inputs changed during execution")
         outcome.facts = _strict_facts(result.facts)
+        # Completion stays local: the qualifications the results inherit are recorded beside
+        # it, for every reader, and gate nothing unless the invocation asks for dispositions.
+        outcome.facts["inherited_qualifications"] = operation.inherited
         messages = list(dict.fromkeys(result.messages))
         outcome.facts["messages"] = messages
         report = operation.qaqc(ctx)
+        operation.judge_inheritance(report)
         qaqc_path = _write_phase_qaqc(ctx, operation.id, report)
         outcome.facts["qaqc"] = [item.as_row() for item in report.items]
         outcome.facts = _strict_facts(outcome.facts)
@@ -456,6 +461,7 @@ def run_pipeline(
             record_consumer(
                 layout, operation.sealed_run_inputs, runs_read_by_path(snapshot.entries)
             )
+            operation.inherit(snapshot, layout)
             outcome = PhaseOutcome(
                 operation.id,
                 operation.name,
