@@ -96,7 +96,8 @@ def _surface_notes(surface: Surface, population: PopulationZonation) -> list[str
     if "skill" in cv:
         notes.append(
             f"Leave-one-out check: the kriging explains {100 * cv['skill']:.0f}% of the variance "
-            "of a withheld sample's score."
+            "of a withheld sample's score, given a transform and variogram fitted on every "
+            "sample: a diagnostic, not a validation of the map."
         )
     else:
         notes.append(

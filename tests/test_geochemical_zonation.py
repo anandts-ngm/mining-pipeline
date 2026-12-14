@@ -107,6 +107,14 @@ def test_a_surface_stops_where_its_samples_stop_and_keeps_its_quantiles_ordered(
     east = np.nanmedian(surface.layers["p50"][:, len(xs) // 2 : len(xs) - 10])
     assert east > west
     assert surface.summary["cross_validation"]["skill"] > 0.2
+    # STAT-01: the skills are said to be diagnostics given the surface's own fit, never a
+    # validation of the map.
+    for record in (
+        surface.summary["cross_validation"],
+        surface.summary["blocked_cross_validation"],
+    ):
+        assert zonation.CONDITIONAL_SKILL in record["basis"]
+        assert "no validation of the map" in record["basis"]
 
 
 def test_censored_readings_enter_as_intervals_and_pull_their_ground_low():
@@ -226,7 +234,7 @@ def test_the_proximity_index_signs_its_quantities_and_ignores_noise_surfaces():
         [_surface("A_B", 1, high, 0.4), _surface("C_D", -1, low, 0.02)], minimum_skill=0.1
     )
     assert kept.quantities == ("A_B",)
-    assert "skill 0.02" in kept.left_out["C_D"]
+    assert "skill 0.02 (given its own fit)" in kept.left_out["C_D"]
 
 
 def test_the_proximity_index_takes_no_two_ratios_sharing_an_element():

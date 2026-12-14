@@ -410,7 +410,8 @@ def _surface_notes(population: PopulationZonation, surface: Surface, counts: dic
             f"with a nugget share of {variogram.get('nugget_share', float('nan')):.2f} and a range "
             f"of {drawing.range_text(variogram)}. Leave-one-out skill "
             f"{check.get('skill', float('nan')):.2f}: the share of a withheld sample's score "
-            "variance the kriging explains."
+            "variance the kriging explains, given a transform and variogram fitted on every "
+            "sample; a diagnostic, not a validation of the map."
         )
         notes.append(
             "Map: the P50 of a sample at each cell. The kriging variance relative to the sill, "
@@ -708,8 +709,9 @@ def _summary_sheet(run: ZonationRun, project: str):
         drill_words(run.summary.get("drill") or {}),
         "Skill is the share of a withheld sample's score variance the kriging explains with "
         "every other sample kept; blocked skill the same with every sample of its block, as wide "
-        "as the range, left out (Roberts et al. 2017), what the surface explains of ground away "
-        "from its samples. A range marked ≥ reaches the longest lag read, so it is a lower limit. "
+        "as the range, left out (Roberts et al. 2017). Both are diagnostics given the surface's "
+        "own fit, its transform and variogram fitted on every sample, the withheld ones "
+        "included, so neither validates the map on new ground. A range marked ≥ reaches the longest lag read, so it is a lower limit. "
         "A population's proximity index averages its signed quantities whose skill reaches the "
         "run's declared minimum, the best mapped first and no two sharing an element, where it "
         "has enough of them.",
