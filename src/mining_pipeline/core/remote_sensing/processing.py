@@ -222,6 +222,11 @@ def _optical(scene: dict, spec: dict, output: Path, base: Path, *, aoi=None) -> 
     boundary = aoi
     if boundary is None:
         raise ValueError("optical AOI was not resolved from the declared boundary")
+    if "clip_buffer_m" in scene:
+        raise ValueError(
+            "an optical scene is sampled over the declared boundary as it is, and a clip buffer "
+            "would add no ground: buffer the boundary itself and declare that polygon"
+        )
     epsg = int(spec["epsg"])
     vegetation_ndvi = float(spec.get("vegetation_ndvi", VEGETATION_NDVI))
     output.mkdir(parents=True, exist_ok=True)
@@ -239,7 +244,6 @@ def _optical(scene: dict, spec: dict, output: Path, base: Path, *, aoi=None) -> 
             target_resolution_m=(
                 None if scene.get("resolution_m") is None else float(scene["resolution_m"])
             ),
-            clip_buffer_m=int(scene.get("clip_buffer_m", 0)),
             products=selected,
             vegetation_ndvi=vegetation_ndvi,
         )

@@ -188,7 +188,7 @@ class SentinelProcessingRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    format_version: Literal["3.0.0"] = "3.0.0"
+    format_version: Literal["4.0.0"] = "4.0.0"
     source_run_id: str
     processing_run_id: str
     source_path: str
@@ -201,7 +201,10 @@ class SentinelProcessingRecord(BaseModel):
     target_epsg: int = Field(gt=0)
     #: The declared coarsest delivery, or None where every product keeps its native sampling.
     target_resolution_m: float | None = Field(default=None, gt=0)
-    clip_buffer_m: int = Field(ge=0)
+    #: The polygon the grids are drawn over, as the caller supplied it, in the target CRS: its
+    #: ``bounds`` and ``area_m2``. No buffer is added here; a wider sampled extent is a wider
+    #: polygon, prepared and recorded by whoever supplies it.
+    analysis_extent: dict[str, Any]
     #: Valid pixels inside the area on the finest grid delivered.
     valid_pixel_count: int = Field(ge=0)
     #: Each grid delivered, by its cell in metres: its affine transform, size and the valid and
@@ -435,6 +438,16 @@ def product_resolution(product: str, coarsest: float | None = None) -> float:
         if band != "SCL"
     )
     return max(native, float(coarsest)) if coarsest is not None else native
+
+
+def _analysis_extent(aoi, target_epsg: int) -> dict[str, Any]:
+    projected = aoi.to_crs(epsg=target_epsg)
+    return {
+        "bounds": [float(value) for value in projected.total_bounds],
+        "area_m2": float(projected.union_all().area),
+        "basis": "the supplied polygon in the target CRS; the grids are drawn over it with no "
+        "buffer added",
+    }
 
 
 def _target_grid(aoi, *, target_epsg: int, resolution_m: float, align_m: float | None = None):
@@ -997,7 +1010,6 @@ def process_safe_archive(
     processing_run_id: str,
     target_epsg: int,
     target_resolution_m: float | None = None,
-    clip_buffer_m: int = 1000,
     products: Sequence[str] | None = None,
     vegetation_ndvi: float = VEGETATION_NDVI,
 ) -> SentinelProcessingResult:
@@ -1214,7 +1226,7 @@ def process_safe_archive(
         additive_offsets=dict(source.additive_offsets),
         target_epsg=target_epsg,
         target_resolution_m=target_resolution_m,
-        clip_buffer_m=clip_buffer_m,
+        analysis_extent=_analysis_extent(aoi, target_epsg),
         valid_pixel_count=grids[min(grids, key=float)]["valid_pixels"],
         grids=grids,
         resampling_support_basis="Native SCL bare/unclassified support aligned nearest to each required spectral band's actual grid, including its validity mask and DN=0 exclusion. Support propagated with the same bilinear band-to-target kernel; any rejected contributor removes geological support. Source classification and reflectance remain available for inspection.",
