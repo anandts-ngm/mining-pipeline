@@ -13,7 +13,7 @@ Each finding is verified against current main and resolved in its own worktree, 
 | Group | Findings | Status |
 |---|---|---|
 | Retention and run safety (REP) | 17 | in progress |
-| Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | in progress |
+| Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | resolved on its branch (14 corrected, TRN-02 needs surveyed ground); waiting to merge |
 | Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | in progress |
 | Geophysics (IP, MAG, RAD) | 26 | next, once the first three are merged |
 | Satellite and structure (SAT, STR) | 29 | next |
