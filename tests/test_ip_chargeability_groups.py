@@ -264,6 +264,81 @@ def test_two_fits_grounds_meet_midway_between_their_nearest_electrodes():
     assert owner.tolist() == [1, 1, 2, 2, 2, 1]
 
 
+def _nearest_eligible(points, outlines, electrodes):
+    """The oracle: each point's fit among those whose outline holds it, by nearest electrode;
+    0 outside every outline."""
+
+    from shapely import contains_xy
+
+    out = np.zeros(len(points), dtype=int)
+    best = np.full(len(points), np.inf)
+    for number, (outline, positions) in enumerate(zip(outlines, electrodes, strict=True), 1):
+        held = contains_xy(outline, points[:, 0], points[:, 1])
+        distance = np.min(np.linalg.norm(points[:, None, :] - positions[None, :, :2], axis=2), 1)
+        closer = held & (distance < best)
+        out[closer], best[closer] = number, distance[closer]
+    return out
+
+
+def _three_fits():
+    """IP-07: two coincident outlines whose electrodes stand at opposite sides, and a small
+    third outline whose electrode stands at the centre, nearer much of the first two's ground
+    than their own electrodes are."""
+
+    from shapely.geometry import box
+
+    outlines = [box(0, 0, 10, 10), box(0, 0, 10, 10), box(4, 4, 6, 6)]
+    electrodes = [np.array([[0.0, 5.0]]), np.array([[10.0, 5.0]]), np.array([[5.0, 5.0]])]
+    return outlines, electrodes
+
+
+def test_three_fits_grounds_keep_every_part_of_their_union():
+    from shapely.ops import unary_union
+
+    rng = np.random.default_rng(7)
+    points = rng.uniform(0.0, 10.0, (4000, 2))
+    for order in ([0, 1, 2], [2, 0, 1], [1, 2, 0]):
+        outlines, electrodes = _three_fits()
+        outlines = [outlines[i] for i in order]
+        electrodes = [electrodes[i] for i in order]
+        grounds = partition(outlines, electrodes)
+        union = unary_union(outlines)
+        assert unary_union(grounds).area == pytest.approx(union.area)
+        for i, first in enumerate(grounds):
+            for second in grounds[i + 1 :]:
+                assert first.intersection(second).area == pytest.approx(0.0, abs=1e-9)
+        # Each column goes to the fit nearest it among those whose outline holds it.
+        owner = owners(points[:, 0], points[:, 1], grounds, electrodes)
+        np.testing.assert_array_equal(owner, _nearest_eligible(points, outlines, electrodes))
+        # The small fit keeps its whole outline, whatever the order the fits come in.
+        assert grounds[order.index(2)].area == pytest.approx(4.0)
+
+
+def test_a_column_on_two_fits_shared_edge_takes_one_of_them():
+    """A column on the edge two fits' grounds share goes to the nearer of those two, the first
+    on a tie, not to a third fit whose ground does not reach it."""
+
+    from shapely.geometry import box
+
+    outlines = [box(0, 0, 10, 10), box(0, 0, 10, 10), box(4.5, 8.5, 5.5, 9.5)]
+    electrodes = [np.array([[0.0, 5.0]]), np.array([[10.0, 5.0]]), np.array([[5.0, 9.0]])]
+    grounds = partition(outlines, electrodes)
+    owner = owners(np.array([5.0, 5.0]), np.array([7.0, 2.0]), grounds, electrodes)
+    assert owner.tolist() == [1, 1]
+
+
+def test_an_electrode_two_fits_share_goes_to_the_first():
+    from shapely.geometry import box
+
+    outlines = [box(0, 0, 10, 10), box(0, 0, 10, 10)]
+    electrodes = [np.array([[2.0, 5.0], [5.0, 5.0]]), np.array([[5.0, 5.0], [8.0, 5.0]])]
+    grounds = partition(outlines, electrodes)
+    assert grounds[0].union(grounds[1]).area == pytest.approx(100.0)
+    assert grounds[0].intersection(grounds[1]).area == pytest.approx(0.0, abs=1e-9)
+    # The shared electrode at 5 m is the first fit's, so its ground reaches midway to 8 m.
+    assert grounds[0].bounds[2] == pytest.approx(6.5)
+
+
 def test_a_model_is_for_decisions_only_when_every_fit_is():
     good = ModelSupport(
         "DC FIT_TARGET_REACHED; IP FIT_TARGET_REACHED", "computed", "eligible", "ok"
