@@ -453,14 +453,12 @@ def common_sheet(c: _Context, element: str):
 # ---- the deposit suites each population observes ---------------------------------------------
 def suite_rows(c: _Context) -> pd.DataFrame:
     """Per deposit model of the catalogue and population: the suite's elements the population
-    observes, judged by the scoring run where the package read one, else mapped and detected."""
+    observes, judged by the scoring run where the package read one, else mapped and detected,
+    and whether that run scored the model for its licence (empty where no run says)."""
 
-    from mining_pipeline.core.interpretation.deposit_models import load_catalogue
-    from mining_pipeline.core.methodology import methodology_resource_path
-
-    catalogue, _ = load_catalogue(methodology_resource_path("deposit_models.json"))
+    scored = c.levels.scored_models if c.levels is not None else None
     rows = []
-    for key, model in catalogue.models.items():
+    for key, model in _catalogue().models.items():
         elements = list(model.suite.elements) if model.suite is not None else []
         if not elements:
             continue
@@ -471,6 +469,7 @@ def suite_rows(c: _Context) -> pd.DataFrame:
                     "model": key,
                     "label": model.label,
                     "suite": " ".join(elements),
+                    "scored_for_licence": None if scored is None else key in scored,
                     "population": population.name,
                     "population_key": population.key,
                     "observed": " ".join(observed),
@@ -478,6 +477,13 @@ def suite_rows(c: _Context) -> pd.DataFrame:
                 }
             )
     return pd.DataFrame(rows)
+
+
+def _catalogue():
+    from mining_pipeline.core.interpretation.deposit_models import load_catalogue
+    from mining_pipeline.core.methodology import methodology_resource_path
+
+    return load_catalogue(methodology_resource_path("deposit_models.json"))[0]
 
 
 def _observes(c: _Context, population: Population, element: str) -> bool:
@@ -498,6 +504,11 @@ def _scored(c: _Context, population: Population) -> bool:
     return c.levels is not None and bool((c.levels.table.population == population.key).any())
 
 
+#: How the suites sheet marks a catalogue model the scoring run did or did not score.
+SCORED = "scored"
+NOT_SCORED = "not scored for this licence"
+
+
 def suites_sheet(c: _Context):
     """Each deposit model's suite across, the populations down, each cell the suite's elements
     the population observes."""
@@ -512,6 +523,17 @@ def suites_sheet(c: _Context):
         ("Population", *models.label.astype(str)),
         ("Suite", *models.suite.astype(str)),
     ]
+    scored = c.levels.scored_models if c.levels is not None else None
+    if scored is not None:
+        rows.append(
+            (
+                "Scoring",
+                *(
+                    SCORED if flag else NOT_SCORED
+                    for flag in models.scored_for_licence.astype(bool)
+                ),
+            )
+        )
     unread = {p.name for p in c.populations if c.levels is not None and not _scored(c, p)}
     for name, block in table.groupby("population", sort=False):
         observed = dict(zip(block.model, block.observed, strict=True))
@@ -548,13 +570,30 @@ def suites_sheet(c: _Context):
             if c.levels is not None
             else ""
         )
-        + ". A suite's element a population does not observe neither supports nor counts "
+        + ". "
+        + (_scored_note(c.levels.run_id, scored, models) if c.levels and scored else "")
+        + "A suite's element a population does not observe neither supports nor counts "
         "against the suite there; an element below its detection limit in almost every sample "
         "(soil Ag at a 2 ppm limit, for one) leaves the suites that hold it to their other "
         "elements.",
     ]
     map_sheets.wrapped(figure, notes, x=0.03, y=bottom - 0.03, width=215, bottom=0.06, size=7.0)
     return figure
+
+
+def _scored_note(run_id: str, scored: Sequence[str], models: pd.DataFrame) -> str:
+    """Which models the Scoring row marks, as scoring run ``run_id`` recorded them."""
+
+    labels = {key: model.label for key, model in _catalogue().models.items()}
+    beyond = [labels.get(key, key) for key in scored if key not in set(models.model)]
+    count = int(models.scored_for_licence.astype(bool).sum())
+    return (
+        f"Scoring: scoring run {run_id} scored {count} of these {len(models)} models for this "
+        "licence, those its licence's priors name"
+        + (f", and also {', '.join(beyond)} (no suite, so not listed)" if beyond else "")
+        + f"; a model marked {NOT_SCORED} is listed with its suite and was not weighed for "
+        "this licence. "
+    )
 
 
 def levels_sheet(c: _Context):

@@ -65,6 +65,14 @@ _INTERVAL_COLUMNS = frozenset({"unit_id", "from_m", "to_m"})
 #: How far an interval's recorded length may differ from its from and to, in metres: the
 #: register writes them to the centimetre.
 LENGTH_TOLERANCE_M = 0.01
+#: What a failed laboratory control does (:func:`_batches`), as every sheet and table
+#: counting the controls says it.
+BATCH_EFFECT = (
+    "A laboratory batch that a judging control of an element and method fails has its routine "
+    "results of that element by that method set aside, listed in the run's set-aside table and "
+    "read by no fence, map or evidence, unless the population accepts that material's failure "
+    "with its basis."
+)
 _ROLES = frozenset(
     {ControlKind.FIELD, ControlKind.CRM, ControlKind.BLANK, ControlKind.FIELD_DUPLICATE}
 )

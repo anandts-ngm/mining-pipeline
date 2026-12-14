@@ -24,6 +24,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.geochemistry.assay_populations import BATCH_EFFECT
+from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import CONTROL_EFFECT
 from mining_pipeline.core.ip.contracts import recorded_chargeable_floor
 from mining_pipeline.core.ip.survey import file_time
 from mining_pipeline.products import (
@@ -315,7 +317,7 @@ def geochemistry(
             BALANCED,
             "Every sample of each population is drawn on the plan and its element maps and "
             f"listed in {gpkg} with each element's value, censoring, detection limit and fence "
-            "verdict: " + "; ".join(f"{p.name} {len(p.samples):,}" for p in populations) + ".",
+            "verdict: " + "; ".join(f"{p.name} {p.counted(noun=False)}" for p in populations) + ".",
             gpkg,
         ),
     ]
@@ -339,7 +341,7 @@ def _population(p: Any, elements: Sequence[str], names: Mapping[str, str]) -> li
         rows.append(
             fact(
                 SPACING,
-                f"{p.name}: {_of(len(p.samples), 'sample')} at {_of(count, 'position')}; the "
+                f"{p.name}: {p.counted()} at {_of(count, 'position')}; the "
                 f"median distance from a position to the nearest other one is {spacing:,.0f} m.",
                 f"{run}, sample positions",
             )
@@ -481,7 +483,7 @@ def _pxrf(p: Any, run: str) -> list[Row]:
         rows.append(
             fact(
                 SAMPLING,
-                f"{p.name}, {p.method}: {len(p.samples):,} samples.",
+                f"{p.name}, {p.method}: {p.counted()}.",
                 f"{run}, pXRF_samples.csv",
             )
         )
@@ -581,7 +583,8 @@ def _controls(p: Any, run: str, laboratory: bool) -> list[Row]:
     return [
         fact(
             QUALITY,
-            f"{p.name}: controls, with the run's verdict on each result: {'; '.join(parts)}.",
+            f"{p.name}: controls, with the run's verdict on each result: {'; '.join(parts)}. "
+            + (BATCH_EFFECT if laboratory else CONTROL_EFFECT),
             f"{run}, "
             + ("Assay_QC_Controls.csv" if laboratory else "pXRF_crm.csv and pXRF_blanks.csv"),
         )

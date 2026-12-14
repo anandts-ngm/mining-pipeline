@@ -298,6 +298,43 @@ def test_the_campaign_fences_only_the_elements_its_laboratory_supports(tmp_path)
     assert unjudged.samples.anomalous_elements.eq("").all()
 
 
+def test_a_failed_reference_reading_excludes_and_down_weights_no_reading(tmp_path):
+    """The geochemistry package says a failed pXRF control excludes and down-weights no reading,
+    the laboratory gate alone deciding which elements are used and how much they count
+    (``pxrf_campaign.workflow.CONTROL_EFFECT``). A reference reading 25 % above its certified
+    160 ppm fails and one 12.5 % above passes, and the samples, the comparison with the
+    laboratory, the gate and the fences are the same either way."""
+
+    from mining_pipeline.core.geochemistry.pxrf_campaign import process_campaign
+    from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Source, TableSource
+    from mining_pipeline.engine.workflows.assay_process import laboratory_results
+
+    spec, assay_run = _campaign(
+        tmp_path, laboratory_populations=("soil_lab",), control_codes={"502d": "crm"}
+    )
+    pd.DataFrame([{"code": "502d", "element": "Cu", "unit": "ppm", "value": 160}]).to_csv(
+        tmp_path / "cert.csv", index=False
+    )
+    (soil,) = spec.populations
+    qa = Source(id="qa", path=Path("qa.xlsx"), role="qa")
+    spec = spec.model_copy(
+        update={
+            "certificates": TableSource(path=Path("cert.csv")),
+            "populations": (soil.model_copy(update={"sources": (*soil.sources, qa)}),),
+        }
+    )
+    runs = {}
+    for copper in (200.0, 180.0):
+        _export(tmp_path / "qa.xlsx", ["502d"], np.array([copper]), np.array([np.nan]))
+        data = process_campaign(spec, laboratory_results(assay_run))
+        (verdict,) = data.crm[data.crm.element == "Cu"].verdict
+        runs[verdict] = data
+    failed, passed = runs["FAIL"], runs["PASS"]
+    assert passed.element_gate.passes.any() and not passed.element_gate.passes.all()
+    for name in ("samples", "laboratory_accuracy", "element_gate", "thresholds"):
+        pd.testing.assert_frame_equal(getattr(failed, name), getattr(passed, name))
+
+
 def test_the_pxrf_operation_binds_its_laboratory_run_and_the_assay_operation_none():
     from mining_pipeline.engine.workflows.adapters import assays_process, pxrf_process
 

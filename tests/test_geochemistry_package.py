@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.products import sheet_tables
-from tests.helpers.assays import laboratory
+from tests.helpers.assays import channels, laboratory
 from tests.helpers.pxrf_campaign import spec_for
 
 
@@ -1304,6 +1304,160 @@ def test_the_suites_sheet_names_the_elements_each_population_observes(tmp_path):
                       "fence_rule": "run", "fence_ppm": 3.0, "judged": 40}])  # fmt: skip
     unread = sheets.suite_rows(dataclasses.replace(context, levels=other))
     assert (unread.observed == "").all()
+
+
+def test_the_suites_sheet_marks_the_models_the_scoring_run_scored_for_the_licence(tmp_path):
+    """The suites sheet listed every catalogue model, though Nudengiin Khar scores six and barren
+    ground (review of its packages, approved 14 December 2026). The models scored are read from
+    the scoring run the package binds, its licence's priors, and every other model is marked not
+    scored for this licence, with no reason given."""
+
+    import dataclasses
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.products import geochemistry_sheets as sheets
+    from mining_pipeline.products.geochemistry_package import LEVELS_TABLE, read_levels
+
+    run = tmp_path / "hyp-r1" / "phases" / "11" / "scientific"
+    (run / LEVELS_TABLE).parent.mkdir(parents=True)
+    pd.DataFrame(
+        {"role": ["soil"], "population": ["assay/soil"], "element": ["Mo"],
+         "fence_rule": ["run"], "fence_ppm": [3.0], "judged": [40]}
+    ).to_csv(run / LEVELS_TABLE, index=False)  # fmt: skip
+    (run / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "interpretation.deposit-hypotheses"}), encoding="utf-8"
+    )
+    priors = {"porphyry_mo": 0.2, "cu_au_skarn": 0.2, "barren_lithology": 0.6}
+    (run / "package" / "Test_Deposit_Hypotheses_Facts.json").write_text(
+        json.dumps({"licence": {"priors": {k: {"prior": v} for k, v in priors.items()}}}),
+        encoding="utf-8",
+    )
+    levels = read_levels(run)
+    assert levels.scored_models == tuple(priors)
+    (tmp_path / "runs").mkdir()
+    context, _ = _element_context(tmp_path / "runs")
+    context = dataclasses.replace(context, levels=levels)
+    rows = sheets.suite_rows(context).drop_duplicates("model").set_index("model")
+    scored = set(rows.index[rows.scored_for_licence.astype(bool)])
+    assert scored == {"porphyry_mo", "cu_au_skarn"}
+    figure = sheets.suites_sheet(context)
+    texts = [" ".join(text.get_text().split()) for text in figure.texts]
+    plt.close(figure)
+    assert texts.count(sheets.NOT_SCORED) == len(rows) - len(scored)
+    assert texts.count(sheets.SCORED) == len(scored)
+    words = " ".join(texts)
+    assert (
+        f"Scoring: scoring run hyp-r1 scored 2 of these {len(rows)} models for this licence"
+        in words
+    )
+    assert "and also Barren rock unit (no suite, so not listed)" in words
+    # Without a scoring run, or one that recorded no models, nothing is marked.
+    assert (
+        sheets.suite_rows(dataclasses.replace(context, levels=None)).scored_for_licence.isna().all()
+    )
+    (run / "package" / "Test_Deposit_Hypotheses_Facts.json").unlink()
+    assert read_levels(run).scored_models is None
+    figure = sheets.suites_sheet(dataclasses.replace(context, levels=read_levels(run)))
+    assert sheets.NOT_SCORED not in [" ".join(t.get_text().split()) for t in figure.texts]
+    plt.close(figure)
+
+
+def test_a_population_of_unit_composites_is_counted_with_the_intervals_they_were_made_from(
+    tmp_path,
+):
+    """Nudengiin Khar's 2026 channel population stood as "5" on the summary sheet: five channel
+    composites made from 46 laboratory intervals (review of its packages, approved 14 December
+    2026). Wherever the package counts such a population, it gives both numbers."""
+
+    import dataclasses
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.engine.workflows.assay_process import execute as process
+    from mining_pipeline.engine.workflows.geochemistry_package import execute
+    from mining_pipeline.products import geochemistry_package as package
+    from mining_pipeline.products import table1
+
+    process(channels(tmp_path / "lab"), tmp_path / "assay_run")
+    (channel,) = package.read_assay_run(tmp_path / "assay_run")
+    assert channel.counted() == channel.counted(noun=False) == "6 composites of 60 intervals"
+    samples = dataclasses.replace(channel, units={})
+    assert (samples.counted(), samples.counted(noun=False)) == ("6 samples", "6")
+    spec = tmp_path / "package.json"
+    spec.write_text(
+        json.dumps(
+            {"project": "Test", "epsg": 32649, "elements": ["Cu", "Mo", "Zn"],
+             "standard_exceptions": {"elements": "the elements the test run holds"}}
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    execute(spec, tmp_path / "out", assay_run=tmp_path / "assay_run")
+    folder = tmp_path / "out" / "package"
+    facts = json.loads((folder / "Test_Geochemistry_Package_Facts.json").read_text("utf-8"))
+    record = facts["populations"]["assay/soil"]
+    assert (record["samples"], record["intervals"]) == (6, 60)
+    assert record["counted"] == "6 composites of 60 intervals"
+    table = _table1(folder)
+    assert f"{channel.name} 6 composites of 60 intervals" in _held(table, table1.BALANCED)
+    assert f"{channel.name}: 6 composites of 60 intervals at 6 positions" in _held(
+        table, table1.SPACING
+    )
+    (tmp_path / "runs").mkdir()
+    context, _ = _element_context(tmp_path / "runs")
+    figure = package._summary_sheet(dataclasses.replace(context, populations=[channel]))
+    texts = [" ".join(text.get_text().split()) for text in figure.texts]
+    plt.close(figure)
+    assert "6 composites of 60 intervals" in texts
+    assert (
+        f"{channel.name} is counted by its composites: its 60 laboratory intervals lie side by "
+        "side along trench or channel lines"
+    ) in " ".join(texts)
+
+
+def test_the_controls_are_stated_by_the_runs_rules_and_a_failed_pxrf_control_moves_no_reading(
+    tmp_path,
+):
+    """The package's controls summary stated the rules from a copy of their numbers and said
+    nothing of what a failure does (review of the Nudengiin Khar packages, approved 14 December
+    2026). One statement, on the summary and the Methods sheets, gives the pXRF bias limit and
+    its basis as qc_controls holds them, the blank multiple the runs recorded, what it counts,
+    and that a failed pXRF control excludes and down-weights no reading, while a failed
+    laboratory control sets its batch's results aside."""
+
+    import dataclasses
+
+    import matplotlib.pyplot as plt
+
+    from mining_pipeline.core.geochemistry import qc_controls
+    from mining_pipeline.core.geochemistry.assay_populations import BATCH_EFFECT
+    from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import CONTROL_EFFECT
+    from mining_pipeline.products import geochemistry_package as package
+
+    context, soil = _element_context(tmp_path)
+    (pxrf,) = package.read_pxrf_run(tmp_path / "pxrf_run")
+    assert pxrf.blank_multiple == soil.blank_multiple == 3.0
+    words = package.controls_statement([pxrf, soil])
+    limit = qc_controls.PXRF_BIAS_LIMIT
+    assert f"within ±{limit.pct:g} % of its certified value ({limit.basis})" in words
+    laboratory = qc_controls.LABORATORY_BIAS_LIMIT
+    assert f"within ±{laboratory.pct:g} % ({laboratory.basis})" in words
+    assert "above both what its material may hold and 3 times the detection limit" in words
+    assert "one per element and reading" in words
+    assert CONTROL_EFFECT in words and BATCH_EFFECT in words
+    assert "excludes and down-weights no reading" in CONTROL_EFFECT
+    assert f"Controls: {words}" in package._methods([pxrf, soil])
+    figure = package._summary_sheet(dataclasses.replace(context, populations=[pxrf, soil]))
+    drawn = " ".join(" ".join(text.get_text().split()) for text in figure.texts)
+    plt.close(figure)
+    assert " ".join(words.split()) in drawn
+    # A laboratory programme alone is not said to have pXRF controls, nor the other way round.
+    alone = package.controls_statement([soil])
+    assert BATCH_EFFECT in alone and CONTROL_EFFECT not in alone and "pXRF reference" not in alone
+    assert BATCH_EFFECT not in package.controls_statement([pxrf])
+    # Runs that recorded different multiples are each named with their own.
+    differing = package.controls_statement([dataclasses.replace(pxrf, blank_multiple=4.0), soil])
+    assert f"({pxrf.name}: 4; {soil.name}: 3)" in differing
 
 
 def test_an_element_page_draws_the_geology_as_its_units_contacts(tmp_path):

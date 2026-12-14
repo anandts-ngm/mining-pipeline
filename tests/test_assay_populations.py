@@ -29,6 +29,7 @@ from tests.helpers.assays import (
     STATIONS,
     background,
     certificate,
+    channels,
     laboratory,
     molybdenum,
     position,
@@ -650,41 +651,13 @@ def test_an_ore_grade_result_replacing_several_routine_results_joins_one_fence()
     assert choice[("S7-SS", "Cu")] == ("IC40A", 10_000.0)
 
 
-def _channels(tmp_path: Path, **corrections) -> Path:
-    """The synthetic laboratory's 60 soils as intervals along six trenches, ten metres each:
-    sample n lies along trench T((n - 1) // 10) from (n - 1) % 10 to one metre further, with
-    ``corrections`` (sample number: (from, to)) written into the register instead."""
-
-    path = laboratory(tmp_path)
-    register = pd.read_excel(tmp_path / "register.xlsx")
-    routine = register.Type.eq("Soil") & register.Parent.isna() & register.SGS_ID.notna()
-    number = register.Field_ID.str.removeprefix("S").where(routine).astype(float)
-    register["Trench"] = ("t" + ((number - 1) // 10).astype("Int64").astype(str)).where(routine)
-    register["From"] = ((number - 1) % 10).where(routine)
-    register["To"] = register.From + 1
-    register["Length"] = register.To - register.From
-    for sample, (start, end) in corrections.items():
-        at = register.Field_ID.eq(f"S{sample}")
-        register.loc[at, ["From", "To"]] = (start, end)
-    register.to_excel(tmp_path / "register.xlsx", index=False)
-    spec = json.loads(path.read_text(encoding="utf-8"))
-    spec["populations"][0]["sample_register"]["columns"] |= {
-        "unit_id": "Trench",
-        "from_m": "From",
-        "to_m": "To",
-        "length_m": "Length",
-    }
-    path.write_text(json.dumps(spec), encoding="utf-8")
-    return path
-
-
 def test_a_trench_s_intervals_are_one_length_weighted_composite_and_its_fence_is_the_units(
     tmp_path,
 ):
     from mining_pipeline.core.geochemistry.runs import read_assay_run
     from mining_pipeline.engine.workflows.assay_process import execute
 
-    execute(_channels(tmp_path / "lab"), tmp_path / "out")
+    execute(channels(tmp_path / "lab"), tmp_path / "out")
     out = tmp_path / "out"
     units = pd.read_csv(out / "Assay_Unit_Composites.csv")
     observations = pd.read_csv(out / "Assay_Observations.csv")
@@ -714,7 +687,7 @@ def test_a_trench_s_intervals_are_one_length_weighted_composite_and_its_fence_is
 
 def test_an_interval_the_register_writes_wrongly_is_refused_until_corrected(tmp_path):
     # Sample 14 is written from 3.0 to 34.0 m, a slip for 3.0 to 4.0 m beside its 1 m length.
-    path = _channels(tmp_path, **{"14": (3.0, 34.0)})
+    path = channels(tmp_path, **{"14": (3.0, 34.0)})
     with pytest.raises(ValueError, match="S14 runs from 3 m to 34 m but is recorded 1 m long"):
         read_assay_population(load_assay_spec(path), load_assay_spec(path).populations[0])
     spec = json.loads(path.read_text(encoding="utf-8"))
@@ -727,7 +700,7 @@ def test_an_interval_the_register_writes_wrongly_is_refused_until_corrected(tmp_
     corrected = data.observations[data.observations.sample_id == "S14"]
     assert set(corrected.from_m) == {3.0} and set(corrected.to_m) == {4.0}
     # An interval reaching into the next is refused too.
-    overlapping = _channels(tmp_path / "overlap", **{"15": (3.5, 4.5)})
+    overlapping = channels(tmp_path / "overlap", **{"15": (3.5, 4.5)})
     overlapping_spec = json.loads(overlapping.read_text(encoding="utf-8"))
     del overlapping_spec["populations"][0]["sample_register"]["columns"]["length_m"]
     overlapping.write_text(json.dumps(overlapping_spec), encoding="utf-8")
@@ -737,7 +710,7 @@ def test_an_interval_the_register_writes_wrongly_is_refused_until_corrected(tmp_
 
 
 def test_an_interval_register_names_its_unit_from_and_to_together(tmp_path):
-    path = _channels(tmp_path)
+    path = channels(tmp_path)
     spec = json.loads(path.read_text(encoding="utf-8"))
     del spec["populations"][0]["sample_register"]["columns"]["to_m"]
     path.write_text(json.dumps(spec), encoding="utf-8")

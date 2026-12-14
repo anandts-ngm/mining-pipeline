@@ -264,6 +264,18 @@ def screen_samples(
     return pd.DataFrame(rows)
 
 
+#: What a failed pXRF control does, as every sheet and table counting the controls says it.
+#: :func:`process_campaign` judges the controls (:func:`quality_tables`) apart from the sample
+#: means, the laboratory gate and the fences, and nothing reads the verdicts back into them;
+#: tests/test_pxrf_campaign.py holds that a failing reference changes no sample, gate or fence.
+CONTROL_EFFECT = (
+    "A failed pXRF control excludes and down-weights no reading: the laboratory gate alone "
+    "decides which pXRF elements are fenced, mapped and read as evidence, and the correlation "
+    "it measured with the laboratory results sets how much a pXRF result counts as deposit "
+    "evidence."
+)
+
+
 def quality_tables(pop: PopulationReadings, spec: CampaignSpec, certified, samples):
     """A population's controls judged: its reference materials against ±20 % of their certified
     values (``qc_controls.PXRF_BIAS_LIMIT``, never the certificates' laboratory windows), its

@@ -186,3 +186,31 @@ def laboratory(
     path = tmp_path / "assays.json"
     path.write_text(json.dumps(spec), encoding="utf-8")
     return path
+
+
+def channels(tmp_path: Path, **corrections) -> Path:
+    """The synthetic laboratory's 60 soils as intervals along six trenches, ten metres each:
+    sample n lies along trench T((n - 1) // 10) from (n - 1) % 10 to one metre further, with
+    ``corrections`` (sample number: (from, to)) written into the register instead."""
+
+    path = laboratory(tmp_path)
+    register = pd.read_excel(tmp_path / "register.xlsx")
+    routine = register.Type.eq("Soil") & register.Parent.isna() & register.SGS_ID.notna()
+    number = register.Field_ID.str.removeprefix("S").where(routine).astype(float)
+    register["Trench"] = ("t" + ((number - 1) // 10).astype("Int64").astype(str)).where(routine)
+    register["From"] = ((number - 1) % 10).where(routine)
+    register["To"] = register.From + 1
+    register["Length"] = register.To - register.From
+    for sample, (start, end) in corrections.items():
+        at = register.Field_ID.eq(f"S{sample}")
+        register.loc[at, ["From", "To"]] = (start, end)
+    register.to_excel(tmp_path / "register.xlsx", index=False)
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    spec["populations"][0]["sample_register"]["columns"] |= {
+        "unit_id": "Trench",
+        "from_m": "From",
+        "to_m": "To",
+        "length_m": "Length",
+    }
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    return path

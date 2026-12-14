@@ -17,6 +17,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.run_folders import run_folder
+from mining_pipeline.core.datasets.values import optional_finite
 
 __all__ = [
     "NO_GATE",
@@ -81,6 +82,9 @@ class Population:
     #: units' composites: each interval's sample id with the unit it lies along. Empty for a
     #: population of samples.
     units: dict[str, str] = field(default_factory=dict)
+    #: The multiple of the detection limit above which the run failed a blank
+    #: (``qc_controls.blank_contamination``), as it recorded it; ``None`` where it recorded none.
+    blank_multiple: float | None = None
     #: Whether a pXRF run judged its controls by the rules before 9 December 2026
     #: (:data:`STALE_CONTROLS`); the package refuses to draw such a population.
     stale_controls: bool = False
@@ -88,6 +92,20 @@ class Population:
     @property
     def samples(self) -> pd.DataFrame:
         return self.values.drop_duplicates("sample_id")[["sample_id", "easting", "northing"]]
+
+    def counted(self, *, noun: bool = True) -> str:
+        """How many results the population holds, as every sheet, table and layer states it:
+        ``"798 samples"`` (``"798"`` without the ``noun``), and for a population of unit
+        composites its composites with the intervals they were made from, ``"5 composites of
+        46 intervals"``, since either number alone misstates what was sampled."""
+
+        count = len(self.samples)
+        if self.units:
+            return (
+                f"{count:,} composite{'s' if count != 1 else ''} of {len(self.units):,} "
+                f"interval{'s' if len(self.units) != 1 else ''}"
+            )
+        return f"{count:,} sample{'s' if count != 1 else ''}" if noun else f"{count:,}"
 
     @property
     def excluded(self) -> dict[str, str]:
@@ -175,6 +193,7 @@ def read_pxrf_run(folder: Path) -> list[Population]:
     accuracy = read_table(folder / "pXRF_laboratory_accuracy.csv")
     gates = read_table(folder / "pXRF_element_gate.csv")
     records = _pxrf_records(folder)
+    blank_multiple = _recorded_multiple(folder / "pXRF_Campaign.json")
     gated = next((r["laboratory_gate"] for r in records.values() if r["laboratory_gate"]), {})
     compared_with = None if gated.get("assay_run") is None else str(gated["assay_run"])
     populations = []
@@ -217,6 +236,7 @@ def read_pxrf_run(folder: Path) -> list[Population]:
                 compared_with=compared_with,
                 gate=_gate(gates, str(population), values[values.population == population]),
                 record=records.get(str(population), {}),
+                blank_multiple=blank_multiple,
                 stale_controls=_stale(crm, blanks),
             )
         )
@@ -332,6 +352,9 @@ def read_assay_run(folder: Path) -> list[Population]:
                     else duplicates
                 ),
                 record=facts,
+                blank_multiple=optional_finite(
+                    (facts.get("judging") or {}).get("blank_detection_multiple")
+                ),
                 batches=batches[batches.population == population].reset_index(drop=True)
                 if len(batches)
                 else pd.DataFrame(),
@@ -339,6 +362,16 @@ def read_assay_run(folder: Path) -> list[Population]:
             )
         )
     return populations
+
+
+def _recorded_multiple(path: Path) -> float | None:
+    """The blank multiple of the campaign specification a pXRF run recorded beside its tables."""
+
+    if not path.is_file():
+        return None
+    return optional_finite(
+        json.loads(path.read_text(encoding="utf-8")).get("blank_detection_multiple")
+    )
 
 
 def _pxrf_controls(frame: pd.DataFrame, kind: str) -> pd.DataFrame:

@@ -33,6 +33,9 @@ from pydantic import Field
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.datasets.values import finite_float
+from mining_pipeline.core.geochemistry import qc_controls
+from mining_pipeline.core.geochemistry.assay_populations import BATCH_EFFECT
+from mining_pipeline.core.geochemistry.pxrf_campaign.workflow import CONTROL_EFFECT
 from mining_pipeline.core.geochemistry.runs import (
     STALE_CONTROLS,
     Population,
@@ -104,8 +107,12 @@ class PackageSpec(sheet_package.PresentationSpec):
 #: Where a scoring run writes the levels it judged each population's elements at
 #: (``deposit_sources.judged_levels``), under its scientific folder.
 LEVELS_TABLE = Path("package") / "tables" / "geochemistry_levels.csv"
-#: The operations whose runs write :data:`LEVELS_TABLE`.
-LEVEL_OPERATIONS = ("interpretation.deposit-hypotheses", "interpretation.deposit-maps")
+#: The operations whose runs write :data:`LEVELS_TABLE`, each with the facts file its package
+#: writes beside that table's folder, whose ``licence.priors`` name the models it scored.
+LEVEL_OPERATIONS = {
+    "interpretation.deposit-hypotheses": "*_Deposit_Hypotheses_Facts.json",
+    "interpretation.deposit-maps": "*_Deposit_Maps_Facts.json",
+}
 
 
 @dataclass(frozen=True)
@@ -114,10 +121,12 @@ class Levels:
     (``soil``, ``rock chip``), population key and element, with ``fence_rule`` and
     ``fence_ppm`` (a soil), ``moderate_ppm`` and ``strong_ppm`` (a rock chip, its own
     percentiles), ``judged``, ``results``, ``below_detection`` and ``reason`` where none was
-    judged."""
+    judged. ``scored_models`` are the deposit models the run scored for its licence, ``None``
+    where it recorded none."""
 
     run_id: str
     table: pd.DataFrame
+    scored_models: tuple[str, ...] | None = None
 
     def row(self, key: str, element: str) -> Mapping[Any, Any] | None:
         rows = self.table[(self.table.population == key) & (self.table.element == element)]
@@ -133,12 +142,18 @@ def read_levels(folder: Path) -> Levels:
     operation = (
         json.loads(facts.read_text(encoding="utf-8")).get("operation")
         if facts.is_file()
-        else LEVEL_OPERATIONS[0]
+        else next(iter(LEVEL_OPERATIONS))
     )
     if operation not in LEVEL_OPERATIONS:
         raise ValueError(f"{folder} is a {operation} run, not one that scores the geochemistry")
     folder, run_id = run_folder(folder, operation, str(LEVELS_TABLE))
-    return Levels(run_id, read_table(folder / LEVELS_TABLE))
+    found = sorted((folder / LEVELS_TABLE.parent.parent).glob(LEVEL_OPERATIONS[operation]))
+    priors = (
+        (json.loads(found[0].read_text(encoding="utf-8")).get("licence") or {}).get("priors")
+        if len(found) == 1
+        else None
+    )
+    return Levels(run_id, read_table(folder / LEVELS_TABLE), tuple(priors) if priors else None)
 
 
 @dataclass
@@ -286,7 +301,9 @@ def write_package(
     package_stem = f"{stem}_Geochemistry_Package"
     lineage_runs, lineage_files = provenance
     sheets = [sheet_package.Sheet(name, make) for name, make in makers]
-    statements = METHODS + geology_map.statement(context.geology, drawn=GEOLOGY_DRAWN)
+    statements = _methods(context.populations) + geology_map.statement(
+        context.geology, drawn=GEOLOGY_DRAWN
+    )
     if zonation is not None:
         furniture = geochemistry_zonation.zonation_layout(
             spec.project, epsg=spec.epsg, run=zonation, boundary=context.boundary,
@@ -333,6 +350,8 @@ def write_package(
                 "method": population.method,
                 "run_id": population.run_id,
                 "samples": len(population.samples),
+                "intervals": len(population.units) or None,
+                "counted": population.counted(),
                 "elements_mapped": context.elements(population),
                 "elements_held_out": context.held_out(population),
             }
@@ -399,15 +418,8 @@ METHODS = (
     "any background), else each run's own fence, the Tukey upper fence of the population's "
     "logarithmic values. Levels are screening levels, not grades. An element two or more "
     "populations map also has a sheet of its own across them, on one colour scale.",
-    "Controls: a laboratory's reference materials pass, warn or fail against their certified "
-    "windows; a pXRF reference reading passes within 20 % of its certified value (US EPA Method "
-    "6200, sections 9.4 and 10.2.1), whatever the certificate's laboratory window; a blank, "
-    "laboratory or pXRF, fails above both what its material may hold and three times the "
-    "detection limit (for pXRF without a recorded limit, the smallest value the population's "
-    "samples detect). Counts are of results of the mapped elements, one per element and "
-    "reading. Duplicates as the runs paired them. pXRF against the laboratory: the comparison "
-    "the pXRF run measured between its populations and the laboratory results of the same "
-    "samples.",
+    "Duplicates: as the runs paired them. pXRF against the laboratory: the comparison the pXRF "
+    "run measured between its populations and the laboratory results of the same samples.",
     "Laboratory gate: a pXRF element is fenced and mapped only where the pXRF run's comparison "
     "with the laboratory results of the same samples supports it as screening-level data (US EPA "
     "Method 6200: the correlation coefficient r of the least-squares line through enough pairs at "
@@ -416,9 +428,75 @@ METHODS = (
     "An element held out stays in the tables with the reason, and no sheet, layer or fence draws "
     "it. Each element's state is screening, below screening, marginal where the 95 % interval "
     "of r (Fisher's z) spans the level, borrowed from another population, or too few pairs.",
-    "GeoPackage: every sample of each population with each element's value, censoring, detection "
-    "limit and fence verdict; the QGIS project draws each mapped element on its sheet's colours.",
+    "GeoPackage: every sample of each population (of a population of unit composites, every "
+    "composite) with each element's value, censoring, detection limit and fence verdict; the "
+    "QGIS project draws each mapped element on its sheet's colours.",
 )
+
+
+def _methods(populations: Sequence[Population]) -> tuple[str, ...]:
+    """The Methods sheet's statements: :data:`METHODS` with the controls statement after the
+    element maps'."""
+
+    return (*METHODS[:2], f"Controls: {controls_statement(populations)}", *METHODS[2:])
+
+
+def controls_statement(populations: Sequence[Population]) -> str:
+    """How the package counts the control results and what they were judged against, from the
+    rules and the multiples the runs record, and what a failed control does: the one statement
+    of them the summary sheet and the Methods sheet both give."""
+
+    laboratory = [p for p in populations if p.key.startswith("assay/")]
+    pxrf = [p for p in populations if not p.key.startswith("assay/")]
+    words = [
+        "The reference and blank counts are of control results of the mapped elements only, one "
+        "per element and reading; a result its run says judges nothing (no certified value for "
+        "the element, or one too near the detection limit to judge) is shown in the tables and "
+        "not counted."
+    ]
+    if laboratory:
+        limit = qc_controls.LABORATORY_BIAS_LIMIT
+        words.append(
+            "A laboratory reference material passes within its certificate's 2SD window, warns "
+            "between 2SD and 3SD and fails beyond 3SD or on the second of two successive "
+            f"readings beyond 2SD on one side ({qc_controls.TWO_OF_TWO_RULE}); where its "
+            f"certificate states no window, it passes within ±{limit.pct:g} % ({limit.basis})."
+        )
+    if pxrf:
+        limit = qc_controls.PXRF_BIAS_LIMIT
+        words.append(
+            f"A pXRF reference reading passes within ±{limit.pct:g} % of its certified value "
+            f"({limit.basis}), whatever the certificate's laboratory window, and fails beyond it."
+        )
+    multiples = {p.name: p.blank_multiple for p in populations if len(p.controls)}
+    if multiples:
+        stated = {m for m in multiples.values() if m is not None}
+        if len(stated) == 1 and None not in multiples.values():
+            times = f"{stated.pop():g} times the detection limit"
+        else:
+            times = (
+                "the detection limit times the run's multiple ("
+                + "; ".join(
+                    f"{name}: {'not recorded' if m is None else f'{m:g}'}"
+                    for name, m in multiples.items()
+                )
+                + ")"
+            )
+        words.append(
+            "A blank is judged reading by reading and fails above both what its material may "
+            f"hold and {times}"
+            + (
+                "; for a pXRF reading without a recorded limit, times the smallest value the "
+                "population's samples detect."
+                if pxrf
+                else "."
+            )
+        )
+    if laboratory:
+        words.append(BATCH_EFFECT)
+    if pxrf:
+        words.append(CONTROL_EFFECT)
+    return " ".join(words)
 
 
 def _wide(population: Population) -> pd.DataFrame:
@@ -472,7 +550,7 @@ def _layers(c: _Context) -> tuple[list, list]:
             package_outputs.Layer(
                 name=table,
                 frame=frame,
-                title=f"{population.name}: samples",
+                title=f"{population.name}: {'unit composites' if population.units else 'samples'}",
                 group=population.name,
                 style=styled[0] if styled else None,
             )  # fmt: skip
@@ -491,6 +569,7 @@ def _tables(c: _Context) -> list:
             {
                 "population": population.name, "method": population.method,
                 "run_id": population.run_id, "samples": len(population.samples),
+                "intervals": len(population.units) or None, "counted": population.counted(),
                 "elements_mapped": len(elements),
                 "elements_fenced": sum(population.fence(e) is not None for e in elements),
                 "anomalous_samples": _above(mapped),
@@ -640,7 +719,7 @@ def _summary_sheet(c: _Context):
             (
                 population.name,
                 population.method,
-                f"{len(population.samples):,}",
+                population.counted(noun=False),
                 str(len(elements)),
                 str(len(fenced)),
                 f"{anomalous:,}",
@@ -649,7 +728,7 @@ def _summary_sheet(c: _Context):
                 f"{duplicates:,}" if duplicates else map_sheets.MISSING,
             )
         )
-    widths = (0.23, 0.2, 0.055, 0.06, 0.05, 0.065, 0.12, 0.09, 0.065)
+    widths = (0.2, 0.2, 0.085, 0.06, 0.05, 0.065, 0.12, 0.09, 0.065)
     bottom = sheet_tables.table(figure, rows, x=0.04, y=0.86, widths=widths, size=7.0)
     notes = [
         "A population is one instrument calibration or one laboratory programme on one medium; "
@@ -657,12 +736,15 @@ def _summary_sheet(c: _Context):
         "A fence is the Tukey upper fence of the population's logarithmic values (results below "
         "detection enter as their limits where the run kept them); a sample above it is "
         "anomalous. The levels each element is drawn against follow on the next sheet.",
-        "Reference and blank columns count, over the mapped elements only, the control results a "
-        "rule judged, one per element and reading: a laboratory reference material passes, warns "
-        "or fails against its certified window and a pXRF one passes within 20 % of its certified "
-        "value (US EPA Method 6200); a blank passes below both what its material may hold and "
-        "three times the detection limit. Results with no certified value for the element judge "
-        "nothing and are not counted.",
+        controls_statement(c.populations),
+    ]
+    notes += [
+        f"{population.name} is counted by its composites: its {len(population.units):,} "
+        "laboratory intervals lie side by side along trench or channel lines, so each line's "
+        "intervals are one length-weighted composite, the one result its fence, maps and "
+        "evidence read there."
+        for population in c.populations
+        if population.units
     ]
     notes += [
         f"Held out of the fences and maps of {population.name} by the laboratory gate (kept in "
@@ -858,7 +940,9 @@ def _plan_sheet(c: _Context):
                 ls="",
                 mfc=colour,
                 mec="white",
-                label=textwrap.fill(f"{population.name} ({len(samples)})", PLAN_KEY_WIDTH)
+                label=textwrap.fill(
+                    f"{population.name} ({population.counted(noun=False)})", PLAN_KEY_WIDTH
+                )
                 + "\n"
                 + textwrap.fill(population.method, PLAN_KEY_WIDTH),
             )  # fmt: skip
