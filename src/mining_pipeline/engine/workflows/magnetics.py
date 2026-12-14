@@ -1080,8 +1080,10 @@ def _write_campaign(
                 survey.transform,
                 survey.coverage,
                 label="Airborne block",
-                notes=(_prediction_note(survey.grid_metrics),),
                 block_notes=survey.level_notes,
+                grid_notes=lambda name, block: (
+                    interpretation.prediction_note(survey.grid_metrics, block=block, grid=name),
+                ),
             ),
         ]
         if survey.airborne
@@ -1269,36 +1271,12 @@ def _normalize_campaign(inputs, output_dir, cache_root, data_prefix, converter_p
     return exports, normalized, manifest
 
 
-#: What the merged derivative sheets carry beside the field's own caveats.
+#: What the merged field's sheet of a grid a Fourier operator computes
+#: (``interpretation.FOURIER_GRIDS``) carries beside its own caveats.
 MERGED_FILL_NOTE = (
-    "Merged-field derivatives: cells beyond the outline take the nearest predicted value for "
-    "the Fourier operators, which influences values within a few cells of the outline."
+    "Merged field: cells beyond the outline take the nearest predicted value before the Fourier "
+    "operator, which influences this grid's values within a few cells of the outline."
 )
-
-
-def _prediction_note(metrics, *, prefix: str = "") -> str:
-    """The sheet note saying on what surface a gridded field was predicted.
-
-    ``prefix`` selects the merged (``merged_``) or walked (``grid_``) field's own metrics.
-    """
-
-    if metrics.get(f"{prefix}prediction_surface") == "terrain-draped":
-        clearance = metrics.get(f"{prefix}prediction_clearance_m")
-        if isinstance(clearance, str):
-            values = list(json.loads(clearance).values()) if clearance else []
-            clearance = float(np.median(values)) if values else float("nan")
-        return (
-            "Equivalent-source grid predicted on the terrain draped "
-            f"{finite_float(clearance, float('nan')):,.0f} m above the smoothed DEM (the median "
-            "clearance); derivatives treat the draped grid as level."
-        )
-    height = finite_float(metrics.get(f"{prefix}prediction_height_m"), float("nan"))
-    if not np.isfinite(height):
-        return interpretation.PREDICTION_SURFACE_CAVEAT
-    return (
-        f"Equivalent-source grid predicted at a constant {height:,.0f} m elevation, above every "
-        "reading, so lower readings are in effect upward-continued."
-    )
 
 
 def _grid_terrain(dem_path, epsg: int, settings: CampaignSettings):
@@ -1373,15 +1351,10 @@ def _merged_sheet_scopes(
             transform=merged["transform"],
             outline=outline,
             outline_label="Merged field outline",
-            notes=tuple(
-                note
-                for note in (
-                    _prediction_note(metrics, prefix="merged_"),
-                    MERGED_FILL_NOTE,
-                    inferred,
-                    level_note,
-                )
-                if note
+            notes=tuple(note for note in (inferred, level_note) if note),
+            grid_notes=lambda name: (
+                interpretation.prediction_note(metrics, prefix="merged_", grid=name),
+                *((MERGED_FILL_NOTE,) if name in interpretation.FOURIER_GRIDS else ()),
             ),
             mask_to_outline=False,
         )
@@ -1396,7 +1369,11 @@ def _ground_sheet_scopes(ground_campaign) -> list[magnetic_grids.SheetScope]:
         ground_campaign.transform,
         ground_campaign.coverage,
         label="Ground walking block",
-        notes=(_prediction_note(ground_campaign.metrics, prefix="grid_"),),
+        grid_notes=lambda name, block: (
+            interpretation.prediction_note(
+                ground_campaign.metrics, prefix="grid_", block=block, grid=name
+            ),
+        ),
     )
 
 

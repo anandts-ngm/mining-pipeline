@@ -146,6 +146,98 @@ def test_on_a_draped_surface_the_derivatives_are_the_fields_at_the_surface():
     )  # fmt: skip
 
 
+def test_a_draped_grid_s_note_names_as_fourier_only_the_grids_a_fourier_operator_computes():
+    """After 9 December 2026 the derivatives were the equivalent-source model's own, yet the
+    sheets still said "derivatives treat the draped grid as level" (review of the Nudengiin Khar
+    packages, approved 14 December 2026). The raster caveat names as Fourier operators exactly
+    the grids whose registered method is Fourier, and each sheet's note says its own grid's
+    method: every other grid, derivatives and continuations included, is the model's."""
+
+    from mining_pipeline.engine.workflows.magnetics import MERGED_FILL_NOTE
+
+    names = interpretation.derivative_product_names((25.0,), reduced_to_pole=True)
+    methods = {name: interpretation.grid_product(name).method for name in names}
+    fourier = {name for name, method in methods.items() if method == interpretation.FOURIER_METHOD}
+    assert set(interpretation.FOURIER_GRIDS) == fourier == {"reduced_to_pole", "pseudo_gravity"}
+    for name in set(names) - fourier - {"residual_tmi"}:
+        assert "equivalent-source model" in methods[name], name
+    words = interpretation.DRAPED_OPERATORS
+    titles = {name: interpretation.grid_product(name).title.lower() for name in names}
+    assert all(titles[name] in words for name in fourier)
+    assert not any(titles[name] in words for name in set(names) - fourier)
+    assert "derivatives and upward continuations" in words
+    for text in (words, interpretation.DRAPED_SURFACE_CAVEAT, MERGED_FILL_NOTE):
+        assert "derivatives treat" not in text
+    assert words in interpretation.DRAPED_SURFACE_CAVEAT
+    # One note for the run's sheets and the package's, from metrics or a raster's tags alike.
+    record = {
+        "prediction_surface": "terrain-draped",
+        "prediction_clearance_m": json.dumps({"A": 2.0, "B": 4.0, "C": 30.0}),
+    }
+    draped = "on the terrain draped 4 m above the smoothed DEM"
+    for name in names:
+        note = interpretation.prediction_note(record, block="B", grid=name)
+        assert note == (
+            f"A Fourier operator on the field predicted {draped}, taken as level."
+            if name in fourier
+            else f"Taken from the equivalent-source model {draped}."
+        ), name
+    assert interpretation.prediction_note(record, block="B") == f"Predicted {draped}."
+    # A block the record does not hold, or none, reads the blocks' median.
+    for block in (None, "D"):
+        assert interpretation.prediction_note(record, block=block) == (
+            f"Predicted {draped} (the median clearance)."
+        )
+    merged = {"merged_prediction_surface": "terrain-draped", "merged_prediction_clearance_m": 26.1}
+    assert interpretation.prediction_note(merged, prefix="merged_", grid="tilt_derivative") == (
+        "Taken from the equivalent-source model on the terrain draped 26 m above the smoothed DEM."
+    )
+    level = {"prediction_surface": "constant elevation", "prediction_height_m": "2150"}
+    assert interpretation.prediction_note(level, grid="reduced_to_pole") == (
+        "Predicted at a constant 2,150 m elevation, above every reading, so the lower readings "
+        "are in effect upward-continued."
+    )
+    assert interpretation.prediction_note({"prediction_surface": "constant elevation"}) == (
+        interpretation.PREDICTION_SURFACE_CAVEAT
+    )
+    assert interpretation.prediction_note({}) == ""
+
+
+def test_a_run_s_sheets_give_each_grid_its_own_notes_before_the_scope_s(monkeypatch, tmp_path):
+    """A scope's ``grid_notes`` reach each grid's sheet by its name, and a block's by its id,
+    before the notes every sheet of the scope carries."""
+
+    import geopandas as gpd
+    from affine import Affine
+    from shapely.geometry import box
+
+    coverage = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"block_id": ["B01", "B02"]}, geometry=[box(0, 0, 50, 50), box(50, 0, 100, 50)]
+    )
+    grids = {"residual_tmi": np.arange(50.0).reshape(5, 10), "tilt_derivative": np.ones((5, 10))}
+    scopes = magnetic_grids.block_scopes(
+        grids, Affine(10.0, 0.0, 0.0, 0.0, -10.0, 50.0), coverage, label="Block",
+        notes=("shared",), grid_notes=lambda name, block: (f"{name} in {block}",),
+    )  # fmt: skip
+    drawn = []
+
+    def draw(**kwargs):
+        drawn.append(tuple(kwargs["notes"]))
+        raise _Drawn
+
+    class _Drawn(Exception):
+        pass
+
+    monkeypatch.setattr(magnetic_grids, "draw_sheet", draw)
+    for scope in scopes:
+        with pytest.raises(_Drawn):
+            magnetic_grids.write_map_sheets(
+                tmp_path, "T", project_name="P", run_id="r", epsg=32647, boundary=None,
+                scopes=[scope],
+            )  # fmt: skip
+    assert drawn == [("residual_tmi in B01", "shared"), ("residual_tmi in B02", "shared")]
+
+
 def test_pseudo_gravity_of_an_induced_pole_anomaly_peaks_over_its_source():
     hm = pytest.importorskip("harmonica")
     import xarray as xr

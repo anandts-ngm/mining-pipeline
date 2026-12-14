@@ -355,9 +355,9 @@ def accept_levelling(
     absolute first vertical derivative of the gridded field in the crossover's cell times the
     height separation (:func:`corrections.add_height_uncertainty`). The derivative is the
     levelled field's, because the stripes of an unlevelled field would raise it by themselves.
-    It is the gradient on the grid's prediction surface, at the block's median clearance rather
-    than at each reading's own height, and the Fourier derivative treats the draped grid as
-    level.
+    It is the equivalent-source model's gradient on the grid's prediction surface
+    (``interpretation.derivative_products``), at the block's median clearance rather than at
+    each reading's own height.
 
     Network parts joined by an accepted overlap tie (``overlap``, from
     :func:`refine_levelling`) count as one network. The verdicts of

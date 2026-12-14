@@ -168,6 +168,8 @@ class SheetScope:
     ``grids`` are south-row-first arrays on ``transform``. ``outline`` is the ground the scope
     covers; it is drawn, it frames the sheet, and with ``mask_to_outline`` only the cells inside
     it are coloured, so a block's sheet does not show its neighbours on its own stretch.
+    ``grid_notes`` gives the notes of one grid's sheet by its name, before the ``notes`` every
+    sheet of the scope carries.
     """
 
     key: str
@@ -178,6 +180,7 @@ class SheetScope:
     outline_label: str = "Survey coverage"
     notes: tuple[str, ...] = ()
     mask_to_outline: bool = True
+    grid_notes: Callable[[str], Sequence[str]] | None = None
 
 
 def block_scopes(
@@ -188,10 +191,12 @@ def block_scopes(
     label: str,
     notes: Sequence[str] = (),
     block_notes: Mapping[str, str] | None = None,
+    grid_notes: Callable[[str, str], Sequence[str]] | None = None,
 ) -> list[SheetScope]:
     """One scope per block of ``coverage`` (a ``block_id`` polygon layer) over shared grids.
 
-    ``notes`` go on every block's sheets, and ``block_notes`` on the named block's only.
+    ``notes`` go on every block's sheets, and ``block_notes`` on the named block's only;
+    ``grid_notes`` gives a grid's sheet its own notes by the grid's name and the block's id.
     """
 
     if coverage is None or not len(coverage) or not grids:
@@ -207,6 +212,11 @@ def block_scopes(
                 transform=transform,
                 outline=part.geometry.union_all(),
                 notes=(*notes, *((own,) if own else ())),
+                grid_notes=(
+                    None
+                    if grid_notes is None
+                    else lambda name, block=str(block_id): grid_notes(name, block)
+                ),
             )
         )
     return scopes
@@ -259,7 +269,7 @@ def write_map_sheets(
                 place=scope.label,
                 status=SHEET_STATUS.get(status, SHEET_FOOTER),
                 epsg=epsg,
-                notes=scope.notes,
+                notes=(*(scope.grid_notes(name) if scope.grid_notes else ()), *scope.notes),
             )
             map_sheets.footer(
                 figure,

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.equivalent_sources import (
     MIN_REDUCED_READINGS_FOR_GRID,
@@ -31,17 +32,6 @@ PREDICTION_SURFACE_CAVEAT = (
     "Gridded by equivalent sources onto one constant-elevation surface above every reading, "
     "so the field is upward-continued relative to the lower readings and the shortest "
     "wavelengths they recorded are smoothed; the grid is not the field at each reading's height."
-)
-#: With a terrain model a grid is predicted on the terrain-draped surface the survey was flown
-#: or walked on, which is the standard reading of a draped survey.
-DRAPED_SURFACE_CAVEAT = (
-    "Gridded by equivalent sources onto a terrain-draped surface: the DEM smoothed over its own "
-    "cell size, plus the block's median terrain clearance (the sensor height for walked "
-    "blocks). Readings taken higher or lower than that clearance are continued to it by the "
-    "equivalent-source model, and the derivatives and upward continuations are taken from the "
-    "same model on that surface. The reduction to the pole and the pseudo-gravity are Fourier "
-    "operators that treat the draped grid as if it were level, the standard approximation for "
-    "draped data, which holds where the terrain varies slowly against the anomaly wavelengths."
 )
 #: How the products of :func:`derivative_products` are computed, for the raster tags.
 FOURIER_METHOD = (
@@ -160,6 +150,32 @@ GRID_PRODUCTS: tuple[GridProduct, ...] = (
 )
 _PRODUCTS_BY_NAME = {product.name: product for product in GRID_PRODUCTS}
 
+#: The grids a Fourier operator computes from the gridded field rather than from the
+#: equivalent-source model, read from their registered methods. On a terrain-draped surface
+#: these alone treat the drape as if it were level.
+FOURIER_GRIDS = tuple(product.name for product in GRID_PRODUCTS if product.method == FOURIER_METHOD)
+#: How the grids of a terrain-draped surface meet it, said of them all for the raster tags'
+#: caveat; a sheet says its own grid's part (:func:`prediction_note`). Both read the registered
+#: methods, and that every derivative and continuation is the model's own is held by
+#: tests/test_magnetic_grid_products.py against :data:`GRID_PRODUCTS` and :func:`grid_product`.
+DRAPED_OPERATORS = (
+    "On that surface the "
+    + " and ".join(_PRODUCTS_BY_NAME[name].title.lower() for name in FOURIER_GRIDS)
+    + " grids are Fourier operators that treat the draped grid as if it were level; every other "
+    "grid, the derivatives and upward continuations among them, is taken from the "
+    "equivalent-source model on the surface itself."
+)
+#: With a terrain model a grid is predicted on the terrain-draped surface the survey was flown
+#: or walked on, which is the standard reading of a draped survey.
+DRAPED_SURFACE_CAVEAT = (
+    "Gridded by equivalent sources onto a terrain-draped surface: the DEM smoothed over its own "
+    "cell size, plus the block's median terrain clearance (the sensor height for walked "
+    "blocks). Readings taken higher or lower than that clearance are continued to it by the "
+    f"equivalent-source model. {DRAPED_OPERATORS} Treating a draped grid as level is the "
+    "standard approximation for draped data, which holds where the terrain varies slowly "
+    "against the anomaly wavelengths."
+)
+
 
 def grid_product(name: str) -> GridProduct:
     """The registered description of grid ``name``, including any ``upward_<h>m`` continuation."""
@@ -180,6 +196,63 @@ def grid_product(name: str) -> GridProduct:
                 f"{height} m",
             )
     raise KeyError(f"no registered magnetic grid product named {name!r}")
+
+
+def prediction_note(
+    record, *, prefix: str = "", block: str | None = None, grid: str | None = None
+) -> str:
+    """The sheet note on how a gridded field was predicted, from the run's gridding metrics or a
+    raster's tags, which carry the same keys: on what surface and, for ``grid`` (a name
+    :func:`grid_product` knows) on a terrain-draped surface, how that grid meets it, as
+    :data:`DRAPED_OPERATORS` says of every grid at once: taken from the equivalent-source model
+    on the surface, or a Fourier operator on the field there taken as level. Without ``grid`` it
+    names the surface alone. ``prefix`` selects the merged (``merged_``) or walked (``grid_``)
+    field's metrics; a draped surface's clearance is ``block``'s own where it names one, else the
+    median of the blocks'. Empty where the record names neither its surface nor a height.
+
+    A sheet's notes share a narrow column, so the note says only its own grid's method, in
+    about the room the surface alone took before."""
+
+    surface = record.get(f"{prefix}prediction_surface")
+    if surface == "terrain-draped":
+        clearance, median = _clearance(record.get(f"{prefix}prediction_clearance_m"), block)
+        where = (
+            f"the terrain draped {clearance:,.0f} m above the smoothed DEM"
+            + (" (the median clearance)" if median else "")
+            if clearance is not None
+            else "a terrain-draped surface"
+        )
+        if grid is None:
+            return f"Predicted on {where}."
+        if grid_product(grid).method == FOURIER_METHOD:
+            return f"A Fourier operator on the field predicted on {where}, taken as level."
+        return f"Taken from the equivalent-source model on {where}."
+    height = optional_finite(record.get(f"{prefix}prediction_height_m"))
+    if height is None:
+        return "" if surface is None else PREDICTION_SURFACE_CAVEAT
+    return (
+        f"Predicted at a constant {height:,.0f} m elevation, above every reading, so the lower "
+        "readings are in effect upward-continued."
+    )
+
+
+def _clearance(value, block: str | None) -> tuple[float | None, bool]:
+    """A recorded clearance as one number, and whether it is the median of several blocks':
+    ``block``'s own where the record holds it, else the median. Metrics hold one number or a
+    JSON object of each block's, tags the same written as text."""
+
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else None
+        except json.JSONDecodeError:
+            return None, False
+    if isinstance(value, dict):
+        own = optional_finite(value.get(block)) if block is not None else None
+        if own is not None:
+            return own, False
+        found = [v for v in map(optional_finite, value.values()) if v is not None]
+        return (float(np.median(found)), len(found) > 1) if found else (None, False)
+    return optional_finite(value), False
 
 
 def derivative_product_names(upward_heights_m=(), *, reduced_to_pole: bool) -> list[str]:

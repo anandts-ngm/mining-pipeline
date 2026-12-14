@@ -479,6 +479,40 @@ def test_table_1_gathers_the_runs_survey_corrections_and_gridding_under_their_cr
         assert held(criterion) == table1.NOT_HELD
 
 
+def test_a_sheet_says_how_its_grid_meets_the_drape_only_where_the_grid_records_that_method():
+    """A sheet's note says how its own grid meets a draped surface
+    (``interpretation.prediction_note``) where its raster records the method the registry gives
+    its grid now; a run made before the derivatives became the model's (9 December 2026)
+    recorded a Fourier tilt, and its sheet names the surface and gives that recorded method."""
+
+    from mining_pipeline.core.magnetics.interpretation import grid_product
+    from mining_pipeline.products.magnetics_package_notes import _surface_note
+
+    tags = {
+        "prediction_surface": "terrain-draped",
+        "prediction_clearance_m": json.dumps({"MAG-B01": 30.0, "MAG-B02": 60.0}),
+        "method": grid_product("tilt_derivative").method,
+    }
+    assert _surface_note(tags, "tilt_derivative", block="MAG-B02") == (
+        "Taken from the equivalent-source model on the terrain draped 60 m above the smoothed DEM."
+    )
+    earlier = (
+        "Fourier operator on the grid with its mean removed, zero-padded by up to 64 cells a side "
+        "and unpadded after; a terrain-draped grid is treated as level"
+    )
+    note = _surface_note(tags | {"method": earlier}, "tilt_derivative", block="MAG-B01")
+    assert note == (
+        "Predicted on the terrain draped 30 m above the smoothed DEM. This grid's method, as its "
+        f"run recorded it: {earlier}."
+    )
+    # A raster that records no method is described as the registry gives its grid.
+    untagged = {key: value for key, value in tags.items() if key != "method"}
+    assert _surface_note(untagged, "reduced_to_pole") == (
+        "A Fourier operator on the field predicted on the terrain draped 45 m above the smoothed "
+        "DEM (the median clearance), taken as level."
+    )
+
+
 def test_a_quantity_the_run_did_not_make_is_refused(tmp_path):
     run = _run(tmp_path / "run")
     with pytest.raises(ValueError, match="the run made no reduced_to_pole grid"):

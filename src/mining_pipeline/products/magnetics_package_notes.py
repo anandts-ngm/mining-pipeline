@@ -1,7 +1,7 @@
 """What the magnetics package says of its run in words: the notes its sheets carry, built from
-the run's records (how each grid was predicted, its reduction to the pole, the walking lines'
-resolution and levelling, the picks named), the facts record of its sheets and the number
-formats they share.
+the run's records (its reduction to the pole, the walking lines' resolution and levelling, the
+picks named; how each grid was predicted is ``interpretation.prediction_note``'s, as on the run's
+own sheets), the facts record of its sheets and the number formats they share.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from mining_pipeline.core.datasets.values import as_float
-from mining_pipeline.core.magnetics.interpretation import grid_product
+from mining_pipeline.core.magnetics.interpretation import grid_product, prediction_note
 from mining_pipeline.products import color_ramps, magnetic_grids, map_sheets
 from mining_pipeline.products.magnetics_run import MagneticRun
 
@@ -34,26 +34,19 @@ def _merged_label(run: MagneticRun) -> str:
     )
 
 
-def _prediction_note(tags: dict[str, str], prefix: str, block: str | None) -> str:
-    """Where the grid was predicted, from the raster's own tags."""
+def _surface_note(tags: dict[str, str], name: str, **where: Any) -> str:
+    """Where grid ``name`` was predicted and how it meets that surface, from its raster's tags
+    (``interpretation.prediction_note``; ``where`` its ``prefix`` and ``block``). How a grid
+    meets a draped surface follows the method the registry gives it now, so a raster recording
+    another method for its grid (a run made before that method changed) names its surface alone
+    and gives the method it recorded."""
 
-    surface = tags.get(f"{prefix}prediction_surface", "")
-    clearance = tags.get(f"{prefix}prediction_clearance_m", "")
-    if surface == "terrain-draped" and clearance:
-        try:
-            value = json.loads(clearance)
-        except json.JSONDecodeError:
-            return ""
-        if isinstance(value, dict):
-            value = value.get(block) if block else float(np.median(list(value.values())))
-        if isinstance(value, int | float) and np.isfinite(value):
-            return (
-                f"Predicted on the terrain draped {value:,.0f} m above the smoothed DEM; the "
-                "derivatives treat the draped grid as level."
-            )
-        return ""
-    height = as_float(tags.get(f"{prefix}prediction_height_m"))
-    return f"Predicted at a constant {height:,.0f} m elevation." if np.isfinite(height) else ""
+    recorded = tags.get("method")
+    if not recorded or recorded == grid_product(name).method:
+        return prediction_note(tags, grid=name, **where)
+    return (
+        prediction_note(tags, **where) + f" This grid's method, as its run recorded it: {recorded}."
+    )
 
 
 def _inclination(run: MagneticRun, scope: str):

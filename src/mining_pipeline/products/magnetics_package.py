@@ -63,12 +63,12 @@ from mining_pipeline.products.magnetics_package_notes import (
     _number,
     _page_record,
     _picks_note,
-    _prediction_note,
     _relief_note,
     _resolution_note,
     _rtp_note,
     _scale,
     _setting,
+    _surface_note,
     _union,
     _walking_levelling_note,
     _walking_only,
@@ -485,7 +485,7 @@ def _field_sheet(c: _Context, name: str, sheet: str):
     )
     picks = _licence_picks(c, name)
     notes = [
-        _prediction_note(tags, "merged_" if scope == "merged" else "", None),
+        _surface_note(tags, name, prefix="merged_" if scope == "merged" else ""),
         magnetic_maps.inferred_note(tags) if blank is not None else "",
         *_rtp_note(c.run, scope, name),
         _resolution_note(c, scope),
@@ -536,7 +536,7 @@ def _detail_sheet(c: _Context, detail: _Detail, name: str, sheet: str):
     notes = [
         f"{detail.label} covers {map_sheets.percent(detail.share)} of {detail.name}; cells "
         "outside the block are not drawn.",
-        _prediction_note(tags, "", detail.block_id),
+        _surface_note(tags, name, block=detail.block_id),
         *_rtp_note(c.run, scope, name),
         _resolution_note(c, scope),
         (
