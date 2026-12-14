@@ -180,6 +180,20 @@ def illumination_family(path: Path) -> str:
     return f"axis:{azimuth % 180:03d}"
 
 
+def _require_metric_grid(path: Path, crs) -> None:
+    """Lineament lengths and the line-length setting are metres, so the grid's CRS must be a
+    projected one in metres."""
+
+    from pyproj import CRS
+
+    projected = crs is not None and CRS(crs).is_projected
+    unit = CRS(crs).axis_info[0].unit_name if projected else None
+    if unit not in ("metre", "meter"):
+        raise LineamentError(
+            f"{path.name}: hillshades for lineaments need a projected CRS in metres, not {crs}"
+        )
+
+
 def _consensus_support(
     hillshade_paths: list[Path],
     *,
@@ -225,8 +239,15 @@ def _consensus_support(
             arr = band.filled(0)
             if transform is None:
                 transform, crs, shape = ds.transform, ds.crs, arr.shape
-            elif arr.shape != shape:
-                raise LineamentError(f"hillshade grids differ: {path.name} is {arr.shape}")
+                _require_metric_grid(path, crs)
+            # The axes are compared pixel by pixel, and one pixel index is one place only on
+            # one grid: edges of two maps that do not coincide are no corroboration.
+            elif (arr.shape, ds.transform, ds.crs) != (shape, transform, crs):
+                raise LineamentError(
+                    f"hillshade grids differ: {path.name} is {arr.shape} at {tuple(ds.transform)[:6]} "
+                    f"in {ds.crs}, not {shape} at {tuple(transform)[:6]} in {crs}; align them in "
+                    "a declared step first"
+                )
         valid = ~np.ma.getmaskarray(band)
         eligible = neighborhood_support(valid, support_radius)
         lo, hi = np.percentile(arr[valid], (2, 98)) if valid.any() else (0.0, 0.0)

@@ -206,3 +206,60 @@ def test_consensus_tolerates_small_illumination_edge_shift(tmp_path):
     assert exact.empty
     assert not tolerant.empty
     assert (tolerant["evidence_axes"] >= 2).all()
+
+
+def _diagonal(value: int) -> np.ndarray:
+    base = np.full((200, 200), 128, dtype="uint8")
+    rows, columns = np.mgrid[0:200, 0:200]
+    base[np.abs(rows - columns) < 6] = value
+    return base
+
+
+@pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
+@pytest.mark.parametrize(
+    ("origin", "res", "epsg"),
+    [
+        ((301500, 5100000), 12.5, 32647),
+        ((300006.25, 5100000), 12.5, 32647),
+        ((300000, 5100000), 12.0, 32647),
+        ((300000, 5100000), 12.5, 32648),
+    ],
+    ids=["disjoint", "half_cell_shift", "other_cell", "other_zone"],
+)
+def test_hillshades_on_different_grids_never_corroborate_each_other(tmp_path, origin, res, epsg):
+    """DEM-02: the same pixel index on two grids is one place only on the same grid, so
+    edges of maps that do not coincide cannot count as two illumination axes."""
+
+    first = _write_raster(tmp_path / "hs_az045.tif", _diagonal(20))
+    second = write_raster(
+        tmp_path / "hs_az135.tif",
+        _diagonal(30),
+        crs=f"EPSG:{epsg}",
+        transform=from_origin(origin[0], origin[1], res, res),
+    )
+    with pytest.raises(LineamentError, match="hillshade grids differ"):
+        extract_lineaments([first, second])
+
+
+@pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
+def test_hillshades_in_degrees_give_no_lineament_lengths_in_metres(tmp_path):
+    paths = [
+        write_raster(
+            tmp_path / name,
+            _diagonal(value),
+            crs="EPSG:4326",
+            transform=from_origin(105.0, 45.0, 0.0001, 0.0001),
+        )
+        for name, value in (("hs_az045.tif", 20), ("hs_az135.tif", 30))
+    ]
+    with pytest.raises(LineamentError, match="projected"):
+        extract_lineaments(paths)
+
+
+@pytest.mark.skipif(_skimage_missing(), reason="scikit-image not installed")
+def test_hillshades_on_one_grid_still_corroborate(tmp_path):
+    paths = [
+        _write_raster(tmp_path / "hs_az045.tif", _diagonal(20)),
+        _write_raster(tmp_path / "hs_az135.tif", _diagonal(30)),
+    ]
+    assert len(extract_lineaments(paths)) >= 1
