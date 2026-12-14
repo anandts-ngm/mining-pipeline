@@ -4,14 +4,16 @@ A map is the polygons of one vector layer, each holding the code of its rock uni
 declared by :class:`GeologyMap` in a package's, the licence project's or the 3-D view's
 specification and read by :func:`read`. A map without an ``area`` is drawn on every sheet that is
 not an area's own; an area's map is drawn on that area's sheets instead (:func:`for_sheet`), and
-a specification whose map names none of its areas is refused (:func:`check_areas`). The units
-take the colour standard's geology colours (``color_ramps.geology_unit_colours``) over the
-sorted union of the unit codes of every map a specification declares (:func:`read_all`), so a
-code has one colour on every map and sheet of a package; the 3-D view takes the colours the
-licence's geology package drew its units in (:func:`package_colours`). A package's QGIS project
-fills them beneath its points and lines, or draws their contacts above its grids
-(``package_outputs.geology_layers``). Nothing here computes from the map; it is drawn as
-delivered.
+a specification whose map names none of its areas is refused (:func:`check_areas`). Each unit
+takes the colour its source map fills it with, where the map's declaration names the field that
+records it, by the rules of :func:`unit_colours` (the owner's decision of 14 December 2026); a
+unit no declared map colours takes the colour standard's geology colours
+(``color_ramps.geology_unit_colours``) over the sorted union of the unit codes of every map a
+specification declares, as every unit did before. The 3-D view takes the colours the licence's
+geology package drew its units in (:func:`package_colours`), which the package records on each
+polygon (:func:`drawn_units`). A package's QGIS project fills them beneath its points and
+lines, or draws their contacts above its grids (``package_outputs.geology_layers``). Nothing
+here computes from the map; it is drawn as delivered.
 
 A unit's legend entry is its code and the words the map declares for it, its name, its age and
 its description (:func:`unit_words`), the same on the sheets, in the QGIS project and in the 3-D
@@ -50,23 +52,29 @@ from mining_pipeline.core.geology.geology_maps import (
     read_map,
     read_maps,
 )
-from mining_pipeline.products import color_ramps
+from mining_pipeline.products import color_ramps, colour_difference
 
 __all__ = [
+    "COLOUR",
     "CONTACTS",
     "DIFFERS",
     "FILLED",
     "GROUP",
     "HATCHES",
+    "MAP",
     "STRUCTURES_GROUP",
     "UNDESCRIBED",
+    "UNIT_FILL",
+    "DrawnColours",
     "GeologyLayer",
     "GeologyMap",
     "MapOverlay",
     "MapsOverDeclaredAreas",
     "check_areas",
+    "code_colours",
     "draw",
     "draw_sheet_maps",
+    "drawn_units",
     "for_sheet",
     "layer_name",
     "legend",
@@ -77,6 +85,7 @@ __all__ = [
     "readable_code",
     "statement",
     "style",
+    "unit_colours",
     "unit_label",
     "unit_words",
 ]
@@ -91,10 +100,11 @@ STRUCTURES_GROUP = "Mapped structures"
 CONTACT_COLOUR, CONTACT_ALPHA, CONTACT_WIDTH_PT = "#2b2b2b", 0.6, 0.3
 #: How the Methods sheet says a package draws the maps: filled under its data, or as contacts
 #: over its grids.
-FILLED = (
-    "each unit filled pale in the colour standard's geology colour for its code under the data, "
-    "on the plans and in the QGIS project"
+UNIT_FILL = (
+    "in the colour its source map fills it with, else the colour the first declared map "
+    "colouring its code draws it in, else the colour standard's geology colour for its code"
 )
+FILLED = f"each unit filled pale under the data {UNIT_FILL}, on the plans and in the QGIS project"
 CONTACTS = "as their units' contacts over the grids, on the sheets and in the QGIS project"
 #: The overlay classes' hatchings, in their sorted order, as matplotlib draws them and as the
 #: QGIS brush style that draws the same lines; a seventh class takes the first again.
@@ -104,13 +114,19 @@ HATCHES = (
 )  # fmt: skip
 #: The colour an overlay is hatched in, on the sheets and in the QGIS project.
 OVERLAY_COLOUR = "#7a1f1f"
+#: The columns a package's and the licence project's map layers add to each polygon: the title of
+#: its map and the colour it is filled with (:func:`drawn_units`), which the 3-D view reads back
+#: (:func:`package_colours`).
+MAP, COLOUR = "map", "colour"
 
 
 @dataclass(frozen=True)
 class GeologyLayer:
     """A map as read (``geology_maps.MapUnits``) with each unit's colour: its title and area, its
     polygons with their ``unit`` and words in the package's CRS, the words by unit for each field
-    the map declares, its overlay and the source map's scale."""
+    the map declares, its overlay and the source map's scale; the field its source records its
+    colours in, where declared, and what the Methods say of a unit not drawn in the one colour
+    its own map gives it (:func:`unit_colours`)."""
 
     title: str
     area: str | None
@@ -119,6 +135,23 @@ class GeologyLayer:
     words: dict[str, Wordings] = field(default_factory=dict)
     overlay: OverlayLayer | None = None
     scale: str | None = None
+    colour_field: str | None = None
+    colour_notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DrawnColours:
+    """The colours a package drew its maps' units in (:func:`package_colours`), by map title.
+    A package made before 14 December 2026 recorded none: it coloured a code alike on every map,
+    in the colour standard's geology colours over every map's codes, which ``every`` holds."""
+
+    by_map: dict[str, dict[str, str]]
+    every: dict[str, str] | None = None
+
+    def of(self, title: str) -> dict[str, str] | None:
+        """The colours of the map titled ``title``; ``None`` where the package drew no such map."""
+
+        return self.by_map.get(title, self.every)
 
 
 #: The index of a unit code written after an underscore (``Q_IV``, the Holocene of the
@@ -242,28 +275,148 @@ def legend_label(
     return wrapped.replace(code, label, 1)
 
 
-def colour(read: MapUnits, colours: dict[str, str] | None = None) -> GeologyLayer:
-    """The map ``read`` with each unit's colour: from ``colours`` where given, else the colour
-    standard's geology colours over its own unit codes."""
+def _codes(read: MapUnits) -> list[str]:
+    """A map's unit codes in its legend's order, the sorted order every legend lists them in."""
 
-    own = color_ramps.geology_unit_colours(read.units[UNIT])
-    shared = own if colours is None else colours
+    return sorted({str(unit) for unit in read.units[UNIT]})
+
+
+def _own_colours(read: MapUnits) -> dict[str, tuple[str, tuple[tuple[str, int], ...]]]:
+    """Each unit of ``read`` its own map colours: the colour most of its polygons give (of as
+    many, the first in the file), and every colour they give with the polygons giving it where
+    they give more than one."""
+
+    if read.colours is None:
+        return {}
+    own = {code: (colour, ()) for code, colour in read.colours.agreed.items()}
+    return own | {code: (given[0][0], given) for code, given in read.colours.differing.items()}
+
+
+def unit_colours(maps: Sequence[MapUnits]) -> list[tuple[dict[str, str], tuple[str, ...]]]:
+    """For each of ``maps`` (in their declared order), each unit's colour and what its Methods
+    say of a unit not drawn in the one colour its own map gives it. The source maps' own colours
+    are the standard (the owner's decision of 14 December 2026):
+
+    1. A unit takes the colour its own map fills it with (the map's ``colour`` field); where its
+       polygons give several (Heseg Uul's master colours its sub-units apart), the colour most
+       of them give, the others said.
+    2. A unit its own map gives no colour takes the colour its code is drawn in on the first
+       declared map that colours it, so Nogoon Tolgoi's map, which records no unit colour, reads
+       as the licence map.
+    3. A unit no declared map colours takes the colour standard's geology colour over the sorted
+       union of every map's codes, as every unit did before; these are never changed, and repeat
+       beyond sixty units as they always have.
+    4. Two units of one map are never drawn in one colour where a source gave it: a unit whose
+       own colour a unit of rule 3 or an earlier unit in the legend's order already has (the
+       1:30,000 map of Nudengiin Khar fills apQ₂ and dpQ₁₋₂ alike, telling them apart by a
+       pattern), and a unit of rule 2 whose colour any other unit of its map has, takes the
+       nearest colour ``color_ramps.GEOLOGY_DISTINCT`` or more (CIEDE2000) from every colour the
+       maps give or draw (``colour_difference.distinct_colour``). It is chosen once for a code and its
+       colour, so a code two maps give one colour is changed alike on both.
+
+    So each map keeps its own colours, and one code may differ between two maps as their sources
+    do."""
+
+    codes = [_codes(read) for read in maps]
+    standard = color_ramps.geology_unit_colours(code for held in codes for code in held)
+    own = [_own_colours(read) for read in maps]
+    first: dict[str, int] = {}
+    for index, held in enumerate(own):
+        for code in held:
+            first.setdefault(code, index)
+    taken = {colour for held in own for colour, _ in held.values()}
+    taken |= {colour for code, colour in standard.items() if code not in first}
+    variants: dict[tuple[str, str], str] = {}
+
+    def apart(code: str, colour: str, drawn: dict[str, str]) -> tuple[str, str]:
+        """The colour ``code`` is drawn in where ``colour`` is already a unit's in ``drawn``, and
+        what the Methods say of it."""
+
+        if (code, colour) not in variants:
+            variants[code, colour] = colour_difference.distinct_colour(
+                colour, taken, distance=color_ramps.GEOLOGY_DISTINCT
+            )
+            taken.add(variants[code, colour])
+        sharer = next(other for other, held in drawn.items() if held == colour)
+        return variants[code, colour], (
+            f"{readable_code(code)} is given {colour}, the colour of {readable_code(sharer)}, and "
+            f"is drawn in {variants[code, colour]}, the nearest colour "
+            f"{color_ramps.GEOLOGY_DISTINCT:g} or more (CIEDE2000) from every colour the maps "
+            "give or draw"
+        )
+
+    drawn: list[dict[str, str]] = []
+    notes: list[list[str]] = []
+    for index in range(len(maps)):
+        colours = {code: standard[code] for code in codes[index] if code not in first}
+        said = []
+        for code in codes[index]:
+            if code not in own[index]:
+                continue
+            colour, given = own[index][code]
+            if given:
+                polygons = ", ".join(f"{hue} ({count})" for hue, count in given)
+                chosen = (
+                    "the first of them in the file, as many giving each"
+                    if given[0][1] == given[1][1]
+                    else "the colour most of them give"
+                )
+                said.append(
+                    f"{readable_code(code)} is given {polygons} by its polygons and is drawn in "
+                    f"{colour}, {chosen}"
+                )
+            if colour in colours.values():
+                colour, note = apart(code, colour, colours)
+                said.append(note)
+            colours[code] = colour
+        drawn.append(colours)
+        notes.append(said)
+    for index in range(len(maps)):
+        colours = drawn[index]
+        borrowed: dict[str, list[str]] = {}
+        for code in codes[index]:
+            if code in colours:
+                continue
+            colour = drawn[first[code]][code]
+            borrowed.setdefault(maps[first[code]].title, []).append(readable_code(code))
+            if colour in colours.values():
+                colour, note = apart(code, colour, colours)
+                notes[index].append(note)
+            colours[code] = colour
+        notes[index] += [
+            f"{', '.join(held)} take{'s' if len(held) == 1 else ''} the "
+            f"colour{'' if len(held) == 1 else 's'} the {title} draws "
+            f"{'it' if len(held) == 1 else 'them'} in"
+            for title, held in borrowed.items()
+        ]
+    return [
+        ({code: drawn[index][code] for code in codes[index]}, tuple(notes[index]))
+        for index in range(len(maps))
+    ]
+
+
+def _layer(read: MapUnits, colours: Mapping[str, str], notes: tuple[str, ...] = ()):
+    """The map ``read`` with each of its units in its colour in ``colours``."""
+
     return GeologyLayer(
         read.title,
         read.area,
         read.units,
-        {unit: shared[unit] for unit in own},
+        {code: colours[code] for code in _codes(read)},
         read.words,
         read.overlay,
         read.scale,
+        read.colour_field,
+        notes,
     )
 
 
 def read(item: GeologyMap, path: Path, epsg: int) -> GeologyLayer:
     """The map ``item`` declares, from ``path`` (its file, resolved by the caller), in ``epsg``,
-    read by ``geology_maps.read_map`` and coloured by its own unit codes."""
+    read by ``geology_maps.read_map`` and coloured alone (:func:`unit_colours`)."""
 
-    return colour(read_map(item, path, epsg))
+    found = read_map(item, path, epsg)
+    return _layer(found, *unit_colours([found])[0])
 
 
 def read_all(
@@ -271,27 +424,48 @@ def read_all(
     base: Path,
     epsg: int,
     *,
-    colours: Mapping[str, str] | None = None,
+    colours: DrawnColours | None = None,
     colours_of: str = "",
 ) -> tuple[GeologyLayer, ...]:
-    """Every map ``items`` declare, their paths resolved beside ``base``, coloured together: the
-    colours are assigned once over the sorted union of every map's unit codes, so a code two
-    maps share takes one colour on both. Where ``colours`` are given (another product's, named
-    ``colours_of``: :func:`package_colours`), each unit takes its colour there instead, and a map
-    holding a unit they lack is refused, as it would be drawn in a colour that product never
-    gave it."""
+    """Every map ``items`` declare, their paths resolved beside ``base``, coloured together by
+    :func:`unit_colours`. Where ``colours`` are given (the colours a package drew, named
+    ``colours_of``: :func:`package_colours`), each map's units take that package's colours for
+    the map of their title instead, and a map the package did not draw, or one holding a unit it
+    has no colour for, is refused, as it would be drawn in colours that package never gave it."""
 
     maps = read_maps(items, base, epsg)
-    codes = {str(unit) for read in maps for unit in read.units[UNIT]}
     if colours is None:
-        colours = color_ramps.geology_unit_colours(codes)
-    elif missing := sorted(codes - set(colours)):
-        raise ValueError(
-            f"the geological maps hold units {colours_of or 'the colours given'} has no colour "
-            f"for: {missing}. Declare the maps by the unit fields it reads, or remake it with "
-            "these maps."
+        return tuple(
+            _layer(read, *chosen) for read, chosen in zip(maps, unit_colours(maps), strict=True)
         )
-    return tuple(colour(read, dict(colours)) for read in maps)
+    named = colours_of or "the colours given"
+    layers = []
+    for read in maps:
+        drawn = colours.of(read.title)
+        if drawn is None:
+            raise ValueError(
+                f"{named} draws no geological map titled {read.title!r}. Declare the maps as it "
+                "does, or remake it with these maps."
+            )
+        if missing := sorted(set(_codes(read)) - set(drawn)):
+            raise ValueError(
+                f"the geological map {read.title!r} holds units {named} has no colour for: "
+                f"{missing}. Declare the maps by the unit fields it reads, or remake it with "
+                "these maps."
+            )
+        layers.append(_layer(read, drawn))
+    return tuple(layers)
+
+
+def code_colours(layers: Sequence[GeologyLayer]) -> dict[str, str]:
+    """One colour for each unit code of ``layers``, for what is coloured by code alone (a trench
+    wall's logged unit): the colour of the first declared map holding the code."""
+
+    found: dict[str, str] = {}
+    for layer in layers:
+        for code, colour in layer.colours.items():
+            found.setdefault(code, colour)
+    return found
 
 
 def layer_name(number: int) -> str:
@@ -304,20 +478,39 @@ def layer_name(number: int) -> str:
 _LAYER = re.compile(r"geology_\d+")
 
 
-def package_colours(path: Path) -> dict[str, str]:
-    """The colour each unit takes in the package whose GeoPackage is ``path``: the colour
-    standard's geology colours over the sorted union of the units its maps' layers
-    (:func:`layer_name`) hold, as :func:`read_all` coloured them when the package was made."""
+def drawn_units(layer: GeologyLayer):
+    """A map's polygons as a package writes them, each with its map's title (:data:`MAP`) and
+    the colour it is filled with (:data:`COLOUR`), so what read the package later takes the
+    colours it drew (:func:`package_colours`)."""
 
-    from mining_pipeline.core.spatial.vector_io import layer_names, read_attributes
+    return layer.units.assign(**{MAP: layer.title, COLOUR: layer.units[UNIT].map(layer.colours)})
 
-    codes = {
-        str(unit)
-        for name in layer_names(path)
-        if _LAYER.fullmatch(name)
-        for unit in read_attributes(path, name, columns=[UNIT])[UNIT].dropna()
-    }
-    return color_ramps.geology_unit_colours(codes)
+
+def package_colours(path: Path) -> DrawnColours:
+    """The colour each unit takes in the package whose GeoPackage is ``path``, by map, as its
+    maps' layers (:func:`layer_name`) record them (:func:`drawn_units`). A package made before
+    14 December 2026 recorded none: it coloured a code alike on every map, in the colour
+    standard's geology colours over the sorted union of the units its maps' layers hold."""
+
+    from mining_pipeline.core.spatial.vector_io import layer_fields, layer_names, read_attributes
+
+    by_map: dict[str, dict[str, str]] = {}
+    codes: set[str] = set()
+    recorded = True
+    for name in layer_names(path):
+        if not _LAYER.fullmatch(name):
+            continue
+        if not {MAP, COLOUR} <= set(layer_fields(path, name)):
+            recorded = False
+            frame = read_attributes(path, name, columns=[UNIT])
+            codes |= {str(unit) for unit in frame[UNIT].dropna()}
+            continue
+        frame = read_attributes(path, name, columns=[MAP, UNIT, COLOUR])
+        for title, unit, colour in frame[[MAP, UNIT, COLOUR]].itertuples(index=False):
+            by_map.setdefault(str(title), {})[str(unit)] = str(colour)
+    if recorded:
+        return DrawnColours(by_map)
+    return DrawnColours({}, color_ramps.geology_unit_colours(codes))
 
 
 def for_sheet(layers: Sequence[GeologyLayer], area: str | None = None) -> tuple[GeologyLayer, ...]:
@@ -520,15 +713,25 @@ def overlay_style(overlay: OverlayLayer) -> str:
     return categorized_qml(CLASS, categories, geometry_type=2)
 
 
-def statement(layers: Sequence[GeologyLayer], *, drawn: str = FILLED) -> tuple[str, ...]:
-    """The Methods sentence of the maps, ``drawn`` saying how the sheets and the QGIS project
-    show them (:data:`FILLED`, :data:`CONTACTS`); nothing without a map."""
+def statement(
+    layers: Sequence[GeologyLayer], *, drawn: str = FILLED, filled: bool = True
+) -> tuple[str, ...]:
+    """The Methods sentences of the maps, ``drawn`` saying how the sheets and the QGIS project
+    show them (:data:`FILLED`, :data:`CONTACTS`); nothing without a map. Where the sheets fill
+    the units (``filled``), each map names the field its source records its colours in, and a
+    second sentence says which units are not drawn in the one colour their own map gives them,
+    and why (:func:`unit_colours`)."""
 
     if not layers:
         return ()
     maps = "; ".join(
         f"{layer.title} ({len(layer.colours)} units"
-        f"{'' if layer.area is None else ', on the sheets of ' + layer.area}"
+        + (
+            f", coloured as its field {layer.colour_field} gives them"
+            if filled and layer.colour_field
+            else ""
+        )
+        + f"{'' if layer.area is None else ', on the sheets of ' + layer.area}"
         + (
             ""
             if layer.overlay is None
@@ -538,4 +741,12 @@ def statement(layers: Sequence[GeologyLayer], *, drawn: str = FILLED) -> tuple[s
         + ")"
         for layer in layers
     )
-    return (f"Geology: the declared geological maps are drawn as delivered, {drawn}: {maps}.",)
+    said = [f"Geology: the declared geological maps are drawn as delivered, {drawn}: {maps}."]
+    colours = "; ".join(
+        f"on the {layer.title}, {'; '.join(layer.colour_notes)}"
+        for layer in layers
+        if layer.colour_notes
+    )
+    if filled and colours:
+        said.append(f"Geology colours: {colours}.")
+    return tuple(said)

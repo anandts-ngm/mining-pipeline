@@ -358,7 +358,7 @@ def _methods(c: _Context) -> tuple[str, ...]:
         "anomaly picks and the Euler depths near each pick. The QGIS project draws "
         "each grid on the colour scale of its sheet.",
         *filter(None, [acquisition.not_read_statement(c.run.manifest.get("sources") or ())]),
-        *geology_map.statement(c.geology, drawn=geology_map.CONTACTS),
+        *geology_map.statement(c.geology, drawn=geology_map.CONTACTS, filled=False),
     )
 
 

@@ -126,8 +126,8 @@ STRETCH_COLUMNS = (
 #: How the Methods sheet says the geological maps are drawn where the package draws depth
 #: slices: filled on the plans, and as contacts above the slices in the QGIS project.
 SLICE_CONTACTS = (
-    "each unit filled pale in the colour standard's geology colour for its code under the data "
-    "on the plans, and as their units' contacts over the depth slices in the QGIS project"
+    f"each unit filled pale under the data {geology_map.UNIT_FILL} on the plans, and as their "
+    "units' contacts over the depth slices in the QGIS project"
 )
 
 

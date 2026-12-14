@@ -8,10 +8,11 @@ The group has five headings (:data:`GEOLOGY_GROUPS`):
   package reads them (``geology_map.read_all``) and each named by its code, name, age and
   description as the packages' legends name it (``geology_map.unit_words``), each polygon's
   details giving its own words, its map and the map's scale. The units take the colours the
-  licence's geology package drew them in where the view is given its run
-  (``geology_map.package_colours``), so a unit has one colour in the package and the view; else
-  the colour standard's geology colours over the view's maps. A map is a geologist's
-  interpretation of field mapping, and its layer is recorded as one.
+  licence's geology package drew them in, by map, where the view is given its run
+  (:func:`lithology_maps`, ``geology_map.package_colours``), so a unit has one colour in the
+  package and the view; else the colours the packages would give the view's own maps (their
+  source maps' colours, ``geology_map.unit_colours``). A map is a geologist's interpretation of
+  field mapping, and its layer is recorded as one.
 * Structural geology: the mapped structures and the measured attitudes the licence's geology
   package read (its sealed run's GeoPackage, ``geology_package.layers``), each mapped type as a
   layer of its own (:data:`TRACE_LAYERS`), each set of traces named by what it is and the map it
@@ -58,6 +59,7 @@ from mining_pipeline.core.geology.geology_maps import (
     DESCRIPTION_EN,
     LICENCE_UNIT,
     NAME,
+    source_colour,
 )
 from mining_pipeline.core.geology.structures import SourceLayer, ValueTypes
 from mining_pipeline.products import color_ramps
@@ -93,6 +95,7 @@ __all__ = [
     "KindField",
     "check_declarations",
     "geology_overlays",
+    "lithology_maps",
 ]
 
 LITHOLOGY = "Lithology"
@@ -315,6 +318,28 @@ class _Layer:
 _Gathered = dict[str, dict[tuple[str | None, bool], _Layer]]
 
 
+def lithology_maps(
+    maps: Sequence[Any], geology_run: Path | None, *, base: Path, epsg: int
+) -> tuple[tuple[Any, ...], str]:
+    """The view's geological maps (``geology_map.GeologyMap``, paths beside ``base``) read in
+    ``epsg`` and coloured as the view draws them, and whose colours they are. The units take the
+    colours the licence's geology package drew them in, by map, where the view is given its
+    sealed run (``geology_run``): a unit's colour hangs on how a specification declares its maps
+    (their unit and colour fields, and the other maps it declares), so the view's own maps would
+    colour a unit unlike the package wherever the two declare them differently. Without the run
+    they are coloured over the view's own maps (``geology_map.read_all``)."""
+
+    from mining_pipeline.products.geology_map import package_colours, read_all
+
+    if not maps:
+        return (), "the view's own maps"
+    colours, colours_of = None, "the view's own maps, as the packages colour maps"
+    if geology_run is not None:
+        path, _, run_id = _package(Path(geology_run))
+        colours, colours_of = package_colours(path), f"the geology package {run_id}"
+    return read_all(maps, base, epsg, colours=colours, colours_of=colours_of), colours_of
+
+
 def geology_overlays(
     maps: Sequence[Any],
     layers: Sequence[GeologyLayerSpec],
@@ -339,18 +364,9 @@ def geology_overlays(
     sources lack, listed again under ``lacking``), the geology run, each declared source's rows
     read, features drawn and values no kind names, and each rule with its numbers."""
 
-    from mining_pipeline.products.geology_map import package_colours, read_all
-
     gathered: _Gathered = {}
     facts: dict[str, Any] = {"geology_run": None, "rules": {}, "sources": []}
-    # The units take the colours the licence's geology package drew them in: each specification
-    # colours its units over the codes of the maps it declares, so the view's own maps would
-    # colour a unit unlike the package does wherever the two declare different maps or classes.
-    colours, colours_of = None, "the colour standard's geology colours over the view's maps"
-    if geology_run is not None and maps:
-        path, _, run_id = _package(Path(geology_run))
-        colours, colours_of = package_colours(path), f"the geology package {run_id}"
-    maps_read = read_all(maps, base, epsg, colours=colours, colours_of=colours_of) if maps else ()
+    maps_read, colours_of = lithology_maps(maps, geology_run, base=base, epsg=epsg)
     lithology = [(layer.title, _lithology(layer, extent, colours_of)) for layer in maps_read]
     facts["unit_colours"] = colours_of if maps_read else None
     facts["differing_words"] = {
@@ -714,28 +730,6 @@ def _package_layers(
 
 
 # ---- declared sources ---------------------------------------------------------------------------
-def _colour(value) -> str | None:
-    """A source legend's colour, written ``#rrggbb`` or ``r,g,b`` (0-255), as ``#rrggbb``; None
-    for anything else."""
-
-    text = _text(value)
-    if len(text) == 7 and text.startswith("#"):
-        try:
-            color_ramps.hex_to_rgb(text)
-        except ValueError:
-            return None
-        return text.lower()
-    parts = text.split(",")
-    if len(parts) == 3:
-        try:
-            channels = [int(float(part)) for part in parts]
-        except ValueError:
-            return None
-        if all(0 <= channel <= 255 for channel in channels):
-            return "#" + "".join(f"{channel:02x}" for channel in channels)
-    return None
-
-
 def _text(value) -> str:
     if value is None or (isinstance(value, float) and not math.isfinite(value)):
         return ""
@@ -767,7 +761,9 @@ def _declared(
         else None
     )
     coloured = (
-        [_colour(value) for value in frame[_column(frame, item.colour)]] if item.colour else None
+        [source_colour(value) for value in frame[_column(frame, item.colour)]]
+        if item.colour
+        else None
     )
     source = {"source": item.title, "basis": item.basis, "file": files[0].name if files else ""}
     drawn: Counter = Counter()

@@ -267,10 +267,11 @@ def geology_layers(layers, *, fill: bool = True) -> list[Layer]:
     and a filled map's overlay (``geology_<n>_overlay``) hatched above it. None without a
     declared map, so the package is unchanged.
 
-    With ``fill`` each map is styled as the sheets fill it under the data; the group must then lie
-    beneath the layers drawn over it. Without it each map is styled as its units' contacts, for a
-    group drawn above grids: a fill beneath a grid would be hidden by it, and one above a grid
-    would tint the grid's colours away from its colour bar."""
+    With ``fill`` each map is styled as the sheets fill it under the data, each polygon recording
+    its map and the colour it is filled with (``geology_map.drawn_units``); the group must then
+    lie beneath the layers drawn over it. Without it each map is styled as its units' contacts,
+    for a group drawn above grids: a fill beneath a grid would be hidden by it, and one above a
+    grid would tint the grid's colours away from its colour bar."""
 
     from mining_pipeline.products import geology_map
 
@@ -291,7 +292,7 @@ def geology_layers(layers, *, fill: bool = True) -> list[Layer]:
         found.append(
             Layer(
                 name=geology_map.layer_name(number),
-                frame=layer.units,
+                frame=geology_map.drawn_units(layer) if fill else layer.units,
                 title=f"{'Geology' if fill else 'Geological contacts'}: {layer.title}",
                 group=geology_map.GROUP,
                 style=geology_map.style(layer, fill=fill),

@@ -219,6 +219,67 @@ def test_a_units_class_reads_its_code_name_age_and_rocks_and_its_colour_is_the_p
         )
 
 
+def test_the_view_and_its_trench_walls_draw_each_map_in_the_source_colours_the_package_drew(
+    tmp_path,
+):
+    """The source maps' own colours are the standard (the owner's decision of 14 December 2026):
+    the geology package draws each map's units in them and records them on every polygon, and
+    the view reads them back by map, so a code two maps colour differently keeps each map's
+    colour in both. A trench wall, coloured by code alone, takes the first declared map's."""
+
+    from mining_pipeline.core.spatial.vector_io import write_layer
+    from mining_pipeline.products import package_outputs
+
+    licence = tmp_path / "licence.gpkg"
+    _frame(
+        [{"code": "G1", "fill": "#F8CBCB"}, {"code": "S1", "fill": "248,203,203"},
+         {"code": "Q", "fill": "#FBF2A9"}],
+        [box(X, Y, X + 500, Y + 900), box(X + 500, Y, X + 1000, Y + 900),
+         box(X, Y + 900, X + 1000, Y + 1000)],
+    ).to_file(licence, layer="units")  # fmt: skip
+    area = tmp_path / "area.gpkg"
+    _frame(
+        [{"code": "G1", "fill": "#A17257"}, {"code": "Q", "fill": None}],
+        [box(X, Y, X + 100, Y + 100), box(X + 100, Y, X + 200, Y + 100)],
+    ).to_file(area, layer="units")  # fmt: skip
+    maps = [
+        geology_map.GeologyMap(
+            title="Licence map", path=licence.name, layer="units", unit="code", colour="fill"
+        ),
+        geology_map.GeologyMap(
+            title="Area map", path=area.name, layer="units", unit="code", colour="fill",
+            area="North",
+        ),
+    ]  # fmt: skip
+    run = _package(tmp_path)
+    drawn = geology_map.read_all(maps, tmp_path, EPSG)
+    gpkg = run / "package" / "Test_Geology.gpkg"
+    for written in package_outputs.geology_layers(drawn):
+        write_layer(written.frame, gpkg, written.name, mode="a")
+
+    read, colours_of = scene_geology.lithology_maps(maps, run, base=tmp_path, epsg=EPSG)
+    overlays, _, _ = geology_overlays(maps, [], run, base=tmp_path, epsg=EPSG)
+
+    assert colours_of == "the geology package geo-run"
+    assert [layer.colours for layer in read] == [
+        {"G1": "#f8cbcb", "Q": "#fbf2a9", "S1": drawn[0].colours["S1"]},
+        {"G1": "#a17257", "Q": "#fbf2a9"},
+    ]  # fmt: skip
+    assert drawn[0].colours["S1"] != "#f8cbcb"
+    for layer in read:
+        (record,) = [ov for ov in overlays if ov["name"] == f"Rock units · {layer.title}"]
+        assert {entry["key"]: entry["colour"] for entry in record["classes"]} == {
+            code: pytest.approx(list(color_ramps.hex_to_rgb(colour)))
+            for code, colour in layer.colours.items()
+        }
+    assert geology_map.code_colours(read) == {
+        "G1": "#f8cbcb", "Q": "#fbf2a9", "S1": drawn[0].colours["S1"]
+    }  # fmt: skip
+    own, named = scene_geology.lithology_maps(maps, None, base=tmp_path, epsg=EPSG)
+    assert [layer.colours for layer in own] == [layer.colours for layer in read]
+    assert named == "the view's own maps, as the packages colour maps"
+
+
 def test_the_packages_mapped_structures_are_a_layer_per_type_in_its_line_styles(tmp_path):
     overlays, facts, _ = geology_overlays([], [], _package(tmp_path), base=tmp_path, epsg=EPSG)
 

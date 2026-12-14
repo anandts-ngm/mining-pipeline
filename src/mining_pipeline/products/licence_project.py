@@ -507,7 +507,7 @@ def _base_layers(
             (
                 geology_map.layer_name(number),
                 f"Geology: {layer.title}",
-                layer.units,
+                geology_map.drawn_units(layer),
                 geology_map.style(layer),
                 geology_map.UNIT,
                 package_outputs.AREA_LABEL_SCALE,

@@ -13,8 +13,10 @@ on their percentile stretch, so a regional offset needs no centre. No numerical 
 transformed by these display rules.
 Classes with their own legends (alteration, mineralization, IP classes, mineral-system classes,
 chronostratigraphic ages) keep them; lithological classes without one take
-:func:`categorical_colours`. The units of a licence's delivered geological maps take
-:func:`geology_unit_colours`, in the sorted order of the union of their codes.
+:func:`categorical_colours`. The units of a licence's delivered geological maps take the colours
+their source maps fill them with (``geology_map.unit_colours``); a unit no declared map colours
+takes :func:`geology_unit_colours`, in the sorted order of the union of their codes, and a unit
+its map gives another unit's colour is set apart by ``colour_difference.distinct_colour``.
 """
 
 from __future__ import annotations
@@ -1083,12 +1085,24 @@ def geology_unit_colours(units) -> dict[str, str]:
 def logged_unit_colours(codes, mapped) -> dict[str, str]:
     """Colours for unit codes a log records that no declared map holds (``mapped``, the maps'
     codes): sorted and given the geology sequence continued past the maps' own codes, so a logged
-    code takes no mapped unit's colour while the two number sixty or fewer."""
+    code takes no colour the sequence gives a mapped unit while the two number sixty or fewer.
+    A unit its source map colours (``geology_map.unit_colours``) is not compared."""
 
     sequence = _geology_sequence()
     offset = len({str(unit) for unit in mapped})
     ordered = sorted({str(code) for code in codes})
     return {code: sequence[(offset + index) % len(sequence)] for index, code in enumerate(ordered)}
+
+
+#: How far apart, in CIEDE2000, a geological unit's colour is set from every other colour a
+#: specification's maps give or draw where its source map gives it the colour of another unit of
+#: the map (``colour_difference.distinct_colour``). A judgement: Mokrzycki and Tatol (2011,
+#: Machine Graphics and Vision 20(4), 383-411) class a colour difference of 5 or more as two
+#: different colours to an observer, and the sheets fill the maps at ``GEOLOGY_UNDERLAY_ALPHA``
+#: over the relief, which leaves about that share of a difference between two fills (5 / 0.35 is
+#: 14.3); 15 is also the drawing standard's floor for two tones to read apart
+#: (``tests/test_scene_drawing_standard.py``).
+GEOLOGY_DISTINCT = 15.0
 
 
 @dataclass(frozen=True)

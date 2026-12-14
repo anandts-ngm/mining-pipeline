@@ -12,7 +12,13 @@ import pytest
 from shapely.geometry import box
 
 from mining_pipeline.core.geology.geology_maps import DESCRIPTION
-from mining_pipeline.products import color_ramps, geology_map, map_sheets, package_outputs
+from mining_pipeline.products import (
+    color_ramps,
+    colour_difference,
+    geology_map,
+    map_sheets,
+    package_outputs,
+)
 from mining_pipeline.products.sheet_labels import ClearLegend
 
 EPSG = 32647
@@ -269,11 +275,12 @@ def test_a_unit_is_named_by_its_code_name_age_and_rocks_and_never_by_joined_word
 
 
 def test_the_view_takes_each_units_colour_from_the_package_that_drew_it(tmp_path):
-    """A specification colours its units over the codes of the maps it declares, so the 3-D view
-    declaring Tsagaan Del's map by its rock and alteration classes coloured the basalt's unit
-    green where the geology package, declaring it by the licence's units, drew it light blue.
-    Coloured from the package's GeoPackage, a unit takes the package's colour, and a map holding
-    a unit the package never coloured is refused."""
+    """A specification colours its units over the maps it declares, so the 3-D view declaring
+    Tsagaan Del's map by its rock and alteration classes coloured the basalt's unit green where
+    the geology package, declaring it by the licence's units, drew it light blue. Each polygon the
+    package writes records its map and colour, so a unit read from the package's GeoPackage takes
+    the package's colour on the map of its title, and a map holding a unit the package never
+    coloured, or a map it never drew, is refused."""
 
     from mining_pipeline.core.spatial.vector_io import write_layer
 
@@ -292,7 +299,7 @@ def test_the_view_takes_each_units_colour_from_the_package_that_drew_it(tmp_path
 
     colours = geology_map.package_colours(package)
 
-    assert colours == {code: hue for layer in drawn for code, hue in layer.colours.items()}
+    assert colours.by_map == {layer.title: layer.colours for layer in drawn}
     viewed = geology_map.read_all([by_unit], tmp_path, EPSG, colours=colours)
     assert viewed[0].colours == drawn[1].colours
     # Alone, the view's one map would have coloured its units over its own codes.
@@ -300,6 +307,9 @@ def test_the_view_takes_each_units_colour_from_the_package_that_drew_it(tmp_path
     by_rock = by_unit.model_copy(update={"unit": "map_legend_code"})
     with pytest.raises(ValueError, match="the package has no colour for: .'LITH_03'"):
         geology_map.read_all([by_rock], tmp_path, EPSG, colours=colours, colours_of="the package")
+    renamed = by_unit.model_copy(update={"title": "Altan Jim 2027"})
+    with pytest.raises(ValueError, match="the package draws no geological map titled"):
+        geology_map.read_all([renamed], tmp_path, EPSG, colours=colours, colours_of="the package")
 
 
 def test_the_units_legend_is_as_small_as_its_entries_and_stands_where_it_covers_least(tmp_path):
@@ -692,3 +702,187 @@ def test_the_licence_project_fills_the_maps_in_base_and_draws_their_contacts_ove
     # Without a grid nothing hides the fill, and the contacts are not drawn again.
     alone = drawn([geochemistry], "alone")
     assert fill in alone and not any(path[-1].startswith("Geological contacts") for path in alone)
+
+
+def _coloured(path: Path, rows: list[tuple[str, str | None]], *, layer: str = "units") -> Path:
+    """A map whose polygons, side by side in the file's order, each hold a unit code and the
+    colour its source fills it with (``fill``)."""
+
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"code": [row[0] for row in rows], "fill": [row[1] for row in rows]},
+        geometry=[box(271_000.0 + 100 * k, 5_010_000.0, 271_090.0 + 100 * k, 5_010_090.0)
+                  for k in range(len(rows))],
+        crs=EPSG,
+    ).to_file(path, layer=layer)  # fmt: skip
+    return path
+
+
+def _declared(path: Path, title: str, *, colour: str | None = "fill", **more):
+    return geology_map.GeologyMap(
+        title=title, path=path.name, layer="units", unit="code", colour=colour, **more
+    )
+
+
+def test_a_unit_takes_the_colour_its_source_map_fills_it_with(tmp_path):
+    """Nergui Undur's 1:50,000 map records each unit's fill as '#DE8A3C'; Tsagaan Del's original
+    sheet colours are written '200,230,250'. Each is read as the colour it is, the field named in
+    the Methods; a blank leaves the unit to its other polygons, and a value that is no colour is
+    refused with the map and field named. The source file is read, never written."""
+
+    path = _coloured(
+        tmp_path / "licence.gpkg",
+        [("D₂", "#DE8A3C"), ("Q₄", "251, 242, 169"), ("Q₄", None), ("γP", "#F8CBCB")],
+    )
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    (layer,) = geology_map.read_all([_declared(path, "Licence")], tmp_path, EPSG)
+
+    assert layer.colours == {"D₂": "#de8a3c", "Q₄": "#fbf2a9", "γP": "#f8cbcb"}
+    assert layer.colour_field == "fill" and layer.colour_notes == ()
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+    (said,) = geology_map.statement([layer])
+    assert "Licence (3 units, coloured as its field fill gives them)" in said
+    # Drawn as contacts, the colours are not drawn, so the Methods do not speak of them.
+    (contacts,) = geology_map.statement([layer], drawn=geology_map.CONTACTS, filled=False)
+    assert "field fill" not in contacts
+    _coloured(tmp_path / "bad.gpkg", [("D₂", "brown")])
+    with pytest.raises(ValueError, match=r"bad\.gpkg .*field 'fill'.*'brown'"):
+        geology_map.read_all([_declared(tmp_path / "bad.gpkg", "Bad")], tmp_path, EPSG)
+    with pytest.raises(ValueError, match="no field"):
+        geology_map.read_all([_declared(path, "Licence", colour="colour")], tmp_path, EPSG)
+
+
+def test_a_unit_its_map_gives_no_colour_takes_the_first_colouring_maps_else_the_standard(tmp_path):
+    """Nogoon Tolgoi's map records no unit colour: its units take the colours the licence map
+    fills them with, and a unit no declared map colours keeps the colour standard's geology
+    colour over the union of every map's codes, as every unit did before 14 December 2026, so a
+    licence whose maps record no colour (Buduunkhad's) draws exactly as before."""
+
+    licence = _coloured(tmp_path / "licence.gpkg", [("D₁ul", "#C09070"), ("δ₁C₂b", "#A4D6A4")])
+    detail = _coloured(tmp_path / "detail.gpkg", [("δ₁C₂b", None), ("D₁ul", None), ("U01", None)])
+    items = [
+        _declared(licence, "Licence"),
+        _declared(detail, "Nogoon Tolgoi", colour=None, area="Nogoon Tolgoi"),
+    ]
+
+    first, second = geology_map.read_all(items, tmp_path, EPSG)
+
+    standard = color_ramps.geology_unit_colours(["D₁ul", "δ₁C₂b", "U01"])
+    assert second.colours == {"D₁ul": "#c09070", "U01": standard["U01"], "δ₁C₂b": "#a4d6a4"}
+    assert second.colour_notes == ("D₁ul, δ₁C₂b take the colours the Licence draws them in",)
+    assert (
+        "Geology colours: on the Nogoon Tolgoi, D₁ul, δ₁C₂b take the colours the Licence "
+        in (geology_map.statement([first, second])[1])
+    )
+    uncoloured = [item.model_copy(update={"colour": None}) for item in items]
+    assert {
+        code: colour
+        for layer in geology_map.read_all(uncoloured, tmp_path, EPSG)
+        for code, colour in layer.colours.items()
+    } == standard
+    assert geology_map.statement(geology_map.read_all(uncoloured, tmp_path, EPSG))[1:] == ()
+
+
+def test_two_units_a_map_fills_alike_are_told_apart_and_the_change_is_said(tmp_path):
+    """Nudengiin Khar's 1:30,000 map fills apQ₂ and dpQ₁₋₂ alike (#FCF0CA), telling them apart by
+    a pattern the sheets do not draw. The first in the legend's order keeps the colour; the other
+    takes the nearest colour 15 or more (CIEDE2000) from every colour the maps give or draw, the
+    same on every map that gives the pair alike, and the Methods say which unit changed and why.
+    A unit given the colour of a unit no map colours is set apart the same way, while the
+    standard's colour stays."""
+
+    licence = _coloured(
+        tmp_path / "licence.gpkg",
+        [("dpQ₁₋₂", "#FCF0CA"), ("apQ₂", "#FCF0CA"), ("D₁ul", "#C09070"), ("γ₂C₂b", "#F28093")],
+    )
+    area = _coloured(tmp_path / "area.gpkg", [("apQ₂", "#fcf0ca"), ("dpQ₁₋₂", "#fcf0ca")])
+    items = [_declared(licence, "Licence"), _declared(area, "Tsagaan Del", area="Tsagaan Del")]
+
+    first, second = geology_map.read_all(items, tmp_path, EPSG)
+
+    given = {"#fcf0ca", "#c09070", "#f28093"}
+    variant = first.colours["dpQ₁₋₂"]
+    assert first.colours["apQ₂"] == "#fcf0ca" and variant not in given
+    assert variant == colour_difference.distinct_colour(
+        "#fcf0ca", given, distance=color_ramps.GEOLOGY_DISTINCT
+    )
+    assert second.colours == {"apQ₂": "#fcf0ca", "dpQ₁₋₂": variant}
+    distances = colour_difference.ciede2000(
+        colour_difference.lab([variant]), colour_difference.lab(sorted(given))
+    )
+    assert distances.min() >= color_ramps.GEOLOGY_DISTINCT
+    assert first.colour_notes == (
+        f"dpQ₁₋₂ is given #fcf0ca, the colour of apQ₂, and is drawn in {variant}, the nearest "
+        "colour 15 or more (CIEDE2000) from every colour the maps give or draw",
+    )
+    assert (
+        f"on the Licence, dpQ₁₋₂ is given #fcf0ca, the colour of apQ₂, and is drawn in {variant}"
+        in (geology_map.statement([first, second])[1])
+    )
+    # Read again, or with the maps declared in the other order, the variant is the same.
+    again = geology_map.read_all(list(reversed(items)), tmp_path, EPSG)
+    assert [layer.colours for layer in again] == [second.colours, first.colours]
+
+    standard = color_ramps.geology_unit_colours(["U01", "U02"])
+    clash = _coloured(tmp_path / "clash.gpkg", [("U01", standard["U02"]), ("U02", None)])
+    (layer,) = geology_map.read_all([_declared(clash, "Clash")], tmp_path, EPSG)
+    assert layer.colours["U02"] == standard["U02"]
+    assert layer.colours["U01"] != standard["U02"]
+    assert len(set(layer.colours.values())) == 2
+
+
+def test_a_unit_coloured_differently_takes_the_colour_most_of_its_polygons_give(tmp_path):
+    """Heseg Uul's master map colours γξπJ #6E0F45 on 13 polygons and #610B47 on 8, and γP
+    #A17257 and #A16152 on two each; the Altan Jim map fills D₁ul in its own colour where the
+    licence map gives another. A unit takes the colour most of its polygons give, of as many the
+    first in the file, the others said in the Methods; each map keeps its own source's colour
+    for a code two maps colour differently."""
+
+    master = _coloured(
+        tmp_path / "master.gpkg",
+        [("γξπJ", "#610B47"), ("γξπJ", "#6E0F45"), ("γξπJ", "#6E0F45"), ("γP", "#A17257"),
+         ("γP", "#A16152"), ("γP", "#A16152"), ("γP", "#A17257")],
+    )  # fmt: skip
+    licence = _coloured(tmp_path / "licence.gpkg", [("γP", "#F8CBCB")])
+    items = [_declared(licence, "Licence"), _declared(master, "Master", area="Heseg Uul")]
+
+    first, second = geology_map.read_all(items, tmp_path, EPSG)
+
+    assert first.colours == {"γP": "#f8cbcb"}
+    assert second.colours == {"γP": "#a17257", "γξπJ": "#6e0f45"}
+    assert second.colour_notes == (
+        "γP is given #a17257 (2), #a16152 (2) by its polygons and is drawn in #a17257, the first "
+        "of them in the file, as many giving each",
+        "γξπJ is given #6e0f45 (2), #610b47 (1) by its polygons and is drawn in #6e0f45, the "
+        "colour most of them give",
+    )
+    assert geology_map.code_colours([first, second]) == {"γP": "#f8cbcb", "γξπJ": "#6e0f45"}
+    assert geology_map.code_colours([second, first])["γP"] == "#a17257"
+
+
+def test_a_package_made_before_its_polygons_recorded_their_colours_is_read_as_it_drew_them(
+    tmp_path,
+):
+    """A package made before 14 December 2026 wrote its maps' units without their map or colour:
+    it coloured every code alike on every map, over the union of its maps' codes, and the view
+    reads it so."""
+
+    from mining_pipeline.core.spatial.vector_io import write_layer
+
+    licence = _coloured(tmp_path / "licence.gpkg", [("D₁ul", "#C09070"), ("apQ₂", None)])
+    detail = _coloured(tmp_path / "detail.gpkg", [("U01", None), ("D₁ul", None)])
+    items = [_declared(licence, "Licence"), _declared(detail, "Detail", area="Detail")]
+    package = tmp_path / "Old_Geology.gpkg"
+    for number, layer in enumerate(geology_map.read_all(items, tmp_path, EPSG), start=1):
+        write_layer(
+            layer.units, package, geology_map.layer_name(number), mode="a" if number > 1 else "w"
+        )
+
+    colours = geology_map.package_colours(package)
+
+    old = color_ramps.geology_unit_colours(["D₁ul", "apQ₂", "U01"])
+    assert colours.by_map == {} and colours.every == old
+    viewed = geology_map.read_all(items, tmp_path, EPSG, colours=colours)
+    assert [layer.colours for layer in viewed] == [
+        {"D₁ul": old["D₁ul"], "apQ₂": old["apQ₂"]}, {"D₁ul": old["D₁ul"], "U01": old["U01"]},
+    ]  # fmt: skip

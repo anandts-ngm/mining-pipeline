@@ -277,8 +277,9 @@ def execute(
         drill_runs, hole_value_runs, epsg=spec.epsg, areas=areas, terrain=terrain
     )
     past = scene_trenches.past_trenches(
-        spec, base, drawn_ground, areas, extent, history["supports"], trenches, trench_tables
-    )
+        spec, base, drawn_ground, areas, extent, history["supports"], trenches, trench_tables,
+        geology_run,
+    )  # fmt: skip
     planned = scene_trenches.programme_trenches(
         drill_runs, hole_value_runs, drawn_ground, areas, deposit_hypotheses_run, models["deposits"]
     )

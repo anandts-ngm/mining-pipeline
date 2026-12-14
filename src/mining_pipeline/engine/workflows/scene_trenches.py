@@ -26,16 +26,25 @@ HISTORICAL_TRENCH_NOTE = (
 
 
 def past_trenches(
-    spec: SceneSpec, base: Path, ground, areas, extent, supports, table: Path | None, tables
+    spec: SceneSpec,
+    base: Path,
+    ground,
+    areas,
+    extent,
+    supports,
+    table: Path | None,
+    tables,
+    geology_run: Path | None = None,
 ) -> dict[str, Any]:
     """The trenches dug before that the view of ``spec`` (read from ``base``) draws, hung from
-    ``ground``, the ground the page draws: the dug trenches of its trench logs (``dug``), and the
-    historical trenches inside ``extent`` of the drilling specifications' ``supports`` and the
-    end-point ``table``, their logged zones read from ``tables`` (``historical``, with each
-    channel's record in ``records``); with the ``notes`` behind About and what the facts record
-    (``facts``) and count (``counts``) of them."""
+    ``ground``, the ground the page draws: the dug trenches of its trench logs (``dug``), their
+    walls in the colours the view draws its maps' units in (with the licence's geology package
+    run ``geology_run``), and the historical trenches inside ``extent`` of the drilling
+    specifications' ``supports`` and the end-point ``table``, their logged zones read from
+    ``tables`` (``historical``, with each channel's record in ``records``); with the ``notes``
+    behind About and what the facts record (``facts``) and count (``counts``) of them."""
 
-    dug = _dug(spec, base, ground, areas)
+    dug = _dug(spec, base, ground, areas, geology_run)
     historical, records = _historical(spec, supports, table, tables, ground, areas, extent)
     one_chainage = (dug["facts"] or {}).get("one_chainage", [])
     return {
@@ -95,20 +104,23 @@ def _crossings(layers: Sequence[dict], run: Path | None, deposits: Sequence[dict
             layer["trench"]["deposit_crossings"] = stretches
 
 
-def _dug(spec: SceneSpec, base: Path, terrain, areas) -> dict[str, Any]:
+def _dug(spec: SceneSpec, base: Path, terrain, areas, geology_run: Path | None) -> dict[str, Any]:
     """The declared trench logs' trenches as channels in the ground (``products.dug_trenches``),
-    hung from ``terrain``, the ground the page draws, and painted in the geological maps' unit
-    colours where their codes match; with what the facts record and the notes behind About."""
+    hung from ``terrain``, the ground the page draws, and painted in the colours the view draws
+    the geological maps' units in where their codes match (``scene_geology.lithology_maps``,
+    each code its first declared map's, ``geology_map.code_colours``); with what the facts
+    record and the notes behind About."""
 
     if not spec.trench_logs:
         return {"layers": [], "facts": None, "notes": []}
     from mining_pipeline.core.geology.trench_logs import read_trench_logs
     from mining_pipeline.core.processing_standard import processing_standard
     from mining_pipeline.products import dug_trenches, geology_map
+    from mining_pipeline.products.scene_geology import lithology_maps
 
     read = read_trench_logs(spec.trench_logs, base, spec.epsg)
-    maps = geology_map.read_all(spec.geology, base, spec.epsg)
-    mapped = {unit: colour for layer in maps for unit, colour in layer.colours.items()}
+    maps, _ = lithology_maps(spec.geology, geology_run, base=base, epsg=spec.epsg)
+    mapped = geology_map.code_colours(maps)
     dimensions = spec.trench_dimensions
     layers, drawn = dug_trenches.trench_layers(
         read.trenches,

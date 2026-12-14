@@ -302,7 +302,7 @@ def write_package(
     lineage_runs, lineage_files = provenance
     sheets = [sheet_package.Sheet(name, make) for name, make in makers]
     statements = _methods(context.populations) + geology_map.statement(
-        context.geology, drawn=GEOLOGY_DRAWN
+        context.geology, drawn=GEOLOGY_DRAWN, filled=False
     )
     if zonation is not None:
         furniture = geochemistry_zonation.zonation_layout(
