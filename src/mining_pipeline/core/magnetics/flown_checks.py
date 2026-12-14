@@ -40,8 +40,12 @@ def line_geometry(
         if "line_acceptance" in lines
         else lines.iloc[:0]
     )
-    short_lines_accepted = bool(len(short_lines)) and _covered(
-        state, "short_line_acceptance", settings.short_line_acceptance, short_lines["start_utc"]
+    short_lines_accepted = (
+        bool(len(short_lines))
+        and settings.short_line_acceptance is not None
+        and _covered(
+            state, "short_line_acceptance", settings.short_line_acceptance, short_lines["start_utc"]
+        )
     )
     if len(short_lines):
         state.metrics["provisional_short_line_km"] = float(short_lines["length_m"].sum()) / 1000.0

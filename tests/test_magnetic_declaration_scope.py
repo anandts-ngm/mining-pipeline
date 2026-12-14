@@ -123,6 +123,19 @@ def test_each_flown_check_applies_its_declaration_s_scope(declaration, passes):
         assert "2026-12-12" in notes and "not covered" in notes
 
 
+def test_without_a_declaration_nothing_is_accepted():
+    state = ProcessingState()
+    settings = CampaignSettings(target_epsg=32649)
+    flown_checks.line_geometry(state, _lines(["2026-12-04"], short=(0,)), settings, None)
+    flown_checks.sensor_noise(state, _lines(["2026-12-04"]), settings)
+    assert state.checks["geometry_valid"] is False
+    assert state.checks["sensor_qaqc_valid"] is False
+    assert not any(name.endswith("_coverage") for name in state.metrics)
+    clean = ProcessingState()
+    flown_checks.line_geometry(clean, _lines(["2026-12-04"]), settings, None)
+    assert clean.checks["geometry_valid"] is True
+
+
 def test_a_later_flight_outside_a_scoped_declaration_keeps_the_sensor_qaqc_unvalidated():
     settings = CampaignSettings(target_epsg=32649, sensor_qaqc_acceptance=SCOPED)
     state = ProcessingState()
