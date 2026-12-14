@@ -845,20 +845,33 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // the halos' marks, so only a solid hides a halo.
         const TRENCH_ORDER = ORDER.haloMask + 0.5;
         const texturedLayers = new Map(), texturedShown = new Set();
-        // An IP section's frame: its top along the ground, its foot as deep as it is hung and
-        // both its ends, ticked every ``tick_m`` metres down each end (ticks DEPTH_TICK_PX long
-        // across the end), light with a dark casing; heavier while its line is under the pointer.
+        // An IP section's frame: its top along the ground, its foot and both its ends, ticked
+        // every ``tick_m`` metres down each end (ticks DEPTH_TICK_PX long across the end), light
+        // with a dark casing; heavier while its line is under the pointer.
         const CURTAIN_FRAME = { width: 1, casing: 0.75 }, CURTAIN_FRAME_LIT = { width: 2.5, casing: 1 }, CURTAIN_COLOUR = [0.9, 0.92, 0.94], DEPTH_TICK_PX = 8;
         function curtainFrame(frame) {
-            const top = frame.top, foot = top.map(p => [p[0], p[1], p[2] - frame.depth_m]);
+            const top = frame.top, foot = top.map((p, k) => [p[0], p[1], frame.foot ? frame.foot[k] : p[2] - (frame.depth_m ?? 0)]);
             if (top.length < 2)
                 return null;
             const ends = [[top[0], foot[0]], [top[top.length - 1], foot[foot.length - 1]]];
             const marks = [];
-            for (const [high] of ends)
-                for (let d = frame.tick_m; d < frame.depth_m - 1e-6; d += frame.tick_m)
+            for (const [high, low] of ends)
+                for (let d = frame.tick_m; d < high[2] - low[2] - 1e-6; d += frame.tick_m)
                     marks.push({ at: [high[0], high[1], high[2] - d], toward: [high[0], high[1], high[2] - d - 1], kind: "tick", length: DEPTH_TICK_PX });
             return lineSet([top, foot, ...ends], { colour: CURTAIN_COLOUR, weight: CURTAIN_FRAME, pull: 1 }, "", ORDER.lines, marks);
+        }
+        // The lines the IP package draws on a section, as thin as it draws them: its depth of
+        // investigation solid and its chargeable contour dashed, each black over a light casing,
+        // as the package draws its depth of investigation over a white one, so both read on the
+        // darkest colours of the palettes. Each lies on its section, pulled toward the eye as
+        // the section's frame is.
+        const SECTION_DOI = { width: 1.5, casing: 0.75 }, SECTION_CONTOUR = { width: 1.25, casing: 0.5 };
+        function sectionMarks(record) {
+            const sets = [
+                lineSet(record.doi_paths ?? [], { colour: o.style.doi_line, weight: SECTION_DOI, pull: 1 }, "", ORDER.lines),
+                lineSet(record.threshold_paths ?? [], { colour: o.style.doi_line, weight: SECTION_CONTOUR, dashed: true, pull: 1 }, "", ORDER.lines),
+            ];
+            return sets.filter((set) => !!set);
         }
         function installTextured(i, record) {
             const v = o.vertices(record), marker = (record.marker_radius_m ?? 0) > 0 ? record.marker_radius_m : 0, trench = !!record.trench, proposed = !!record.trench?.proposed;
@@ -876,20 +889,21 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             // A marker grows on the screen beyond the box its vertices give.
             for (const mesh of meshes)
                 mesh.frustumCulled = !marker;
-            texturedLayers.set(i, { meshes, shape, own, texture: null, kind: "", wanted: null, failed: null, trench, marker, frame: record.frame ? curtainFrame(record.frame) : null });
+            texturedLayers.set(i, { meshes, shape, own, texture: null, kind: "", wanted: null, failed: null, trench, marker, frame: record.frame ? curtainFrame(record.frame) : null, marks: sectionMarks(record) });
         }
         // A layer's image is drawn pixel by pixel, as the view draws model cells (its drawing
-        // standard): wherever one of its pixels, a section's model cell or a sample's colour,
-        // covers more than a pixel of the screen it is a block of its own colour, never blended
-        // with its neighbours (magnified by its nearest pixel). Far off, where one pixel of the
-        // screen covers several of the image's and they cannot be told apart, it is read between
-        // mipmap levels each the average of the level above, so a licence-wide view does not
-        // pick one cell in many for each screen pixel, which draws the sections as flickering
-        // stripes. The image's colours are stored times their opacity, so a faint cell (one
-        // beyond the depth of investigation) is averaged with its neighbours by what it shows. A
-        // class picture is read by its nearest pixel throughout, so its classes never blend, and
-        // a colour strip the sample markers or a trench's zones index, one pixel high, pixel by
-        // pixel alone.
+        // standard): wherever one of its pixels, a pixel of a section's 2.5 m display grid as the
+        // IP package draws it or a sample's colour, covers more than a pixel of the screen it is
+        // a block of its own colour, never blended with its neighbours (magnified by its nearest
+        // pixel), so the view draws no value between them that the package does not draw. Far
+        // off, where one pixel of the screen covers several of the image's and they cannot be
+        // told apart, it is read between mipmap levels each the average of the level above, so a
+        // licence-wide view does not pick one pixel in many for each screen pixel, which draws
+        // the sections as flickering stripes. The image's colours are stored times their
+        // opacity, so a clear pixel (ground holding no model) adds no colour to those it is
+        // averaged with. A class picture is read by its nearest pixel throughout, so its classes
+        // never blend, and a colour strip the sample markers or a trench's zones index, one pixel
+        // high, pixel by pixel alone.
         function texturedTexture(record, image) {
             const texture = new THREE.Texture(image), strip = image.naturalHeight <= 1, classes = !!record.legend?.classes;
             texture.flipY = false;
@@ -975,6 +989,8 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 for (const mesh of built.meshes)
                     mesh.visible = drawn && record.trench?.cut !== false;
                 showLines(built.frame, drawn);
+                for (const set of built.marks)
+                    showLines(set, drawn);
                 if (built.frame)
                     weigh(built.frame, record.line_id !== undefined && record.line_id === highlightedLine ? CURTAIN_FRAME_LIT : CURTAIN_FRAME);
                 if (drawn && !built.trench)

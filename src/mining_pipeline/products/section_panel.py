@@ -27,6 +27,7 @@ from mining_pipeline.products.ip_section_display import (
     DOI_LINE,
     Section,
     ThresholdMarks,
+    below_ground,
     clip_to_ground,
     decade_ticks,
     hatch_unmodelled,
@@ -45,6 +46,7 @@ __all__ = [
     "SectionPanel",
     "bar",
     "bar_rect",
+    "contour_lines",
     "contour_values",
     "draw",
     "draw_outline",
@@ -209,12 +211,8 @@ def draw(axes, panel: SectionPanel, *, limits) -> Drawn:
     found = marks(panel)
     contours = []
     for contour, shows in zip(panel.contours, found, strict=True):
-        drawn = None
-        if shows.contour:
-            drawn = axes.contour(
-                x, z, contour_values(panel, contour), levels=[contour.level], colors="black",
-                linewidths=0.6, linestyles=[CONTOUR_DASHES], zorder=4,
-            )  # fmt: skip
+        drawn = _threshold_contour(axes, panel, contour) if shows.contour else None
+        if drawn is not None:
             clipped.append(drawn)
         contours.append(drawn)
     clip_to_ground(axes, x, panel.ground, *clipped)
@@ -235,6 +233,55 @@ def draw(axes, panel: SectionPanel, *, limits) -> Drawn:
     axes.set_aspect(1.0, adjustable="box", anchor="NW")
     axes.grid(alpha=0.18, lw=0.4)
     return Drawn(based=based, hatched=hatch is not None, marks=found, contours=tuple(contours))
+
+
+def _threshold_contour(axes, panel: SectionPanel, contour: Contour):
+    """The dashed contour of one of the panel's chargeable thresholds, drawn on ``axes`` over the
+    values :func:`contour_values` keeps."""
+
+    return axes.contour(
+        np.asarray(panel.x, float), np.asarray(panel.z, float), contour_values(panel, contour),
+        levels=[contour.level], colors="black", linewidths=0.6, linestyles=[CONTOUR_DASHES],
+        zorder=4,
+    )  # fmt: skip
+
+
+def contour_lines(panel: SectionPanel) -> tuple[list[np.ndarray], ...]:
+    """Each of the panel's chargeable thresholds as lines, for a drawing that is not a sheet (the
+    3-D view's sections): the contour :func:`draw` draws, by the same call and only where
+    :func:`marks` says it draws one, each line an (n, 2) array of (along, elevation), cut at
+    the ground line where :func:`draw` clips it (``ip_section_display.below_ground``); none
+    where it draws none."""
+
+    import shapely
+    from matplotlib.figure import Figure
+
+    corners = below_ground(panel.x, panel.ground)
+    ground = None if corners is None else shapely.Polygon(corners)
+    axes = Figure().add_subplot()
+    found = []
+    for contour, shows in zip(panel.contours, marks(panel), strict=True):
+        lines: list[np.ndarray] = []
+        if shows.contour:
+            for points in _threshold_contour(axes, panel, contour).allsegs[0]:
+                if len(points) < 2:
+                    continue
+                if ground is None:
+                    lines.append(np.asarray(points, float))
+                    continue
+                cut = shapely.LineString(points).intersection(ground)
+                pieces = [
+                    part
+                    for part in shapely.get_parts(cut)
+                    if isinstance(part, shapely.LineString) and not part.is_empty
+                ]
+                if pieces:
+                    # A closed line cut at the ground comes back in pieces split at its first
+                    # point too; joined again, each piece under the ground is one line.
+                    merged = shapely.line_merge(shapely.MultiLineString(pieces))
+                    lines += [np.asarray(part.coords, float) for part in shapely.get_parts(merged)]
+        found.append(lines)
+    return tuple(found)
 
 
 def bar_rect(figure, axes) -> tuple[float, float, float, float]:

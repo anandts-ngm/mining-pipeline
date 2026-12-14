@@ -245,19 +245,21 @@ def execute(
     collar_rules = scene_sites.collar_rules(drill_runs)
     shells, absent = models["shells"], models["absent"]
 
-    lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
-    textured: list[dict] = _ip_sections(lines, terrain, areas)
-    runs["ip_lines"] = sorted({line.run_id for line in lines})
-    populations, samples = _sample_layers(spec, terrain, areas, assay_run, pxrf_run)
-    textured += samples
-
     # The page draws its ground as flat triangles between the nodes of a grid over the view's
-    # extent, coarser than the raster where the vertex cap coarsens it; the trenches are hung from
-    # that same ground, made once here and given to the page, so their walls meet it at the lip.
+    # extent, coarser than the raster where the vertex cap coarsens it; the IP sections and the
+    # trenches are hung from that same ground, made once here and given to the page, so a
+    # section's top and a trench's walls meet it. Read cell by cell from the raster instead, a
+    # section's top and its lines would step by metres at each raster cell's edge.
     ground_grid = scene_compose.scene_terrain(
         ground_mesh, extent, terrain_path.name, cells=spec.terrain_cells
     )
     drawn_ground = scene_grid.drawn_ground(ground_grid) if ground_grid else ground_mesh
+
+    lines = read_runs([Path(run) for run in ip_runs], spec.epsg) if ip_runs else []
+    textured: list[dict] = _ip_sections(lines, drawn_ground, areas)
+    runs["ip_lines"] = sorted({line.run_id for line in lines})
+    populations, samples = _sample_layers(spec, terrain, areas, assay_run, pxrf_run)
+    textured += samples
     history = drilled_history(
         historical_spec, drill_specs, epsg=spec.epsg, terrain=terrain, extent=extent
     )
@@ -576,6 +578,12 @@ def _notes(
     satellite picture laid on the ground (``licence_scene.ground_picture``), if any."""
 
     from mining_pipeline.products import color_ramps
+    from mining_pipeline.products.ip_section_display import (
+        BELOW_DOI_WORDS,
+        CONTOUR_WORDS,
+        DOI_RULE_WORDS,
+        INTERPOLATED_WORDS,
+    )
     from mining_pipeline.products.scene_compose import BEYOND_DOI_OPACITY
 
     notes = [
@@ -585,8 +593,9 @@ def _notes(
             "11 December 2026). The view draws model cells, measurements and mapped or designed "
             "vectors as they are; only the terrain (flat triangles between the heights of its "
             "grid), the surfaces of the shells and bodies (straight between their model's cell "
-            "centres), the hole paths (minimum-curvature desurvey) and the relief shading are "
-            "interpolated, and nothing is smoothed; the satellite image, a picture, is drawn "
+            "centres), the hung 2.5-D IP sections (between their model's cell centres, as the IP "
+            "package draws them), the hole paths (minimum-curvature desurvey) and the relief "
+            "shading are interpolated, and nothing is smoothed; the satellite image, a picture, is drawn "
             "pixel by pixel like the model cells. The satellite run's other layers, the "
             "mineral-system, zonation and deposit maps and the magnetic and IP grids, "
             "interpolated surfaces, and their outlines stay in their packages and QGIS projects."
@@ -596,8 +605,9 @@ def _notes(
             "December 2026). The view draws model cells, measurements and mapped or designed "
             "vectors as they are; only the terrain (flat triangles between the heights of its "
             "grid), the surfaces of the shells and bodies (straight between their model's cell "
-            "centres), the hole paths (minimum-curvature desurvey) and the relief shading are "
-            "interpolated, and nothing is smoothed. The satellite, mineral-system, zonation and "
+            "centres), the hung 2.5-D IP sections (between their model's cell centres, as the IP "
+            "package draws them), the hole paths (minimum-curvature desurvey) and the relief "
+            "shading are interpolated, and nothing is smoothed. The satellite, mineral-system, zonation and "
             "deposit maps and the magnetic and IP grids, interpolated surfaces, and their "
             "outlines stay in their packages and QGIS projects."
         ),
@@ -623,11 +633,12 @@ def _notes(
         "so is every IP section, unless Stretch each section, in the legend, draws each on its "
         "own stretch in its palette's full colour; magnetic sections and slices the geophysics "
         "rainbow, and every concentration, the core pXRF classes too, YlOrRd.",
-        "A 2.5-D IP section hangs below its line from the view's terrain in its shells' colours, "
-        "as its model's own cells: each cell a flat block of its value's colour, the cells beyond "
-        f"its run's depth of investigation faint, at {BEYOND_DOI_OPACITY:g} of the opacity, and a "
-        "black line stepping along the boundary of the cells inside it, the cells the deposit "
-        "evidence reads as resolved. Shells are the levels each run drew. A joint 3-D IP model "
+        "A 2.5-D IP section hangs below its line from the view's terrain, drawn as the IP "
+        "package draws the line's page (the owner's decision of 14 December 2026): "
+        f"{INTERPOLATED_WORDS}. {BELOW_DOI_WORDS}. Depth of investigation (thin black line): "
+        f"{DOI_RULE_WORDS}. Dashed line on the chargeability: {CONTOUR_WORDS}. Ground holding no "
+        "model is left clear, where the package hatches it.",
+        "Shells are the levels each run drew. A joint 3-D IP model "
         "draws its chargeability shells and, apart from them, its conductors: conductivity (1000 "
         "divided by the resistivity, in mS/m) at or above its 90th and 97th percentiles over the "
         "ground every line speaks for, a line inverted for resistivity only included, judged by "
@@ -781,9 +792,10 @@ def _contoured_notes(contoured: Sequence[dict]) -> list[str]:
 def _ip_sections(lines: Sequence[Any], terrain, areas) -> list[dict]:
     """Each 2.5-D line's chargeability and resistivity curtains, tagged with its area.
 
-    A curtain hangs only to the deepest cell inside the section's depth of investigation and a
-    margin below it (``licence_scene.cell_window``): the deeper model is the reference model, and
-    hung to the mesh's floor the curtains of neighbouring lines overlap as tall slabs."""
+    A curtain hangs only to a margin below the section's depth of investigation, as the IP
+    package draws the line (``ip_section_display.doi_window``): the deeper model is the
+    reference model, and hung to the mesh's floor the curtains of neighbouring lines overlap as
+    tall slabs."""
 
     from mining_pipeline.products import licence_scene
     from mining_pipeline.products.ip_section_display import line_section

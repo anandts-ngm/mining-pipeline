@@ -348,11 +348,11 @@ def test_a_satellite_run_without_natural_colour_over_the_view_leaves_the_ground_
         assert not any(note.startswith("Satellite image") for note in payload["scene_notes"])
 
 
-def _stepped_line():
+def _stepped_line(chargeable: float = 20.0):
     """A 2.5-D line's model of 10 m cells, ten along and ten deep from its ground at 1000 m, each
     cell's chargeability its number (1 + column + 10 x row) and its resistivity ten times that;
     its depth of investigation, judged on both indices, steps from 40 m deep in the western five
-    columns to 60 m in the eastern five."""
+    columns to 60 m in the eastern five; its run's chargeable threshold ``chargeable`` mV/V."""
 
     along, depth = np.meshgrid(np.arange(5.0, 100.0, 10.0), np.arange(5.0, 100.0, 10.0))
     along, depth = along.ravel(), depth.ravel()
@@ -375,7 +375,7 @@ def _stepped_line():
     )
     return SimpleNamespace(
         line_id="L1", run_id="run-l1", cells=cells, electrode_from=5.0, electrode_to=95.0,
-        stations=stations, bounds=None, doi_threshold=0.4,
+        stations=stations, bounds=None, doi_threshold=0.4, chargeable_mv_v=chargeable,
     )  # fmt: skip
 
 
@@ -388,21 +388,28 @@ def _decoded(uri: str) -> np.ndarray:
     return np.asarray(Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1]))))
 
 
-def test_a_section_is_drawn_as_its_model_cells_with_the_doi_on_the_cell_step():
-    """A hung section is its model's cells (the owner's decision of 9 December 2026): each pixel
-    takes the value of the cell holding its centre, so each cell is a flat block of its own
-    colour, on the fixed scale its quantity's shells are coloured on, or on the line's own
-    stretch beside it. The cells beyond the run's judged depth of
-    investigation are drawn faint, at 0.3 of the opacity, and the depth of investigation is the
-    line of pixels on the boundary of the cells inside it, stepping with the cells where the
-    depth steps: no running median smooths it. Each has its legend; the chargeability curtain
-    opens shown and the resistivity one, hung in the same place, opens hidden as context (the
-    owner's decision of 10 December 2026)."""
+def test_a_section_is_drawn_as_the_ip_package_draws_its_line():
+    """A hung section is the IP package's drawing of its line (the owner's decision of 14
+    December 2026): each pixel of its image is a pixel of ``line_section``'s 2.5 m display grid,
+    interpolated between the model's cell centres, on the fixed scale its quantity's shells are
+    coloured on or on the line's own stretch beside it, in full colour above and below the depth
+    of investigation alike; the rows run from the highest the drawing holds down to the package's
+    window (``doi_window``). The image holds no line: the depth of investigation and the contour
+    are lines of their own. Each has its legend, which says how it is drawn in the package's own
+    words; the chargeability curtain opens shown and the resistivity one, hung in the same place,
+    opens hidden as context (the owner's decision of 10 December 2026)."""
 
     from mining_pipeline.products import color_ramps
-    from mining_pipeline.products.ip_section_display import line_section
-    from mining_pipeline.products.licence_scene import DOI_LINE_RGBA, section_layers
-    from mining_pipeline.products.scene_compose import BEYOND_DOI_OPACITY
+    from mining_pipeline.products.ip_section_display import (
+        BELOW_DOI_WORDS,
+        CONTOUR_WORDS,
+        DOI_RULE_WORDS,
+        INTERPOLATED_WORDS,
+        crop,
+        doi_window,
+        line_section,
+    )
+    from mining_pipeline.products.licence_scene import UNMODELLED_WORDS, section_layers
 
     line = _stepped_line()
     section = line_section(line)
@@ -413,37 +420,22 @@ def test_a_section_is_drawn_as_its_model_cells_with_the_doi_on_the_cell_step():
         "IP sections: resistivity",
     ]
     assert [layer["visible_default"] for layer in layers] == [True, False]
-    charge = layers[0]
-    assert charge["extent_m"][5] == pytest.approx(1030.0)
-    # Rows are 2.5 m of depth below the ground, columns the section's stations along the line.
-    x = np.asarray(section.x, float)
-    for layer, scale_of in zip(layers, ("chargeability", "resistivity"), strict=True):
+    assert layers[0]["extent_m"][5] == pytest.approx(1030.0)
+    shown = crop(section, *doi_window(section))
+    for layer, name in zip(layers, ("chargeability", "resistivity"), strict=True):
         image, stretched = _decoded(layer["image"]), _decoded(layer["stretch_image"])
-        rows = image.shape[0]
-        depth = (np.arange(rows) + 0.5) * 2.5
-        column = np.broadcast_to((x // 10).astype(int)[None, :], image.shape[:2])
-        row = np.broadcast_to((depth // 10).astype(int)[:, None], image.shape[:2])
-        number = 1.0 + column + 10 * row
-        values = number if scale_of == "chargeability" else 10.0 * number
-        resolved = (row * 10 + 5) < np.where(column < 5, 40.0, 60.0)
-        # The line: the first beyond row under the depth of investigation, at 40 m in the west
-        # (row 16) and 60 m in the east (row 24), and down the western cells' last column from
-        # 40 m to 60 m, where the eastern cells beside them are still inside.
-        line_pixels = np.zeros(image.shape[:2], bool)
-        line_pixels[16, column[0] < 5] = True
-        line_pixels[24, column[0] >= 5] = True
-        line_pixels[16:24, np.flatnonzero(column[0] < 5)[-1]] = True
-        assert (image[line_pixels] == DOI_LINE_RGBA).all()
-        assert (stretched[line_pixels] == DOI_LINE_RGBA).all()
-        assert not (image[~line_pixels] == DOI_LINE_RGBA).all(axis=-1).any()
-        drawn = ~line_pixels
-        fixed = color_ramps.shell_scale_rgba(values, scale_of, layer["legend"]["units"])
-        shown = color_ramps.colourize(values, section.scales[scale_of])
-        for picture, expected in ((image, fixed), (stretched, shown)):
-            assert np.array_equal(picture[drawn][:, :3], expected[drawn][:, :3])
-            alpha = np.where(resolved, 255, round(255 * BEYOND_DOI_OPACITY))
-            assert np.array_equal(picture[drawn][:, 3], alpha[drawn])
-    legend = charge["legend"]
+        values = np.asarray(shown.fields[name], float)
+        rows = int(np.flatnonzero(np.isfinite(values).any(axis=1)).max()) + 1
+        values = values[:rows][::-1]
+        assert image.shape[:2] == stretched.shape[:2] == values.shape
+        fixed = color_ramps.shell_scale_rgba(values, name, layer["legend"]["units"])
+        own = color_ramps.colourize(values, section.scales[name])
+        assert np.array_equal(image, fixed) and np.array_equal(stretched, own)
+        # Full colour wherever the model is drawn, below the depth of investigation too.
+        assert (image[np.isfinite(values)][:, 3] == 255).all()
+        assert (stretched[np.isfinite(values)][:, 3] == 255).all()
+        assert not {"beyond_doi", "doi_line"} & set(layer)
+    legend = layers[0]["legend"]
     assert (legend["scale"], legend["minimum"], legend["maximum"], legend["normalization"]) == (
         "chargeability",
         1.0,
@@ -451,37 +443,103 @@ def test_a_section_is_drawn_as_its_model_cells_with_the_doi_on_the_cell_step():
         "log",
     )
     assert legend["colours"] == color_ramps.shell_scale_legend("chargeability")["colours"]
-    # The faint cells and the line are recorded for the legend's key of marks, which explains
-    # them; the note says only what the colours are.
-    assert legend["note"] == (
-        "On the fixed scale its quantity's shells are drawn on (run-l1). "
-        "Each cell is a flat block of its own value's colour."
+    words = (
+        f"{INTERPOLATED_WORDS[0].upper()}{INTERPOLATED_WORDS[1:]}. {BELOW_DOI_WORDS}. "
+        f"Depth of investigation: {DOI_RULE_WORDS}."
     )
-    assert [(layer["beyond_doi"], layer["doi_line"]) for layer in layers] == [(True, True)] * 2
+    assert legend["note"] == (
+        f"On the fixed scale its quantity's shells are drawn on (run-l1). {words} "
+        f"Dashed contour: {CONTOUR_WORDS}. {UNMODELLED_WORDS}"
+    )
+    assert layers[1]["legend"]["note"] == (
+        f"On the fixed scale its quantity's shells are drawn on (run-l1). {words} "
+        f"{UNMODELLED_WORDS}"
+    )
     assert layers[1]["legend"]["scale"] == "resistivity"
-    own = charge["stretch_legend"]
+    own = layers[0]["stretch_legend"]
     assert (own["minimum"], own["maximum"]) == (
         section.scales["chargeability"].minimum,
         section.scales["chargeability"].maximum,
     )
-    assert own["note"].startswith("Each line on its own 2nd-98th percentile stretch (run-l1)")
-    # A line whose every cell lies inside its depth of investigation draws neither.
-    line.cells["doi_index"] = line.cells["doi_dc_index"] = 0.1
-    inside = section_layers(
-        line, line_section(line), lambda e, n: np.full(np.shape(e), 1030.0), visible=True
+    assert own["note"] == (
+        f"Each line on its own 2nd-98th percentile stretch (run-l1). {words} "
+        f"Dashed contour: {CONTOUR_WORDS}. {UNMODELLED_WORDS}"
     )
-    assert [(layer["beyond_doi"], layer["doi_line"]) for layer in inside] == [(False, False)] * 2
+
+
+def test_a_section_s_depth_of_investigation_is_the_ip_package_s_line():
+    """A section's depth of investigation is the line the IP package draws (``section.doi``):
+    the base of the deepest cell inside it at each electrode, run through the median of the
+    stations within 100 m either side. Here the two stations, 90 m apart, judge it 40 m and 60 m
+    deep, so the package draws it 50 m deep all along, not stepping with the cells. Hung from a
+    sloping ground, the line stays 50 m below that ground at every point, as the curtain's
+    pixels do, and spans the drawing's columns; each quantity has its own."""
+
+    from mining_pipeline.products.ip_section_display import line_section
+    from mining_pipeline.products.licence_scene import LINE_TOLERANCE_M, section_layers
+
+    line = _stepped_line()
+    section = line_section(line)
+    assert np.allclose(section.ground - section.doi["chargeability"], 50.0)
+
+    def ground(e, n):
+        return 1010.0 + 0.2 * (np.asarray(e, float) - WEST)
+
+    layers = section_layers(line, section, ground, visible=True)
+    for layer, name in zip(layers, ("chargeability", "resistivity"), strict=True):
+        (path,) = layer["doi_paths"]
+        east, north, elevation = np.asarray(path, float).T
+        assert np.allclose(north, SOUTH)
+        assert east.min() == pytest.approx(WEST + section.x[0])
+        assert east.max() == pytest.approx(WEST + section.x[-1])
+        along = east - WEST
+        depth_below_ground = ground(east, north) - elevation
+        package = np.interp(along, section.x, section.ground - section.doi[name])
+        assert np.abs(depth_below_ground - package).max() <= LINE_TOLERANCE_M
+        assert np.abs(depth_below_ground - 50.0).max() <= LINE_TOLERANCE_M
+    # A line whose every cell lies inside its depth of investigation reaches the model's foot.
+    line.cells["doi_index"] = line.cells["doi_dc_index"] = 0.1
+    deep = section_layers(line, line_section(line), ground, visible=True)
+    (path,) = deep[0]["doi_paths"]
+    east, north, elevation = np.asarray(path, float).T
+    assert np.abs(ground(east, north) - elevation - 100.0).max() <= LINE_TOLERANCE_M
+
+
+def test_a_section_s_contour_is_drawn_exactly_where_the_ip_package_draws_one():
+    """The chargeability curtain carries the IP package's dashed contour at its run's chargeable
+    threshold, where the package draws one (``section_panel.marks``) and nowhere else. The
+    chargeability here rises by 1 mV/V a column eastward and by 10 mV/V a cell downward, so
+    between the cell centres its 20 mV/V contour is the straight line from 24 m deep at the
+    first column's centre to 15 m deep at the last's; a threshold above every value inside the
+    depth of investigation draws none, and the resistivity curtain never carries one."""
+
+    from mining_pipeline.products import section_panel
+    from mining_pipeline.products.ip_section_display import line_section
+    from mining_pipeline.products.licence_scene import LINE_TOLERANCE_M, section_layers
+
+    def ground(e, n):
+        return np.full(np.shape(e), 1030.0)
+
+    for threshold, drawn in ((20.0, True), (80.0, False)):
+        line = _stepped_line(chargeable=threshold)
+        section = line_section(line)
+        package = section_panel.marks(section_panel.of_section(section, "chargeability"))
+        assert package[0].contour is drawn
+        charge, resistivity = section_layers(line, section, ground, visible=True)
+        assert "threshold_paths" not in resistivity
+        assert bool(charge["threshold_paths"]) is drawn
+        for path in charge["threshold_paths"]:
+            east, north, elevation = np.asarray(path, float).T
+            along = east - WEST
+            depth = 1030.0 - elevation
+            assert np.abs(depth - (24.0 - (along - 5.0) / 10.0)).max() <= LINE_TOLERANCE_M
+            assert along.min() == pytest.approx(5.0) and along.max() == pytest.approx(95.0)
 
 
 def test_a_curtain_meets_the_ground_where_the_model_s_cells_stop_short_of_it():
     """The model's cells follow the terrain in 10 m steps, its surface 6 m above their tops:
     the curtain's top rows, hung from the ground, take each column's uppermost cell, with no
     gap under the ground."""
-
-    import base64
-    import io
-
-    from PIL import Image
 
     from mining_pipeline.products.ip_section_display import line_section
     from mining_pipeline.products.licence_scene import section_layers
@@ -505,63 +563,43 @@ def test_a_curtain_meets_the_ground_where_the_model_s_cells_stop_short_of_it():
     )
     line = SimpleNamespace(
         line_id="L1", run_id="run-l1", cells=cells, electrode_from=5.0, electrode_to=95.0,
-        stations=stations, bounds=None, doi_threshold=0.4,
+        stations=stations, bounds=None, doi_threshold=0.4, chargeable_mv_v=5.0,
     )  # fmt: skip
     section = line_section(line)
     assert np.allclose(section.ground, 1006.0)
     layers = section_layers(line, section, lambda e, n: np.full(np.shape(e), 1006.0), visible=True)
     for layer in layers:
-        image = np.asarray(
-            Image.open(io.BytesIO(base64.b64decode(layer["image"].split(",", 1)[1])))
-        )
+        image = _decoded(layer["image"])
         # The rows over the model's top, from the ground down to 6 m, are drawn opaque.
         assert (image[:3, :-1, 3] == 255).all()
 
 
-def test_the_doi_line_is_drawn_on_the_cells_beyond_beside_a_cell_inside():
-    """The line's pixels hold a cell beyond the depth of investigation and touch one inside
-    across a side, so the cells inside keep their colours and the line steps with them; a pixel
-    holding no cell is never on it."""
+def test_a_curtain_hangs_to_the_ip_package_s_window_below_its_depth_of_investigation():
+    """A curtain spans the rows the IP package draws the line over (``doi_window``): down to a
+    tenth of the depth from the ground (1000 m) to its deepest depth of investigation (50 m deep,
+    950 m) below it, at 945 m, to the display row holding that; its frame's foot is there, hung
+    as the curtain is, and its top the ground it hangs from."""
 
-    from mining_pipeline.products.licence_scene import doi_steps
-
-    resolved = np.array(
-        [
-            [True, True, True, True],
-            [True, True, False, False],
-            [False, False, False, False],
-            [False, False, False, False],
-        ]
+    from mining_pipeline.products.ip_section_display import (
+        DISPLAY_STEP_M,
+        crop,
+        doi_window,
+        line_section,
     )
-    held = np.ones(resolved.shape, bool)
-    held[2, 0] = False
-    assert doi_steps(resolved, held).astype(int).tolist() == [
-        [0, 0, 0, 0],
-        [0, 0, 1, 1],
-        [0, 1, 0, 0],
-        [0, 0, 0, 0],
-    ]
-
-
-def test_a_curtain_hangs_to_a_margin_below_the_deepest_cell_inside_the_doi():
-    """A curtain spans from above the ground down to a tenth of its height below the base of the
-    deepest cell inside the depth of investigation (60 m deep, 940 m), as the IP package draws
-    its sections; where no cell is inside, the whole display grid."""
-
-    from mining_pipeline.core.ip.section_products import doi_constrained
-    from mining_pipeline.products.ip_section_display import DISPLAY_STEP_M, line_section
-    from mining_pipeline.products.licence_scene import cell_window
+    from mining_pipeline.products.licence_scene import section_layers
 
     line = _stepped_line()
     section = line_section(line)
-    admitted = [doi_constrained(line.cells, 0.4, quantities=("ip",))]
-    low, high = cell_window(section, line.cells, admitted)
-    assert low == pytest.approx(940.0 - 0.1 * (1000.0 - 940.0))
-    assert high == pytest.approx(1010.0)
-    none = [np.zeros(len(line.cells), bool)]
-    assert cell_window(section, line.cells, none)[0] == pytest.approx(
-        float(section.z[0]) - DISPLAY_STEP_M / 2
-    )
+    low, _ = doi_window(section)
+    assert low == pytest.approx(950.0 - 0.1 * (1000.0 - 950.0))
+    foot = float(crop(section, *doi_window(section)).z[0]) - DISPLAY_STEP_M / 2
+    assert low - 2 * DISPLAY_STEP_M < foot <= low
+    for layer in section_layers(
+        line, section, lambda e, n: np.full(np.shape(e), 1030.0), visible=True
+    ):
+        assert layer["frame"]["foot"] == pytest.approx([foot + 30.0] * len(layer["frame"]["foot"]))
+        assert {point[2] for point in layer["frame"]["top"]} == {1030.0}
+        assert layer["extent_m"][2] == pytest.approx(foot + 30.0)
 
 
 def test_samples_and_log_channels_follow_the_packages():

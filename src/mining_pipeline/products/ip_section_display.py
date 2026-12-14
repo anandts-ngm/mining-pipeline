@@ -31,12 +31,15 @@ import pandas as pd
 from mining_pipeline.products import color_ramps, section_interpolation
 
 __all__ = [
+    "BELOW_DOI_WORDS",
     "CONTOUR_DASHES",
+    "CONTOUR_WORDS",
     "DEPTH_MARGIN",
     "DISPLAY_STEP_M",
     "DOI_LINE",
     "DOI_MEDIAN_HALF_WIDTH_M",
     "DOI_MEDIAN_WORDS",
+    "DOI_RULE_WORDS",
     "HALO",
     "BASE_LINE",
     "FLUSH_WORDS",
@@ -47,6 +50,7 @@ __all__ = [
     "Section",
     "SectionCells",
     "ThresholdMarks",
+    "below_ground",
     "cell_index",
     "cells_to_grid",
     "clip_to_ground",
@@ -112,6 +116,23 @@ INTERPOLATED_WORDS = (
     "interpolated between cell centres for display (bilinear in a 2.5-D model, trilinear in "
     "a 3-D one; resistivity in log10), each column's uppermost cell drawn up to the ground; "
     "the values are the model's cells'"
+)
+#: How a 2.5-D section's depth of investigation line is found (:func:`line_section`), as every
+#: drawing of one says it.
+DOI_RULE_WORDS = (
+    "each quantity judged by its run's index (the reference-model pair where the run found it "
+    "usable, else the sensitivity index) at or below the run's threshold; the base of the "
+    f"deepest such cell at each electrode, {DOI_MEDIAN_WORDS}"
+)
+#: How a section's colours stand to its depth of investigation, as every drawing of one says it.
+BELOW_DOI_WORDS = (
+    "The stretch is computed inside the DOI alone, and below the DOI line the cells are drawn "
+    "on it in full colour: a strong colour there is the reference model's and the smoothing's, "
+    "not the readings'"
+)
+#: Where a chargeability section's dashed contour is drawn (``section_panel.marks``).
+CONTOUR_WORDS = (
+    "the run's chargeable threshold, drawn where the chargeability above the DOI line reaches it"
 )
 #: How a page says what its panels show past the model (``flush``, :func:`hatch_unmodelled`).
 FLUSH_WORDS = (
@@ -726,20 +747,28 @@ def clip_to_ground(axes, x, ground, *artists) -> None:
 
     from matplotlib.patches import Polygon
 
+    corners = below_ground(x, ground)
+    if corners is None:
+        return
+    outline = Polygon(corners, closed=True, transform=axes.transData)
+    for artist in artists:
+        if artist is not None:
+            artist.set_clip_path(outline)
+
+
+def below_ground(x, ground) -> np.ndarray | None:
+    """The ground below a section's ground line as one outline of (along, elevation) corners: the
+    line through ``x`` and ``ground``, level for half a display pixel past each end, and far
+    below it; ``None`` where the line has a gap, which clips nothing (:func:`clip_to_ground`)."""
+
     x, ground = np.asarray(x, float), np.asarray(ground, float)
     if not len(x) or not np.isfinite(ground).all():
-        return
+        return None
     half = DISPLAY_STEP_M / 2
     along = np.r_[x[0] - half, x, x[-1] + half]
     top = np.r_[ground[0], ground, ground[-1]]
     floor = np.full(len(along), float(ground.min()) - 1.0e6)
-    outline = Polygon(
-        np.c_[np.r_[along, along[::-1]], np.r_[top, floor]], closed=True,
-        transform=axes.transData,
-    )  # fmt: skip
-    for artist in artists:
-        if artist is not None:
-            artist.set_clip_path(outline)
+    return np.c_[np.r_[along, along[::-1]], np.r_[top, floor]]
 
 
 def crop(s: Section, low: float, high: float) -> Section:

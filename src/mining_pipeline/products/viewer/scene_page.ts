@@ -1076,7 +1076,7 @@ function displayNotes(note: (text: string)=>string){let html='';
  if(PICTURE)html+=note(say("Presentation only: the satellite image, under Ground, is laid on the terrain over its own extent and lit by the same sun as the grey relief, in linear light over the light flat ground receives, as the packages shade their satellite backgrounds: flat ground keeps the picture's colours, a slope turned to the sun brightens and one turned away darkens, so the relief still reads. Close up each of its pixels is a block of its own colour, never blended with its neighbours, as a model's cells are; far off they are averaged; the ground beyond it, and wherever it holds no value, is grey. It fades with the ground."));
  if((S.overlays||[]).some(ov=>ov.fill))html+=note(say("Presentation only: a geological map's areas are filled on the ground in their classes' colours, each edged by a thin line, and fade with the ground."));
  if(textured.some(m=>m.marker))html+=note(format("Presentation only: far off, the sample markers grow about their ground points until the smallest is {0} pixels across, those above a population's fence growing as much and staying the larger, so that a licence-wide view shows every sample; close up each is drawn at its own size.",MARKER_PX));
- if(textured.some(m=>!isTrench(m)))html+=note(say("Presentation only: a section's picture is drawn cell by cell as its model holds it, each cell a block of its own colour never blended with its neighbours, and its cells beyond the depth of investigation faint. Far off, where several cells fall in one pixel of the screen, it is drawn from levels each the average of the one above, so that a licence-wide view does not show one cell in many for each pixel; a class picture is never averaged."));
+ if(textured.some(m=>!isTrench(m)))html+=note(say("Presentation only: a section's picture is drawn pixel by pixel as its note says it was made, each pixel a block of its own colour never blended with its neighbours. Far off, where several pixels fall in one pixel of the screen, it is drawn from levels each the average of the one above, so that a licence-wide view does not show one pixel in many for each pixel of the screen; a class picture is never averaged."));
  if(S.bodies.length||(S.textured||[]).length||(S.geology||[]).length)html+=note(say("Presentation only: the corners of the shells, sections and sample markers are stored in steps of at most 5 cm within each one's box, so none is drawn more than 2.5 cm from where it was computed; the models' cells and the runs' records stay the data."));
  return html;}
 // The layer tree, rebuilt from the view's state whenever the language changes.
@@ -1351,15 +1351,18 @@ function marksEntry(): LegendEntry | null{
  // The faint swatch is a plain body's where one is shown, so it shows faintness alone.
  const beyond=first(i=>faintCells(i)&&!meshes[i].stripes)??first(faintCells),certain=first(i=>certaintyOf[i]>=0),coincidence=first(isCoincidence);
  const deposits=shown.filter(isDeposit),glowing=deposits.some(i=>glowOf(i)>0);
- // The hung IP sections shown that record their cells beyond the depth of investigation and
- // the line along them (a page written before 10 December 2026 records neither, and says both
- // in each section's note), and the 3-D model a slice is drawn of.
+ // The hung IP sections shown and the 3-D model a slice is drawn of. A section carries its
+ // depth of investigation and its chargeable contour as lines, as the IP package draws them
+ // (doi_paths, threshold_paths); on a page written from 10 to 13 December 2026 it records
+ // instead whether its image holds faint cells beyond the depth of investigation and a stepped
+ // line along them, and on one written before it records neither and its note says both.
  const hung=textured.filter(m=>!isTrench(m)&&texturedVisible[m.toggle]&&inView(texturedKey(m))).map(m=>m.index);
  const model=MODELS.find(m=>m.key===sections?.drawn())??MODELS.find(m=>m.key===volumes?.drawn());
  const middle=(colours?: string[])=>{const kept=(colours||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c));return kept[Math.floor(kept.length/2)]||'';};
  const faintSection=hung.find(i=>S.textured![i].beyond_doi),faint=beyond!==undefined?swatchBackground(rgb(meshes[beyond].colour),!!meshes[beyond].stripes)
   :faintSection!==undefined?middle(texturedLegend(faintSection).colours):model?middle(SHELL_SCALES[model.scale]?.colours):'';
  const doiLine=hung.some(i=>S.textured![i].doi_line)||!!sections?.drawn();
+ const sectionDoi=hung.some(i=>!!S.textured![i].doi_paths?.length),sectionContour=hung.some(i=>!!S.textured![i].threshold_paths?.length);
  const ipLine=(S.overlays||[]).find((ov,oi)=>{if(!overlayVisible[oi]||ov.label_role!=='line')return false;const rings=Array.isArray(ov.rings)?ov.rings:overlayRings[oi];return !rings||rings.some(r=>!!r.stations);});
  const sw=(background: string,opacity=1)=>`<span class="sw" style="background:${background}${opacity<1?`;opacity:${opacity}`:''}"></span>`;
  const row=(symbol: string,words: string,tip='')=>`<div${tip?` title="${escapeHTML(tip)}"`:''}>${symbol}<span>${escapeHTML(words)}</span></div>`;
@@ -1391,6 +1394,10 @@ function marksEntry(): LegendEntry | null{
  if(ipLine)rows.push(row(lineSwatch(ipLine.classes[0]?.colour??sceneStyle.outline_fallback,'ticked'),say('Ticks and an arrow on an IP line: its stations and the way its chainage runs')));
  if(doiLine)rows.push(row(lineSwatch(sceneStyle.doi_line??sceneStyle.boundary,'stepped'),say('Black stepped line on a section: the depth of investigation'),
   say('It steps along the boundary between the cells inside the judged depth of investigation and the faint cells beyond it.')));
+ if(sectionDoi)rows.push(row(lineSwatch(sceneStyle.doi_line??sceneStyle.boundary,'solid'),say('Thin black line on an IP section: the depth of investigation'),
+  say("As the IP package draws it, over a light edge; the section's entry says how it is found.")));
+ if(sectionContour)rows.push(row(lineSwatch(sceneStyle.doi_line??sceneStyle.boundary,'dashed'),say("Dashed black line on an IP section: its run's chargeable threshold"),
+  say("As the IP package draws it, only where the chargeability above the depth of investigation reaches the threshold.")));
  return rows.length?{key:'marks',order:-1,html:`<div class="entry" id="legend-marks"><b>${escapeHTML(say('What the marks mean'))}</b>${rows.join('')}</div>`}:null;}
 // The legend follows every change of what is shown, and the tree's group ticks and counts with it.
 function updateLegend(){if(!switchingArea)syncGroups();const body=document.getElementById('legend-body');if(!body)return;let prefix='';

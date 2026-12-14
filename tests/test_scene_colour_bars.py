@@ -34,8 +34,8 @@ SHELLS = (
 def section_layers_of(chargeability=None) -> list[dict]:
     """A 2.5-D section on a line from (200, 100) to (600, 100), its 20 m cells' chargeability
     rising with depth from 2 to 60 mV/V (or ``chargeability`` of each cell's RL), inside the
-    depth of investigation down to 140 m, hung from flat ground at 0 m and drawn as the IP
-    package draws it (``line_section``)."""
+    depth of investigation down to 140 m, its run's chargeable threshold 12.5 mV/V, hung from
+    flat ground at 0 m and drawn as the IP package draws it (``line_section``)."""
 
     along, elevation = np.meshgrid(np.arange(10.0, 400.0, 20.0), np.arange(-190.0, 0.0, 20.0))
     charge = (
@@ -52,7 +52,7 @@ def section_layers_of(chargeability=None) -> list[dict]:
     )  # fmt: skip
     line = SimpleNamespace(
         line_id="L-07", run_id="run-l07", cells=cells, doi_threshold=0.4, bounds=None,
-        electrode_from=0.0, electrode_to=400.0,
+        electrode_from=0.0, electrode_to=400.0, chargeable_mv_v=12.5,
         stations=pd.DataFrame({"station_m": [0.0, 400.0], "easting": [200.0, 600.0], "northing": [100.0, 100.0]}),
     )  # fmt: skip
     section = line_section(line)

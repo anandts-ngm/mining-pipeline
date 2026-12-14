@@ -574,14 +574,23 @@ type SceneTextured = Partial<SceneMeshRecord> & {
     category?: string;
     /** The sub-area the layer tree lists it under; licence-wide without one. */
     area?: string;
-    /** An IP section's line, and its frame: its top along the ground (east, north, RL), how
-        deep it is hung and the depths its ends are ticked at (licence_scene's sections). */
+    /** An IP section's line, and its frame: its top along the ground (east, north, RL), the RL
+        of its foot under each point of its top (on a page written before 14 December 2026, how
+        deep it is hung below its top instead) and the depths its ends are ticked at
+        (licence_scene's sections). */
     line_id?: string;
-    frame?: {top: number[][]; depth_m: number; tick_m: number};
-    /** Whether an IP section draws cells beyond its run's depth of investigation, faint, and the
-        black line stepping along their boundary with the cells inside it, which the legend's key
-        of marks then explains; absent on a page written before 10 December 2026, whose section
-        notes say both. */
+    frame?: {top: number[][]; foot?: number[]; depth_m?: number; tick_m: number};
+    /** An IP section's depth of investigation and, on its chargeability, its dashed contour at
+        its run's chargeable threshold, as the IP package draws them: lines on the section, each
+        its points (east, north, RL), none where the package draws none (licence_scene's
+        sections, since 14 December 2026). */
+    doi_paths?: number[][][];
+    threshold_paths?: number[][][];
+    /** On a page written from 10 to 13 December 2026, whose sections were drawn as their model's
+        cells: whether an IP section draws cells beyond its run's depth of investigation, faint,
+        and the black line stepping along their boundary with the cells inside it, painted into
+        its image, which the legend's key of marks then explains. A page written before 10
+        December 2026 records neither and its section notes say both. */
     beyond_doi?: boolean;
     doi_line?: boolean;
     /** Texture coordinates as base64 float32. */

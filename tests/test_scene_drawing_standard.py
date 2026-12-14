@@ -464,6 +464,11 @@ def test_the_view_draws_cells_and_vectors_raw_and_smooths_nothing():
     pixels; and the view reads no run of a field interpolated or derived on the ground (the
     mineral systems, the zonation and the deposit maps), whose outlines it no longer draws.
 
+    A hung 2.5-D IP section is the one drawing between cell centres (the owner's decision of 14
+    December 2026): it is the IP package's own drawing of its line, its pixels and its contour
+    made by the package's code (``ip_section_display``, ``section_panel``), which the view
+    draws pixel by pixel like every image.
+
     The satellite picture laid on the ground (the owner's decision of 11 December 2026), a
     picture of the ground and not data, is drawn pixel by pixel like everything else, by the
     owner's decision of the same day, though the packages and QGIS blend a picture between its

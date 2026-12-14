@@ -66,11 +66,14 @@ from mining_pipeline.products.ip_package_outputs import (
 )
 from mining_pipeline.products.ip_section_display import (
     BASE_LINE,
+    BELOW_DOI_WORDS,
     CONTOUR_DASHES,
+    CONTOUR_WORDS,
     DEPTH_MARGIN,
     DISPLAY_STEP_M,
     DOI_LINE,
     DOI_MEDIAN_WORDS,
+    DOI_RULE_WORDS,
     FLUSH_WORDS,
     HALO,
     INTERPOLATED_WORDS,
@@ -621,20 +624,15 @@ def _sections_notes(c: _Context, lines: Sequence[Any] | None = None) -> list[str
         "colour; below the DOI line the model is the inversion's reference model rather than the "
         f"readings'. {FLUSH_WORDS}. Sections {INTERPOLATED_WORDS}. The station axis states the "
         "page's true scale, coordinate system and elevation datum.",
-        "  Depth of investigation (black line): each quantity judged by its run's index (the "
-        "reference-model pair where the run found it usable, else the sensitivity index) at or "
-        "below the run's threshold; the base of the deepest such cell at each electrode, "
-        f"{DOI_MEDIAN_WORDS}.",
+        f"  Depth of investigation (black line): {DOI_RULE_WORDS}.",
         f"  Colours: chargeability {_palette('chargeability')} on a linear scale, resistivity "
         f"{_palette('resistivity')} on a logarithmic one, each line on its own stretch over the "
         "2nd-98th percentiles of its cells inside its DOI (across its electrode spread where its "
         "DOI admits too few), named beside each colour bar; cells held at a resistivity bound of "
-        "the inversion are drawn at their values and left out of the stretch. The stretch is "
-        "computed inside the DOI alone, and below the DOI line the cells are drawn on it in full "
-        "colour: a strong colour there is the reference model's and the smoothing's, not the "
-        "readings'; each line's record counts its chargeable cells there. Dashed contour: the "
-        "run's chargeable threshold, drawn where the chargeability above the DOI line reaches "
-        "it, with a dashed mark on the colour bar where it lies within the bar.",
+        "the inversion are drawn at their values and left out of the stretch. "
+        f"{BELOW_DOI_WORDS}; each line's record counts its chargeable cells there. Dashed "
+        f"contour: {CONTOUR_WORDS}, with a dashed mark on the colour bar where it lies within the "
+        "bar.",
         "  Ground: the model's surface; ticks: the electrodes. Top right: the line, black, on the "
         "licence, with the detail areas and the other lines.",
     ]

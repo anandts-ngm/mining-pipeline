@@ -487,8 +487,9 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 """
 #: Where the section test reads the view (east, north, RL): two in the section's chargeable upper
 #: half, one in its lower half above its depth of investigation and one below it, each at least a
-#: cell from where the chargeability changes, so the picture's pixel there and its neighbours
-#: agree, the section being drawn smooth between its pixels close up.
+#: cell from where the chargeability changes and at least 15 m from the section's lines (its
+#: depth of investigation at 140 m and its contour at 12.5 mV/V), so the picture there is one
+#: value's colour, the section being drawn between its cell centres as the IP package draws it.
 SECTION_POINTS = [(260.0, 100.0, -30.0), (360.0, 100.0, -60.0), (460.0, 100.0, -125.0)]
 SECTION_POINTS += [(540.0, 100.0, -175.0)]
 

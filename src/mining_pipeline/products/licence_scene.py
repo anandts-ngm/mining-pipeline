@@ -4,10 +4,10 @@ The view computes nothing of its runs but the shells of a magnetics scope whose 
 models and drew none (:func:`model_shells`). Its ground is the packages' terrain raster drawn as grey shaded
 relief, with the satellite natural colour laid on it where a satellite run is given
 (:func:`ground_picture`), a picture of the ground the page lights by the relief. The magnetic and IP shells are drawn as their models' own cells
-at the levels their runs wrote. A 2.5-D IP section hangs below its line as its model's own cells:
-chargeability and resistivity, each cell a flat block of its value's colour, the cells beyond the
-run's depth of investigation faint and the boundary of those inside it a black line stepping with
-the cells, re-hung from the inversion's surface onto the view's terrain.
+at the levels their runs wrote. A 2.5-D IP section hangs below its line as the IP package draws
+it: chargeability and resistivity interpolated between the model's cell centres, in full colour,
+with the package's depth of investigation line and chargeable contour, re-hung from the
+inversion's surface onto the view's terrain.
 Soil and pXRF samples sit on the ground on their population's own stretch, as the geochemistry
 package colours them. The drill holes carry their database logs, the logged alteration
 assemblages and, where a model check is given, the intervals it read. Historical holes stand where
@@ -34,11 +34,7 @@ from mining_pipeline.core.datasets.values import finite_float, optional_finite
 from mining_pipeline.core.sensitivity_doi import MAGNETIC_DOI_THRESHOLD
 from mining_pipeline.products import color_ramps
 from mining_pipeline.products.map_sheets import plain_number
-from mining_pipeline.products.scene_compose import (
-    BEYOND_DOI_OPACITY,
-    png_data_uri,
-    textured_mesh,
-)
+from mining_pipeline.products.scene_compose import png_data_uri, textured_mesh
 from mining_pipeline.products.scene_models import CLASS_QUANTITIES, MODEL_VOLUMES
 
 __all__ = [
@@ -69,11 +65,14 @@ __all__ = [
 
 #: Mesh columns a hung section is drawn with; its image keeps the IP package's display grid.
 SECTION_COLUMNS = 240
-#: Colour (RGBA) of a hung section's depth-of-investigation line.
-DOI_LINE_RGBA = (
-    *(round(255 * channel) for channel in color_ramps.hex_to_rgb(color_ramps.DOI_LINE_COLOUR)),
-    255,
-)
+#: How far a line drawn on a hung section (its depth of investigation, its chargeable contour)
+#: may lie from the package's line, in the section's plane: its corners are thinned to within
+#: LINE_SIMPLIFY_M of it and rounded to the centimetre (at most 0.9 cm more), as the corners of
+#: the view's meshes are kept within 2.5 cm of where they were computed.
+LINE_TOLERANCE_M = 0.025
+LINE_SIMPLIFY_M = 0.015
+#: What a hung section shows where its model does not reach, which the IP package hatches.
+UNMODELLED_WORDS = "Ground holding no model is left clear (the IP package hatches it)."
 #: The depths a hung section's frame is ticked at down both its ends, in metres below the ground.
 CURTAIN_TICK_M = 50.0
 #: Display size of a sample point, and of one above its population's fence.
@@ -756,91 +755,126 @@ def _core_outline(scope_dir: Path, scope: str):
 
 def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
     """A 2.5-D section hung below its line as two textured curtains, chargeability and
-    resistivity, each drawn as its model's own cells (the owner's decision of 9 December 2026,
-    where the view drew sections interpolated between the cell centres): each pixel of its image
-    is the value of the model cell holding it, each column's uppermost cell drawn up to the
-    ground, and the page draws it by nearest pixel, so each cell is a flat block of its own
-    value's colour. It is coloured on the fixed scale the view's shells of its quantity are
-    coloured on (``color_ramps.shell_scale_rgba``), so a section and a shell of one colour hold
-    the same value; its ``stretch_image`` is the same section on the line's own 2nd-98th
-    percentile stretch in full colour, as the IP packages colour it, which the page draws instead
-    while the reader asks for each section's own stretch (``stretch_legend`` its legend).
+    resistivity, drawn as the IP package draws the line's page (the owner's decision of 14
+    December 2026, where the view had drawn each model cell as a flat block since 9 December).
 
-    The cells beyond the run's depth of investigation, those its judged index does not admit
-    (``section_products.doi_constrained``, the mask the deposit evidence reads: chargeability by
-    the IP index, resistivity by the DC index), are drawn faint, at
-    ``scene_compose.BEYOND_DOI_OPACITY``, and the depth of investigation is the black line of
-    pixels along their boundary with the cells it admits (:func:`doi_steps`), stepping with the
-    cells. Whether a section draws either is recorded (``beyond_doi``, ``doi_line``), so the
-    legend's key of marks explains them while it is shown, and its note does not. The curtain
-    hangs from above the ground down to ``DEPTH_MARGIN`` of its height below the deepest cell
-    admitted (:func:`cell_window`), as deep as the IP package draws its sections below their
-    depth of investigation, the section's display grid (``section``,
-    ``ip_section_display.line_section``) re-hung the same depth below the view's terrain, so the
-    section's top meets the ground the holes and shells are drawn on.
+    Each pixel of a curtain's image is a pixel of the package's own drawing of the line on its
+    2.5 m display grid (``section``, ``ip_section_display.line_section``): interpolated between
+    the model's cell centres, resistivity in log10, each column's uppermost cell drawn up to the
+    ground, in full colour above and below the depth of investigation alike. Ground holding no
+    model is left clear where the package hatches it, since a hatch hung in the ground would read
+    as a wall. The page draws the image pixel by pixel close up, as it draws every image. It is
+    coloured on the fixed scale the view's shells of its quantity are coloured on
+    (``color_ramps.shell_scale_rgba``), so a section and a shell of one colour hold the same
+    value; its ``stretch_image`` is the same drawing on the line's own 2nd-98th percentile
+    stretch in full colour, as the IP packages colour it, which the page draws instead while the
+    reader asks for each section's own stretch (``stretch_legend`` its legend).
+
+    The package's depth of investigation line (``section.doi``) and, on the chargeability
+    curtain, its dashed contour at the run's chargeable threshold (``section_panel.contour_lines``,
+    only where the package draws one) are lines on the curtain (``doi_paths``,
+    ``threshold_paths``), which the page draws at one width on the screen at any distance, each
+    within :data:`LINE_TOLERANCE_M` of the package's line in the section's plane.
+
+    The curtain is cut as the package cuts a line's page (``ip_section_display.doi_window``):
+    from above the section's highest ground down to ``DEPTH_MARGIN`` of that range below its
+    deepest depth of investigation. It hangs from ``terrain``, the ground the page draws
+    (``scene_grid.drawn_ground``): each column of the drawing, with the lines on it, is raised by
+    that ground less the inversion's surface there, so the section's top meets the drawn ground
+    where the package clips its drawing at the ground line, and every depth below the inversion's
+    surface stays the same depth below the drawn ground.
 
     The two curtains hang in the same place, so only the chargeability one opens shown (where
     ``visible``); the resistivity one is context and opens hidden, one tick away (the owner's
     decision of 10 December 2026).
     """
 
-    from mining_pipeline.core.ip.section_products import doi_constrained
-    from mining_pipeline.products.ip_section_display import cell_index, crop
-    from mining_pipeline.products.section_interpolation import up_to_ground
+    import shapely
 
-    cells = line.cells
-    admitted = {
-        name: doi_constrained(cells, line.doi_threshold, quantities=(quantity,))
-        for name, quantity in (("chargeability", "ip"), ("resistivity", "dc"))
-    }
-    section = crop(section, *cell_window(section, cells, admitted.values()))
+    from mining_pipeline.products import section_panel
+    from mining_pipeline.products.ip_section_display import (
+        BELOW_DOI_WORDS,
+        CONTOUR_WORDS,
+        DISPLAY_STEP_M,
+        DOI_RULE_WORDS,
+        INTERPOLATED_WORDS,
+        crop,
+        doi_window,
+    )
+
+    section = crop(section, *doi_window(section))
     x, z = np.asarray(section.x, float), np.asarray(section.z, float)
     ground = np.asarray(section.ground, float)
-    step = float(z[1] - z[0]) if len(z) > 1 else 2.5
-    deepest = float(np.nanmax(ground - z.min()))
-    depths = np.arange(0.0, deepest, step)
-    # Each pixel takes the cell holding its own centre, not the cell at the display grid's
-    # nearest sample: the grid's samples lie on the cells' edges, where the nearest sample would
-    # hand a pixel the cell above it and draw every cell a pixel deep too low.
-    centres = ground[None, :] - (depths[:, None] + step / 2)
-    pixel = cell_index(cells).at(x[None, :], centres).astype(float)
-    pixel[pixel < 0] = np.nan
-    # The uppermost cell of a column carried up to the ground.
-    pixel = up_to_ground(pixel, pixel, centres, ground, reach=step / 2)
-    found = np.isfinite(pixel)
-    number = np.where(found, pixel, 0).astype(int)
+    drawn = np.zeros(len(z), bool)
+    for field in section.fields.values():
+        drawn |= np.isfinite(np.asarray(field, float)).any(axis=1)
+    # The image runs from the window's foot up to the highest row the drawing holds: every row
+    # above it lies above the ground.
+    rows = int(np.flatnonzero(drawn).max()) + 1 if drawn.any() else len(z)
+    high, low = float(z[rows - 1]) + DISPLAY_STEP_M / 2, float(z[0]) - DISPLAY_STEP_M / 2
     stations = line.stations.station_m.to_numpy(float)
     eastings = np.interp(x, stations, line.stations.easting.to_numpy(float))
     northings = np.interp(x, stations, line.stations.northing.to_numpy(float))
     picked = np.unique(np.linspace(0, len(x) - 1, min(SECTION_COLUMNS, len(x))).round().astype(int))
     top = np.asarray(terrain(eastings[picked], northings[picked]), float)
     top = np.where(np.isfinite(top), top, ground[picked])
-    bottom = top - len(depths) * step
+    # How far the view's terrain stands above the inversion's surface at each column picked.
+    lift = top - ground[picked]
     points = np.empty((2 * len(picked), 3))
     points[0::2] = np.c_[eastings[picked], northings[picked], top]
-    points[1::2] = np.c_[eastings[picked], northings[picked], bottom]
+    points[1::2] = np.c_[eastings[picked], northings[picked], low + lift]
+    # The image's rows run down from ``high`` to ``low``; its top edge is cut at each column's
+    # ground.
     u = (picked + 0.5) / len(x)
     uv = np.empty((2 * len(picked), 2))
-    uv[0::2] = np.c_[u, np.zeros(len(picked))]
+    uv[0::2] = np.c_[u, (high - ground[picked]) / (high - low)]
     uv[1::2] = np.c_[u, np.ones(len(picked))]
     k = np.arange(len(picked) - 1) * 2
     faces = np.r_[np.c_[k, k + 1, k + 2], np.c_[k + 1, k + 3, k + 2]]
-    columns_of = {"chargeability": "chargeability_mv_v", "resistivity": "resistivity_ohm_m"}
-    # The faint cells and the black line are explained by the legend's key of marks, not the note.
-    words = "Each cell is a flat block of its own value's colour."
+
+    def hung(lines) -> list[list[list[float]]]:
+        """Lines of (along, elevation) in the section hung on the curtain as its image is."""
+
+        out = []
+        for drawn_line in lines:
+            along, elevation = np.asarray(drawn_line, float).T
+            raised = elevation + np.interp(along, x[picked], lift)
+            kept = np.asarray(
+                shapely.LineString(np.c_[along, raised]).simplify(LINE_SIMPLIFY_M).coords, float
+            )
+            placed = np.c_[
+                np.interp(kept[:, 0], x[picked], eastings[picked]),
+                np.interp(kept[:, 0], x[picked], northings[picked]),
+                kept[:, 1],
+            ]
+            out.append(np.round(placed, 2).tolist())
+        return out
+
+    def runs(values) -> list[np.ndarray]:
+        """A line along the display grid's columns as its unbroken runs of (along, elevation)."""
+
+        finite = np.isfinite(values).astype(int)
+        edges = np.flatnonzero(np.diff(np.r_[0, finite, 0]))
+        return [
+            np.c_[x[start:stop], values[start:stop]]
+            for start, stop in zip(edges[0::2], edges[1::2], strict=True)
+            if stop - start > 1
+        ]
+
+    words = (
+        f"{INTERPOLATED_WORDS[0].upper()}{INTERPOLATED_WORDS[1:]}. {BELOW_DOI_WORDS}. Depth of "
+        f"investigation: {DOI_RULE_WORDS}."
+    )
+    words_of = {
+        "chargeability": f"{words} Dashed contour: {CONTOUR_WORDS}. {UNMODELLED_WORDS}",
+        "resistivity": f"{words} {UNMODELLED_WORDS}",
+    }
     layers = []
     for name in ("chargeability", "resistivity"):
-        values = np.where(found, cells[columns_of[name]].to_numpy(float)[number], np.nan)
-        resolved = found & np.asarray(admitted[name], bool)[number]
-        beyond = found & ~resolved
-        line_pixels = doi_steps(resolved, found)
+        values = np.asarray(section.fields[name], float)[:rows][::-1]
         scale = section.scales[name]
         fixed = color_ramps.shell_scale_rgba(values, name, scale.unit)
         stretched = color_ramps.colourize(values, scale)
-        for rgba in (fixed, stretched):
-            faint = beyond & (rgba[..., 3] > 0)
-            rgba[faint, 3] = round(255 * BEYOND_DOI_OPACITY)
-            rgba[line_pixels & (rgba[..., 3] > 0)] = DOI_LINE_RGBA
         shell_scale = color_ramps.SHELL_SCALES[color_ramps.SHELL_SCALE_OF[name]]
         layer = textured_mesh(
             f"{line.line_id} {name}",
@@ -857,7 +891,7 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
                     units=shell_scale.unit,
                     normalization="log",
                     note=f"On the fixed scale its quantity's shells are drawn on ({line.run_id}). "
-                    + words,
+                    + words_of[name],
                     colours=color_ramps.shell_scale_legend(color_ramps.SHELL_SCALE_OF[name])[
                         "colours"
                     ],
@@ -867,58 +901,25 @@ def section_layers(line, section, terrain, *, visible: bool) -> list[dict]:
             visible=visible and name == "chargeability",
         )
         layer["stretch_image"] = png_data_uri(stretched)
-        layer["beyond_doi"] = bool(beyond.any())
-        layer["doi_line"] = bool(line_pixels.any())
-        # The line the curtain hangs from, and its frame: its top along the ground, as deep as
-        # it is hung, ticked every CURTAIN_TICK_M down both ends (the view's SceneLines).
+        # The line the curtain hangs from, and its frame: its top along the ground and its foot,
+        # ticked every CURTAIN_TICK_M down both ends (the view's SceneLines).
         layer["line_id"] = line.line_id
         layer["frame"] = {
             "top": np.round(points[0::2], 2).tolist(),
-            "depth_m": float(len(depths) * step),
+            "foot": np.round(points[1::2, 2], 2).tolist(),
             "tick_m": CURTAIN_TICK_M,
         }
+        layer["doi_paths"] = hung(runs(np.asarray(section.doi[name], float)))
+        if name == "chargeability":
+            panel = section_panel.of_section(section, name)
+            layer["threshold_paths"] = hung(section_panel.contour_lines(panel)[0])
         layer["stretch_legend"] = legend(
             scale,
-            note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}). " + words,
+            note=f"Each line on its own 2nd-98th percentile stretch ({line.run_id}). "
+            + words_of[name],
         )
         layers.append(layer)
     return layers
-
-
-def cell_window(section, cells, admitted) -> tuple[float, float]:
-    """The elevations a hung section spans: from above its highest ground down to
-    ``ip_section_display.DEPTH_MARGIN`` of that range below the base of the deepest cell any of
-    ``admitted`` (masks of ``cells``) holds inside the run's depth of investigation, or its whole
-    grid where none does."""
-
-    from mining_pipeline.products.ip_section_display import DEPTH_MARGIN, DISPLAY_STEP_M
-
-    top = float(np.max(section.ground))
-    floor = float(section.z[0]) - DISPLAY_STEP_M / 2
-    base = (cells.elevation_m - cells.cell_m / 2).to_numpy(float)
-    inside = np.zeros(len(cells), bool)
-    for mask in admitted:
-        inside |= np.asarray(mask, bool)
-    low = floor
-    if inside.any():
-        reach = float(base[inside].min())
-        low = max(reach - DEPTH_MARGIN * (top - reach), floor)
-    return low, top + max(10.0, 0.03 * (top - low))
-
-
-def doi_steps(resolved: np.ndarray, held: np.ndarray) -> np.ndarray:
-    """The pixels of a hung section's image (depth rows by columns) its depth-of-investigation
-    line is drawn on: those holding a cell beyond the depth of investigation (``held`` and not
-    ``resolved``) beside one holding a cell inside it, across a side, so the line steps with the
-    cells' edges and the cells inside keep their colours."""
-
-    beyond = held & ~resolved
-    beside = np.zeros_like(resolved)
-    beside[1:, :] |= resolved[:-1, :]
-    beside[:-1, :] |= resolved[1:, :]
-    beside[:, 1:] |= resolved[:, :-1]
-    beside[:, :-1] |= resolved[:, 1:]
-    return beyond & beside
 
 
 def line_overlay(lines: Sequence[Any]) -> dict | None:

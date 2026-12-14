@@ -28,7 +28,8 @@ ROWS = {
     "cells": "Bodies drawn as their model's raw cells",
     "boundary": "Solid black line: the licence boundary",
     "ip line": "Ticks and an arrow on an IP line: its stations and the way its chainage runs",
-    "doi line": "Black stepped line on a section: the depth of investigation",
+    "section doi": "Thin black line on an IP section: the depth of investigation",
+    "section contour": "Dashed black line on an IP section: its run's chargeable threshold",
 }
 MONGOLIAN = [
     "Энгийн будаг: загварын бүрхүүл эсвэл ордын таамаглалын биет",
@@ -42,7 +43,8 @@ MONGOLIAN = [
     "Биетүүдийг загварынх нь түүхий нүднүүдээр зурсан",
     "Хар тасралтгүй шугам: тусгай зөвшөөрлийн хил",
     "ӨТ шугам дээрх хөндлөн зураас ба сум: шугамын цэгүүд ба зай өсөх чиглэл",
-    "Огтлол дээрх хар шатлалт шугам: судалгааны гүн",
+    "ӨТ-ийн огтлол дээрх нарийн хар шугам: судалгааны гүн",
+    "ӨТ-ийн огтлол дээрх хар тасархай шугам: ажиллагааных нь цэнэглэгдэх босго",
 ]
 #: The bodies the key is tested on, by index: the magnetisation amplitude shell, inserted after
 #: the seven deposit bodies, the colour bars' susceptibility shell, its certain core and the
@@ -65,8 +67,8 @@ def _shell_beyond(centre, radius: float = 60.0, cell: float = 10.0) -> dict:
 
 def _marks_view() -> dict:
     """The colour bars' view (seven deposit bodies, chargeability and susceptibility shells, a
-    hidden resistivity shell and the hung IP sections, which record their faint cells and their
-    line), its susceptibility shell with cells beyond the depth of investigation and a surface,
+    hidden resistivity shell and the hung IP sections, which carry their depth of investigation
+    and the chargeability's contour as lines), its susceptibility shell with cells beyond the depth of investigation and a surface,
     and, hidden, a magnetisation amplitude shell before the other shells, with cells beyond the
     depth of investigation too, the susceptibility shell's certain core and a coincidence volume;
     its IP line carries its stations."""
@@ -99,7 +101,8 @@ def _marks_view() -> dict:
         "susceptibility",
         "coincidence",
     ]
-    assert all(layer.get("beyond_doi") and layer.get("doi_line") for layer in scene["textured"])
+    assert all(layer["doi_paths"] for layer in scene["textured"])
+    assert [bool(layer.get("threshold_paths")) for layer in scene["textured"]] == [True, False]
     return scene
 
 
@@ -200,11 +203,11 @@ def test_the_key_of_marks_says_what_each_mark_shown_means(tmp_path):
     assert "error" not in result, result["error"]
     # At opening the key heads the legend, its rows those of the layers shown: the deposit bodies
     # and the shells, the susceptibility shell's faint cells and its surface, the deposit bodies'
-    # glow, dots and cells, the boundary and the sections' line.
+    # glow, dots and cells, the boundary and the chargeability section's two lines.
     assert result["first"] == "legend-marks"
     assert result["opening"] == _rows(
-        "plain", "faint", "glow", "dot", "surface", "cells", "boundary", "doi line"
-    )
+        "plain", "faint", "glow", "dot", "surface", "cells", "boundary", "section doi", "section contour"
+    )  # fmt: skip
     # Nothing shown, no key.
     assert result["nothing"] == [[], None]
     # Each layer alone brings the rows of the marks it draws and no other.
@@ -214,7 +217,7 @@ def test_the_key_of_marks_says_what_each_mark_shown_means(tmp_path):
         "mvi": _rows("stripes", "faint", "cells"),
         "core": _rows("see-through", "cells"),
         "coincidence": _rows("sky blue", "cells"),
-        "sections": _rows("faint", "doi line"),
+        "sections": _rows("section doi", "section contour"),
         "lines": _rows("ip line"),
         "boundary": _rows("boundary"),
     }
@@ -237,7 +240,7 @@ def test_the_key_of_marks_says_what_each_mark_shown_means(tmp_path):
     assert result["beside"] == []
     assert result["symbols"] == [
         "", "", "", "", "glow", "dot", "", "surface", "volume",
-        "line solid", "line ticked", "line stepped",
+        "line solid", "line ticked", "line solid", "line dashed",
     ]  # fmt: skip
     # Each explanation is said once, in the key: not in the deposit bodies' entry, the certainty
     # entry or an entry of the depth of investigation of its own, nor in a section's note.
