@@ -78,24 +78,32 @@ const SceneBodyCharacteristics = (() => {
         if (!given(c)) return `${top} · ${say("No clear orientation")}`;
         return `${top} · ${orientation(c)} · ${format("{0} thick", number(c.true_thickness_m, 0, "m"))}`;
     }
+    // A level plane has no strike and no dip direction, and a vertical one dips to neither side
+    // (target_geometry.attitude_of): the record holds none for them, never a bearing.
+    const level = (c: SceneCharacteristics) => !finite(c.strike_deg);
+    const upright = (c: SceneCharacteristics) => !level(c) && !finite(c.dip_direction_deg);
     // Its strike and dip, marked where its plane is only weakly defined; none where it has none.
     function orientation(c: SceneCharacteristics): string {
         if (!given(c)) return say("No clear orientation");
-        const found = format("Strike {0}, dip {1}° towards {2}", bearing(c.strike_deg!), number(c.dip_deg), bearing(c.dip_direction_deg!));
+        const found = level(c) ? say("Horizontal: no strike or dip direction")
+            : upright(c) ? format("Strike {0}, vertical", bearing(c.strike_deg!))
+            : format("Strike {0}, dip {1}° towards {2}", bearing(c.strike_deg!), number(c.dip_deg), bearing(c.dip_direction_deg!));
         return c.plane === "weakly defined" ? `${found}, ${say("weakly defined")}` : found;
     }
     function geometry(c: SceneCharacteristics, size: Size): DetailRow[] {
         const [x, y, z] = c.centroid_m;
         const rows: DetailRow[] = [["Centroid coordinates (X, Y, Z)", `${number(x, 1)}, ${number(y, 1)}, ${number(z, 1)} m`],
             ["Depth to top", number(size.depth_to_top_m, 1, "m")], ["Depth to bottom", number(size.depth_to_base_m, 1, "m")], ["Orientation", plane(c)]];
-        if (given(c)) rows.push(["Strike azimuth", bearing(c.strike_deg!)], ["Dip angle", `${number(c.dip_deg)}°, ${say(c.dip_class ?? "")}`],
-            ["Dip direction", bearing(c.dip_direction_deg!)]);
+        if (given(c)) rows.push(["Strike azimuth", level(c) ? say("None: horizontal") : bearing(c.strike_deg!)],
+            ["Dip angle", `${number(c.dip_deg)}°, ${say(c.dip_class ?? "")}`],
+            ["Dip direction", level(c) ? say("None: horizontal") : upright(c) ? say("Either side: vertical") : bearing(c.dip_direction_deg!)]);
         return [...rows, ["Plunge and trend", plunge(c)]];
     }
     function size(c: SceneCharacteristics, own: Size, more: DetailRow[]): DetailRow[] {
         const [a, b, s] = c.axes_m;
         const shape = c.shape ? (c.equant ? format("{0}, equant", say(SHAPES[c.shape] ?? c.shape)) : say(SHAPES[c.shape] ?? c.shape)) : say(NO_PLANE["too few cells"]!);
-        const rows: DetailRow[] = given(c) ? [["Strike length", number(c.strike_length_m, 0, "m")], ["Down-dip extent", number(c.down_dip_extent_m, 0, "m")],
+        const along = (value: number | null) => level(c) ? say("None: horizontal") : number(value, 0, "m");
+        const rows: DetailRow[] = given(c) ? [["Strike length", along(c.strike_length_m)], ["Down-dip extent", along(c.down_dip_extent_m)],
             ["True thickness", number(c.true_thickness_m, 0, "m")]] : [];
         rows.push(["Volume", number(own.volume_m3, 0, "m³")], ["Morphology", shape]);
         if (c.shape) rows.push(["Morphology basis", say(SHAPE_BASIS[c.shape] ?? "")]);

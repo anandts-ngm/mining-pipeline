@@ -48,6 +48,7 @@ __all__ = [
     "SectionTarget",
     "TargetOverlap",
     "VolumeTarget",
+    "attitude_of",
     "cell_spans",
     "connected_bodies",
     "depth_record",
@@ -109,6 +110,13 @@ IP_LINE_REACH_FALLBACK_M = 150.0
 #: A long axis this close to vertical has no trend: it points nowhere in plan. Judgement: half a
 #: degree, well inside what the principal axes of 25 m cells resolve.
 VERTICAL_PLUNGE_DEG = 89.5
+#: A plane within this many degrees of horizontal has no strike and no dip direction, and one
+#: within it of vertical dips to neither side: the horizontal or the vertical part of its normal
+#: is then rounding, and rounding chose the bearing or the side (a level body of cells has an
+#: exactly vertical normal, whose bearing came out 270 degrees, or anything when the body was
+#: moved). A numerical tolerance, not a judgement of how level a plane may be and keep a strike:
+#: an eigenvector's rounding is about 1e-12 radians for the bodies given a plane, far inside it.
+LEVEL_TOLERANCE_DEG = 1e-6
 #: A body whose volume grows at least this many times between its bracketing levels is not
 #: separable at its threshold. Judgement: a tenfold growth is read as the body merging with
 #: the ground around it, not as an uncertain edge; no published criterion sets the number.
@@ -147,9 +155,9 @@ class Orientation:
     axis and NaN for a vertical one.
     """
 
-    strike_deg: float
+    strike_deg: float | None
     dip_deg: float
-    dip_azimuth_deg: float
+    dip_azimuth_deg: float | None
     long_axis_azimuth_deg: float
     long_axis_plunge_deg: float
     length_to_width: float
@@ -157,6 +165,18 @@ class Orientation:
     basis: str = "geometric principal axes of the thresholded voxel set, volume-weighted"
     azimuth_reference: str = "coordinate north axis; no surveyed north reference is inferred"
     strike_status: str = "geometric plane bearing; geological strike requires independent support"
+
+    def upward_normal(self) -> np.ndarray:
+        """The plane's unit normal, pointing up; for a vertical plane the level normal on the
+        right hand of its strike."""
+
+        if self.strike_deg is None:
+            return np.array((0.0, 0.0, 1.0))
+        towards = self.strike_deg + 90.0 if self.dip_azimuth_deg is None else self.dip_azimuth_deg
+        dip, azimuth = math.radians(self.dip_deg), math.radians(towards)
+        return np.array(
+            (math.sin(dip) * math.sin(azimuth), math.sin(dip) * math.cos(azimuth), math.cos(dip))
+        )
 
     @property
     def shape_class(self) -> str:
@@ -480,17 +500,14 @@ def line_attitude(axis) -> tuple[float, float]:
     return trend, plunge
 
 
-def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) -> Orientation:
-    """Strike, dip and plunge from a body's principal axes.
+def attitude_of(normal) -> tuple[float | None, float, float | None]:
+    """The strike (right-hand rule), dip and dip azimuth of the plane whose normal is
+    ``normal``, pointing either way. A plane within :data:`LEVEL_TOLERANCE_DEG` of horizontal
+    has neither a strike nor a dip azimuth (``None``, its dip 0), and one within it of vertical
+    has no dip azimuth, its two sides being one plane, and strikes as a line, between 0 and
+    180 degrees."""
 
-    The shortest axis is the normal to the body's own plane, so the dip follows from how far
-    that normal has tilted off vertical, and the dip azimuth from where it points. The longest
-    axis gives the plunge and its trend (:func:`line_attitude`). Both are properties of the recovered shape - for MVI this is
-    emphatically not the magnetisation direction, which is a different thing entirely.
-    """
-
-    long_axis = np.asarray(axes[0], dtype=float)
-    normal = np.asarray(axes[2], dtype=float)
+    normal = np.asarray(normal, dtype=float)
     if normal[2] < 0:  # point the normal upwards so the dip azimuth is unambiguous
         normal = -normal
     # dip 0 is a horizontal sheet (normal straight up); dip 90 a vertical one.
@@ -502,8 +519,26 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
     # upward normal is (sin d sin a, sin d cos a, cos d) and its horizontal part bears on a.
     # A plane z = -x descends eastwards and has normal (1, 0, 1): east-leaning, dipping east.
     dip = math.degrees(math.acos(min(1.0, abs(float(normal[2])))))
+    if dip < LEVEL_TOLERANCE_DEG:
+        return None, 0.0, None
     dip_azimuth = math.degrees(math.atan2(float(normal[0]), float(normal[1]))) % 360.0
     strike = (dip_azimuth - 90.0) % 360.0
+    if dip > 90.0 - LEVEL_TOLERANCE_DEG:
+        return strike % 180.0, dip, None
+    return strike, dip, dip_azimuth
+
+
+def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) -> Orientation:
+    """Strike, dip and plunge from a body's principal axes.
+
+    The shortest axis is the normal to the body's own plane, so the dip follows from how far
+    that normal has tilted off vertical, and the dip azimuth from where it points. The longest
+    axis gives the plunge and its trend (:func:`line_attitude`). Both are properties of the recovered shape - for MVI this is
+    emphatically not the magnetisation direction, which is a different thing entirely.
+    """
+
+    long_axis = np.asarray(axes[0], dtype=float)
+    strike, dip, dip_azimuth = attitude_of(axes[2])
     trend, plunge = line_attitude(long_axis)
     spans = cell_spans(extents, axes, cell)
     return Orientation(
@@ -516,7 +551,7 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
         width_to_thickness=float(spans[1] / spans[2]) if spans[2] > 0 else float("inf"),
         strike_status=(
             "undefined for a horizontal geometric plane"
-            if dip < 1e-6
+            if strike is None
             else "geometric plane bearing with axial ambiguity; geological strike requires independent support"
         ),
     )

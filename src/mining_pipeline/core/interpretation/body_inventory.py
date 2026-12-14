@@ -334,13 +334,6 @@ def _lookup(owner: np.ndarray, per_cell: np.ndarray, keep: np.ndarray | None = N
     return cube
 
 
-def _upward_normal(dip_deg: float, dip_azimuth_deg: float) -> np.ndarray:
-    dip, azimuth = math.radians(dip_deg), math.radians(dip_azimuth_deg)
-    return np.array(
-        (math.sin(dip) * math.sin(azimuth), math.sin(dip) * math.cos(azimuth), math.cos(dip))
-    )
-
-
 def open_base_fraction(mask: np.ndarray, grid: np.ndarray) -> float:
     """Share of a body's columns whose lowest cell rests on ground the model does not interpret.
 
@@ -380,9 +373,11 @@ def plane_stands(orientation: tg.Orientation, open_fraction: float) -> bool:
 def plane_of(orientation: tg.Orientation, points: np.ndarray, cell: float) -> dict[str, Any]:
     """The plane of a body of cubic cells of side ``cell`` centred at ``points``, its shortest
     principal axis (``orientation``) taken as its pole: the strike, dip and dip azimuth, the
-    upward normal and the true thickness, the body's mean thickness across the plane."""
+    upward normal and the true thickness, the body's mean thickness across the plane. A level
+    plane has no strike or dip azimuth, and a vertical one no dip azimuth
+    (``target_geometry.attitude_of``)."""
 
-    normal = _upward_normal(orientation.dip_deg, orientation.dip_azimuth_deg)
+    normal = orientation.upward_normal()
     return {
         "strike_deg": orientation.strike_deg,
         "dip_deg": orientation.dip_deg,

@@ -94,6 +94,8 @@ def test_a_horizontal_sheet_dips_zero_and_strikes_along_itself():
     ) == pytest.approx(0.0, abs=1e-6)
     assert orientation.shape_class.startswith("tabular")
     assert orientation.strike_status.startswith("undefined for a horizontal")
+    assert orientation.strike_deg is None and orientation.dip_azimuth_deg is None
+    assert orientation.upward_normal() == pytest.approx([0.0, 0.0, 1.0])
 
 
 def test_a_vertical_sheet_striking_north_dips_ninety_and_faces_east():
@@ -106,13 +108,23 @@ def test_a_vertical_sheet_striking_north_dips_ninety_and_faces_east():
     orientation = targets[0].orientation
     assert orientation is not None
     assert orientation.dip_deg == pytest.approx(90.0, abs=1e-6)
-    # A north-striking vertical sheet has an east-west normal, so the dip azimuth is 90 or 270.
-    assert min(
-        abs(orientation.dip_azimuth_deg - 90.0), abs(orientation.dip_azimuth_deg - 270.0)
-    ) == pytest.approx(0.0, abs=1e-6)
-    assert min(abs(orientation.strike_deg - 0.0), abs(orientation.strike_deg - 180.0)) == (
-        pytest.approx(0.0, abs=1e-6)
-    )
+    # Its two faces are one plane: it dips to neither side, and strikes as a line, 0 not 180.
+    assert orientation.dip_azimuth_deg is None
+    assert orientation.strike_deg == pytest.approx(0.0, abs=1e-6)
+    assert abs(orientation.upward_normal() @ np.array([1.0, 0.0, 0.0])) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("sense", [1.0, -1.0])
+def test_a_plane_s_attitude_comes_from_its_normal_whichever_way_it_points(sense):
+    """GEO-02: rounding leaves a level normal a horizontal part of about 1e-16, and a vertical
+    one a vertical part, whose signs chose a bearing and a side."""
+
+    for tilt in (1e-17, -3e-16, 0.0):
+        assert tg.attitude_of(sense * np.array([tilt, -tilt, 1.0])) == (None, 0.0, None)
+        strike, dip, towards = tg.attitude_of(sense * np.array([0.6, 0.8, tilt]))
+        assert (strike, dip, towards) == pytest.approx((126.869898, 90.0, None))
+    east = np.array([math.sin(math.radians(30.0)), 0.0, math.cos(math.radians(30.0))])
+    assert tg.attitude_of(sense * east) == pytest.approx((0.0, 30.0, 90.0))
 
 
 def test_a_sheet_dipping_forty_five_to_the_east_reports_forty_five_and_east():

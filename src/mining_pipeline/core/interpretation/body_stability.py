@@ -154,8 +154,9 @@ def _finite(value: Any) -> float | None:
 def attitude_change(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict[str, float | None]:
     """How a 3-D body's attitude moved in a variant (both ``_attitude`` records): the angle
     between their long axes and the change in plunge where both are elongated, and the change
-    in dip and in strike (as a line, so 10 and 190 degrees are the same) where both keep a
-    plane. Each is ``None`` where it is not defined for both."""
+    in dip where both keep a plane and in strike (as a line, so 10 and 190 degrees are the same)
+    where both planes also have one, a level plane having none. Each is ``None`` where it is
+    not defined for both."""
 
     found: dict[str, float | None] = dict.fromkeys(
         ("long_axis_turn_deg", "plunge_change_deg", "dip_change_deg", "strike_change_deg")
@@ -172,11 +173,8 @@ def attitude_change(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict
             float(variant["long_axis_plunge_deg"]) - float(base["long_axis_plunge_deg"])
         )
     found["dip_change_deg"] = quantity_change(base.get("dip_deg"), variant.get("dip_deg"))
-    turn = axial_change(base.get("strike_deg"), variant.get("strike_deg"))
-    if found["dip_change_deg"] is not None and turn is not None:
-        found["strike_change_deg"] = turn
-    else:
-        found["dip_change_deg"] = None
+    if found["dip_change_deg"] is not None:
+        found["strike_change_deg"] = axial_change(base.get("strike_deg"), variant.get("strike_deg"))
     return found
 
 

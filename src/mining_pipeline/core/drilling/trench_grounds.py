@@ -241,8 +241,8 @@ def _strike(geometry) -> float | None:
 
     if geometry.normal is None:
         return None
-    strike, dip, _ = geometry.attitude()
-    return float(strike % 180.0) if dip > 1e-6 else None
+    strike = geometry.attitude()[0]
+    return float(strike % 180.0) if math.isfinite(strike) else None
 
 
 def cell_grounds(

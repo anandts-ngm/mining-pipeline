@@ -561,6 +561,11 @@ def test_a_variants_turn_of_its_long_axis_is_that_of_a_line():
     )
     assert planes["dip_change_deg"] == pytest.approx(15.0)
     assert planes["strike_change_deg"] == pytest.approx(5.0)
+    # A level plane keeps a dip but has no strike, so only the dip's change is given.
+    tilted = body_stability.attitude_change(
+        {"dip_deg": 0.0, "strike_deg": None}, {"dip_deg": 12.0, "strike_deg": 30.0}
+    )
+    assert tilted["dip_change_deg"] == pytest.approx(12.0) and tilted["strike_change_deg"] is None
 
 
 def test_a_bodys_plan_footprint_is_drawn_around_its_own_cells():
