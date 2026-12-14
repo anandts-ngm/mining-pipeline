@@ -46,7 +46,7 @@ from mining_pipeline.core.magnetics.model_quality import (
     mvi_model_stage,
     settings_fit_quality,
 )
-from mining_pipeline.core.magnetics.receiver_heights import stand_above_ground
+from mining_pipeline.core.magnetics.receiver_heights import original_readings, stand_above_ground
 from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 from mining_pipeline.core.magnetics.response_validation import (
     off_node_planes,
@@ -267,6 +267,20 @@ def _invert_scope(
         active,
     )
     prepared["locations"] = off_node_planes(placed, mesh, cell)
+    prepared["receiver_heights"]["original_readings"] = original_readings(
+        off_node_planes(
+            np.column_stack(
+                (frame.geometry.x, frame.geometry.y, frame["gps_altitude_m"].to_numpy(float))
+            ),
+            mesh,
+            cell,
+        ),
+        frame["terrain_m"].to_numpy(float),
+        prepared["source_row_to_observation"],
+        mesh,
+        active,
+        lines=frame["line_id"].to_numpy(),
+    )
     constraint_model = constraint_models.build_for_scope(
         mesh,
         active,

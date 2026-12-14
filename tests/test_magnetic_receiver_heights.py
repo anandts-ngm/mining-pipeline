@@ -94,3 +94,62 @@ def test_a_receiver_recorded_below_the_terrain_is_refused():
     locations[5, 2] = terrain[5] - 20.0
     with pytest.raises(MagneticCampaignError, match="below the terrain"):
         stand_above_ground(locations, terrain, mesh, active)
+
+
+def test_a_bin_above_the_ground_discloses_a_reading_that_could_not_be_placed():
+    """MAG-02: two readings averaged into one bin whose mean stands above the ground, one of
+    them recorded below the terrain inside a ground cell. The fit's own placement passes the
+    bin, so the record of the original readings must name the one the original-response check
+    refuses, by the same rule."""
+
+    from mining_pipeline.core.magnetics.receiver_heights import original_readings
+
+    mesh, active, locations, terrain = _walked_block()
+    row = 40
+    pair = np.vstack((locations[row], locations[row])) + np.array(
+        [[0.0, 0.0, 28.0], [3.0, 0.0, 0.0]]
+    )
+    pair[1, 2] = terrain[row] - 20.0
+    pair_terrain = np.array([terrain[row], terrain[row]])
+    assert (pair[:, 2] - pair_terrain).mean() > 0
+    mean = pair.mean(axis=0, keepdims=True)
+    placed, _bin = stand_above_ground(mean, pair_terrain[:1], mesh, active)
+    assert placed.shape == (1, 3)
+
+    others = np.delete(np.arange(len(locations)), row)
+    readings = np.vstack((locations[others], pair))
+    heights = np.concatenate((terrain[others], pair_terrain))
+    membership = np.concatenate((np.arange(len(others)), [len(others), len(others)]))
+    lines = np.array(["L1"] * len(others) + ["L7", "L9"])
+    record = original_readings(readings, heights, membership, mesh, active, lines=lines)
+
+    assert record["readings"] == len(readings)
+    assert record["recorded_at_or_below_terrain"] == 1
+    assert record["not_placeable"] == 1
+    assert record["observations_holding_unplaceable_readings"] == 1
+    assert record["lines_with_unplaceable_readings"] == ["L9"]
+    assert record["lowest_recorded_height_m"] == pytest.approx(-20.0)
+    assert record["status"] == "UNPLACEABLE_READINGS_AVERAGED"
+    with pytest.raises(MagneticCampaignError, match="1 of 2 receivers"):
+        stand_above_ground(pair, pair_terrain, mesh, active)
+
+    # Order of the readings changes nothing.
+    order = np.random.default_rng(3).permutation(len(readings))
+    again = original_readings(
+        readings[order], heights[order], membership[order], mesh, active, lines=lines[order]
+    )
+    assert again == record
+
+
+def test_readings_left_out_of_every_observation_are_not_counted():
+    from mining_pipeline.core.magnetics.receiver_heights import original_readings
+
+    mesh, active, locations, terrain = _walked_block()
+    lifted = locations + np.array([0.0, 0.0, 10.0])
+    lifted[3, 2] = terrain[3] - 20.0
+    membership = np.arange(len(lifted))
+    membership[3] = -1
+    record = original_readings(lifted, terrain, membership, mesh, active)
+    assert record["readings"] == len(lifted) - 1
+    assert record["not_placeable"] == 0 and record["status"] == "ALL_PLACEABLE"
+    assert record["lowest_recorded_height_m"] == pytest.approx(SENSOR + 10.0)

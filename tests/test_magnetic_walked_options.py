@@ -410,6 +410,9 @@ def test_each_option_keeps_the_fit_and_split_cells_and_anisotropy_lower_the_line
     assert default["observation_continuation"]["status"] == "NOT_APPLIED"
     assert default["smoothing_lengths"]["simpeg_length_scales"] == {"x": 1.0, "y": 1.0, "z": 1.0}
     assert default["mesh"]["ground_cells"]["surface_cell_m"] is None
+    # Every reading behind the bins was placed by the rule the bins were (MAG-02).
+    originals = default["receiver_heights"]["original_readings"]
+    assert originals["readings"] == len(survey) and originals["status"] == "ALL_PLACEABLE"
     continued = runs["continued"][1]
     assert continued["observation_continuation"]["height_m"] == pytest.approx(40.0, abs=1.0)
     assert continued["receiver_heights"]["raised"] == 0
