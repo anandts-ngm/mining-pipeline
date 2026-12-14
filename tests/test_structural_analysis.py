@@ -383,3 +383,53 @@ def test_a_horizontal_axis_plunges_zero_not_minus_zero():
         trend, plunge = stats.line_from_vector(vector)
         assert plunge == 0.0 and math.copysign(1.0, plunge) == 1.0 and f"{plunge:.0f}" == "0"
         assert 0.0 <= trend < 180.0
+
+
+def test_a_crossing_names_each_line_with_its_own_source():
+    """STR-02: the two sources of a crossing were sorted by name and the two lines were not, so
+    a magnetic edge crossing a terrain line listed the terrain line as the magnetic edge's."""
+
+    def frame_of(*lines):
+        return gpd.GeoDataFrame(geometry=list(lines), crs=EPSG)  # ty: ignore[no-matching-overload]
+
+    terrain = LineString([(X0, Y0), (X0 + 10, Y0)])
+    edge = LineString([(X0 + 5, Y0 - 5), (X0 + 5, Y0 + 5)])
+    sources = ("terrain lineament", "magnetic edge")
+    rows = []
+    for order in ((0, 1), (1, 0)):
+        sets = [(sources[0], frame_of(terrain)), (sources[1], frame_of(edge))]
+        lines = sa.line_sets(_traces([]), [sets[k] for k in order], crs=EPSG)
+        crossings = sa._crossings(lines, sources, 30.0)
+        assert len(crossings) == 1
+        row = crossings.iloc[0]
+        owner = dict(zip(lines["line"], lines["source"], strict=True))
+        assert owner[row["line_a"]] == row["source_a"]
+        assert owner[row["line_b"]] == row["source_b"]
+        rows.append((row["source_a"], row["line_a"], row["source_b"], row["line_b"]))
+        assert (row.geometry.x, row.geometry.y) == (X0 + 5, Y0)
+    assert rows[0] == rows[1]
+
+
+def test_lines_of_one_title_in_two_files_keep_distinct_ids():
+    """STR-02: a declared title may glob several files, whose row numbers repeat; the line id
+    names the file, so two files' first lines are two lines and their crossing is counted."""
+
+    traces = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "type": ["fault", "fault"],
+            "source_type": ["fault", "fault"],
+            "source_title": ["map", "map"],
+            "source_file": ["west.gpkg", "east.gpkg"],
+            "source_row": [1, 1],
+        },
+        geometry=[
+            LineString([(X0 - 100, Y0), (X0 + 100, Y0)]),
+            LineString([(X0, Y0 - 100), (X0, Y0 + 100)]),
+        ],
+        crs=EPSG,
+    )
+    lines = sa.line_sets(traces)
+    assert lines["line"].is_unique
+    assert len(sa._crossings(lines, ("mapped fault",), 30.0)) == 1
+    # One file under its title keeps the short id.
+    assert list(sa.line_sets(traces.iloc[:1])["line"]) == ["map#1"]
