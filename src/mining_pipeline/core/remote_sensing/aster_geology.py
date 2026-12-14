@@ -12,7 +12,7 @@ import pandas as pd
 import rasterio
 from pyproj import CRS
 from rasterio.features import geometry_mask, rasterize, shapes
-from scipy.ndimage import binary_erosion, label, maximum_filter, median_filter
+from scipy.ndimage import binary_erosion, label, maximum_filter, median_filter, uniform_filter
 from shapely import force_2d
 from shapely.geometry import LineString, shape
 
@@ -44,6 +44,89 @@ def response_classes(responses, valid):
     count = stack.sum(axis=0)
     result = np.where(count > 1, 4, np.where(count == 1, stack.argmax(axis=0) + 1, 0))
     return np.where(valid, result, 255).astype("uint8")
+
+
+#: A classified cell before and after the mapping-area filter. The class grids give 0 both to a
+#: cell with no high response and to a high response whose connected patch is smaller than the
+#: mapping area; this grid keeps the two apart.
+RESPONSE_STATE = {
+    0: ("No high response", "#eeeade"),
+    1: ("Mapped high response", "#bd3b59"),
+    2: ("High response below the mapping area", "#ed9b45"),
+}
+
+#: The traces within the structural proximity of a thermal cell, by origin. An edge traced in
+#: the same ASTER scene comes from the same readings as the responses beside it, so it places
+#: them but does not corroborate them; a supplied trace keeps the provenance its map records.
+TRACE_CONTEXT = {
+    0: ("No trace within the proximity", "#eeeade"),
+    1: ("Only an edge traced in this ASTER scene", "#9ecae1"),
+    2: ("Only a supplied mapped trace", "#3182bd"),
+    3: ("A supplied mapped trace and an edge traced in this scene", "#08519c"),
+}
+
+
+def response_state(classes, generalized):
+    """:data:`RESPONSE_STATE` of each cell, from its class before and after
+    :func:`generalize_classes`; 255 where the class grid holds no observation."""
+
+    state = np.where(generalized != 0, 1, np.where(classes != 0, 2, 0))
+    return np.where(classes == 255, 255, state).astype("uint8")
+
+
+def filter_support(arrays, size):
+    """For each cell, the cells of its ``size`` x ``size`` median window that hold a measured
+    value of every array. The filter fills a window cell without one with the scene's median
+    and mirrors the raster's edge, so neither counts as measured here."""
+
+    counts = [
+        uniform_filter(np.isfinite(a).astype("float64"), size=size, mode="constant", cval=0.0)
+        for a in arrays
+    ]
+    return np.rint(np.min(counts, axis=0) * size * size)
+
+
+def _support_summary(support, valid, high, size):
+    window = size * size
+    incomplete = valid & (support < window)
+    return {
+        "window_cells": window,
+        "valid_cells": int(valid.sum()),
+        "cells_with_incomplete_window": int(incomplete.sum()),
+        "mean_filled_share": round(float(np.mean(1 - support[valid] / window)), 4)
+        if valid.any()
+        else None,
+        "high_cells_with_incomplete_window": int((incomplete & high).sum()),
+    }
+
+
+def _state_summary(state):
+    return {
+        "mapped_high_cells": int((state == 1).sum()),
+        "high_cells_below_mapping_area": int((state == 2).sum()),
+        "no_high_response_cells": int((state == 0).sum()),
+    }
+
+
+def _count_raster(values, valid, profile, output, name, maximum):
+    path = write_index_raster(
+        np.where(valid, values, np.nan).astype("float32"),
+        profile,
+        output / f"{name}.tif",
+        unit="cells",
+        description=name.replace("_", " "),
+    )
+    return {
+        "name": name.replace("_", " "),
+        "path": str(path),
+        "group": "ASTER geological mapping",
+        "kind": "count",
+        "units": "cells",
+        "minimum": 0,
+        "maximum": maximum,
+        "pixel_m": abs(profile["transform"].a),
+        "visible": False,
+    }
 
 
 def generalize_classes(classes, minimum_cells):
@@ -222,6 +305,10 @@ def class_raster(classes, profile, output, name, legend):
 
 
 def attribute_ground_evidence(domains, observations, samples, structures):
+    """Count the field observations, anomalous samples and traces each domain meets. Where the
+    traces record their ``trace_origin``, the edges traced in the same ASTER scene and the
+    supplied traces are also counted apart, since only the second can come from other readings."""
+
     domains = domains.copy()
     for frame, count_column, attributes in [
         (
@@ -231,6 +318,11 @@ def attribute_ground_evidence(domains, observations, samples, structures):
         ),
         (samples, "metal_anomaly_samples", {"sample_id": "assay_ids"}),
         (structures, "structure_traces", {}),
+        *(
+            (structures[structures["trace_origin"] == origin], f"{origin}_traces", {})
+            for origin in ("same_scene_edge", "supplied")
+            if "trace_origin" in structures
+        ),
     ]:
         domains[count_column] = 0
         for column in attributes.values():
@@ -348,10 +440,12 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         for a in tir
     ]
     classified = [relative_high(a, lith_percentile) for a in smoothed]
-    lithology = response_classes([pair[0] for pair in classified], valid)
+    lithology_responses = response_classes([pair[0] for pair in classified], valid)
     lithology = generalize_classes(
-        lithology, np.ceil(minimum_area / abs(thermal["transform"].a * thermal["transform"].e))
+        lithology_responses,
+        np.ceil(minimum_area / abs(thermal["transform"].a * thermal["transform"].e)),
     )
+    tir_support = filter_support(tir, window)
     names = [
         "VNIR_Ferric_Proxy",
         "SWIR_AlOH_Proxy",
@@ -375,10 +469,12 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         if swir_available
         else [responses[0], np.zeros_like(responses[0]), np.zeros_like(responses[0])]
     )
-    alteration = response_classes(optical_groups, optical_valid)
+    alteration_responses = response_classes(optical_groups, optical_valid)
     alteration = generalize_classes(
-        alteration, np.ceil(minimum_area / abs(optical["transform"].a * optical["transform"].e))
+        alteration_responses,
+        np.ceil(minimum_area / abs(optical["transform"].a * optical["transform"].e)),
     )
+    optical_support = filter_support(optical_arrays, 3)
     bands = [
         read(
             f"ASTER_B{b}_Surface_Reflectance"
@@ -432,23 +528,38 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     distance = float(spec.get("structural_proximity_m", 150))
     if not np.isfinite(distance) or distance <= 0:
         raise ValueError("structural proximity must be positive and finite")
-    near_trace = (
-        rasterize(
-            [(geom.buffer(distance), 1) for geom in all_traces.geometry],
-            out_shape=q.shape,
-            transform=thermal["transform"],
-            fill=0,
-            dtype="uint8",
-        ).astype(bool)
-        if not all_traces.empty
-        else np.zeros(q.shape, bool)
-    )
-    mineralization = np.where(
+    all_traces["trace_origin"] = ["same_scene_edge"] * len(structures) + ["supplied"] * len(mapped)
+
+    def near(traces):
+        return (
+            rasterize(
+                [(geom.buffer(distance), 1) for geom in traces.geometry],
+                out_shape=q.shape,
+                transform=thermal["transform"],
+                fill=0,
+                dtype="uint8",
+            ).astype(bool)
+            if not traces.empty
+            else np.zeros(q.shape, bool)
+        )
+
+    near_edge, near_mapped = near(structures), near(mapped)
+    near_trace = near_edge | near_mapped
+    trace_context = np.where(
+        thermal_valid, near_edge.astype("uint8") + 2 * near_mapped.astype("uint8"), 255
+    ).astype("uint8")
+    coincidence_responses = np.where(
         thermal_valid, np.where(coincident, np.where(near_trace, 2, 1), 0), 255
     ).astype("uint8")
     mineralization = generalize_classes(
-        mineralization, np.ceil(minimum_area / abs(thermal["transform"].a * thermal["transform"].e))
+        coincidence_responses,
+        np.ceil(minimum_area / abs(thermal["transform"].a * thermal["transform"].e)),
     )
+    states = {
+        "tir_domains": response_state(lithology_responses, lithology),
+        "alteration": response_state(alteration_responses, alteration),
+        "coincidence": response_state(coincidence_responses, mineralization),
+    }
     lith = domain_polygons(lithology, thermal, aoi, LITHOLOGY, "TIR")
     alt = domain_polygons(alteration, optical, aoi, ALTERATION, "ALT")
     mins = domain_polygons(mineralization, thermal, aoi, MINERALIZATION, "COIN")
@@ -481,7 +592,32 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
             (lithology, thermal, "ASTER_TIR_Index_Domains", LITHOLOGY),
             (alteration, optical, "ASTER_Alteration_Groups", ALTERATION),
             (mineralization, thermal, "ASTER_Spectral_Coincidence", MINERALIZATION),
+            (
+                states["tir_domains"],
+                thermal,
+                "ASTER_TIR_Index_Domains_Response_State",
+                RESPONSE_STATE,
+            ),
+            (
+                states["alteration"],
+                optical,
+                "ASTER_Alteration_Groups_Response_State",
+                RESPONSE_STATE,
+            ),
+            (
+                states["coincidence"],
+                thermal,
+                "ASTER_Spectral_Coincidence_Response_State",
+                RESPONSE_STATE,
+            ),
+            (trace_context, thermal, "ASTER_Trace_Context", TRACE_CONTEXT),
         ]
+    ]
+    products += [
+        _count_raster(tir_support, valid, thermal, output, "ASTER_TIR_Filter_Support", window**2),
+        _count_raster(
+            optical_support, optical_valid, optical, output, "ASTER_Optical_Filter_Support", 9
+        ),
     ]
     frames = {
         "aster_tir_domains": lith,
@@ -522,13 +658,28 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         "minimum_mapping_area_m2": minimum_area,
         "unified_pixel_m": abs(thermal["transform"].a),
         "structural_proximity_m": distance,
+        "response_state": {name: _state_summary(state) for name, state in states.items()},
+        "response_state_legend": {str(k): v[0] for k, v in RESPONSE_STATE.items()},
+        "trace_context_cells": {
+            "same_scene_edge_only": int((trace_context == 1).sum()),
+            "supplied_only": int((trace_context == 2).sum()),
+            "both": int((trace_context == 3).sum()),
+        },
+        "trace_context_basis": "An edge traced in the same ASTER scene comes from the same readings as the responses it lies beside, so it places them but does not corroborate them. A supplied trace keeps the provenance its map records, which may itself be an image interpretation.",
+        "filter_support": {
+            "tir": _support_summary(tir_support, valid, lithology_responses % 255 > 0, window),
+            "optical": _support_summary(
+                optical_support, optical_valid, alteration_responses % 255 > 0, 3
+            ),
+            "basis": "Each count is of the cells in a cell's median window that hold a measured value of every index filtered together. The filter fills a window cell without one with the scene's median and mirrors the raster's edge, and the response thresholds are percentiles of the filtered values, so a cell with an incomplete window is less observed than its class suggests.",
+        },
         "counts": {k: len(v) for k, v in frames.items()},
         "observations": observation_meta,
         "stratigraphy": stratigraphic_context(
             spec.get("stratigraphy", {}), resolve=resolve, fingerprint=fingerprint
         ),
         "notes": [
-            f"Optical indices receive a 3 x 3 median filter before classification. Connected mapped classes smaller than {minimum_area:g} square metres revert to unresolved/no mapped response. Original detailed index rasters remain available; mapping thresholds are applied to the filtered indices.",
+            f"Optical indices receive a 3 x 3 median filter before classification. Connected mapped classes smaller than {minimum_area:g} square metres are not drawn: the class grids give them 0, as they give a cell with no high response, and each class grid's response-state grid keeps them as high responses below the mapping area. Original detailed index rasters remain available; mapping thresholds are applied to the filtered indices.",
             f"TIR index domains say which of the quartz, carbonate and mafic radiance indices lies in the top {100 - lith_percentile:g} % of its own values in the area, not which rock is there: the indices are relative at-sensor responses affected by temperature, atmosphere, grain size and mixed pixels as well as composition.",
             f"TIR index domains use a {window} x {window} median filter at native TIR resolution. Alteration uses {abs(optical['transform'].a):g} m optical support; the unified map uses 90 m thermal support. No high response is not proof of absent alteration or mineralization.",
             "Spectral coincidence needs at least two of the ferric, hydroxyl-group and quartz responses together; it is not a mineralisation indicator. Trace proximity is context, not independent confirmation; ASTER cannot establish ore grade, sulphide content or economic mineralization.",

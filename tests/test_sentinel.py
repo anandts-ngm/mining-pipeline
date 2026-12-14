@@ -94,3 +94,91 @@ def test_a_scene_with_no_usable_ground_gives_context_but_no_geological_products(
     assert run(("NaturalRGB",), "context").outputs
     with pytest.raises(NoUsableData, match="no usable pixel"):
         run(("NaturalRGB", "IronOxideIndex_B04B02"), "geology")
+
+
+def test_the_record_gives_the_extent_sampled_and_no_buffer_that_was_not_applied(tmp_path: Path):
+    """SAT-17: process_safe_archive recorded a 1,000 m clip buffer by default, and a scene's
+    clip_buffer_m was recorded, but neither moved a pixel: the grid is drawn over the polygon
+    as supplied. The record now gives the polygon's extent in the target CRS, which the
+    delivered grid covers, and a declared buffer is refused rather than recorded."""
+
+    from mining_pipeline.core.remote_sensing import processing
+
+    archive = _safe_zip(tmp_path)
+
+    def run(extra: float, name: str):
+        aoi = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            {"name": ["AOI"]},
+            geometry=[box(300040 - extra, 5099920 - extra, 300080 + extra, 5099960 + extra)],
+            crs="EPSG:32647",
+        )
+        output = tmp_path / name / "NDVI.tif"
+        result = sentinel.process_safe_archive(
+            archive,
+            aoi,
+            {"NDVI": output},
+            tmp_path / name / "record.json",
+            source_run_id="source-run",
+            processing_run_id="processing-run",
+            target_epsg=32647,
+            products=["NDVI"],
+        )
+        with rasterio.open(output) as dataset:
+            return result.record, tuple(dataset.bounds)
+
+    record, bounds = run(0, "interior")
+    assert "clip_buffer_m" not in record.model_dump()
+    assert record.analysis_extent["bounds"] == [300040.0, 5099920.0, 300080.0, 5099960.0]
+    assert record.analysis_extent["area_m2"] == pytest.approx(1600.0)
+    assert bounds == (300040.0, 5099920.0, 300080.0, 5099960.0)
+    widened, widened_bounds = run(20, "widened")
+    assert widened.analysis_extent["bounds"] == [300020.0, 5099900.0, 300100.0, 5099980.0]
+    assert widened_bounds == (300020.0, 5099900.0, 300100.0, 5099980.0)
+    with pytest.raises(ValueError, match="buffer the boundary"):
+        processing._optical(
+            {"sensor": "SENTINEL2", "source": str(archive), "clip_buffer_m": 20},
+            {"boundary": "aoi.gpkg", "epsg": 32647},
+            tmp_path / "declared",
+            tmp_path,
+            aoi=gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+                geometry=[box(300040, 5099920, 300080, 5099960)], crs=32647
+            ),
+        )
+
+
+def test_a_screened_index_names_every_band_whose_support_shaped_its_footprint(tmp_path: Path):
+    """SAT-11: a geological index is masked where any band read for the scene lacks clear,
+    resampled support, including bands its formula does not use, so another product's
+    selection can change its footprint. Its tags and contract now name those bands beside its
+    formula's own."""
+
+    import json
+
+    archive = _safe_zip(tmp_path)
+    aoi = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["AOI"]}, geometry=[box(300000, 5099880, 300120, 5100000)], crs="EPSG:32647"
+    )
+
+    def masked_by(products, name):
+        output = tmp_path / name
+        result = sentinel.process_safe_archive(
+            archive,
+            aoi,
+            {product: output / f"{product}.tif" for product in products},
+            output / "record.json",
+            source_run_id="source-run",
+            processing_run_id=name,
+            target_epsg=32647,
+            products=products,
+        )
+        with rasterio.open(output / "IronOxideIndex_B04B02.tif") as dataset:
+            tagged = json.loads(dataset.tags()["support_mask_bands"])
+        (item,) = [o for o in result.record.outputs if o.product == "IronOxideIndex_B04B02"]
+        recorded = json.loads(item.scientific_contract.provenance.parameters_json)
+        assert recorded["support_mask_bands"] == tagged
+        return tagged
+
+    alone = masked_by(["IronOxideIndex_B04B02"], "alone")
+    beside = masked_by(["IronOxideIndex_B04B02", "ClaySWIRIndex_B11B12"], "beside")
+    assert {"B02", "B04"} <= set(alone) <= set(beside)
+    assert {"B11", "B12"} <= set(beside)

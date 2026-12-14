@@ -1079,6 +1079,109 @@ def test_an_over_range_chip_is_judged_by_what_its_ceiling_settles():
     assert bool(judged.strong.iloc[18]), "over a ceiling at the percentile reaches it"
 
 
+#: CHEM-02's alternative, off by default (``EvidenceSettings.rock_identified_tails``): each
+#: rock-chip percentile drawn only where its population's results identify it, each level's
+#: share taken over the chips known at that level, against the share of the population at or
+#: above it, ties included.
+TAILS = evidence_inputs.ReadingRule(rock_identified_tails=True)
+
+
+def _audit_silver():
+    """The external audit's Nudengiin Khar 2025 silver: 123 of 157 chips below a 2 ppm limit
+    and 34 detections from 2 ppm up, every chip inside the area."""
+
+    detected = [2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 4.0, 4.0, 4.0, 4.0, 5.0, 5.0, 6.0]
+    detected += [6.0, 7.0, 7.0, 8.0, 9.0, 11.0, 12.0, 14.0, 15.0, 18.0, 21.0, 25.0, 30.0]
+    detected += [38.0, 45.0, 60.0, 90.0, 140.0]
+    assert len(detected) == 34
+    return _population("Ag", [0.0] * 123 + detected, censored=range(123), limit=2.0, x0=420.0)
+
+
+def test_a_uniform_rock_population_is_no_anomaly_under_identified_tails():
+    """CHEM-02: every chip of a uniform population lies at its percentiles, so the inclusive
+    comparison flags all of them and the method of record reads a strong suite from a medium
+    with no contrast at all. Measured against the share of its own population at or above
+    each level, ties included, the target holds no more than background and is absent."""
+
+    cuts = CUTS.kind_cuts("geochemistry")
+    flat = pd.concat(
+        [_population("Au", [5.0] * 20), _population("Bi", [5.0] * 20)], ignore_index=True
+    )
+    suites = {"gold": ["Au", "Bi"]}
+    recorded = sources.judged_rocks([("assay/rock_chip", flat, _fences())], cuts)
+    assert recorded.strong.all(), "the method of record flags every chip"
+    assert evidence.rock_levels(AREA.footprint, recorded, suites, cuts)["gold"].levels == (
+        "strong",
+    )
+
+    judged = sources.judged_rocks([("assay/rock_chip", flat, _fences())], cuts, tails=True)
+    assert judged.strong.all() and (judged.strong_tail == 1.0).all()
+    found = evidence.rock_levels(AREA.footprint, judged, suites, cuts, rule=TAILS)["gold"]
+    assert found.levels == ("absent",)
+    gold = found.measure["elements"]["Au"]
+    assert gold["strong_share"] == 1.0 and gold["strong_expected"] == 1.0
+    assert found.measure["shares_needed"]["Au"]["strong"] == pytest.approx(2.0)
+
+
+def test_a_percentile_set_by_results_below_detection_is_not_drawn_and_counts_no_chip():
+    """CHEM-02, the audit's silver: the 75th percentile lies among the chips below 2 ppm, so it
+    could be anywhere from 0 to 2 ppm and is not identified, while the 90th lies among the
+    detections. The method of record leaves every chip below the limit out of both levels
+    (unknown at the 75th) and reads 17 of 34 at the 90th; read per level, those chips are known
+    to lie under the 90th and count in its share, which is then the population's own."""
+
+    cuts = CUTS.kind_cuts("geochemistry")
+    silver = _audit_silver()
+    suites = {"silver": ["Ag"]}
+    single = {**cuts, "minimum_elements": 1}
+    recorded = sources.judged_rocks([("assay/rock_chip_2025", silver, _fences())], cuts)
+    assert recorded.moderate_ppm.iloc[0] == 2.0 and recorded.moderate.isna().sum() == 123
+    found = evidence.rock_levels(AREA.footprint, recorded, suites, single)["silver"]
+    above = int(recorded.strong.fillna(False).sum())
+    assert found.measure["elements"]["Ag"]["strong_share"] == pytest.approx(above / 34)
+    assert found.levels == ("strong",)
+
+    judged = sources.judged_rocks([("assay/rock_chip_2025", silver, _fences())], cuts, tails=True)
+    assert judged.moderate_ppm.isna().all() and judged.moderate.isna().all()
+    assert "not identified" in judged.percentile_note.iloc[0]
+    assert judged.strong_ppm.iloc[0] == recorded.strong_ppm.iloc[0]
+    # A chip below a 2 ppm limit is below a 90th percentile above it.
+    assert judged.strong.notna().all()
+    found = evidence.rock_levels(AREA.footprint, judged, suites, single, rule=TAILS)["silver"]
+    silver_read = found.measure["elements"]["Ag"]
+    assert silver_read["results_strong"] == 157 and silver_read["results_moderate"] == 0
+    assert silver_read["strong_share"] == pytest.approx(above / 157)
+    assert silver_read["strong_expected"] == pytest.approx(above / 157)
+    assert found.levels == ("absent",)
+    levels = sources.judged_levels(None, judged)
+    assert "not identified" in levels.percentile_note.iloc[0]
+
+
+def test_identified_tails_still_read_a_target_that_stands_out_and_a_tied_maximum():
+    """CHEM-02: the alternative still finds what stands out. Forty chips with the ten richest
+    in the area read strong as before; a tied maximum leaves more than a tenth at the 90th
+    percentile, which the background share then says; chips over a ceiling at the top leave
+    the 90th percentile unidentified."""
+
+    cuts = CUTS.kind_cuts("geochemistry")
+    judged = sources.judged_rocks([("assay/rock_chip", _chips(), _fences())], cuts, tails=True)
+    found = evidence.rock_levels(AREA.footprint, judged, {"gold": ["Au", "Bi"]}, cuts, rule=TAILS)
+    assert found["gold"].levels == ("strong",)
+    assert found["gold"].measure["elements"]["Au"]["strong_expected"] == pytest.approx(0.1)
+
+    tied = _population("Au", [*np.arange(1.0, 18.0), 20.0, 20.0, 20.0])
+    judged = sources.judged_rocks([("assay/rock_chip", tied, _fences())], cuts, tails=True)
+    assert judged.strong_ppm.iloc[0] == 20.0
+    assert judged.strong_tail.iloc[0] == pytest.approx(3 / 20)
+
+    capped = _population("Au", np.arange(1.0, 21.0))
+    capped["over_range"] = [*([False] * 17), True, True, True]
+    judged = sources.judged_rocks([("assay/rock_chip", capped, _fences())], cuts, tails=True)
+    assert judged.strong_ppm.isna().all() and judged.strong.isna().all()
+    assert np.isfinite(judged.moderate_ppm.iloc[0])
+    assert bool(judged.moderate.iloc[-1]), "over a ceiling above the 75th reaches it"
+
+
 # --------------------------------------------------------------------------- mineral systems
 
 

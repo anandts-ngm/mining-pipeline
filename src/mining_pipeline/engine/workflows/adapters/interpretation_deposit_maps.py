@@ -83,6 +83,9 @@ OPERATION = ScientificOperation(
             "resistivity_sensitivity_floor",
             "acquisition_group",
             "morphology_group",
+            "rock_identified_tails",
+            "pxrf_explained_weight",
+            "accepted_failures_set_aside",
         }
     ),
     native_sources=_sources,

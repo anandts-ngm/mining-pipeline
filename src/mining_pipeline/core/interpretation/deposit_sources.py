@@ -515,7 +515,8 @@ def judged_samples(
     a detection limit above the fence, or over range at a ceiling not above it;
     ``verdicts.screen``) and
     ``reliability``: the fraction of a laboratory result each counts as, per population and
-    element in ``reliability`` (1 where it names none).
+    element in ``reliability`` (1 where it names none), and ``accepted_failure``, whether the
+    result rests on a batch whose failed control was accepted (``runs.Population``).
     """
 
     import pandas as pd
@@ -560,6 +561,7 @@ def judged_samples(
                         "fence_rule": rule,
                         "anomalous": judged,
                         "reliability": _reliability(reliability, key, str(element)),
+                        "accepted_failure": _accepted_failure(group),
                     }
                 )
             )
@@ -568,6 +570,7 @@ def judged_samples(
             columns=[
                 "population", "sample_id", "easting", "northing", "element", "value_ppm",
                 "censored", "limit_ppm", "fence_ppm", "fence_rule", "anomalous", "reliability",
+                "accepted_failure",
             ]
         )  # fmt: skip
     return pd.concat(frames, ignore_index=True)
@@ -616,17 +619,21 @@ def judged_levels(
     *,
     left: Mapping[tuple[str, str, str], int] | None = None,
     held_out: Mapping[tuple[str, str, str], str] | None = None,
+    set_aside: Mapping[tuple[str, str, str], int] | None = None,
 ):
     """The levels each population's results of each element were judged at, as the evidence
     reads them: one row per role (``soil``, ``rock chip``), population and element with the
     rule and fence (soils: ``fence_ppm``, ``fence_rule``; rock chips: ``moderate_ppm`` and
-    ``strong_ppm``, their percentiles), the results, how many could be judged and how many lay
-    below detection, the element's ``reliability``, the pXRF results ``left_for_laboratory``
-    (``left``: their number per role, population and element, :func:`prefer_laboratory`), and
-    ``reason`` where none can be judged. An element the pXRF gate holds out of a population
-    (``held_out``: its reason per role, population and element), or whose every result gave way
-    to the laboratory's, is a row of its own, so the table names every element a population
-    measured."""
+    ``strong_ppm``, their percentiles, and ``percentile_note`` where one was not identified),
+    the results, how many could be judged and how many lay below detection, the element's
+    ``reliability``, how many of the results rest on a batch whose failed control was accepted
+    (``on_accepted_failure``) and how many such results the evidence set aside
+    (``set_aside_on_accepted_failure``; ``set_aside``: their number per role, population and
+    element), the pXRF results ``left_for_laboratory`` (``left``: their number per role,
+    population and element, :func:`prefer_laboratory`), and ``reason`` where none can be
+    judged. An element the pXRF gate holds out of a population (``held_out``: its reason per
+    role, population and element), or whose every result gave way to the laboratory's, is a
+    row of its own, so the table names every element a population measured."""
 
     import pandas as pd
 
@@ -636,6 +643,9 @@ def judged_levels(
             continue
         for (population, element), group in frame.groupby(["population", "element"], sort=True):
             judged = int(group[flag].notna().sum())
+            if role == "rock chip" and "strong_tail" in group:
+                # Read per level (judged_rocks' tails), a chip known at either level is judged.
+                judged = int((group["moderate"].notna() | group["strong"].notna()).sum())
             below = int(group["censored"].astype(bool).sum())
             row: dict[str, Any] = {
                 "role": role,
@@ -647,6 +657,7 @@ def judged_levels(
                 "reliability": float(group["reliability"].iloc[0])
                 if "reliability" in group
                 else 1.0,
+                "on_accepted_failure": int(_accepted_failure(group).sum()),
             }
             if role == "soil":
                 rule = str(group["fence_rule"].iloc[0])
@@ -664,11 +675,12 @@ def judged_levels(
                     strong_ppm=float(group["strong_ppm"].iloc[0]),
                 )
                 row["anomalous"] = int(group["strong"].fillna(False).astype(bool).sum())
-                why = (
-                    "too few results to draw its percentiles"
-                    if not np.isfinite(row["strong_ppm"])
-                    else None
-                )
+                note = group["percentile_note"].iloc[0] if "percentile_note" in group else None
+                if isinstance(note, str) and note:
+                    row["percentile_note"] = note
+                why = None
+                if not (np.isfinite(row["strong_ppm"]) or np.isfinite(row["moderate_ppm"])):
+                    why = row.get("percentile_note") or "too few results to draw its percentiles"
             if not judged:
                 why = why or "every result lies below a detection limit above its level"
                 row["reason"] = f"{why} ({below} of {len(group)} results below detection)"
@@ -688,6 +700,21 @@ def judged_levels(
                     "of the same sample",
                 }
             )
+    present = {(row["role"], row["population"], row["element"]) for row in rows}
+    for (role, population, element), count in (set_aside or {}).items():
+        if count and (role, population, element) not in present:
+            rows.append(
+                {
+                    "role": role,
+                    "population": population,
+                    "element": element,
+                    "results": 0,
+                    "judged": 0,
+                    "fence_rule": "set aside",
+                    "reason": f"each of its {count} results rests on a batch whose failed "
+                    "control was accepted, and the evidence set them aside",
+                }
+            )
     for (role, population, element), why in (held_out or {}).items():
         rows.append(
             {
@@ -702,14 +729,15 @@ def judged_levels(
         )
     columns = [
         "role", "population", "element", "fence_rule", "fence_ppm", "moderate_ppm",
-        "strong_ppm", "results", "judged", "anomalous", "below_detection", "reliability",
+        "strong_ppm", "percentile_note", "results", "judged", "anomalous", "below_detection",
+        "reliability", "on_accepted_failure", "set_aside_on_accepted_failure",
         "left_for_laboratory", "reason",
     ]  # fmt: skip
     table = pd.DataFrame(rows).reindex(columns=columns)
-    table["left_for_laboratory"] = [
-        (left or {}).get(key, 0)
-        for key in zip(table["role"], table["population"], table["element"], strict=True)
-    ]
+    keys = list(zip(table["role"], table["population"], table["element"], strict=True))
+    table["on_accepted_failure"] = table["on_accepted_failure"].fillna(0).astype(int)
+    table["set_aside_on_accepted_failure"] = [(set_aside or {}).get(key, 0) for key in keys]
+    table["left_for_laboratory"] = [(left or {}).get(key, 0) for key in keys]
     return table
 
 
@@ -734,6 +762,8 @@ def judged_rocks(
     populations: Sequence[tuple[str, Any, Any]],
     cuts: Mapping[str, float],
     reliability: Mapping[str, Mapping[str, float]] | None = None,
+    *,
+    tails: bool = False,
 ):
     """Every rock-chip result judged against its own population's moderate and strong
     percentiles (``rock_moderate_percentile``, ``rock_strong_percentile``).
@@ -745,8 +775,18 @@ def judged_rocks(
     otherwise. An over-range result (``over_range``) exceeds its ceiling, so it reaches a
     percentile its ceiling is at or above, and is unknown under one, where its true value may
     lie on either side. Returns the results with ``population``, ``moderate_ppm``, ``strong_ppm``, the
-    flags ``moderate`` and ``strong`` (missing where unknown) and ``reliability`` as for
-    :func:`judged_samples`.
+    flags ``moderate`` and ``strong`` (missing where unknown), ``reliability`` as for
+    :func:`judged_samples` and ``accepted_failure``, whether the result rests on a batch whose
+    failed control was accepted (``runs.Population``; false where the values do not say).
+
+    ``tails`` (CHEM-02's alternative, off by default: ``EvidenceSettings.rock_identified_tails``)
+    draws a percentile only where its population's results identify it
+    (:func:`_identified_percentile`), so a percentile that lies among results below detection
+    or over range is not drawn and judges no chip, which ``percentile_note`` says; a result
+    below a detection limit at or under a drawn percentile is below it; and ``moderate_tail``
+    and ``strong_tail`` give the share of the population's results known at the level that
+    reach it, ties included, the background a target's chips are measured against
+    (``deposit_evidence.rock_suite_levels``).
     """
 
     import pandas as pd
@@ -776,28 +816,90 @@ def judged_rocks(
                     "limit_ppm": limit,
                 }
             )
+            notes = []
             for level in ("moderate", "strong"):
                 flags = pd.array([pd.NA] * len(group), dtype="boolean")
                 level_ppm = math.nan
+                percentile = cuts[f"rock_{level}_percentile"]
                 if measured.size >= cuts["rock_minimum_results"]:
-                    level_ppm = float(np.percentile(measured, cuts[f"rock_{level}_percentile"]))
+                    level_ppm = float(np.percentile(measured, percentile))
+                    if tails:
+                        level_ppm, note = _identified_percentile(
+                            value, censored, limit, over, percentile
+                        )
+                        if note:
+                            notes.append(f"{level} ({percentile:g}th) percentile {note}")
+                if math.isfinite(level_ppm):
                     detected = ~censored & ~over & np.isfinite(value)
                     flags[detected] = value[detected] >= level_ppm
                     flags[over & np.isfinite(value) & (value >= level_ppm)] = True
-                    flags[censored & np.isfinite(limit) & (limit < level_ppm)] = False
+                    below = (limit <= level_ppm) if tails else (limit < level_ppm)
+                    flags[censored & np.isfinite(limit) & below] = False
                 frame[f"{level}_ppm"] = level_ppm
                 frame[level] = flags
+                if tails:
+                    known = ~np.asarray(flags.isna())
+                    frame[f"{level}_tail"] = (
+                        float(np.asarray(flags[known], dtype=bool).mean())
+                        if known.any()
+                        else math.nan
+                    )
+            if tails:
+                frame["percentile_note"] = "; ".join(notes) or None
             frame["reliability"] = _reliability(reliability, key, str(element))
+            frame["accepted_failure"] = _accepted_failure(group)
             frames.append(frame)
     if not frames:
         return pd.DataFrame(
             columns=[
                 "population", "sample_id", "easting", "northing", "element", "value_ppm",
                 "censored", "limit_ppm", "moderate_ppm", "moderate", "strong_ppm", "strong",
-                "reliability",
+                "reliability", "accepted_failure",
             ]
         )  # fmt: skip
     return pd.concat(frames, ignore_index=True)
+
+
+def _identified_percentile(value, censored, limit, over, percentile: float):
+    """The ``percentile`` of one population's results where they identify it, with ``None``;
+    otherwise ``nan`` and why not.
+
+    A result below detection lies somewhere from zero to its limit, and one over range somewhere
+    above its ceiling. The percentile is computed twice: with every result below detection at
+    zero and every one over range at its ceiling, and with every result below detection at its
+    limit and every one over range above every value of the population. A percentile is
+    non-decreasing in each result, so the two bound it whatever the true values; where they
+    agree it does not depend on where any of those results truly lies, and is identified. A
+    result below detection without a recorded limit could lie anywhere, so it is bounded by
+    zero and that same top."""
+
+    finite = np.concatenate([value[np.isfinite(value)], limit[np.isfinite(limit)]])
+    top = 2.0 * float(np.max(np.abs(finite))) + 1.0 if finite.size else 1.0
+    present = censored | np.isfinite(value)
+    low = np.where(censored, 0.0, value)[present]
+    high = np.where(censored, np.where(np.isfinite(limit), limit, top), value)
+    high = np.where(over & ~censored, top, high)[present]
+    lower = float(np.percentile(low, percentile))
+    upper = float(np.percentile(high, percentile))
+    if math.isclose(lower, upper, rel_tol=1e-12, abs_tol=0.0):
+        return lower, None
+    if upper >= top:
+        return math.nan, (
+            f"not identified: it lies among results over range, at or above {lower:g} ppm"
+        )
+    return math.nan, (
+        f"not identified: it lies among results below detection, between {lower:g} and "
+        f"{upper:g} ppm"
+    )
+
+
+def _accepted_failure(group) -> np.ndarray:
+    """Whether each result rests on a batch whose failed control was accepted; false where the
+    values do not record it (a pXRF population, a hand-built table)."""
+
+    if "accepted_failure" not in group:
+        return np.zeros(len(group), dtype=bool)
+    return group["accepted_failure"].fillna(False).to_numpy(bool)
 
 
 # --------------------------------------------------------------------------- mineral systems

@@ -221,7 +221,25 @@ const SceneInspection = (() => {
         if (row.kind === "rock") return format("in {0} of geological models", percent(row.share));
         return format("P({0} > {1} {2}) {3}; expected {4} {2}", row.element, row.cutoff, row.unit, fraction(row.probability), number(row.expected_grade, 3));
     }
-    function proposalDetails(hole: SceneDrillhole, epsg: number | null | undefined): Details {
+    // Where a collar's recorded elevation stands against the ground the view draws there (the
+    // audit's DEM-04): the drawn ground's height, the recorded elevation less it, and how the
+    // terrain there was read. The recorded elevation is the collar's; the drawn ground is a
+    // picture of the terrain between its grid's nodes, which on a slope can stand metres above
+    // or below a collar, and neither is moved to meet the other.
+    function groundRows(hole: SceneDrillhole, ground?: InspectionOptions["ground"]): DetailRow[] {
+        if (!ground || hole.coordinate_mode === "local_hole" || !finite(hole.e) || !finite(hole.n)) return [];
+        const drawn = ground(hole.e, hole.n);
+        if (!drawn) return [["Drawn ground", say("None: the collar lies beyond the terrain grid")]];
+        if (!drawn.drawn || drawn.filled) return [["Drawn ground", say("Not drawn here: the terrain does not cover this cell")]];
+        const rows: DetailRow[] = [["Drawn ground", number(drawn.z, 2, "m")]];
+        if (finite(hole.z)) {
+            const apart = hole.z - drawn.z;
+            rows.push(["Recorded elevation less the drawn ground", `${apart > 0 ? "+" : ""}${number(apart, 2, "m")}`]);
+        }
+        rows.push(["Terrain at the collar", say(drawn.interpolated ? "Read between DEM cells (bilinear)" : "DEM cell values")]);
+        return rows;
+    }
+    function proposalDetails(hole: SceneDrillhole, epsg: number | null | undefined, ground?: InspectionOptions["ground"]): Details {
         const p = hole.proposal!, tier = p.tier || "target";
         const rows: DetailRow[] = [["Area", hole.area ? say(hole.area) : say("Licence-wide")], ["Tier", say(TIER_NAMES[tier] || TIER_NAMES.target)],
             ["Rank", format(p.rank_basis === "value" ? "{0} of {1}, by the value of its information less its cost" : "{0} of {1}, in its drill programme's order", p.rank, p.drawn)],
@@ -243,7 +261,7 @@ const SceneInspection = (() => {
             ["Candidate", say(p.candidate === "programme" ? "Programme hole" : "Pareto-optimal option")]];
         if (p.value_run) runs.push(["Hole-value run", p.value_run]);
         if (finite(p.hole_value_rank)) runs.push(["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
-        const collar: DetailRow[] = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...drillBasis(hole)];
+        const collar: DetailRow[] = [["CRS", `EPSG:${epsg}`], ["Easting", number(hole.e, 2)], ["Northing", number(hole.n, 2)], ["Elevation", number(hole.z, 2, "m")], ...groundRows(hole, ground), ...drillBasis(hole)];
         return {title: marked(hole.id, p.site_flag), id: hole.id, exploration: true, subtitle: tier === "target" ? "Proposed drill hole" : "Proposed drill hole: not a target", rows,
             sections: [...baseRateSections(p.at_base_rates, PROPOSED_CLASSES), ...bodySections(p), intervals, ...crossingSections(hole), {title: "Runs", rows: runs}, {title: "Collar details", rows: collar}]};
     }
@@ -361,8 +379,8 @@ const SceneInspection = (() => {
         rows.push(["Deposit-hypothesis body", t.body_target ?? ""]);
         return [{title: "Deposit body tested", open: true, rows}];
     }
-    function drillDetails(hole: SceneDrillhole, epsg: number | null | undefined): Details {
-        if (hole.proposal) return proposalDetails(hole, epsg);
+    function drillDetails(hole: SceneDrillhole, epsg: number | null | undefined, ground?: InspectionOptions["ground"]): Details {
+        if (hole.proposal) return proposalDetails(hole, epsg, ground);
         const proposed=hole.kind==="proposed", history=proposed?null:historicalDetails(hole.historical);
         const local=hole.coordinate_mode==='local_hole';
         const depth=hole.collar_only?say("Never recorded"):number(hole.depth_m,1,"m");
@@ -373,6 +391,7 @@ const SceneInspection = (() => {
         if(history) rows.push(...history.rows);
         const collar: DetailRow[]=[["CRS",local?say('LOCAL metres — CRS unknown'):`EPSG:${epsg}`],[local?'Relative Z (not RL)':'Elevation',number(hole.z,2,"m")]];
         if(local)collar.push(['Elevation basis',say(hole.elevation_basis)||say('Relative origin; RL and vertical datum unknown')]);
+        collar.push(...groundRows(hole,ground));
         if(!proposed) collar.push(["Azimuth",number(hole.azimuth_deg,1,"°")],["Dip",number(hole.dip_deg,1,"°")]);
         if(proposed && finite(hole.z) && finite(hole.z1)) collar.push(["Vertical depth",number(hole.z-hole.z1,1,"m")]);
         const register=hole.historical?.register || {};
@@ -764,7 +783,7 @@ const SceneInspection = (() => {
         // A hole, and its logs, can be picked while the drill holes are shown and its area's are.
         const holeShown = (index: number | undefined) => state().showHoles && (index === undefined || (state().holeShown?.(index) ?? true));
         holes.forEach((hole, i) => add(`hole:${i}`, () => holeShown(i), () => {
-            const details=drillDetails(hole.h, scene.epsg);
+            const details=drillDetails(hole.h, scene.epsg, options.ground);
             details.rows.push(['Display trajectory',say(hole.path_basis)||say('Not displayed — collar or trajectory coordinates incomplete')]);
             if(!hole.path)for(const channel of hole.h.logs||[])details.sections!.push({title:`${channel.label} · source intervals, spatial position unavailable`,table:{
                 columns:[['sample_id','Sample'],['from_m','From m'],['to_m','To m'],['value',channel.unit?format('Source value ({0})',channel.unit):'Source value'],['qualifier','Qualifier'],['method','Method'],['source','Source'],['source_sha256','Source SHA256'],['source_locator','Source locator'],['notes','Notes']],records:channel.intervals||[]}});

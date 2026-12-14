@@ -44,6 +44,7 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     Cells,
     EvidenceInputs,
     Geology,
+    ReadingRule,
     SystemRaster,
     Target,
     inside_footprint,
@@ -63,6 +64,7 @@ __all__ = [
     "geochemistry_levels",
     "geology_levels",
     "given_selection",
+    "judged_chips",
     "mapped_shares",
     "mineral_system_levels",
     "rock_levels",
@@ -96,13 +98,21 @@ def geochemistry_levels(
     return suite_levels(here, suites, cuts, unjudged=unjudged)
 
 
-def _pooled(judged, flags: Sequence[str]) -> dict[str, dict[str, Any]]:
+def _pooled(judged, flags: Sequence[str], *, separate: bool = False) -> dict[str, dict[str, Any]]:
     """Per element of ``judged`` (one row per judged result with ``element``, ``population``,
     the boolean columns ``flags`` and an optional ``reliability``, 1 where absent): its results,
     their reliability-weighted count (``weighted``) and weighted share of each flag, pooled over
     its populations, with each population's own counts. A result of reliability zero (an
     analysis its declaration does not admit) is set aside, as any evidence without a
-    reliability is.
+    reliability is. Where some of the results rest on a batch whose failed control was
+    accepted (``accepted_failure``), the element and each population say how many
+    (``on_accepted_failure``).
+
+    ``separate`` reads each flag over the results known at it (a flag may be missing): each
+    flag's share is over its own known results (``weighted_<flag>``, ``results_<flag>``), and
+    where the rows give the background share of their population at the flag
+    (``<flag>_tail``), ``<flag>_expected`` is its weighted mean over those results, the share
+    background would show there. Otherwise every flag of every row is known.
 
     Where ``sample_id`` is given, one sample read by several populations (another export or
     mode of the same samples: its id spelled alike by ``sample_ids.normalise`` at the same
@@ -143,8 +153,20 @@ def _pooled(judged, flags: Sequence[str]) -> dict[str, dict[str, Any]]:
         frame = frame.assign(_sample=np.arange(len(frame)))
     reliability = reliability / copies
     frame = frame.assign(_weight=reliability, _share=1.0 / copies)
+    accepted = (
+        frame["accepted_failure"].fillna(False).to_numpy(bool)
+        if "accepted_failure" in frame
+        else np.zeros(len(frame), dtype=bool)
+    )
+    frame = frame.assign(_accepted=accepted)
     for flag in flags:
-        frame[f"_{flag}"] = frame[flag].astype(bool).to_numpy(float) * reliability
+        known = frame[flag].notna().to_numpy() if separate else np.ones(len(frame), dtype=bool)
+        frame[f"_{flag}"] = frame[flag].fillna(False).astype(bool).to_numpy(float) * reliability
+        frame[f"_{flag}_known"] = known
+        frame[f"_{flag}_weight"] = np.where(known, reliability, 0.0)
+        if separate and f"{flag}_tail" in frame:
+            tail = frame[f"{flag}_tail"].astype(float).fillna(0.0).to_numpy(float)
+            frame[f"_{flag}_tail"] = np.where(known, tail * reliability, 0.0)
     found: dict[str, dict[str, Any]] = {}
     for (element, population), rows in frame.groupby(["element", "population"], sort=True):
         item = found.setdefault(
@@ -157,18 +179,39 @@ def _pooled(judged, flags: Sequence[str]) -> dict[str, dict[str, Any]]:
         for flag in flags:
             hits = float(rows[f"_{flag}"].sum())
             item[flag] += hits
-            own[flag] = int(rows[flag].astype(bool).sum())
+            own[flag] = int(rows[flag].fillna(False).astype(bool).sum())
+            if separate:
+                item[f"weighted_{flag}"] = item.get(f"weighted_{flag}", 0.0) + float(
+                    rows[f"_{flag}_weight"].sum()
+                )
+                own[f"judged_{flag}"] = int(rows[f"_{flag}_known"].sum())
+                if f"_{flag}_tail" in rows:
+                    item[f"_{flag}_tail"] = item.get(f"_{flag}_tail", 0.0) + float(
+                        rows[f"_{flag}_tail"].sum()
+                    )
         shared = float(rows["_share"].sum())
         if not math.isclose(weighted, shared):
             own["reliability"] = weighted / shared
         if not math.isclose(shared, len(rows)):
             own["shared_with_other_populations"] = len(rows) - int(round(shared))
+        if rows["_accepted"].any():
+            own["on_accepted_failure"] = int(rows["_accepted"].sum())
         item["populations"][str(population)] = own
     for element, rows in frame.groupby("element", sort=True):
-        found[str(element)]["results"] = int(rows["_sample"].nunique())
+        item = found[str(element)]
+        item["results"] = int(rows["_sample"].nunique())
+        if rows["_accepted"].any():
+            item["on_accepted_failure"] = int(rows.loc[rows["_accepted"], "_sample"].nunique())
+        if separate:
+            for flag in flags:
+                item[f"results_{flag}"] = int(rows.loc[rows[f"_{flag}_known"], "_sample"].nunique())
     for item in found.values():
         for flag in flags:
-            item[f"{flag}_share"] = item[flag] / item["weighted"] if item["weighted"] > 0 else 0.0
+            base = item[f"weighted_{flag}"] if separate else item["weighted"]
+            item[f"{flag}_share"] = item[flag] / base if base > 0 else 0.0
+            tail = item.pop(f"_{flag}_tail", None)
+            if tail is not None:
+                item[f"{flag}_expected"] = tail / base if base > 0 else math.nan
     return found
 
 
@@ -298,6 +341,7 @@ def rock_levels(
     cuts: Mapping[str, float],
     *,
     unjudged: Mapping[str, str] | None = None,
+    rule: ReadingRule = ReadingRule(),
 ) -> dict[str, Observation]:
     """Each suite's strength in the rock chips inside ``footprint``, at their own population's
     higher percentiles (:func:`rock_suite_levels`).
@@ -311,8 +355,17 @@ def rock_levels(
     inside = inside_footprint(
         footprint, rocks["easting"].to_numpy(float), rocks["northing"].to_numpy(float)
     )
-    here = rocks[inside & rocks["moderate"].notna().to_numpy() & rocks["strong"].notna().to_numpy()]
-    return rock_suite_levels(here, suites, cuts, unjudged=unjudged)
+    here = judged_chips(rocks[inside], rule)
+    return rock_suite_levels(here, suites, cuts, unjudged=unjudged, rule=rule)
+
+
+def judged_chips(rocks, rule: ReadingRule = ReadingRule()):
+    """The rock chips of ``rocks`` the rock reader reads: those both levels know, or, where the
+    chips are read level by level (``rule.rock_identified_tails``), those either level knows."""
+
+    moderate = rocks["moderate"].notna().to_numpy()
+    strong = rocks["strong"].notna().to_numpy()
+    return rocks[(moderate | strong) if rule.rock_identified_tails else (moderate & strong)]
 
 
 def rock_suite_levels(
@@ -321,6 +374,7 @@ def rock_suite_levels(
     cuts: Mapping[str, float],
     *,
     unjudged: Mapping[str, str] | None = None,
+    rule: ReadingRule = ReadingRule(),
 ) -> dict[str, Observation]:
     """Each suite's strength from ``judged``: one row per rock chip and element with
     ``population``, ``element``, ``moderate`` and ``strong`` (true or false) and an optional
@@ -330,15 +384,37 @@ def rock_suite_levels(
     (moderate) only where its chips in the target, pooled over their populations and each at its
     reliability as the soils are (:func:`suite_levels`), reach the strong (moderate) percentile
     at ``rock_share_ratio`` times that share. The suite counts as the credibility of the chips it
-    rests on, k = 1 / (1 - ``rock_strong_percentile`` / 100) (:func:`_credibility`)."""
+    rests on, k = 1 / (1 - ``rock_strong_percentile`` / 100) (:func:`_credibility`).
 
-    pooled = _pooled(judged, ("moderate", "strong"))
+    Where ``rule.rock_identified_tails`` holds (the audit's CHEM-02, off by default), a level may
+    be unknown for a chip (``deposit_sources.judged_rocks``' ``tails``): each level's share is
+    taken over the chips known at it, an element reaches a level only where at least
+    ``minimum_samples`` of its chips are known there, and the share it must reach is
+    ``rock_share_ratio`` times the share background shows there, each chip's population's own
+    share at or above the level, ties included (``<level>_expected``), rather than the share the
+    percentile nominally leaves. A population whose results all tie reaches its percentiles
+    everywhere, so no target of it stands out."""
+
+    tails = rule.rock_identified_tails
+    pooled = _pooled(judged, ("moderate", "strong"), separate=tails)
     ratio = cuts["rock_share_ratio"]
     need = {
         "strong": ratio * (1.0 - cuts["rock_strong_percentile"] / 100.0),
         "moderate": ratio * (1.0 - cuts["rock_moderate_percentile"] / 100.0),
     }
     k = 1.0 / (1.0 - cuts["rock_strong_percentile"] / 100.0)
+
+    def reaches(item: Mapping[str, Any], level: str) -> bool:
+        if not tails:
+            return item[f"{level}_share"] >= need[level]
+        expected = item.get(f"{level}_expected", math.nan)
+        return (
+            item.get(f"results_{level}", 0) >= cuts["minimum_samples"]
+            and math.isfinite(expected)
+            and item[f"{level}_share"] > 0
+            and item[f"{level}_share"] >= ratio * expected
+        )
+
     found: dict[str, Observation] = {}
     for key, elements in suites.items():
         table = {element: pooled[element] for element in elements if element in pooled}
@@ -350,7 +426,15 @@ def rock_suite_levels(
         needed = min(int(cuts["minimum_elements"]), len(elements))
         measure: dict[str, Any] = {
             "elements": table,
-            "shares_needed": need,
+            "shares_needed": {
+                element: {
+                    level: ratio * table[element].get(f"{level}_expected", math.nan)
+                    for level in ("strong", "moderate")
+                }
+                for element in table
+            }
+            if tails
+            else need,
             "elements_not_observed": _not_observed(elements, pooled, observed, cuts, unjudged),
         }
         if len(observed) < needed:
@@ -362,9 +446,7 @@ def rock_suite_levels(
             continue
 
         reached = {
-            level: [
-                element for element in observed if table[element][f"{level}_share"] >= need[level]
-            ]
+            level: [element for element in observed if reaches(table[element], level)]
             for level in ("strong", "moderate")
         }
         strong = reached["strong"]
@@ -675,9 +757,9 @@ def assemble(
         for key in suites:
             found[f"geochemistry:{key}"] = absent("geochemistry", "no geochemistry run was read")
     if surface is not None and surface[1] is not None:
-        read = rock_suite_levels(surface[1], suites, cuts, unjudged=rocks_why)
+        read = rock_suite_levels(surface[1], suites, cuts, unjudged=rocks_why, rule=rule)
     elif surface is None and inputs.rocks is not None and len(inputs.rocks):
-        read = rock_levels(footprint, inputs.rocks, suites, cuts, unjudged=rocks_why)
+        read = rock_levels(footprint, inputs.rocks, suites, cuts, unjudged=rocks_why, rule=rule)
     else:
         read = None
     if read is not None:

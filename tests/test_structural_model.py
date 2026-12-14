@@ -500,3 +500,17 @@ def test_the_structure_sheet_draws_each_models_fault_where_it_lies_at_depth():
     # that is 141 m of a 400 m radius, so the line reaches 0.935 of the 500 m along strike.
     assert south.bounds == pytest.approx((-467.7, -100.0, 467.7, -100.0), abs=0.5)
     assert vertical.bounds == pytest.approx((-484.1, 0.0, 484.1, 0.0), abs=0.5)
+
+
+def test_a_fault_whose_strikes_cancel_is_not_modelled():
+    """STR-04: a trace of two equal arms at right angles has no strike; it is left out with a
+    note rather than given the strike rounding would make. A longer arm keeps its strike."""
+
+    settings = fm.FaultSettings(join_distance_m=50.0, join_angle_deg=30.0, minimum_length_m=100.0)
+    corner = LineString([(0.0, 0.0), (0.0, 1_000.0), (1_000.0, 1_000.0)])
+    longer = LineString([(5_000.0, 0.0), (5_000.0, 1_500.0), (6_000.0, 1_500.0)])
+    joined = fm.join_faults([("L", corner), ("N", longer)], settings)
+    kept, notes = fm.modelled_faults(joined, settings)
+    assert [fault.pieces for fault in kept] == [("N",)] and kept[0].fault_id == "F01"
+    assert kept[0].strike_deg == pytest.approx(0.0, abs=1e-6)
+    assert any("strikes cancel" in note and "L" in note for note in notes)

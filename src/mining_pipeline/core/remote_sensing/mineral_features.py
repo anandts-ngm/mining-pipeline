@@ -42,6 +42,7 @@ __all__ = [
     "Response",
     "Zone",
     "candidate_cells",
+    "capacity_support",
     "elongate_parts",
     "feature_support",
     "independent_count",
@@ -97,21 +98,22 @@ class Reading:
     needed: np.ndarray = field(init=False)
 
     def __post_init__(self) -> None:
-        dates = np.zeros(self.seen[0].shape, np.uint8)
+        # Counts are kept in 32 bits: a byte wrapped at 255 dates, which then needed two votes,
+        # and at 256, which read as a cell no date sees.
+        dates = np.zeros(self.seen[0].shape, np.int32)
         for cells in self.seen:
             dates += cells
         self.observed = dates > 0
         self.needed = np.maximum((dates + 1) // 2, np.minimum(dates, 2))
-        # More than any count of dates reaches, so a cell no date sees is never anomalous.
-        self.needed[~self.observed] = np.iinfo(np.uint8).max
 
     def agreed(self) -> np.ndarray:
-        """Where the indicator is anomalous once its dates are combined."""
+        """Where the indicator is anomalous once its dates are combined; never where no date
+        sees the cell."""
 
-        hits = np.zeros(self.needed.shape, np.uint8)
+        hits = np.zeros(self.needed.shape, np.int32)
         for anomalous, seen in zip(self.anomalous, self.seen, strict=True):
             hits += anomalous & seen
-        return hits >= self.needed
+        return self.observed & (hits >= self.needed)
 
     def with_anomalous(self, anomalous: Sequence[np.ndarray]) -> Reading:
         """The same reading with each date calling ``anomalous`` instead; the chance test reads
@@ -243,6 +245,25 @@ def feature_support(groups: list[str], maps: dict[str, GroupMap], shape) -> np.n
     )
     out[anomalous] = counts[inverse.ravel()] if len(codes) else 0
     return out
+
+
+def capacity_support(groups: list[str], maps: dict[str, GroupMap], shape) -> np.ndarray:
+    """Per cell, the most of ``groups`` that could count once each (:func:`feature_support`)
+    were every reading that observes the cell anomalous there: each group answered by its first
+    reading that observes the cell, as :meth:`GroupMap.of` would let it answer had it detected
+    anything. A system needing more groups than this cannot be met at the cell whatever the
+    ground holds, so its absence there is untested, not a non-response."""
+
+    possible = {}
+    for group in groups:
+        taken = np.zeros(shape, bool)
+        responses: dict[Response, np.ndarray] = {}
+        for reading in maps[group].readings:
+            cells = reading.observed & ~taken
+            taken |= reading.observed
+            responses[reading.response] = responses.get(reading.response, False) | cells
+        possible[group] = GroupMap(taken, taken, responses)
+    return feature_support(groups, possible, shape)
 
 
 def pixel_weights(pixel: np.ndarray | None, cell_area: float, shape) -> np.ndarray:
@@ -486,11 +507,20 @@ def elongate_parts(
     minimum_length: float,
     minimum_elongation: float,
     weights: np.ndarray | None = None,
+    *,
+    moments: str = "cell_centres",
 ) -> tuple[np.ndarray, list[ElongatePart]]:
     """The connected parts of ``anomalous`` (cells touching by a side or a corner) that reach
     ``limits`` (``weights`` the cells' native weights, one each where none are given) and whose
     principal-axis length reaches ``minimum_length`` cells and is at least
     ``minimum_elongation`` times their width; with the label of every cell.
+
+    ``moments`` says how a part's length and width are measured. ``cell_centres``, the method
+    of record, takes the sample covariance of the cells' centres and adds one cell to each
+    length, so a 300 x 90 m bar is 333.6 m long on 30 m cells and 315.9 m on 15 m cells.
+    ``cell_areas``, an alternative off by default (audit SAT-04), takes the second moments of
+    the cells' areas, the population covariance of their centres plus each unit cell's own
+    1/12, so a filled L x W rectangle is L x W at any sampling.
 
     Every part's second moments are summed at once, so the count is cheap enough to repeat on
     the surrogate maps of the chance test.
@@ -510,12 +540,23 @@ def elongate_parts(
     with np.errstate(invalid="ignore", divide="ignore"):
         centre_x, centre_y = summed(columns) / cells, summed(rows) / cells
         x, y = columns - centre_x[part], rows - centre_y[part]
-        # The sample covariance of the cells' centres, as numpy.cov gives it.
-        xx, yy, xy = (summed(w) / (cells - 1) for w in (x * x, y * y, x * y))
+        if moments == "cell_areas":
+            # A unit cell's own second moment, 1/12 along every direction, is added to the
+            # population covariance of the centres; a uniform bar of length L then has
+            # variance L^2/12 along it exactly.
+            xx, yy, xy = (summed(w) / cells for w in (x * x, y * y, x * y))
+            xx, yy = xx + 1.0 / 12.0, yy + 1.0 / 12.0
+            added = 0.0
+        elif moments == "cell_centres":
+            # The sample covariance of the cells' centres, as numpy.cov gives it.
+            xx, yy, xy = (summed(w) / (cells - 1) for w in (x * x, y * y, x * y))
+            added = 1.0
+        else:
+            raise ValueError(f"unknown elongation moments {moments!r}")
         mean, spread = (xx + yy) / 2.0, np.hypot((xx - yy) / 2.0, xy)
-        # A uniform bar of length L has variance L^2/12 along it; a cell adds its own width.
-        length = np.sqrt(12.0 * np.maximum(mean + spread, 0.0)) + 1.0
-        width = np.sqrt(12.0 * np.maximum(mean - spread, 0.0)) + 1.0
+        # A uniform bar of length L has variance L^2/12 along it.
+        length = np.sqrt(12.0 * np.maximum(mean + spread, 0.0)) + added
+        width = np.sqrt(12.0 * np.maximum(mean - spread, 0.0)) + added
         keep = (
             (cells >= max(2, limits.cells))
             & (pixels >= limits.pixels - 1e-9)

@@ -625,7 +625,94 @@ def _link_uncertainty(product, uncertainty_product):
     product["contract_sha256"] = sha256_file(contract_path)
 
 
-def _emit(file, spec, output, source, sources, stack, *, base):
+#: Global attributes that every EMIT granule of one acquisition carries with the same value: the
+#: reflectance, its uncertainty and mask and the mineral products and their uncertainty of one
+#: flight line. The detector's dimensions recur on every orbit, so equal array shapes cannot tell a
+#: companion file of another flight from the reflectance's own.
+EMIT_IDENTITY = (
+    "flight_line",
+    "time_coverage_start",
+    "time_coverage_end",
+    "product_version",
+    "spatial_ref",
+    "geotransform",
+)
+_WAVELENGTHS = "sensor_band_parameters/wavelengths"
+_MASK_LEGEND = "sensor_band_parameters/mask_bands"
+
+
+def _identity_value(file, key: str):
+    from datetime import datetime
+
+    value = _plain(file.attrs.get(key))
+    if value is None or value == "" or value == []:
+        return None
+    if key.startswith("time_coverage"):
+        try:
+            return datetime.fromisoformat(str(value))
+        except ValueError:
+            return str(value)
+    if key == "product_version":
+        return str(value).upper().removeprefix("V").zfill(3)
+    if key == "geotransform":
+        return tuple(float(v) for v in np.asarray(value, dtype=float).ravel())
+    return value
+
+
+def companion_identity(primary, companion, role: str, *, spectral: bool) -> dict:
+    """Refuse a companion file whose recorded acquisition differs from the primary file's.
+
+    Each identifier both files record must agree; one either file lacks is listed as not
+    verified, never taken as agreement. A companion with spectral bands must list the primary's
+    wavelengths in the primary's order.
+    """
+
+    name = Path(companion.filename).name
+    verified, unverified = [], []
+    for key in EMIT_IDENTITY:
+        mine, theirs = _identity_value(primary, key), _identity_value(companion, key)
+        if mine is None or theirs is None:
+            unverified.append(key)
+            continue
+        if mine != theirs:
+            raise ValueError(
+                f"EMIT {role} file {name} is from another acquisition than the reflectance: its "
+                f"{key} is {_plain(companion.attrs.get(key))!r}, the primary file's "
+                f"{_plain(primary.attrs.get(key))!r}"
+            )
+        verified.append(key)
+    if spectral:
+        if _WAVELENGTHS in primary and _WAVELENGTHS in companion:
+            mine = np.asarray(primary[_WAVELENGTHS][...], dtype=float)
+            theirs = np.asarray(companion[_WAVELENGTHS][...], dtype=float)
+            if mine.shape != theirs.shape or not np.array_equal(mine, theirs):
+                raise ValueError(
+                    f"EMIT {role} file {name} lists other wavelengths or another band order than "
+                    "the reflectance"
+                )
+            verified.append("wavelengths")
+        else:
+            unverified.append("wavelengths")
+    return {"role": role, "file": name, "verified": verified, "unverified": unverified}
+
+
+def _quality_flags(qa_file, qa_spec: dict) -> None:
+    """Refuse declared quality bands that the mask's own legend names as no flag."""
+
+    if _MASK_LEGEND not in qa_file:
+        return
+    legend = [str(_plain(v)) for v in qa_file[_MASK_LEGEND][...]]
+    bands = qa_spec.get("bands") or range(1, len(legend) + 1)
+    for band in bands:
+        label = legend[int(band) - 1] if 1 <= int(band) <= len(legend) else None
+        if label is None or "flag" not in label.casefold():
+            raise ValueError(
+                f"EMIT quality band {band} of {Path(qa_file.filename).name} is {label!r} in the "
+                "mask's legend, not a flag: a continuous quantity cannot screen pixels by value"
+            )
+
+
+def _emit(file, spec, output, source, sources, stack, *, base, companions: list):
     from datetime import datetime
 
     spec = dict(spec)
@@ -646,22 +733,27 @@ def _emit(file, spec, output, source, sources, stack, *, base):
             raise ValueError("EMIT version conflicts with the provider metadata")
         spec["version"] = normalized
     product = spec["product"].upper()
+    reflectance = product in {"L2A", "L2A_RFL", "L2ARFL"}
     datasets = spec.get("datasets", {})
+
+    def companion(path, role: str, *, spectral: bool = False):
+        opened = stack.enter_context(_h5_module().File(path, "r"))
+        if Path(path).resolve() != Path(source).resolve():
+            companions.append(companion_identity(file, opened, role, spectral=spectral))
+        return opened
+
     glt = (
-        stack.enter_context(
-            _h5_module().File(common.resolve_path(spec["geolocation"], base=base), "r")
-        )
+        companion(common.resolve_path(spec["geolocation"], base=base), "geolocation")
         if spec.get("geolocation")
         else file
     )
     qa_spec = spec.get("quality")
     quality = None
     if qa_spec:
-        qa_file = stack.enter_context(
-            _h5_module().File(
-                common.resolve_path(qa_spec.get("source", str(source)), base=base), "r"
-            )
+        qa_file = companion(
+            common.resolve_path(qa_spec.get("source", str(source)), base=base), "quality"
         )
+        _quality_flags(qa_file, qa_spec)
         quality = (
             qa_file[qa_spec["dataset"]],
             int(qa_spec.get("band_axis", 2)),
@@ -671,11 +763,9 @@ def _emit(file, spec, output, source, sources, stack, *, base):
     packed = None
     if spec.get("band_mask"):
         mask_spec = spec["band_mask"]
-        mask_file = stack.enter_context(
-            _h5_module().File(common.resolve_path(mask_spec["source"], base=base), "r")
-        )
+        mask_file = companion(common.resolve_path(mask_spec["source"], base=base), "band_mask")
         packed = mask_file[mask_spec.get("dataset", "band_mask")]
-    if product in {"L2A", "L2A_RFL", "L2ARFL"}:
+    if reflectance:
         variable = datasets.get("reflectance", "reflectance")
         count = file[variable].shape[2]
         wavelengths = (
@@ -704,8 +794,8 @@ def _emit(file, spec, output, source, sources, stack, *, base):
         )
         uncertainty = spec.get("uncertainty")
         if uncertainty:
-            unc_file = stack.enter_context(
-                _h5_module().File(common.resolve_path(uncertainty["source"], base=base), "r")
+            unc_file = companion(
+                common.resolve_path(uncertainty["source"], base=base), "uncertainty", spectral=True
             )
             unc_name = uncertainty.get("dataset", "reflectance_uncertainty")
             if unc_file[unc_name].shape != file[variable].shape:
@@ -754,14 +844,16 @@ def _emit(file, spec, output, source, sources, stack, *, base):
                         quantity=quantity,
                         quality=quality,
                         glt_file=glt,
-                        legend=legend if suffix == "mineral_id" else None,
+                        legend={**legend, "product_group": group}
+                        if legend is not None and suffix == "mineral_id"
+                        else None,
                         product_name=f"EMIT_group_{group}_{suffix}",
                     )
                 )
         uncertainty = spec.get("uncertainty")
         if uncertainty:
-            unc_file = stack.enter_context(
-                _h5_module().File(common.resolve_path(uncertainty["source"], base=base), "r")
+            unc_file = companion(
+                common.resolve_path(uncertainty["source"], base=base), "uncertainty"
             )
             for group in (1, 2):
                 for suffix, quantity in (
@@ -810,9 +902,12 @@ def process_scene(spec: dict, output_dir: Path, *, base: Path, aoi=None) -> dict
     with TemporaryDirectory(dir=output, prefix="spectral-inputs-") as temporary:
         working = Path(temporary)
         source = common.resolve_path(spec["source"], base=base)
+        companions: list[dict] = []
         with ExitStack() as stack:
             file = stack.enter_context(_h5_module().File(source, "r"))
-            normalized = _emit(file, spec, working, source, sources, stack, base=base)
+            normalized = _emit(
+                file, spec, working, source, sources, stack, base=base, companions=companions
+            )
         by_name = {record["name"]: record for record in normalized}
         pairs = [
             ("EMIT_reflectance", "EMIT_reflectance_uncertainty"),
@@ -867,6 +962,10 @@ def process_scene(spec: dict, output_dir: Path, *, base: Path, aoi=None) -> dict
             "product": product,
             "product_count": len(products),
             "processing": "windowed provider calibration, quality masking and geolocation",
+            "companions": companions,
+            "companion_basis": "each companion file's recorded flight line, acquisition times, "
+            "product version, grid and (for spectral files) wavelengths must equal the primary "
+            "file's; an identifier either file lacks is listed as not verified",
             "tile_size": spec.get("tile_size", 256),
             "dependency_plan": {
                 "requested": sorted(chosen["requested"]),

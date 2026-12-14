@@ -139,7 +139,7 @@ def test_a_map_source_list_is_checked_before_it_is_read(declared, message):
 RULES = [{"name": "granite", "map_codes": ["γ"]}, {"name": "volcanic", "map_codes": ["D₁ul"]}]
 
 
-def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes):
+def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes, manifest=None):
     """The ensemble of a 4 x 4 x 3 block of 50 m cells (x and y 0-200 m, 800-950 m elevation)
     under ground at 1,000 m, from two scenarios: all granite in one, all basalt in the other.
     Returns it and what the stubbed model builder was given."""
@@ -162,6 +162,7 @@ def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes):
     block.cell_data["scenario_000"] = np.zeros(block.n_cells, int)
     block.cell_data["scenario_001"] = np.ones(block.n_cells, int)
     block.cell_data["above_ground"] = np.zeros(block.n_cells, bool)
+    block.cell_data["geological_support"] = np.ones(block.n_cells, np.uint8)
     voxels = tmp_path / "model.vtu"
     block.cast_to_unstructured_grid().save(voxels)
     model = SimpleNamespace(
@@ -171,6 +172,7 @@ def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes):
         manifest={
             "scenarios": [{"field": "scenario_000", "id": 0}, {"field": "scenario_001", "id": 1}],
             "resolution": {"cell_m": 50.0},
+            **(manifest or {}),
         },
     )
     built = {}
@@ -226,10 +228,7 @@ def test_where_no_hole_is_logged_every_geological_model_counts_the_same(tmp_path
     assert geology["classes"][1].tolist() == [1] * 48
 
 
-def test_a_scenario_set_no_better_than_the_logged_proportions_is_reported(tmp_path, monkeypatch):
-    # Both holes log granite over 100 m above volcanic rock over 50 m, but each scenario is one
-    # rock throughout: under neither weighting do the models forecast a withheld hole better
-    # than the other hole's logged proportions, which know nothing of where the rocks lie.
+def _two_logged_holes():
     import pandas as pd
 
     from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, class_rules
@@ -267,6 +266,16 @@ def test_a_scenario_set_no_better_than_the_logged_proportions_is_reported(tmp_pa
         composites=pd.DataFrame(),
         rules=class_rules(RULES),
     )
+    return holes
+
+
+def test_a_scenario_set_no_better_than_the_logged_proportions_is_reported(tmp_path, monkeypatch):
+    # Both holes log granite over 100 m above volcanic rock over 50 m, but each scenario is one
+    # rock throughout: under neither weighting do the models forecast a withheld hole better
+    # than the other hole's logged proportions, which know nothing of where the rocks lie.
+    import pandas as pd
+
+    holes = _two_logged_holes()
     notes = []
     geology, _ = _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes)
     summary = geology["summary"]
@@ -281,3 +290,119 @@ def test_a_scenario_set_no_better_than_the_logged_proportions_is_reported(tmp_pa
     assert summary["structure_free_finding"] in notes
     table = pd.read_csv(tmp_path / "geology" / "Geology_Leave_One_Hole_Out.csv")
     assert table["brier_null"].tolist() == pytest.approx([4 / 9, 4 / 9])
+
+
+def _support_block(support):
+    """A 5 x 1 x 2 voxel block: the lower layer rock of unit 0, the upper layer air, with the
+    model's per-column ``geological_support`` (``None`` writes a block without the field)."""
+
+    import pyvista as pv
+
+    block = pv.ImageData(dimensions=(6, 2, 3), spacing=(10.0, 10.0, 10.0), origin=(0.0, 0.0, 0.0))
+    block.cell_data["unit_index"] = np.zeros(10, dtype=int)
+    block.cell_data["scenario_01_unit_index"] = np.zeros(10, dtype=np.int16)
+    block.cell_data["above_ground"] = np.r_[np.zeros(5), np.ones(5)].astype(np.uint8)
+    if support is not None:
+        block.cell_data["geological_support"] = np.tile(np.asarray(support, np.uint8), 2)
+    return block.cast_to_unstructured_grid()
+
+
+def test_a_cell_the_model_does_not_support_gives_no_rock_class():
+    """STR-06: the class lookup read every below-ground cell, so a column on filled terrain or
+    unqualified cover gave the drill likelihood and the target grid a confident class. One
+    supported, one filled-terrain, one unqualified-cover column, air and a point outside."""
+
+    from mining_pipeline.core.geology import drill_ensemble as de
+    from mining_pipeline.core.geology.scenario_weighting import OUTSIDE
+
+    unit_class = np.array([3])
+    block = _support_block([1, 0, 0, 1, 1])
+    flat = np.array([0, 1, 2, 5, -1])  # cells 0-2 rock, cell 5 air above cell 0, outside
+    assert list(de.voxel_classes(block, "unit_index", flat, unit_class)) == [3] + [OUTSIDE] * 4
+    # The magnetic mesh's lookup takes the same support; its top-of-column rule stays explicit:
+    # a point above the ground reads the rock at the top of its column, where that is supported.
+    units = de._voxel_units(
+        block,
+        ["scenario_01_unit_index"],
+        (5, 1, 2),
+        (0.0, 50.0, 0.0, 10.0, 0.0, 20.0),
+        10.0,
+        geology=None,
+        reach=None,
+    )
+    points = np.array([[5.0, 5.0, 5.0], [15.0, 5.0, 5.0], [25.0, 5.0, 15.0], [5.0, 5.0, 15.0]])
+    assert list(units.locate(points)) == [0, -1, -1, 0]
+    # A block written without the support field supports nothing.
+    legacy = _support_block(None)
+    assert list(de.voxel_classes(legacy, "unit_index", flat, unit_class)) == [OUTSIDE] * 5
+
+
+def test_a_hole_whose_log_pinned_the_cover_is_not_an_independent_score(tmp_path, monkeypatch):
+    """STR-08: a hole that pinned the models' cover shaped every scenario, so leaving its
+    likelihood out of the weighting does not hold it out. It is marked conditioned, as a hole
+    with logged contacts is, and the weighting decision is scored without it."""
+
+    import pandas as pd
+
+    pinned = {
+        "cover_model": {
+            "holes_pinning": 1,
+            "observations": [
+                {"hole_id": "A", "state": "accepted"},
+                {"hole_id": "B", "state": "withheld_bracketed_contact"},
+            ],
+        }
+    }
+    geology, _ = _two_scenario_ensemble(tmp_path, monkeypatch, _two_logged_holes(), [], pinned)
+    table = pd.read_csv(tmp_path / "geology" / "Geology_Leave_One_Hole_Out.csv")
+    assert dict(zip(table["hole_id"], table["conditioned"], strict=True)) == {"A": True, "B": False}
+    summary = geology["summary"]
+    assert summary["conditioned_holes"] == ["A"]
+    assert summary["cover_pinning_holes"] == ["A"]
+    assert geology["conditioning_holes"] == ["A"]
+
+
+@pytest.mark.parametrize(
+    "intervals",
+    [
+        [(0.0, 6.0, 1)],
+        [(0.0, 3.0, 1), (3.0, 6.0, 1)],
+        [(0.0, 2.0, 1), (2.0, 4.0, 1), (4.0, 6.0, 1)],
+        # A second version of the same log repeats its rows: one rock is counted once.
+        [(0.0, 6.0, 1), (0.0, 3.0, 1), (3.0, 6.0, 1)],
+    ],
+)
+def test_logged_metres_do_not_depend_on_where_the_log_splits_its_intervals(intervals):
+    """STR-05: sampling restarted half a step inside every interval and gave each sample the
+    whole step, so 6 m of one rock logged once, as 3 + 3 or as 2 + 2 + 2 counted 5, 10 or 0 m
+    at a 5 m step. One partition per hole from the collar counts 6 m every way, and a constant
+    forecast scores the same."""
+
+    from mining_pipeline.core.geology.drill_ensemble import partition_log
+    from mining_pipeline.core.geology.scenario_weighting import LoggedClasses, drill_log_likelihood
+
+    depths, classes, lengths = partition_log(intervals, 5.0)
+    assert depths == pytest.approx([2.5, 5.5]) and classes == [1, 1]
+    assert lengths == pytest.approx([5.0, 1.0])
+    logged = LoggedClasses(np.array(["H"] * 2), np.array(classes), np.array(lengths))
+    constant = np.full((1, 1, 2), 0)
+    score = drill_log_likelihood(
+        constant, logged, categories=2, error_by_hole=0.1, correlation_length_m=10.0
+    )
+    assert score[0, 0] == pytest.approx(0.6 * np.log(0.1))
+
+
+def test_a_logged_gap_and_a_thin_contact_keep_their_own_metres():
+    from mining_pipeline.core.geology.drill_ensemble import partition_log
+
+    depths, classes, lengths = partition_log([(0.0, 2.0, 0), (4.0, 6.0, 0)], 5.0)
+    assert sum(lengths) == pytest.approx(4.0)  # the unlogged 2-4 m is not counted
+    # Each logged stretch keeps its own middle: no sample stands in the gap.
+    assert classes == [0, 0, 0] and depths == pytest.approx([1.0, 4.5, 5.5])
+    depths, classes, lengths = partition_log([(0.0, 4.9, 0), (4.9, 5.1, 1), (5.1, 10.0, 0)], 5.0)
+    assert sum(lengths) == pytest.approx(10.0)
+    by_class = {c: sum(n for k, n in zip(classes, lengths, strict=True) if k == c) for c in (0, 1)}
+    assert by_class == pytest.approx({0: 9.8, 1: 0.2})
+    # A hole logged from 12.5 m keeps its first bin's partial support at the right depth.
+    depths, classes, lengths = partition_log([(12.5, 20.0, 2)], 5.0)
+    assert depths == pytest.approx([13.75, 17.5]) and lengths == pytest.approx([2.5, 5.0])

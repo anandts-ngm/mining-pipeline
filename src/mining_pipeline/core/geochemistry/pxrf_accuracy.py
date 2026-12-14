@@ -48,6 +48,7 @@ __all__ = [
     "borrowed_gate",
     "element_gate",
     "element_reliability",
+    "element_weight",
     "judge_population",
     "standard_rule",
 ]
@@ -208,6 +209,30 @@ def element_reliability(r: float, r_low: float, rule: GateRule) -> float | None:
         return None
     se = (z - low) / float(norm.ppf(0.5 + CONFIDENCE / 2.0))
     return float(norm.cdf((z - float(np.arctanh(rule.minimum_r))) / se))
+
+
+def element_weight(
+    r: float, r_low: float, rule: GateRule, *, explained: bool = False
+) -> float | None:
+    """The fraction of a laboratory result a result of a pXRF element that passes the gate
+    counts as in deposit evidence.
+
+    The method of record is :func:`element_reliability`, the chance the element's correlation
+    reaches the gate's r, which grows with the number of pairs at a fixed r: the precision of
+    r, which the gate has already used to admit the element, is used again as a weight.
+    ``explained`` (the audit's CHEM-04, off by default: ``EvidenceSettings.pxrf_explained_weight``)
+    takes r2 instead, the share of the variance of the laboratory results the readings follow on
+    the scale the gate fitted, the reliability of a measure against a reference in classical
+    test theory (Lord and Novick 1968, ch. 3), whatever the number of pairs. That one result
+    counts as that share of a laboratory result is a judgement. A bias between the instrument
+    and the laboratory does not lower it, and need not: each pXRF population is judged against
+    its own fence, drawn from its own readings. ``None`` where r is not recorded."""
+
+    if not explained:
+        return element_reliability(r, r_low, rule)
+    if not math.isfinite(r):
+        return None
+    return float(min(max(r, 0.0), 1.0) ** 2)
 
 
 def accuracy(pxrf: pd.DataFrame, laboratory: pd.DataFrame, *, rule: GateRule) -> pd.DataFrame:

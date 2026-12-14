@@ -302,10 +302,10 @@ class Geology:
 
 @dataclass(frozen=True)
 class ReadingRule:
-    """How the geophysical readers count model cells, where the method of record and a change
-    of the external review of 10 December 2026 differ. Each change is a scientific-method change,
-    off until the owner approves it, and is set by the deposit specifications' setting of the
-    same name.
+    """How the readers count model cells and rock chips, where the method of record and a change
+    of the external review of 10 December 2026 or of the audit of 13 December 2026 differ. Each
+    change is a scientific-method change, off until the owner approves it, and is set by the
+    deposit specifications' setting of the same name.
 
     ``ground_weighting`` (fix 6): within a model every cell counts by its physical support (a
     volume, a 2.5-D section cell's area; :meth:`Cells.support`), models are pooled by the share
@@ -321,11 +321,20 @@ class ReadingRule:
     ``resistivity_sensitivity_floor`` says whether the resistivity layers were cut to their DC
     fit's sensitivity floor (``deposit_sources.resistivity_keep``), which the workflow does
     before the readers see them; the resistivity reader only names it when it says why it read
-    nothing."""
+    nothing.
+
+    ``rock_identified_tails`` (the audit's CHEM-02) says whether the rock chips were judged at
+    percentiles their populations identify, with each population's share at or above each
+    level (``deposit_sources.judged_rocks``' ``tails``): a chip is then read at each level it is
+    known at, each level's share over the chips known there, against the background share of
+    the chips' own populations (``deposit_evidence.rock_suite_levels``); off, a chip is read
+    only where both levels know it, against the share each percentile nominally leaves above
+    it."""
 
     ground_weighting: bool = False
     ip_partial_coverage: bool = False
     resistivity_sensitivity_floor: bool = False
+    rock_identified_tails: bool = False
 
     def weights(self, cells: Cells, keep: np.ndarray) -> np.ndarray:
         """Each cell's weight in its model's shares: its physical support, or 1, and 0 outside

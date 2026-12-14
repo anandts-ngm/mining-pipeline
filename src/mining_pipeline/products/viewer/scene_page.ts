@@ -375,6 +375,20 @@ function terrainGrid(t: SceneTerrain){const nx=t.nx,ny=t.ny;
  const fallback=t.display_fallback,supported=new Uint8Array((nx-1)*(ny-1));
  for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++)supported[j*(nx-1)+i]=fallback&&(fallback[j*nx+i]||fallback[j*nx+i+1]||fallback[(j+1)*nx+i]||fallback[(j+1)*nx+i+1])?0:1;
  return {x:Array.from({length:nx},(_,c)=>terrainX(t,c)),y:Array.from({length:ny},(_,r)=>terrainY(t,r)),nx,ny,supported};}
+// The ground as drawn at a point (east, north), not as the terrain raster holds it: the height of
+// the triangle of the terrain grid the ground is drawn with there (SceneThree.groundTriangle),
+// whether that cell is drawn, and whether a node it is read from was filled for display or read
+// between the DEM's cells. A collar keeps its recorded elevation and its details set this beside
+// it, so a reader sees how far the picture stands from the record rather than infers a clearance
+// from it; null beyond the grid.
+function drawnGroundAt(east: number,north: number): DrawnGround | null{if(!TER||!GRID||!TZ)return null;const e=TER.extent,nx=TER.nx,ny=TER.ny;
+ const fx=(east-e[0])/(e[2]-e[0])*(nx-1),fy=(north-e[1])/(e[3]-e[1])*(ny-1);
+ if(!(fx>=0&&fx<=nx-1&&fy>=0&&fy<=ny-1))return null;
+ const i=Math.min(Math.floor(fx),nx-2),j=Math.min(Math.floor(fy),ny-2),w=SceneThree.groundTriangle(fx-i,fy-j);
+ const nodes=[j*nx+i,j*nx+i+1,(j+1)*nx+i,(j+1)*nx+i+1],used=nodes.filter((_,q)=>w[q]>0);
+ let z=0;for(let q=0;q<4;q++)if(w[q])z+=w[q]*TZ[nodes[q]];
+ const any=(flags?: boolean[] | null)=>!!flags&&used.some(k=>flags[k]);
+ return {z,drawn:!!GRID.supported[j*(nx-1)+i],filled:any(TER.display_fallback),interpolated:any(TER.derived_interpolated)};}
 function groundNodes(g: NonNullable<typeof GRID>){const t=TER!,{nx,ny}=g;
  const X=(c: number)=>g.x[c],Y=(r: number)=>g.y[r],Z=(c: number,r: number)=>TZ![r*nx+c];
  const v=new Float64Array(nx*ny*3),normal=new Float32Array(nx*ny*3);
@@ -1055,7 +1069,7 @@ hud.addEventListener('keydown',event=>{if(event.altKey||event.ctrlKey||event.met
 function qualifications(){let html='';const note=(text: string)=>`<div class="grpnote">${escapeHTML(text)}</div>`;
  for(const text of S.scene_notes||[])html+=`<div class="grpnote" data-scene-note>${escapeHTML(say(text))}</div>`;
  if(localHole)html+=`<div class="grpnote"><b>${escapeHTML(say('LOCAL metres; no licence or model alignment.'))}</b> ${escapeHTML(S.coordinate_basis)}<br>${escapeHTML(say('Point pXRF observations are not interval grades; logged lengths are not true widths. Path and display extent are assumptions or recorded log coverage, not an end-of-hole declaration.'))}</div>`;
- if(TER&&TER.display_fallback)html+=note(format('Terrain support: {0}/{1} cells within source coverage; {2} nearest-value display fills; {3} unsupported cells omitted. Display terrain is not planning evidence.',TER.observed_valid.filter(Boolean).length,TER.nx*TER.ny,(TER.derived_interpolated||[]).filter(Boolean).length,TER.display_fallback.filter(Boolean).length));
+ if(TER&&TER.display_fallback)html+=note(format('Terrain support: {0} of {1} grid nodes within source coverage, {2} of them read between source cells; {3} nodes outside it filled for display, and the cells touching them not drawn. Display terrain is not planning evidence.',TER.observed_valid.filter(Boolean).length,TER.nx*TER.ny,(TER.derived_interpolated||[]).filter(Boolean).length,TER.display_fallback.filter(Boolean).length));
  if(TER)html+=note(format('Terrain: {0}–{1} m elevation',TER.min.toFixed(0),TER.max.toFixed(0)));
  if(!localHole)html+=note(say("The status bar names what is drawn nearest the eye under the pointer: the terrain, a shell or body with its area, a geological surface, a trench or a drill hole by its id, and on a section cut through a 3-D model the value of the model cell holding the point. An IP line's section and a sample layer carry only their colours on the page, so the bar names them as an image."));
  html+=note(say("The page's address records the view (the camera, the vertical exaggeration, the language, the panel open and the layers shown), so a copy of it, or Copy link, opens the same view on another reader's page; it follows the view as it changes without adding to the browser's history."));
@@ -1837,7 +1851,7 @@ inspector=SceneInspection.install({canvas,scene:S,meshes,geoMeshes,holes,overlay
  state:()=>({visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,ghost:ghostKey,blocks:bodiesAsBlocks}),sidebar:panel,active:()=>!measuring,actions:isolationActions,go:goToFeature,
  // The open feature is outlined in the view, so opening or closing its details draws it again.
  onOpen:()=>{inspecting=true;openDetails();updateLegend();draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}updateLegend();draw();},
- pick:(x: number,y: number,accept?: (key: string)=>boolean)=>threePick(x,y,accept??(()=>true))?.key??null,chosen:(x,y)=>hover.chosen(x,y)});
+ pick:(x: number,y: number,accept?: (key: string)=>boolean)=>threePick(x,y,accept??(()=>true))?.key??null,chosen:(x,y)=>hover.chosen(x,y),ground:drawnGroundAt});
 // What lies under the pointer (SceneHover) is read with the status bar's point, once a frame: a
 // card of the feature highlighted, its name, kind and key values, and of every feature with
 // details under the pointer, read through what three.js finds there (under).

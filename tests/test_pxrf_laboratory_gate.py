@@ -550,3 +550,49 @@ def test_an_element_the_gate_gives_no_single_positive_verdict_counts_for_nothing
     assert excluded == {"Cu"}, "a row without a verdict"
     _, reliability = _gated([_row("Cu", True, low=None), _row("Mo", True), _row("Zn", True)])
     assert reliability["Cu"] is None, "read_samples then holds it out"
+
+
+def test_the_explained_weight_does_not_grow_with_the_pairs_at_a_fixed_correlation():
+    """CHEM-04: the method of record weighs a pXRF result by the chance its element's
+    correlation reaches the gate's r, which at a fixed r = 0.75 rises from 0.61 on ten pairs to
+    0.97 on three hundred, so more pairs of the same relation make each result count more. The
+    alternative (``EvidenceSettings.pxrf_explained_weight``, off by default) weighs it by r2,
+    the share of the laboratory's variance its readings follow: the same at any number of
+    pairs, and the pairs' precision is left to the gate that admits the element."""
+
+    def weights(r: float, pairs: int) -> tuple[float | None, float | None]:
+        low, _high = gate._interval(r, pairs)
+        return (
+            gate.element_weight(r, low, RULE),
+            gate.element_weight(r, low, RULE, explained=True),
+        )
+
+    few, many = weights(0.75, 10), weights(0.75, 300)
+    assert few[0] == pytest.approx(0.6101, abs=1e-3) and many[0] == pytest.approx(0.9657, abs=1e-3)
+    assert few[1] == many[1] == pytest.approx(0.5625)
+    assert gate.element_weight(1.0, 0.9, RULE, explained=True) == 1.0
+    assert gate.element_weight(float("nan"), 0.5, RULE, explained=True) is None
+    # Without an interval the gate's weight is unknown; r2 needs none.
+    assert gate.element_weight(0.8, -1.0, RULE) is None
+    assert gate.element_weight(0.8, -1.0, RULE, explained=True) == pytest.approx(0.64)
+
+
+def test_a_population_gives_the_weight_its_setting_names():
+    """The gate admits the same elements either way; only how much a result counts changes."""
+
+    from mining_pipeline.core.geochemistry.runs import Population, _gate
+
+    values = pd.DataFrame({"element": ["Cu", "Zn"], "sample_id": ["a", "a"]})
+    gates = pd.DataFrame(
+        [_row("Cu", True, r=0.9, low=0.8), _row("Zn", True, r=0.75, low=None)],
+        columns=["pxrf_population", "element", "passes", "r", "r_low", "reason"],
+    )
+    frame = pd.DataFrame()
+    held = Population(
+        key="pxrf/soil", name="soil", method="pXRF", run_id="run", values=values,
+        fences=frame, controls=frame, duplicates=frame, gate=_gate(gates, "soil", values),
+    )  # fmt: skip
+    recorded = held.reliability()
+    assert set(recorded) == {"Cu", "Zn"} and recorded["Zn"] is None
+    explained = held.reliability(explained=True)
+    assert explained == {"Cu": pytest.approx(0.81), "Zn": pytest.approx(0.5625)}

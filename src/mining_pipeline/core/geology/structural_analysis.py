@@ -41,6 +41,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -163,11 +164,16 @@ def line_sets(traces, lineaments: Sequence[tuple[str, Any]] = (), *, crs=None):
     named set of lineaments (``(source, GeoDataFrame)``), every multi-part line split into its
     parts, each part keeping the id of the line it came from (``line``)."""
 
+    # A title may read several files, whose row numbers start again in each; the id then names
+    # the file too, so two files' rows are never taken for one line.
+    files = traces.groupby("source_title")["source_file"].nunique() if len(traces) else {}
     rows = [
-        {"source": f"mapped {kind}", "title": str(title), "line": f"{title}#{row}", "geometry": g}
-        for kind, title, row, g in zip(
-            traces["type"], traces["source_title"], traces["source_row"], traces.geometry,
-            strict=True,
+        {"source": f"mapped {kind}", "title": str(title),
+         "line": f"{title}/{Path(str(file)).name}#{row}" if files[title] > 1 else f"{title}#{row}",
+         "geometry": g}
+        for kind, title, file, row, g in zip(
+            traces["type"], traces["source_title"], traces["source_file"], traces["source_row"],
+            traces.geometry, strict=True,
         )
     ]  # fmt: skip
     # Several sets may share a source (a terrain run's drafts, one per file), and crossings are
@@ -426,7 +432,11 @@ def _crossings(lines, sources: Sequence[str], minimum_angle_deg: float):
             points = [crossing] if crossing.geom_type == "Point" else [
                 part for part in getattr(crossing, "geoms", []) if part.geom_type == "Point"
             ]  # fmt: skip
-            pair = sorted((chosen.at[i, "source"], chosen.at[j, "source"]))
+            # Source and line are sorted together, so each line keeps its own source.
+            (source_a, line_a), (source_b, line_b) = sorted(
+                ((chosen.at[i, "source"], chosen.at[i, "line"]),
+                 (chosen.at[j, "source"], chosen.at[j, "line"]))
+            )  # fmt: skip
             for point in points:
                 angle = abs(
                     stats.signed_axial_difference(
@@ -435,9 +445,8 @@ def _crossings(lines, sources: Sequence[str], minimum_angle_deg: float):
                 )
                 if angle >= minimum_angle_deg:
                     rows.append(
-                        {"source_a": pair[0], "source_b": pair[1], "line_a": chosen.at[i, "line"],
-                         "line_b": chosen.at[j, "line"], "angle_deg": float(angle),
-                         "geometry": point}
+                        {"source_a": source_a, "source_b": source_b, "line_a": line_a,
+                         "line_b": line_b, "angle_deg": float(angle), "geometry": point}
                     )  # fmt: skip
     return _geoframe(rows, columns, lines.crs)
 

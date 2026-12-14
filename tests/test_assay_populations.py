@@ -839,3 +839,55 @@ def test_a_unit_composite_carries_the_bounds_its_intervals_leave_open(
     assert bool(composite.censored) is censored and bool(composite.over_limit) is over
     if over:
         assert composite.value_ppm == pytest.approx(low)
+
+
+def test_the_evidence_counts_the_results_that_rest_on_an_accepted_failure(tmp_path):
+    """CHEM-08: an accepted failure lets its batch's results through, and the evidence they
+    reach says how many they are, by population and element and target by target. Setting
+    them aside is the alternative (``EvidenceSettings.accepted_failures_set_aside``), off by
+    default."""
+
+    from mining_pipeline.core.geochemistry.runs import read_assay_run
+    from mining_pipeline.core.interpretation import deposit_evidence as evidence
+    from mining_pipeline.engine.workflows.assay_process import execute
+    from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings, read_samples
+    from tests.test_deposit_evidence import CUTS
+
+    accepted = {"Cu": {"999x": _reviewed()}}
+    execute(laboratory(tmp_path / "lab", crm_copper="1200", accepted=accepted), tmp_path / "out")
+    (population,) = read_assay_run(tmp_path / "out")
+    batches = population.batches.set_index(["job", "element"]).status
+    assert batches[("UB000001", "Cu")] == "failure accepted"
+    copper = population.values[population.values.element == "Cu"]
+    observations = pd.read_csv(tmp_path / "out" / "Assay_Observations.csv")
+    first = set(observations[observations.job == "UB000001"].sample_id)
+    assert copper.accepted_failure.sum() == len(first & set(copper.sample_id)) == 30
+    assert not population.values[population.values.element != "Cu"].accepted_failure.any()
+
+    cuts = CUTS.kind_cuts("geochemistry")
+    surface = read_samples([tmp_path / "out"], [], None, cuts, [])
+    levels = surface.levels.set_index("element")
+    assert levels.loc["Cu", "on_accepted_failure"] == 30
+    assert levels.loc["Zn", "on_accepted_failure"] == 0
+    assert levels.loc["Cu", "set_aside_on_accepted_failure"] == 0
+    found = evidence.suite_levels(
+        surface.soils[surface.soils.anomalous.notna()], {"copper": ["Cu"]}, cuts
+    )
+    copper_read = found["copper"].measure["elements"]["Cu"]
+    assert copper_read["on_accepted_failure"] == 30
+    assert copper_read["populations"]["assay/soil"]["on_accepted_failure"] == 30
+
+    notes: list[str] = []
+    aside = read_samples(
+        [tmp_path / "out"],
+        [],
+        None,
+        cuts,
+        notes,
+        settings=EvidenceSettings(accepted_failures_set_aside=True),
+    )
+    levels = aside.levels.set_index("element")
+    assert levels.loc["Cu", "set_aside_on_accepted_failure"] == 30
+    assert levels.loc["Cu", "results"] == len(copper) - 30
+    assert not aside.soils.accepted_failure.any()
+    assert any("accepted" in note for note in notes)

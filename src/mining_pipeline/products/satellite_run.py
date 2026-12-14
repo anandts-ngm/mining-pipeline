@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mining_pipeline.core.remote_sensing.provider_classes import provider_classes
+
 __all__ = ["SENSOR_LABELS", "Product", "SatelliteRun", "Scene", "read_run"]
 
 #: The order the package draws sensors in: the optical scenes first, then the hyperspectral and
@@ -237,17 +239,7 @@ def _scene(row: dict[str, Any], declared: dict[str, Any], products: list[Product
 
 
 def _provider_names(legend: Any) -> dict[int, str]:
-    """A provider class legend as names by code: EMIT L2B's lists of library ``index`` and
-    ``name``, or a ``code_labels`` mapping; empty where the contract holds neither."""
+    """A provider class legend as names by code (``provider_classes``); empty where the
+    contract holds none."""
 
-    if not isinstance(legend, dict):
-        return {}
-    if isinstance(legend.get("index"), list) and isinstance(legend.get("name"), list):
-        return {
-            int(code): str(name)
-            for code, name in zip(legend["index"], legend["name"], strict=False)
-        }
-    labels = legend.get("code_labels")
-    if isinstance(labels, dict):
-        return {int(code): str(name) for code, name in labels.items()}
-    return {}
+    return {code: entry.name for code, entry in provider_classes(legend).items()}

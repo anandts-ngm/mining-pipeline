@@ -165,6 +165,11 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     # holds the alunite index. Jarosite is not a porphyry group: no indicator measures it.
     assert summary["systems"]["epithermal"]["groups_not_observed"] == ["alunite"]
     assert porphyry["groups_not_observed"] == [] and "jarosite" not in porphyry["groups"]
+    # Observed, observable and testable ground are published apart (SAT-02).
+    states = porphyry["support_states"]
+    assert states["any_group_observed"] >= states["groups_observable"] >= states["testable"]
+    assert states["any_group_observed"] == porphyry["area_observed_fraction"]
+    assert (out / states["capacity_path"]).is_file()
     # The vegetated patch's high white-mica values are masked by its scene's NDVI.
     candidates = gpd.read_file(out / "Mineral_Systems.gpkg", layer="porphyry_candidates")
     assert not candidates.intersects(
@@ -1468,3 +1473,87 @@ def test_a_product_the_library_no_longer_reads_says_so_in_its_title():
     group = not_read("FerrousIndex_B12B08", library)
     assert group is library.groups["ferrous_iron"] and group.unmapped
     assert not_read("FerricIndex_B11B08", library) is None
+
+
+@pytest.mark.parametrize(("dates", "needed"), [(254, 127), (255, 128), (256, 128), (257, 129)])
+def test_the_date_majority_holds_for_any_number_of_dates(dates, needed):
+    """SAT-07: the dates were counted in one byte, so 255 dates needed two votes and 256 dates
+    read as a cell no date sees. A cell every date sees needs half of them, however many."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import Reading
+
+    seen = [np.ones(3, bool)] * dates
+    calls = [np.array([k < needed, k < needed - 1, k < 2]) for k in range(dates)]
+    reading = Reading(("f",), seen, calls)
+    assert reading.observed.all()
+    np.testing.assert_array_equal(reading.needed, needed)
+    np.testing.assert_array_equal(reading.agreed(), [True, False, False])
+    unseen = Reading(("f",), [np.zeros(3, bool)] * dates, [np.ones(3, bool)] * dates)
+    assert not unseen.observed.any() and not unseen.agreed().any()
+
+
+def test_a_cell_counts_as_tested_only_where_enough_independent_groups_could_respond():
+    """SAT-02: a system cell was "observed" wherever any of its groups had a value, so a cell
+    where one of three groups is seen, or three are seen through one acquisition's feature,
+    entered the coverage of a three-group test it could never pass. The capacity counts the
+    groups that could count once each were every observing reading anomalous."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import (
+        GroupMap,
+        Reading,
+        capacity_support,
+    )
+
+    shape = (1, 3)
+    all_cells = np.ones(shape, bool)
+    none = np.zeros(shape, bool)
+    # Cell 0: only group a is seen. Cell 1: a, b and c seen through one acquisition alone.
+    # Cell 2: a, b and c seen through three distinct features and acquisitions.
+    maps = {
+        "a": GroupMap.of(shape, [Reading(("fa", "acq:A"), [all_cells], [none])]),
+        "b": GroupMap.of(
+            shape,
+            [
+                Reading(("fb", "acq:B"), [np.array([[False, False, True]])], [none]),
+                Reading(("fa", "acq:A"), [np.array([[False, True, False]])], [none]),
+            ],
+        ),
+        "c": GroupMap.of(
+            shape,
+            [
+                Reading(("fc", "acq:C"), [np.array([[False, False, True]])], [none]),
+                Reading(("fa", "acq:A"), [np.array([[False, True, False]])], [none]),
+            ],
+        ),
+    }
+    observable = np.sum([maps[g].observed for g in "abc"], axis=0)
+    assert observable.tolist() == [[1, 3, 3]]
+    assert capacity_support(list("abc"), maps, shape).tolist() == [[1, 1, 3]]
+
+
+@pytest.mark.parametrize(
+    ("moments", "lengths_m"),
+    [("cell_centres", (333.6, 315.9)), ("cell_areas", (300.0, 300.0))],
+)
+def test_a_bar_keeps_its_length_however_finely_it_is_sampled_only_by_cell_areas(moments, lengths_m):
+    """SAT-04: a 300 x 90 m bar measured on its cells' centres, with the sample covariance and
+    a cell added after the square root, is 333.6 m long at 30 m and 315.9 m at 15 m, and its
+    elongation crosses 3 between them. Measured by its cells' areas (each cell's own second
+    moment added to the population covariance) it is 300 x 90 m at any sampling, turned or
+    not; the default stays the method of record."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import Limits, elongate_parts
+
+    found = []
+    for cell, size in ((30.0, (3, 10)), (15.0, (6, 20))):
+        bar = np.zeros((size[0] + 4, size[1] + 4), bool)
+        bar[2 : 2 + size[0], 2 : 2 + size[1]] = True
+        _, (part,) = elongate_parts(bar, Limits(2, 0.0), 1.0, 1.0, moments=moments)
+        found.append((part.length * cell, part.width * cell))
+    assert [round(length, 1) for length, _ in found] == list(lengths_m)
+    if moments == "cell_areas":
+        assert all(width == pytest.approx(90.0) for _, width in found)
+        square = np.zeros((9, 9), bool)
+        square[2:7, 2:7] = True
+        _, (part,) = elongate_parts(square, Limits(2, 0.0), 1.0, 1.0, moments=moments)
+        assert part.length == pytest.approx(5.0) and part.width == pytest.approx(5.0)

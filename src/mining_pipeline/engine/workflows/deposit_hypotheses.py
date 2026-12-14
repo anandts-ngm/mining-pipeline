@@ -111,6 +111,19 @@ class EvidenceSettings(BaseModel):
       acquisition count as one dependency group (``evidence_contract.ACQUISITION``).
     - ``morphology_group`` (fix 7): a body's shape, size and depth count as one dependency group
       (``evidence_contract.MORPHOLOGY``).
+
+    The audit of 13 December 2026 added three more, each off by default in the same way:
+
+    - ``rock_identified_tails`` (CHEM-02): each rock-chip percentile drawn only where its
+      population's results identify it, each level's share taken over the chips known at that
+      level, against the share of the chips' own populations at or above it, ties included
+      (``deposit_sources.judged_rocks``, ``deposit_evidence.rock_suite_levels``).
+    - ``pxrf_explained_weight`` (CHEM-04): a pXRF result counts as its element's r2 of a
+      laboratory result rather than the chance its correlation reaches the gate's
+      (``pxrf_accuracy.element_weight``).
+    - ``accepted_failures_set_aside`` (CHEM-08): a laboratory result that rests on a batch whose
+      failed control was accepted is set aside from the evidence; otherwise it counts, and the
+      levels and each target's record say how many such results there are.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -122,14 +135,18 @@ class EvidenceSettings(BaseModel):
     resistivity_sensitivity_floor: bool = False
     acquisition_group: bool = False
     morphology_group: bool = False
+    rock_identified_tails: bool = False
+    pxrf_explained_weight: bool = False
+    accepted_failures_set_aside: bool = False
 
     def reading_rule(self) -> ReadingRule:
-        """How the geophysical readers count cells under these settings."""
+        """How the readers count cells and rock chips under these settings."""
 
         return ReadingRule(
             ground_weighting=self.ground_weighting,
             ip_partial_coverage=self.ip_partial_coverage,
             resistivity_sensitivity_floor=self.resistivity_sensitivity_floor,
+            rock_identified_tails=self.rock_identified_tails,
         )
 
     def dependence(self) -> frozenset[str]:
@@ -483,12 +500,23 @@ class SurfaceSamples:
 
 
 def read_samples(
-    assay_runs, pxrf_runs, choice: PopulationChoice | None, cuts, notes: list[str]
+    assay_runs,
+    pxrf_runs,
+    choice: PopulationChoice | None,
+    cuts,
+    notes: list[str],
+    *,
+    settings: EvidenceSettings = EvidenceSettings(),
 ) -> SurfaceSamples:
     """The soils judged against their fences and the rock chips against their own percentiles,
     each result at its element's reliability, the pXRF results of samples a laboratory population
     of the same role reports left out for the laboratory's (``deposit_sources.prefer_laboratory``),
-    with what was read of each population and the levels it was judged at."""
+    with what was read of each population and the levels it was judged at.
+
+    ``settings`` says how a pXRF result is weighed (``pxrf_explained_weight``), how the rock
+    chips are judged (``rock_identified_tails``) and whether a result resting on an accepted
+    failure is set aside after it was judged against its population's own levels
+    (``accepted_failures_set_aside``)."""
 
     from mining_pipeline.core.geochemistry.runs import read_assay_run, read_pxrf_run
     from mining_pipeline.core.interpretation.deposit_sources import (
@@ -521,7 +549,7 @@ def read_samples(
     for p in (*soils, *rocks):
         for element, why in sorted(p.excluded.items()):
             held_out[(role[p.key], p.key, element)] = why
-        own = p.reliability()
+        own = p.reliability(explained=settings.pxrf_explained_weight)
         for element in sorted(element for element, value in own.items() if value is None):
             held_out[(role[p.key], p.key, element)] = "its gate records no interval for r"
         reliability[p.key] = {e: value for e, value in own.items() if value is not None}
@@ -544,7 +572,12 @@ def read_samples(
     )
     samples, soils_left = prefer_laboratory(samples, sorted(lab_keys & soil_keys), units)
     rocks_judged = (
-        judged_rocks([(p.key, evidence(p), p.fences) for p in rocks], cuts, reliability)
+        judged_rocks(
+            [(p.key, evidence(p), p.fences) for p in rocks],
+            cuts,
+            reliability,
+            tails=settings.rock_identified_tails,
+        )
         if rocks
         else None
     )
@@ -557,7 +590,11 @@ def read_samples(
                 f"{item.population} {item.element}: {item.left_for_laboratory} results left out "
                 "for the laboratory result of the same sample"
             )
-    levels = judged_levels(samples, rocks_judged, left=left, held_out=held_out)
+    set_aside: dict[tuple[str, str, str], int] = {}
+    if settings.accepted_failures_set_aside:
+        samples = _set_aside_accepted(samples, "soil", set_aside, notes)
+        rocks_judged = _set_aside_accepted(rocks_judged, "rock chip", set_aside, notes)
+    levels = judged_levels(samples, rocks_judged, left=left, held_out=held_out, set_aside=set_aside)
     for item in levels[
         levels["reason"].notna() & ~levels["fence_rule"].isin(["held out", "left for laboratory"])
     ].itertuples():
@@ -582,6 +619,22 @@ def read_samples(
             "rock_geochemistry": unjudged(levels, "rock chip"),
         },
     )
+
+
+def _set_aside_accepted(judged, role: str, counts: dict, notes: list[str]):
+    """``judged`` without the results that rest on a batch whose failed control was accepted,
+    their number per role, population and element added to ``counts`` and noted."""
+
+    if judged is None or not len(judged) or "accepted_failure" not in judged:
+        return judged
+    resting = judged["accepted_failure"].fillna(False).to_numpy(bool)
+    for (population, element), rows in judged[resting].groupby(["population", "element"]):
+        counts[(role, str(population), str(element))] = len(rows)
+        notes.append(
+            f"{population} {element}: {len(rows)} results resting on an accepted failure of a "
+            "batch control set aside (accepted_failures_set_aside)"
+        )
+    return judged[~resting].reset_index(drop=True)
 
 
 def licence_boundary(path: Path, layer: str | None, epsg: int):
@@ -678,7 +731,12 @@ def assemble_evidence(
         ip_volume_runs, ip_runs, spec.epsg, notes, settings=spec
     )
     surface = read_samples(
-        assay_runs, pxrf_runs, spec.geochemistry, compiled.kind_cuts("geochemistry"), notes
+        assay_runs,
+        pxrf_runs,
+        spec.geochemistry,
+        compiled.kind_cuts("geochemistry"),
+        notes,
+        settings=spec,
     )
     systems = (
         system_rasters(Path(mineral_systems_run), spec.epsg, list(compiled.systems))

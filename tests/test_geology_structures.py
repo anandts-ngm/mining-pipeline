@@ -226,7 +226,7 @@ def _merged_day_layers(rows):
 def test_a_reading_qgis_merged_from_two_layers_is_one_reading(tmp_path, returns):
     """Buduunkhad: one reading from two days' layers, identical but for QGIS's ``layer`` and
     ``path``, is one reading; a reading whose note changed between them, with its edit time
-    unchanged, stays two flagged versions."""
+    unchanged, stays two flagged versions of one record, which give one pole (STR-01)."""
 
     s1 = {"obs_id": "S1", "kind": "Fault", "strike": 10.0, "dip_dir": "100", "dip": 70.0, "note": "", "updated_at": "2026-05-27T10:00:00", "xy": (X0, Y0)}  # fmt: skip
     s2 = s1 | {"obs_id": "S2", "kind": "Bedding", "note": "5 m long", "xy": (X0 + 50, Y0)}
@@ -251,9 +251,10 @@ def test_a_reading_qgis_merged_from_two_layers_is_one_reading(tmp_path, returns)
 
     read = structures.read_measurements(_spec(layer), tmp_path, EPSG)
 
-    assert sorted(read.frame["identifier"]) == ["S1", "S2", "S2", "S3"]
+    assert sorted(read.frame["identifier"]) == ["S1", "S2", "S3"]
     (source,) = read.sources
-    assert source["rows"] == 4 and source["kept"] == 4
+    assert source["rows"] == 4 and source["kept"] == 3
+    assert [item["identifier"] for item in source["versions_one_attitude"]] == ["S2"]
     assert source["copies_dropped"] == 5 * len(returns) - 4
     (copy,) = source["merge_copies"]
     assert copy["identifier"] == "S1"
@@ -261,6 +262,39 @@ def test_a_reading_qgis_merged_from_two_layers_is_one_reading(tmp_path, returns)
     assert copy["copy_merge_layer"] == "Field_merge — Structure_AZ_20260528"
     assert copy["copy_capture"].endswith("| observation | row 3")
     assert source["edit_conflicts"] == ["S2"]
+
+
+def test_versions_of_one_reading_differing_only_in_their_notes_give_one_pole(tmp_path):
+    """STR-01: two syncs of one record, alike in creation, edit time, place and attitude but for
+    an edited note, are one measured pole with two captures. Versions whose attitudes differ
+    stay apart and are listed, and a stub identifier shared by two places is two readings."""
+
+    base = {"kind": "Fault", "strike": 10.0, "dip_dir": "100", "dip": 70.0, "created_at": "2026-05-25T09:00:00", "updated_at": "2026-05-27T10:00:00"}  # fmt: skip
+    one = base | {"obs_id": "S1", "note": "contact", "xy": (X0, Y0)}
+    changed = base | {"obs_id": "S2", "note": "", "xy": (X0 + 50, Y0)}
+    stub = base | {"obs_id": "BK26-S", "note": "", "xy": (X0 + 100, Y0)}
+    root = tmp_path / "returns"
+    for day, rows in (
+        ("day1", [one, changed, stub]),
+        ("day2", [one | {"note": "contact, sheared"}, changed | {"dip": 55.0}, stub | {"xy": (X0 + 130, Y0)}]),
+    ):  # fmt: skip
+        (root / day).mkdir(parents=True)
+        _points(root / day / "field.gpkg", rows)
+    layer = _layer(root, glob="**/field.gpkg", identifier="observation_id")
+    layer["path"] = "returns"
+
+    read = structures.read_measurements(_spec(layer), tmp_path, EPSG)
+
+    frame = read.frame.sort_values(["identifier", "dip_deg"])
+    assert list(frame["identifier"]) == ["BK26-S", "BK26-S", "S1", "S2", "S2"]
+    s1 = frame[frame["identifier"] == "S1"].iloc[0]
+    assert s1["merged_rows"] == 2 and s1["dip_deg"] == 70.0
+    assert list(frame[frame["identifier"] == "S2"]["dip_deg"]) == [55.0, 70.0]
+    (source,) = read.sources
+    assert source["kept"] == 5
+    (one_pole,) = source["versions_one_attitude"]
+    assert one_pole["identifier"] == "S1" and len(one_pole["captures"]) == 2
+    assert [item["identifier"] for item in source["versions_differing_attitude"]] == ["S2"]
 
 
 def test_traces_keep_their_declared_types_and_count_the_rest(tmp_path):

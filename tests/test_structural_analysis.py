@@ -241,6 +241,14 @@ def test_a_fold_axis_with_a_wide_cone_is_undetermined():
     poles /= np.linalg.norm(poles, axis=1)[:, None]
     axis = stats.fold_axis(poles, samples=300, confidence=0.95, seed=0)
     assert axis.cone > 45.0
+    # These poles are exactly isotropic, which the doubt names before the cone (STR-03).
+    assert stats.fold_axis_doubt(axis).startswith("the poles fit every axis equally")
+    assert stats.fold_axis_doubt(axis, cone_limit_deg=45.0) != ""
+    # Flattened a little, they girdle weakly about the vertical, and the cone is what doubts it.
+    near = poles * np.array([1.0, 1.0, 0.9])
+    near /= np.linalg.norm(near, axis=1)[:, None]
+    axis = stats.fold_axis(near, samples=300, confidence=0.95, seed=0)
+    assert axis.cone > 45.0
     assert stats.fold_axis_doubt(axis).startswith(f"its cone of {axis.cone:.0f} degrees")
 
 
@@ -383,3 +391,104 @@ def test_a_horizontal_axis_plunges_zero_not_minus_zero():
         trend, plunge = stats.line_from_vector(vector)
         assert plunge == 0.0 and math.copysign(1.0, plunge) == 1.0 and f"{plunge:.0f}" == "0"
         assert 0.0 <= trend < 180.0
+
+
+def test_a_crossing_names_each_line_with_its_own_source():
+    """STR-02: the two sources of a crossing were sorted by name and the two lines were not, so
+    a magnetic edge crossing a terrain line listed the terrain line as the magnetic edge's."""
+
+    def frame_of(*lines):
+        return gpd.GeoDataFrame(geometry=list(lines), crs=EPSG)  # ty: ignore[no-matching-overload]
+
+    terrain = LineString([(X0, Y0), (X0 + 10, Y0)])
+    edge = LineString([(X0 + 5, Y0 - 5), (X0 + 5, Y0 + 5)])
+    sources = ("terrain lineament", "magnetic edge")
+    rows = []
+    for order in ((0, 1), (1, 0)):
+        sets = [(sources[0], frame_of(terrain)), (sources[1], frame_of(edge))]
+        lines = sa.line_sets(_traces([]), [sets[k] for k in order], crs=EPSG)
+        crossings = sa._crossings(lines, sources, 30.0)
+        assert len(crossings) == 1
+        row = crossings.iloc[0]
+        owner = dict(zip(lines["line"], lines["source"], strict=True))
+        assert owner[row["line_a"]] == row["source_a"]
+        assert owner[row["line_b"]] == row["source_b"]
+        rows.append((row["source_a"], row["line_a"], row["source_b"], row["line_b"]))
+        assert (row.geometry.x, row.geometry.y) == (X0 + 5, Y0)
+    assert rows[0] == rows[1]
+
+
+def test_lines_of_one_title_in_two_files_keep_distinct_ids():
+    """STR-02: a declared title may glob several files, whose row numbers repeat; the line id
+    names the file, so two files' first lines are two lines and their crossing is counted."""
+
+    traces = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "type": ["fault", "fault"],
+            "source_type": ["fault", "fault"],
+            "source_title": ["map", "map"],
+            "source_file": ["west.gpkg", "east.gpkg"],
+            "source_row": [1, 1],
+        },
+        geometry=[
+            LineString([(X0 - 100, Y0), (X0 + 100, Y0)]),
+            LineString([(X0, Y0 - 100), (X0, Y0 + 100)]),
+        ],
+        crs=EPSG,
+    )
+    lines = sa.line_sets(traces)
+    assert lines["line"].is_unique
+    assert len(sa._crossings(lines, ("mapped fault",), 30.0)) == 1
+    # One file under its title keeps the short id.
+    assert list(sa.line_sets(traces.iloc[:1])["line"]) == ["map#1"]
+
+
+@pytest.mark.parametrize("turn", [0.0, 17.0, 45.0, 90.0, 133.0])
+def test_repeated_parallel_planes_determine_no_fold_axis(turn):
+    """STR-03: ten copies of one plane (or of its pole and the pole's antipode) fit every axis
+    perpendicular to that pole equally well: the two smallest eigenvalues tie, so the axis is
+    undetermined whatever way the plane faces, however tight its resampled cone."""
+
+    pole = stats.pole_vectors([turn], [70.0])[0]
+    for poles in (np.tile(pole, (10, 1)), np.array([pole, -pole] * 5)):
+        axis = stats.fold_axis(poles, samples=50, confidence=0.95, seed=0)
+        assert stats.fold_axis_doubt(axis).startswith("the poles fit every axis")
+        assert stats.shape(poles).form == stats.CLUSTER
+
+
+def test_a_noise_free_girdle_still_gives_its_axis():
+    axis = stats.line_vectors(30.0, 15.0)[0]
+    across = np.cross(axis, [0.0, 0.0, 1.0])
+    across /= np.linalg.norm(across)
+    other = np.cross(axis, across)
+    angles = np.radians(np.arange(0.0, 180.0, 20.0))
+    poles = np.outer(np.cos(angles), across) + np.outer(np.sin(angles), other)
+    fitted = stats.fold_axis(poles, samples=100, confidence=0.95, seed=0)
+    assert stats.fold_axis_doubt(fitted) == ""
+    assert abs(float(stats.line_vectors(fitted.trend, fitted.plunge)[0] @ axis)) > 1 - 1e-9
+    assert stats.shape(poles).form == stats.GIRDLE
+
+
+@pytest.mark.parametrize("turn", [0.0, 20.0, 45.0, 71.0, 135.0])
+def test_an_equal_armed_corner_has_no_axial_mean_or_bend_sense(turn):
+    """STR-04: equal lengths at right angles cancel on doubled angles; their mean is withheld,
+    not set by rounding. An unequal pair keeps the longer arm's side."""
+
+    trend, resultant = stats.axial_mean([turn, turn + 90.0], [500.0, 500.0])
+    assert math.isnan(trend) and resultant < 1e-9
+    trend, _ = stats.axial_mean([turn, turn + 90.0], [600.0, 400.0])
+    assert abs(stats.signed_axial_difference(trend, turn)) < 1e-9
+
+    corner = (X0 + 1000 * math.sin(math.radians(turn)), Y0 + 1000 * math.cos(math.radians(turn)))
+    end = (
+        corner[0] + 1000 * math.sin(math.radians(turn + 90.0)),
+        corner[1] + 1000 * math.cos(math.radians(turn + 90.0)),
+    )
+    lines = sa.line_sets(_traces([("fault", LineString([(X0, Y0), corner, end]))]))
+    result = sa.analyse(
+        _measurements([]), lines, areas=[], frame=(X0 - 2000, Y0 - 2000, X0 + 2000, Y0 + 2000),
+        settings=sa.AnalysisSettings(piece_m=250.0, bend_threshold_deg=15.0, bootstrap_samples=0),
+    )  # fmt: skip
+    assert len(result.bends)
+    assert result.bends.fault_trend_deg.isna().all()
+    assert not result.bends.bend.any() and set(result.bends.opens_under) == {""}

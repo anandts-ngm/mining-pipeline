@@ -654,6 +654,93 @@ def test_emit_clear_cover_is_measured_on_the_mask_over_the_area(tmp_path, area):
     assert features["EMIT_Ferric_0p88um"]["share_at_least_2pct"] == 0.0
 
 
+def test_the_spectral_look_measures_band_depth_as_the_processed_feature_does(tmp_path, area):
+    """SAT-10: the screening report had its own continuum arithmetic and let a slightly
+    negative centre reflectance through, so shoulders of 0.01 around -0.005 read as a depth of
+    1.5, which the processed feature leaves without a value. Both now pick their bands and
+    compute the depth with one implementation, and a pixel without a usable depth is left out
+    of the share and counted."""
+
+    import h5py
+
+    from mining_pipeline.core.remote_sensing.download_specs import EMIT_L2A_FEATURES
+    from mining_pipeline.core.remote_sensing.spectral_features import (
+        continuum_depth,
+        feature_bands,
+    )
+
+    mask, reflectance = _emit_files(tmp_path, cloudy_columns=10)
+    with h5py.File(reflectance, "a") as handle:
+        wavelengths = handle["sensor_band_parameters/wavelengths"][:] / 1000.0
+        good = np.ones(len(wavelengths), bool)
+        feature = next(f for f in EMIT_L2A_FEATURES if f["name"] == "EMIT_AlOH_Sericite_2p20um")
+        (left, centre, right), fraction = feature_bands(wavelengths, good, feature)
+        cube = handle["reflectance"][...]
+        cube[:, 12:, [left, right]] = 0.01
+        cube[:, 12:, centre] = -0.005
+        handle["reflectance"][...] = cube
+    look = emit_screening.spectral_look(reflectance, mask, area)
+    features = {item["name"]: item for item in look["features"]}
+    aloh = features["EMIT_AlOH_Sericite_2p20um"]
+    expected = continuum_depth(np.array([0.3]), np.array([0.27]), np.array([0.3]), fraction)
+    assert aloh["median_depth"] == pytest.approx(float(expected[0]), abs=1e-4)
+    assert aloh["pixels_without_depth"] > 0
+    assert aloh["pixels_with_depth"] + aloh["pixels_without_depth"] == look["clear_pixels"]
+    assert aloh["share_at_least_2pct"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("centres", "good", "match"),
+    [
+        ([2.15, 2.20, 2.25], [True, False, True], "three good bands"),
+        ([2.15, 2.30, 2.40, 2.50], [True, True, True, True], "cannot resolve"),
+        ([2.10, 2.30, 2.50], [True, True, True], "cannot resolve"),
+    ],
+)
+def test_a_feature_needs_three_distinct_good_bands_within_its_tolerance(centres, good, match):
+    """SAT-10: two requests resolving to one band, or a band beyond the tolerance, give no
+    depth in either the processed feature or the spectral look."""
+
+    from mining_pipeline.core.remote_sensing.spectral_features import feature_bands
+
+    definition = {"left_um": 2.15, "center_um": 2.20, "right_um": 2.25, "max_distance_um": 0.04}
+    with pytest.raises(ValueError, match=match):
+        feature_bands(centres, good, definition)
+
+
+@pytest.mark.parametrize(
+    ("left", "centre", "right", "depth"),
+    [
+        (0.3, 0.3, 0.3, 0.0),
+        (0.2, 0.15, 0.4, 0.5),
+        (0.4, 0.15, 0.2, 0.5),
+        (0.2, 0.1, 0.2, 0.5),
+        (0.01, -0.005, 0.01, None),
+        (0.0, 0.1, 0.0, None),
+        (-0.1, 0.0, 0.1, None),
+    ],
+)
+def test_band_depth_is_known_for_flat_and_sloping_continua_and_absent_where_unphysical(
+    left, centre, right, depth
+):
+    from mining_pipeline.core.remote_sensing.spectral_features import (
+        continuum_depth,
+        feature_bands,
+    )
+
+    bands, fraction = feature_bands(
+        [2.15, 2.20, 2.25],
+        [True, True, True],
+        {"left_um": 2.15, "center_um": 2.20, "right_um": 2.25, "max_distance_um": 0.01},
+    )
+    assert (bands, fraction) == ((0, 1, 2), pytest.approx(0.5))
+    value = continuum_depth(np.array([left]), np.array([centre]), np.array([right]), fraction)[0]
+    if depth is None:
+        assert np.isnan(value)
+    else:
+        assert value == pytest.approx(depth)
+
+
 # --- the command, end to end against fake catalogues and archives --------------------------
 
 

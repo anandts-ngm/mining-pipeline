@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
@@ -188,7 +188,7 @@ class SentinelProcessingRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    format_version: Literal["3.0.0"] = "3.0.0"
+    format_version: Literal["4.0.0"] = "4.0.0"
     source_run_id: str
     processing_run_id: str
     source_path: str
@@ -201,7 +201,10 @@ class SentinelProcessingRecord(BaseModel):
     target_epsg: int = Field(gt=0)
     #: The declared coarsest delivery, or None where every product keeps its native sampling.
     target_resolution_m: float | None = Field(default=None, gt=0)
-    clip_buffer_m: int = Field(ge=0)
+    #: The polygon the grids are drawn over, as the caller supplied it, in the target CRS: its
+    #: ``bounds`` and ``area_m2``. No buffer is added here; a wider sampled extent is a wider
+    #: polygon, prepared and recorded by whoever supplies it.
+    analysis_extent: dict[str, Any]
     #: Valid pixels inside the area on the finest grid delivered.
     valid_pixel_count: int = Field(ge=0)
     #: Each grid delivered, by its cell in metres: its affine transform, size and the valid and
@@ -435,6 +438,16 @@ def product_resolution(product: str, coarsest: float | None = None) -> float:
         if band != "SCL"
     )
     return max(native, float(coarsest)) if coarsest is not None else native
+
+
+def _analysis_extent(aoi, target_epsg: int) -> dict[str, Any]:
+    projected = aoi.to_crs(epsg=target_epsg)
+    return {
+        "bounds": [float(value) for value in projected.total_bounds],
+        "area_m2": float(projected.union_all().area),
+        "basis": "the supplied polygon in the target CRS; the grids are drawn over it with no "
+        "buffer added",
+    }
 
 
 def _target_grid(aoi, *, target_epsg: int, resolution_m: float, align_m: float | None = None):
@@ -773,6 +786,24 @@ def _write_product(
         )
 
 
+def _support_mask_bands(product: str, read: Iterable[str]) -> list[str] | None:
+    """The spectral bands whose clear, resampled support masks a screened product: every band
+    read for the scene, not only its formula's, since the usable mask takes them all
+    (``_read_aligned``'s ``ResamplingSupport``). None for a product the mask does not reach."""
+
+    if product not in GEOLOGICAL_INDEX_PRODUCTS and product != "UsablePixelMask":
+        return None
+    return sorted(band for band in read if band != "SCL")
+
+
+#: Why a screened product names its support-mask bands, which its tags repeat.
+SUPPORT_MASK_BASIS = (
+    "A screened product is masked where any band read for the scene lacks clear, bare, "
+    "resampled support, including bands its formula does not use, so the products selected "
+    "with it can change its footprint; support_mask_bands names those bands."
+)
+
+
 def _product_inputs(product: str, available=REQUIRED_BANDS) -> tuple[str, ...]:
     inputs = _PRODUCT_INPUTS[product]
     if product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask":
@@ -976,6 +1007,14 @@ def _product_contract(
                         if band != "SCL"
                     },
                     "delivered_resolution_m": float(target_resolution_m),
+                    **(
+                        {}
+                        if (masked := _support_mask_bands(product, source.band_members)) is None
+                        else {
+                            "support_mask_bands": masked,
+                            "support_mask_basis": SUPPORT_MASK_BASIS,
+                        }
+                    ),
                     "access_use_terms": {
                         "status": "unrecorded",
                         "basis": "No source access/use declaration supplied in the selected SAFE metadata",
@@ -997,7 +1036,6 @@ def process_safe_archive(
     processing_run_id: str,
     target_epsg: int,
     target_resolution_m: float | None = None,
-    clip_buffer_m: int = 1000,
     products: Sequence[str] | None = None,
     vegetation_ndvi: float = VEGETATION_NDVI,
 ) -> SentinelProcessingResult:
@@ -1155,6 +1193,11 @@ def process_safe_archive(
             "software_versions": json.dumps(software, sort_keys=True),
             "uncertainty_status": "not_quantified",
         }
+        masked = _support_mask_bands(product, source.band_members)
+        if masked is not None:
+            metadata.update(
+                support_mask_bands=json.dumps(masked), support_mask_basis=SUPPORT_MASK_BASIS
+            )
         _write_product(
             path,
             array,
@@ -1214,7 +1257,7 @@ def process_safe_archive(
         additive_offsets=dict(source.additive_offsets),
         target_epsg=target_epsg,
         target_resolution_m=target_resolution_m,
-        clip_buffer_m=clip_buffer_m,
+        analysis_extent=_analysis_extent(aoi, target_epsg),
         valid_pixel_count=grids[min(grids, key=float)]["valid_pixels"],
         grids=grids,
         resampling_support_basis="Native SCL bare/unclassified support aligned nearest to each required spectral band's actual grid, including its validity mask and DN=0 exclusion. Support propagated with the same bilinear band-to-target kernel; any rejected contributor removes geological support. Source classification and reflectance remain available for inspection.",

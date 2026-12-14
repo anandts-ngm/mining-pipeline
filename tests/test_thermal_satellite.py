@@ -374,3 +374,52 @@ def test_a_native_hdf5_reader_names_the_missing_satellite_extra(monkeypatch):
     monkeypatch.setitem(sys.modules, "h5py", None)
     with pytest.raises(ValueError, match="satellite extra"):
         satellite_common.h5py_module("Native thermal HDF5")
+
+
+@pytest.mark.parametrize(
+    ("day", "mode", "bands"),
+    [
+        ("2019-05-14", None, {1, 2, 3, 4, 5}),
+        ("2019-05-15", None, {2, 4, 5}),
+        ("2023-04-27", None, {2, 4, 5}),
+        ("2023-04-28", None, {2, 4, 5}),
+        ("2023-05-17", None, {2, 4, 5}),
+        ("2023-05-01", "three", {2, 4, 5}),
+        ("2023-05-01", "five", {1, 2, 3, 4, 5}),
+        ("2023-05-18", None, {1, 2, 3, 4, 5}),
+        ("2026-09-01", None, {1, 2, 3, 4, 5}),
+    ],
+)
+def test_ecostress_bands_1_and_3_in_the_mixed_mode_weeks_need_the_granules_mode(day, mode, bands):
+    """SAT-12: from 28 April to 17 May 2023 ECOSTRESS acquired in three- and five-band modes
+    (JPL mission page, Table 2), so the date alone does not say whether bands 1 and 3 were
+    measured; only a declared mode read from the granule does."""
+
+    from datetime import date
+
+    acquired = date.fromisoformat(day)
+    assert thermal.ecostress_acquired_bands(acquired, mode) == bands
+    assert thermal.ecostress_band_mode(acquired) == (
+        "mixed"
+        if "2023-04-28" <= day <= "2023-05-17"
+        else "three"
+        if bands == {2, 4, 5}
+        else "five"
+    )
+
+
+def test_ecostress_declared_band_mode_needs_a_basis_and_agrees_with_the_date(tmp_path):
+    spec = _eco(tmp_path)
+    spec["acquisition_time"] = "2023-05-01T10:00:00Z"
+    spec["active_bands"] = [1, 2, 3, 4, 5]
+    with pytest.raises(ValueError, match="inactive"):
+        thermal.process_scene(spec, tmp_path / "undeclared", base=tmp_path)
+    with pytest.raises(ValueError, match="band_mode_basis"):
+        thermal.process_scene({**spec, "band_mode": "five"}, tmp_path / "bare", base=tmp_path)
+    declared = {**spec, "band_mode": "five", "band_mode_basis": "granule metadata"}
+    products = _products(thermal.process_scene(declared, tmp_path / "five", base=tmp_path))
+    parameters = satellite_common.verify_product(products["emissivity_2"]).provenance.parameters
+    assert parameters["band_mode"] == {"mode": "five", "basis": "granule metadata"}
+    late = {**declared, "acquisition_time": "2021-06-01T10:00:00Z"}
+    with pytest.raises(ValueError, match="three-band"):
+        thermal.process_scene(late, tmp_path / "late", base=tmp_path)

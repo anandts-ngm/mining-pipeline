@@ -887,9 +887,11 @@ def _null_statement(summary: dict[str, Any]) -> str:
     if share is None:
         return (
             f"Against chance: {null['draws']} surrogate sets (seed {null['seed']}) replace every "
-            "indicator's values by a surrogate that keeps the values, their spatial "
-            "autocorrelation and their correlation with every other indicator, and loses only "
-            "where they lie; the mapping is repeated on each. A system's coverage is given as a "
+            "indicator's rank-normalised values, continued over unseen ground, by a surrogate "
+            "that keeps their spectrum and their cross-spectrum with every other indicator's, "
+            "and moves where they lie; each date keeps its count of anomalies in its own "
+            "footprint, but the anomaly maps' own overlaps are not kept, and a p-value is "
+            "relative to this surrogate model; the mapping is repeated on each. A system's coverage is given as a "
             "multiple of the surrogates' median, with its p-value. No surrogate set draws a zone"
             + (
                 f", so the area's {null['zones']} zones have no chance zones to be placed among: "
@@ -902,9 +904,11 @@ def _null_statement(summary: dict[str, Any]) -> str:
         )
     return (
         f"Against chance: {null['draws']} surrogate sets (seed {null['seed']}) replace every "
-        "indicator's values by a surrogate that keeps the values, their spatial "
-        "autocorrelation and their correlation with every other indicator, and loses only where "
-        "they lie; the mapping is repeated on each. A system's coverage is given as a multiple "
+        "indicator's rank-normalised values, continued over unseen ground, by a surrogate that "
+        "keeps their spectrum and their cross-spectrum with every other indicator's, and moves "
+        "where they lie; each date keeps its count of anomalies in its own footprint, but the "
+        "anomaly maps' own overlaps are not kept, and a p-value is relative to this surrogate "
+        "model; the mapping is repeated on each. A system's coverage is given as a multiple "
         "of the surrogates' median, with its p-value; each zone's best share is placed among the "
         "best shares of the zones chance draws (95th percentile "
         f"{'-' if share is None else f'{share:.2f}'}). "

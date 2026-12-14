@@ -129,6 +129,9 @@ def test_units_contacts_orientations_and_logs_are_classified():
         "cover_thickness_m": 18.0,
         "bedrock_class": "sediment",
         "bedrock_from_m": 18.0,
+        "cover_contact": "logged",
+        "cover_min_m": 18.0,
+        "cover_max_m": 18.0,
     }
 
 
@@ -792,3 +795,263 @@ def test_geological_gis_and_scene_share_full_surface_geometry(tmp_path, monkeypa
         actual = np.asarray([np.asarray(p.exterior.coords)[:3] for p in polygons])
         np.testing.assert_array_equal(actual, mesh.points[faces])
     assert dense, "The fixture must exercise the former QGIS-only simplification"
+
+
+def _two_cover_geology(margin_code: str, interior_code: str):
+    """Two Quaternary units: one only in the model's margin, one inside the block."""
+
+    import geopandas as gpd
+    from shapely.geometry import Point, box
+
+    frame_box = box(BLOCK[0] - 600, BLOCK[1] - 600, BLOCK[2] + 600, BLOCK[3] + 600)
+    plug = Point(600_300.0, 5_000_300.0).buffer(220.0, 64)
+    margin_cover = box(BLOCK[0] - 190, BLOCK[1] + 100, BLOCK[0] - 10, BLOCK[3] - 100)
+    interior_cover = box(600_650.0, 5_000_650.0, 601_050.0, 5_001_050.0)
+    sediments = frame_box.difference(plug).difference(margin_cover).difference(interior_cover)
+    return gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "Индекс": [margin_code, interior_code, "γJ", "D₂"],
+            "age_value": ["Quaternary", "Quaternary", "Jurassic", "Middle Devonian"],
+            "utga_description": [
+                "Дөрөвдөгчийн хурдас",
+                "Дөрөвдөгчийн хурдас",
+                "Боржин интрузив",
+                "Занар, элсэн чулуу",
+            ],
+        },
+        geometry=[margin_cover, interior_cover, plug, sediments],
+        crs=f"EPSG:{EPSG}",
+    )
+
+
+def _cover_thickness(tmp_path, geology, prefix):
+    import rasterio
+
+    model = gm.build_geological_model(
+        geology,
+        tmp_path / prefix,
+        data_prefix=prefix,
+        target_epsg=EPSG,
+        extent_xy=BLOCK,
+        terrain_of=_terrain,
+        settings=gm.ModelSettings(
+            cell_m=50.0,
+            margin_m=200.0,
+            depth_m=200.0,
+            contact_spacing_m=80.0,
+            orientation_spacing_m=320.0,
+            scenarios=False,
+        ),
+    )
+    assert model is not None
+    with rasterio.open(model.bedrock) as dataset:
+        thickness = np.flipud(dataset.read(2))
+        left, bottom = dataset.bounds.left, dataset.bounds.bottom
+        cell = dataset.res[0]
+    return model, thickness, left, bottom, cell
+
+
+def test_every_mapped_cover_unit_contributes_its_thickness(tmp_path):
+    """STR-09: the cover model read only the first cover code, so a second mapped Quaternary unit
+    was modelled as exposed bedrock. Both cover footprints must carry the mapped-edge taper, the
+    result must not depend on which code sorts first, and bedrock stays bare."""
+
+    pytest.importorskip("gempy")
+    model, thickness, left, bottom, cell = _cover_thickness(
+        tmp_path, _two_cover_geology("Q₁", "Q₂"), "Covers"
+    )
+    _relabelled, swapped, *_ = _cover_thickness(tmp_path, _two_cover_geology("Q₂", "Q₁"), "Swapped")
+
+    def at(grid, easting, northing):
+        return float(grid[int((northing - bottom) // cell), int((easting - left) // cell)])
+
+    # The interior unit's centre is 200 m from its edge: the 15 m assumed thickness.
+    assert at(thickness, 600_850.0, 5_000_850.0) == pytest.approx(15.0)
+    # The unit confined to the margin is 180 m wide: 90 m from its edge at its centre line.
+    assert at(thickness, BLOCK[0] - 100.0, 5_000_600.0) == pytest.approx(15.0, abs=3.0)
+    assert at(thickness, 600_300.0, 5_000_300.0) == 0.0  # mapped intrusion: bedrock control
+    assert at(thickness, 600_300.0, 5_000_900.0) == 0.0  # mapped sediments: bedrock control
+    np.testing.assert_array_equal(thickness, swapped)
+    recorded = model.manifest["cover_model"]
+    assert sorted(recorded["mapped_cover_units"]) == ["Q₁", "Q₂"]
+    assert recorded["written_as_unit"] == model.units[0].code
+
+
+class _Logs:
+    """Collars and logs as ``drill_ensemble.model_drill_logs`` hands them to the model."""
+
+    def __init__(self, holes, intervals):
+        import geopandas as gpd
+
+        self.collars = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+            pd.DataFrame(holes),
+            geometry=gpd.points_from_xy(
+                [h["easting"] for h in holes], [h["northing"] for h in holes]
+            ),
+            crs=f"EPSG:{EPSG}",
+        )
+        self.lithology = pd.DataFrame(
+            intervals, columns=["hole_id", "from_m", "to_m", "description"]
+        )
+
+
+_COVER = "Глинисто-щебнистые отложения"
+_GRANITE = "Гранит розовато-серый"
+_UNREAD = "Керн не поднят"
+
+
+def _cover_unit():
+    return gm.UnitSpec(code="Q", key="Q", name="Q", kind="cover", age_ma=1.0, colour=(1, 1, 0))
+
+
+def test_only_a_log_continuous_to_its_first_rock_pins_the_cover():
+    """STR-11: a log that starts below the collar, or reaches its first rock through an interval
+    it could not classify, brackets the cover base; it does not pin it, least of all at zero."""
+
+    holes = [
+        {"hole_id": h, "label": h, "easting": 600_000.0 + 500 * i, "northing": 5_000_000.0}
+        for i, h in enumerate(("EXPOSED", "COVERED", "UNLOGGED", "UNREAD", "GAP"))
+    ]
+    intervals = [
+        ("EXPOSED", 0.0, 50.0, _GRANITE),
+        ("COVERED", 0.0, 6.0, _COVER),
+        ("COVERED", 6.0, 50.0, _GRANITE),
+        ("UNLOGGED", 20.0, 50.0, _GRANITE),
+        ("UNREAD", 0.0, 20.0, _UNREAD),
+        ("UNREAD", 20.0, 50.0, _GRANITE),
+        ("GAP", 0.0, 5.0, _COVER),
+        ("GAP", 8.0, 50.0, _GRANITE),
+    ]
+    _rows, summaries = gm.drill_constraints(
+        [_cover_unit()], _Logs(holes, intervals), lambda e, n: np.full(len(e), 900.0)
+    )
+    summary = summaries.set_index("hole_id")
+    assert summary.loc["EXPOSED", "cover_contact"] == "logged"
+    assert summary.loc["COVERED", "cover_contact"] == "logged"
+    for hole, bracket in (("UNLOGGED", (0.0, 20.0)), ("UNREAD", (0.0, 20.0)), ("GAP", (5.0, 8.0))):
+        assert summary.loc[hole, "cover_contact"] == "bracketed"
+        assert (summary.loc[hole, "cover_min_m"], summary.loc[hole, "cover_max_m"]) == bracket
+        # The first rock is still known, so the bedrock check can read the hole.
+        assert summary.loc[hole, "bedrock_class"] == "intrusive"
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    polygons = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"code": ["Q"]}, geometry=[box(598_000, 4_998_000, 605_000, 5_002_000)], crs=f"EPSG:{EPSG}"
+    )
+    cover = gm.cover_model((_cover_unit(),), polygons, summaries.assign(ground_m=900.0))
+    states = {row["hole_id"]: row["state"] for row in cover.observations}
+    assert states["EXPOSED"] == states["COVERED"] == "accepted"
+    assert {states[h] for h in ("UNLOGGED", "UNREAD", "GAP")} == {"withheld_bracketed_contact"}
+    assert len(cover.pins) == 2
+    np.testing.assert_allclose(
+        cover.thickness_at([600_000.0, 600_500.0], [5_000_000.0] * 2), [0.0, 6.0], atol=1e-9
+    )
+
+
+def test_an_inclined_hole_pins_the_cover_where_it_meets_the_contact():
+    """STR-12: 20 m along a hole 30 degrees below horizontal is 10 m of depth, 17.32 m east of
+    the collar; the cover's thickness there is the ground at that point less the contact."""
+
+    holes = [
+        {
+            "hole_id": "INCLINED",
+            "label": "INCLINED",
+            "easting": 600_000.0,
+            "northing": 5_000_000.0,
+            "azimuth_deg": 90.0,
+            "dip_deg": 30.0,
+        },
+        {
+            "hole_id": "VERTICAL",
+            "label": "VERTICAL",
+            "easting": 601_000.0,
+            "northing": 5_000_000.0,
+            "azimuth_deg": 0.0,
+            "dip_deg": 90.0,
+        },
+    ]
+    intervals = [(h, 0.0, 20.0, _COVER) for h in ("INCLINED", "VERTICAL")] + [
+        (h, 20.0, 80.0, _GRANITE) for h in ("INCLINED", "VERTICAL")
+    ]
+
+    def flat(e, n):
+        return np.full(len(np.asarray(e)), 111.0)
+
+    def sloping(e, n):
+        return 111.0 + 0.1 * (np.asarray(e, dtype=float) - 600_000.0)
+
+    for terrain, ground_at_contact in ((flat, 111.0), (sloping, 111.0 + 1.7320508075688772)):
+        rows, summaries = gm.drill_constraints([_cover_unit()], _Logs(holes, intervals), terrain)
+        pin = rows.set_index("hole_id").loc["INCLINED"]
+        assert pin["easting"] == pytest.approx(600_000.0 + 20.0 * math.cos(math.radians(30)))
+        assert pin["northing"] == pytest.approx(5_000_000.0)
+        assert pin["elevation_m"] == pytest.approx(101.0)
+        summary = summaries.set_index("hole_id")
+        assert summary.loc["INCLINED", "cover_thickness_m"] == pytest.approx(
+            ground_at_contact - 101.0
+        )
+        assert summary.loc["INCLINED", "logged_cover_along_hole_m"] == 20.0
+        vertical = summary.loc["VERTICAL"]
+        assert vertical["cover_thickness_m"] == pytest.approx(20.0)
+        assert vertical["easting"] == 601_000.0
+    # A hole whose direction is not supplied is read as vertical, and the record says so.
+    undirected = [{k: v for k, v in holes[0].items() if k not in ("azimuth_deg", "dip_deg")}]
+    _rows, summaries = gm.drill_constraints(
+        [_cover_unit()], _Logs(undirected, intervals[:1] + intervals[2:3]), flat
+    )
+    assert summaries.loc[0, "cover_thickness_m"] == pytest.approx(20.0)
+    assert "vertical assumed" in summaries.loc[0, "trajectory_basis"]
+
+
+def test_the_order_of_a_codes_polygons_never_chooses_its_geology():
+    """STR-10: one code mapped with three descriptions. Whatever order the polygons arrive in,
+    the unit takes the description, age and kind of the variant covering the most ground, and
+    every variant is reported with the rows giving it."""
+
+    import itertools
+    import json
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    x0, y0 = BLOCK[0], BLOCK[1]
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "Индекс": ["D₁ul", "D₁ul", "D₁ul", "γ₂C₂b"],
+            "age_value": ["Early Devonian"] * 3 + ["Middle Carboniferous"],
+            "description": [
+                "basalt, andesite, their tuffs, siltstone",
+                "siltstone and sandstone",
+                "medium-grained granite",
+                "leucogranite",
+            ],
+        },
+        geometry=[
+            box(x0, y0, x0 + 600, y0 + 1200),
+            box(x0 + 600, y0, x0 + 800, y0 + 1200),
+            box(x0 + 800, y0, x0 + 900, y0 + 1200),
+            box(x0 + 900, y0, x0 + 1200, y0 + 1200),
+        ],
+        crs=f"EPSG:{EPSG}",
+    )
+    assert gm.classify_unit("D₁ul", "siltstone and sandstone", "Early Devonian") == "sediment"
+    readings = set()
+    for order in itertools.permutations(range(4)):
+        shuffled = frame.iloc[list(order)]
+        # Row labels as a filtered map gives them (numpy integers) must still be recorded.
+        shuffled.index = shuffled.index.to_numpy(np.int64)
+        units, _ = gm.prepare_units(shuffled, BLOCK)
+        unit = next(u for u in units if u.code == "D₁ul")
+        readings.add((unit.kind, unit.description, json.dumps(unit.variants)))
+    assert len(readings) == 1
+    kind, description, variants = readings.pop()
+    variants = json.loads(variants)
+    assert kind == "volcanic" and description.startswith("basalt")
+    assert [(v["kind"], v["area_ha"], v["rows"]) for v in variants] == [
+        ("volcanic", 72.0, [0]),
+        ("sediment", 24.0, [1]),
+        ("intrusive", 12.0, [2]),
+    ]
+    # A code whose polygons all agree reports no variants.
+    assert next(u for u in units if u.code == "γ₂C₂b").variants == ()
