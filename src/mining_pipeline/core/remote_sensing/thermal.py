@@ -42,12 +42,39 @@ _QUALITY_KEYS = {"quality", "quality2", "cloud", "observations", "valid_mask"}
 #: ECOSTRESS acquired in three-band mode between these dates (end exclusive): only its bands
 #: 2, 4 and 5 hold measurements then.
 ECOSTRESS_THREE_BAND_PERIOD = (date(2019, 5, 15), date(2023, 4, 28))
+#: Between these dates (end exclusive) it acquired in three- and five-band modes ("Transition
+#: April 28, 2023 - May 17, 2023, Three and Five Band data", the mission page's Table 2), so the
+#: date alone does not say whether bands 1 and 3 were measured.
+ECOSTRESS_MIXED_PERIOD = (date(2023, 4, 28), date(2023, 5, 18))
+ECOSTRESS_THREE_BANDS = frozenset({2, 4, 5})
+ECOSTRESS_FIVE_BANDS = frozenset({1, 2, 3, 4, 5})
 
 
-def ecostress_acquired_bands(day: date) -> frozenset[int]:
-    """The ECOSTRESS emissivity bands that hold measurements on an acquisition date."""
+def ecostress_band_mode(day: date) -> str:
+    """``three``, ``five`` or ``mixed``: the mode the mission history gives an acquisition date."""
+    if ECOSTRESS_MIXED_PERIOD[0] <= day < ECOSTRESS_MIXED_PERIOD[1]:
+        return "mixed"
     start, end = ECOSTRESS_THREE_BAND_PERIOD
-    return frozenset({2, 4, 5}) if start <= day < end else frozenset({1, 2, 3, 4, 5})
+    return "three" if start <= day < end else "five"
+
+
+def ecostress_acquired_bands(day: date, mode: str | None = None) -> frozenset[int]:
+    """The ECOSTRESS emissivity bands known to hold measurements on an acquisition date.
+
+    In the mixed weeks only the three bands both modes measured are known, unless ``mode``, read
+    from the granule itself, says which mode it was acquired in. A declared mode the date's own
+    mode contradicts is refused.
+    """
+    dated = ecostress_band_mode(day)
+    if mode is not None and mode not in {"three", "five"}:
+        raise ValueError("an ECOSTRESS band_mode is three or five")
+    if mode is not None and dated != "mixed" and mode != dated:
+        raise ValueError(
+            f"ECOSTRESS acquired in {dated}-band mode on {day}; a declared {mode}-band mode "
+            "contradicts the mission history"
+        )
+    mode = dated if mode is None else mode
+    return ECOSTRESS_FIVE_BANDS if mode == "five" else ECOSTRESS_THREE_BANDS
 
 
 def source_paths(spec: dict, *, base: Path) -> tuple[Path, ...]:
@@ -446,8 +473,22 @@ def _science_keys(assets, sensor, spec):
         if not active or not active <= {1, 2, 3, 4, 5} or not numbers <= active:
             raise ValueError("ECOSTRESS emissivity requires valid declared active_bands")
         acquired = date.fromisoformat(spec["acquisition_time"][:10])
-        if not active <= ecostress_acquired_bands(acquired):
-            raise ValueError("inactive ECOSTRESS bands 1/3 cannot supply this acquisition")
+        mode = spec.get("band_mode")
+        if mode is not None and not str(spec.get("band_mode_basis") or "").strip():
+            raise ValueError(
+                "a declared ECOSTRESS band_mode needs its band_mode_basis: the granule's own "
+                "record of the mode it was acquired in"
+            )
+        if not active <= ecostress_acquired_bands(acquired, mode):
+            raise ValueError(
+                "inactive ECOSTRESS bands 1/3 cannot supply this acquisition"
+                + (
+                    " (acquired in the weeks of mixed three- and five-band modes: declare the "
+                    "granule's band_mode with its basis)"
+                    if ecostress_band_mode(acquired) == "mixed" and mode is None
+                    else ""
+                )
+            )
         if not {"cloud", "quality"} <= assets.keys():
             raise ValueError("ECOSTRESS requires a separate cloud mask and quality flags")
     elif numbers and numbers != {10, 11, 12, 13, 14}:
@@ -832,6 +873,16 @@ def process_scene(spec: dict, output_dir: Path, *, base: Path, aoi=None) -> dict
                         "version": version,
                         "calibration": calibration[key],
                         "active_bands": spec.get("active_bands", [10, 11, 12, 13, 14]),
+                        **(
+                            {
+                                "band_mode": {
+                                    "mode": spec["band_mode"],
+                                    "basis": spec["band_mode_basis"],
+                                }
+                            }
+                            if spec.get("band_mode")
+                            else {}
+                        ),
                         "source_asset": assets[key],
                         "quality_assets": {
                             name: assets[name] for name in sorted(_QUALITY_KEYS & assets.keys())
