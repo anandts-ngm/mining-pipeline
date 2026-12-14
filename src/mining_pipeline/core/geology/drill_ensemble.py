@@ -877,11 +877,15 @@ def geology_ensemble(
     loo = leave_one_hole_out(
         predicted, logged, log_likelihood, categories=len(rules), minimum_ess_fraction=fraction
     )
-    conditioned = (
-        sorted(set(unit_contacts.hole_id))
+    # A hole conditions the models through a logged contact or an accepted cover pin: either
+    # shaped every scenario, so leaving its likelihood out of the weighting does not hold it out.
+    contact_holes = (
+        set(map(str, unit_contacts.hole_id))
         if unit_contacts is not None and len(unit_contacts)
-        else []
+        else set()
     )
+    cover_holes = _cover_pins(model.manifest)
+    conditioned = sorted(contact_holes | cover_holes)
     if len(loo):
         loo["conditioned"] = loo.hole_id.isin(conditioned)
     independent = loo[~loo.conditioned] if len(loo) else loo
@@ -969,9 +973,10 @@ def geology_ensemble(
         "its class is unknown, in the drill likelihood, the target grid and the magnetic mesh",
         "holes": logged.holes,
         "mean_brier_skill": float(loo.brier_skill.mean()) if len(loo) else None,
-        # A hole whose logged contacts shaped the models is not held out by reweighting alone;
-        # only the holes that conditioned nothing give an independent score.
+        # A hole whose logged contacts or cover pin shaped the models is not held out by
+        # reweighting alone; only the holes that conditioned nothing give an independent score.
         "conditioned_holes": conditioned,
+        "cover_pinning_holes": sorted(cover_holes),
         "mean_brier_skill_independent": float(independent.brier_skill.mean())
         if len(independent)
         else None,
@@ -1007,7 +1012,7 @@ def geology_ensemble(
             unscored=frozenset({*map(str, conditioned), *map(str, blind)}),
             magnetic_log_likelihood=magnetic_log_likelihood,
         ),
-        "conditioning_holes": sorted({*map(str, conditioned), *_cover_pins(model.manifest)}),
+        "conditioning_holes": conditioned,
     }
 
 

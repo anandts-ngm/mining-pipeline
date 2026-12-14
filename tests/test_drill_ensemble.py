@@ -139,7 +139,7 @@ def test_a_map_source_list_is_checked_before_it_is_read(declared, message):
 RULES = [{"name": "granite", "map_codes": ["γ"]}, {"name": "volcanic", "map_codes": ["D₁ul"]}]
 
 
-def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes):
+def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes, manifest=None):
     """The ensemble of a 4 x 4 x 3 block of 50 m cells (x and y 0-200 m, 800-950 m elevation)
     under ground at 1,000 m, from two scenarios: all granite in one, all basalt in the other.
     Returns it and what the stubbed model builder was given."""
@@ -172,6 +172,7 @@ def _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes):
         manifest={
             "scenarios": [{"field": "scenario_000", "id": 0}, {"field": "scenario_001", "id": 1}],
             "resolution": {"cell_m": 50.0},
+            **(manifest or {}),
         },
     )
     built = {}
@@ -227,10 +228,7 @@ def test_where_no_hole_is_logged_every_geological_model_counts_the_same(tmp_path
     assert geology["classes"][1].tolist() == [1] * 48
 
 
-def test_a_scenario_set_no_better_than_the_logged_proportions_is_reported(tmp_path, monkeypatch):
-    # Both holes log granite over 100 m above volcanic rock over 50 m, but each scenario is one
-    # rock throughout: under neither weighting do the models forecast a withheld hole better
-    # than the other hole's logged proportions, which know nothing of where the rocks lie.
+def _two_logged_holes():
     import pandas as pd
 
     from mining_pipeline.core.drilling.hole_evidence import HoleEvidence, class_rules
@@ -268,6 +266,16 @@ def test_a_scenario_set_no_better_than_the_logged_proportions_is_reported(tmp_pa
         composites=pd.DataFrame(),
         rules=class_rules(RULES),
     )
+    return holes
+
+
+def test_a_scenario_set_no_better_than_the_logged_proportions_is_reported(tmp_path, monkeypatch):
+    # Both holes log granite over 100 m above volcanic rock over 50 m, but each scenario is one
+    # rock throughout: under neither weighting do the models forecast a withheld hole better
+    # than the other hole's logged proportions, which know nothing of where the rocks lie.
+    import pandas as pd
+
+    holes = _two_logged_holes()
     notes = []
     geology, _ = _two_scenario_ensemble(tmp_path, monkeypatch, holes, notes)
     summary = geology["summary"]
@@ -327,3 +335,28 @@ def test_a_cell_the_model_does_not_support_gives_no_rock_class():
     # A block written without the support field supports nothing.
     legacy = _support_block(None)
     assert list(de.voxel_classes(legacy, "unit_index", flat, unit_class)) == [OUTSIDE] * 5
+
+
+def test_a_hole_whose_log_pinned_the_cover_is_not_an_independent_score(tmp_path, monkeypatch):
+    """STR-08: a hole that pinned the models' cover shaped every scenario, so leaving its
+    likelihood out of the weighting does not hold it out. It is marked conditioned, as a hole
+    with logged contacts is, and the weighting decision is scored without it."""
+
+    import pandas as pd
+
+    pinned = {
+        "cover_model": {
+            "holes_pinning": 1,
+            "observations": [
+                {"hole_id": "A", "state": "accepted"},
+                {"hole_id": "B", "state": "withheld_bracketed_contact"},
+            ],
+        }
+    }
+    geology, _ = _two_scenario_ensemble(tmp_path, monkeypatch, _two_logged_holes(), [], pinned)
+    table = pd.read_csv(tmp_path / "geology" / "Geology_Leave_One_Hole_Out.csv")
+    assert dict(zip(table["hole_id"], table["conditioned"], strict=True)) == {"A": True, "B": False}
+    summary = geology["summary"]
+    assert summary["conditioned_holes"] == ["A"]
+    assert summary["cover_pinning_holes"] == ["A"]
+    assert geology["conditioning_holes"] == ["A"]
