@@ -413,7 +413,15 @@ assert.equal(SceneInspection.depositLabel(tied[0],named.has(0)),'#12 magnetic bo
 assert.equal(SceneInspection.depositLabel(tied[1],named.has(1)),'#12 magnetic body 03 of the Shar Aarag ground survey · Porphyry Mo · BF 1.3 (weak)');
 assert.equal(SceneInspection.depositLabel(tied[4],named.has(4)),'#13 Porphyry Mo · BF 1.3 (weak)');
 assert.equal(SceneInspection.depositLabel({...tied[3],leading:null,top:null,models:[]},true),'#12 IP3D-04 · no deposit model ranked');
+// A body outside every detail area is ranked among those bodies alone, so its label says so after
+// its rank; an area's body of the same rank and evidence then reads otherwise, and is not named.
+const outside={...body,area:null,glow:'weak'};
+assert.equal(SceneInspection.depositLabel(outside),'#3 outside the areas · Porphyry Mo · BF 1.3 (weak)');
+assert.equal(SceneInspection.depositLabel({...outside,leading:null,top:null,models:[]}),'#3 outside the areas · no deposit model ranked');
+assert.equal(SceneInspection.depositLabel({...outside,...magnetic,area:null},true),'#3 outside the areas · magnetic body 09 of the Altan Jim ground survey · Porphyry Mo · BF 1.3 (weak)');
+assert.deepEqual([...SceneInspection.namedDeposits([outside,{...body,glow:'weak'}])],[]);
 SceneI18n.set('mn');
+assert.equal(SceneInspection.depositLabel(outside),'#3 талбайнуудаас гадна · Порфирын Mo · BF 1.3 (сул)');
 assert.equal(SceneInspection.depositLabel({...body,leading:{...lead,model:'polymetallic_vein',bayes_factor_vs_barren:2.04,factor_text:'2'},rank:20,glow:'weak'}),'#20 Олон металлын судал · BF 2 (сул)');
 SceneI18n.configure({translations:{mn:{'Altan Jim':'Алтан Жим'}}});
 assert.equal(SceneInspection.bodyName(magnetic),'Алтан Жим явган зураглалын соронзон биет 09');

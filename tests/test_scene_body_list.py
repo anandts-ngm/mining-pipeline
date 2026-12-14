@@ -45,10 +45,10 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.tables=tables();
   // The rank each row gives, under its group's heading, and the one each body's label carries.
   result.rowRanks=[...host.querySelectorAll('tbody')].flatMap(group=>[...group.querySelectorAll('tr[data-key]')].map(row=>[row.dataset.key,group.querySelector('tr.area th').textContent,row.cells[0].textContent]));
-  const place=SceneLabels.place;let asked=[];
-  SceneLabels.place=(candidates,...rest)=>{asked=candidates;return place(candidates,...rest);};
-  draw();SceneLabels.place=place;
-  result.labelRanks=asked.filter(c=>c.kind==='deposit').map(c=>[c.key,c.text]);
+  const place=SceneLabels.place;
+  const labelled=()=>{let asked=[];SceneLabels.place=(candidates,...rest)=>{asked=candidates;return place(candidates,...rest);};
+   draw();SceneLabels.place=place;return asked.filter(c=>c.kind==='deposit').map(c=>[c.key,c.text]);};
+  result.labelRanks=labelled();
   result.note=host.querySelector('.note').textContent;
   result.first=[...host.querySelector('tbody tr[data-key]').cells].map(cell=>cell.textContent);
   result.gold=[...host.querySelector('tr[data-key="body:6"]').cells].map(cell=>cell.textContent);
@@ -68,6 +68,10 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   SceneI18n.set('mn');panels.show('bodies');
   result.mn=[document.getElementById('dock-title').textContent,[...host.querySelectorAll('tr.area th')].at(-1).textContent,
    [...host.querySelectorAll('thead th')].map(th=>th.textContent),host.querySelector('.note').textContent];
+  // The labels in Mongolian, framed on an area's body and then on one outside every area.
+  result.mnLabels=labelled();
+  host.querySelector('tr[data-key="body:2"]').click();await sleep(100);
+  result.mnLabels.push(...labelled());
   SceneI18n.set('en');
  }catch(error){result.error=String(error.stack||error);}
  const out=document.createElement('pre');out.id='body-list-result';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -126,14 +130,30 @@ def test_the_ranked_bodies_are_listed_by_area_sorted_and_reached_from_their_rows
     ]
     # Each body's label carries the rank its row gives, in the same grouping: the rank its run
     # gave it in its area, or among the bodies outside every area, bodies of equal Bayes factor
-    # sharing one (here the last two outside, both second); the note says so.
+    # sharing one (here the last two outside, both second); the note says so. A body outside
+    # every area says so after its rank, as its group's heading does, so its "#2" never reads
+    # as an area's; a body in an area carries its rank alone.
     rows = {key: (heading, rank) for key, heading, rank in result["rowRanks"]}
-    labels = {key: text.split(" ", 1)[0] for key, text in result["labelRanks"]}
+    labels = dict(result["labelRanks"])
     assert sorted(labels) == sorted(rows), (labels, rows)
     for key, (heading, rank) in rows.items():
         area, place = PLACES[int(key.split(":")[1])][:2]
-        assert labels[key] == f"#{rank}" == f"#{place}", (key, labels[key], rank)
+        label = labels[key]
+        assert label.split(" ", 1)[0] == f"#{rank}" == f"#{place}", (key, label, rank)
         assert heading.startswith(area or "Outside the detail areas"), (key, heading)
+        if area is None:
+            assert label.startswith(f"#{rank} outside the areas · "), (key, label)
+        else:
+            assert "outside" not in label, (key, label)
+    # In Mongolian in the words of its group's heading ("Нарийвчилсан талбайнуудаас гадна").
+    mongolian = dict(result["mnLabels"])
+    assert {"body:0", "body:2"} <= set(mongolian), mongolian
+    for key, label in mongolian.items():
+        area, place = PLACES[int(key.split(":")[1])][:2]
+        if area is None:
+            assert label.startswith(f"#{place} талбайнуудаас гадна · "), (key, label)
+        else:
+            assert label.startswith(f"#{place} ") and "гадна" not in label, (key, label)
     assert [rows[f"body:{k}"][1] for k in (2, 3, 5)] == ["1", "2", "2"]
     assert "Bodies of equal factor share a rank, and the next rank skips as many" in result["note"]
     assert "a body's label carries the same rank" in result["note"]

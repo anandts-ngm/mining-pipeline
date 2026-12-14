@@ -550,6 +550,7 @@ const SceneI18n = (() => {
         'no glow': 'гэрэлтэхгүй', 'faint glow': 'бүдэг гэрэлтэлт', 'bright glow': 'тод гэрэлтэлт', 'brightest glow': 'хамгийн тод гэрэлтэлт',
         '{0} of {1} in {2}': '{2} талбайд {1}-ээс {0}-р', '{0} of {1} outside the detail areas': 'Нарийвчилсан талбайнуудаас гадна {1}-ээс {0}-р',
         'ranked in {0}': '{0} талбайд эрэмбэлэгдсэн', 'ranked outside the detail areas': 'нарийвчилсан талбайнуудаас гадна эрэмбэлэгдсэн',
+        '#{0} outside the areas': '#{0} талбайнуудаас гадна',
         'Depth below ground': 'Газраас доошх гүн', 'Size': 'Хэмжээ', '{0}–{1} m, top to base': '{0}–{1} m, оройгоос ёроол хүртэл',
         '{0} m, mean vertical': '{0} m, дундаж босоо',
         // A piece of a shell's drawn solid, picked (scene_inspection bodyDetails).

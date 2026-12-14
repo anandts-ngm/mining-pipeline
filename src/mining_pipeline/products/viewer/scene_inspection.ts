@@ -58,12 +58,17 @@ const SceneInspection = (() => {
         evidence is in the number the drill, trench and line packages give, so a label never
         reads as a target's on evidence too weak to glow (the owner's decisions of 4 December
         2026; the consistency audit of 7 December 2026, F02). The models' weights and whether its
-        run ranks barren ground first are in its details and on its hover. ``named``: the body's
-        name follows its rank, as the layer tree and its details give it (depositName), where
-        another body's label would read the same (namedDeposits). */
+        run ranks barren ground first are in its details and on its hover. A body outside every
+        detail area is ranked among those bodies alone (deposit_bands.ranked_bodies), so its
+        rank says so, "#9 outside the areas · Polymetallic vein · …", lest it read as the #9 of
+        an area (the owner's decision of 14 December 2026); the ranked list and its details name
+        the same group. ``named``: the body's name follows its rank, as the layer tree and its
+        details give it (depositName), where another body's label would read the same
+        (namedDeposits). */
     function depositLabel(deposit: SceneDeposit, named = false): string {
         const lead = deposit.leading, short = shortName(deposit);
-        const head = named ? `#${deposit.rank} ${bodyName(deposit)} ·` : `#${deposit.rank}`;
+        const rank = deposit.area ? `#${deposit.rank}` : `${format("#{0} outside the areas", deposit.rank)} ·`;
+        const head = named ? `${rank} ${bodyName(deposit)} ·` : rank;
         if (!lead) return `${head} ${short}`;
         const band = deposit.glow ?? deposit.evidence ?? "", factor = lead.factor_text || number(lead.bayes_factor_vs_barren, 1);
         return `${head} ${short} · BF ${factor}${LABEL_BANDS.has(band) ? ` (${say(band)})` : ""}`;
