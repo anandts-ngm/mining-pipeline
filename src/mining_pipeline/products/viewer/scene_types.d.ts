@@ -972,7 +972,10 @@ type ProposedInterval = {
     element?: string;
     cutoff?: number | null;
     unit?: string;
-    probability?: number | null;
+    /** A grade stretch: the share of its length expected above the cutoff, its least likely
+     * bin's chance and its expected grade, each bin weighted by its length. */
+    expected_share?: number | null;
+    probability_min?: number | null;
     expected_grade?: number | null;
     /** A deposit-body hole's stretch through its body: the body's id, its leading deposit
      * model, that model's Bayes factor against barren ground and its band of evidence. */

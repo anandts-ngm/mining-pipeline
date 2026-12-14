@@ -399,12 +399,38 @@ def _licence_rows(
                 )
             weights = [item | update.weights.get(item["model"], {}) for item in weights]
             found.drilled += update.readings
+            row |= _drilled_divergence(update.weights, priors, prior_flag_share)
         row["lacks"] = "; ".join(lacks_here)
         found.rows.append(row)
         found.weights += weights
         if area in geometry:
             found.outlines.append((name, area, geometry[area], int(run.facts["epsg"])))
     return found
+
+
+def _drilled_divergence(weights, priors, prior_flag_share: float) -> dict[str, Any]:
+    """The divergence of an area's weights after drilling from its priors and the flag it
+    raises, beside those of its surface weights (audit RNK-01): the ranking ranks the area on
+    the weights after drilling where its holes add a reading, so whether that ranking rests on
+    the priors is read from those weights, not from the surface's they replaced. Empty where
+    the holes add no reading."""
+
+    from mining_pipeline.core.interpretation import area_ranking as ranking
+    from mining_pipeline.core.interpretation.area_ranking import DRILLED
+
+    after = {
+        model: item["drilled_relative_weight"]
+        for model, item in weights.items()
+        if "drilled_relative_weight" in item
+    }
+    if not after:
+        return {}
+    kl, ceiling = ranking.divergence(after, priors)
+    return {
+        f"{DRILLED}kl_posterior_prior_nats": kl,
+        f"{DRILLED}kl_share_of_ceiling": kl / ceiling,
+        f"{DRILLED}rests_on_prior": ranking.rests_on_prior(kl, ceiling, prior_flag_share),
+    }
 
 
 @dataclass

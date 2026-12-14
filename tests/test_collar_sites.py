@@ -541,17 +541,17 @@ def test_a_deposit_body_hole_kept_beyond_the_limits_names_each_one_it_breaks():
               "dip_deg": -90.0, "planned_depth_m": 480.0}  # fmt: skip
     before = {**design, "drill_hole_id": "TDDH-DB01", "easting": 120.0, "planned_depth_m": 200.0}
     existing = design_path(before, search)
-    assert limit_flags(design, search, rigs, existing, [before]) == [
+    assert limit_flags(design, search, rigs, [existing], [before]) == [
         "longer than the 300 m maximum",
         "no declared rig can drill it",
         "within 50 m of TDDH-DB01",
     ]
     # Near a drilled hole the search keeps clear of, which has no id.
-    assert limit_flags(design, search, rigs, existing)[-1] == (
+    assert limit_flags(design, search, rigs, [existing])[-1] == (
         "within 50 m of a drilled or context hole"
     )
     short = {**design, "planned_depth_m": 280.0, "easting": 400.0}
-    assert limit_flags(short, search, rigs, existing, [before]) == []
+    assert limit_flags(short, search, rigs, [existing], [before]) == []
     kept = {SITE_FLAG: "too steep; longer than the 300 m maximum"}
     assert broken_limits(kept) == ["longer than the 300 m maximum"] and beyond_limits(kept)
     assert not beyond_limits({SITE_FLAG: "too steep; unreachable"})

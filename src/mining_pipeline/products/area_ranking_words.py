@@ -117,9 +117,23 @@ RATE_WORDS = {
 }
 
 
+def _flagged(value) -> bool:
+    return value is True or str(value).lower() == "true"
+
+
+def _drilled_divergence(row: Mapping[str, Any]) -> bool:
+    """Whether the area is ranked on its weights after drilling and holds their divergence."""
+
+    return math.isfinite(as_float(row.get("drilled_kl_share_of_ceiling")))
+
+
 def _on_prior(row: Mapping[str, Any]) -> bool:
-    flagged = row.get("rests_on_prior")
-    return flagged is True or str(flagged).lower() == "true"
+    """Whether the weights the area is ranked on rest mostly on the priors: those after drilling
+    where its holes add a reading, else the surface's (audit RNK-01)."""
+
+    if _drilled_divergence(row):
+        return _flagged(row.get("drilled_rests_on_prior"))
+    return _flagged(row.get("rests_on_prior"))
 
 
 def _millions(value) -> str:
@@ -426,11 +440,34 @@ def _drilled_value_words(row: Mapping[str, Any]) -> str:
 
 
 def _prior_words(row: Mapping[str, Any]) -> Words:
+    """Whether the weights the area is ranked on rest mostly on the priors, by their own
+    divergence; where those are the weights after drilling, the surface's divergence follows,
+    named as the surface's (audit RNK-01)."""
+
     share = as_float(row.get("kl_share_of_ceiling"))
     if not math.isfinite(share):
         return map_sheets.MISSING, map_sheets.MISSING
+    if not _drilled_divergence(row):
+        return _moved_words(share, _flagged(row.get("rests_on_prior")))
+    after = as_float(row.get("drilled_kl_share_of_ceiling"))
+    english, mongolian = _moved_words(after, _flagged(row.get("drilled_rests_on_prior")))
+    surface = "rests mostly on the priors" if _flagged(row.get("rests_on_prior")) else "moved"
+    surface_mn = (
+        "ихэвчлэн өмнөх таамаглалд тулгуурласан"
+        if _flagged(row.get("rests_on_prior"))
+        else "хөдөлсөн"
+    )
+    return (
+        f"after drilling, as ranked: {english}; the surface's weights before it: {surface} "
+        f"({share:.0%})",
+        f"өрөмдлөгийн дараа, эрэмбэлсэн жингээр: {mongolian}; өрөмдлөгөөс өмнөх гадаргын жин: "
+        f"{surface_mn} ({share:.0%})",
+    )
+
+
+def _moved_words(share: float, flagged: bool) -> Words:
     moved = f"{share:.0%} of the most it could move"
-    if _on_prior(row):
+    if flagged:
         return f"{PRIOR_FLAG_WORDS} ({moved})", f"{PRIOR_FLAG_MONGOLIAN} ({share:.0%})"
     return (
         f"the data have moved its weights ({moved})",

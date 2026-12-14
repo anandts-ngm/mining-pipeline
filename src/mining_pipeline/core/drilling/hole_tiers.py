@@ -622,10 +622,9 @@ def path_aim(model, row, mask: np.ndarray, values: np.ndarray, search) -> dict[s
     from its first such sample to its last (``ground_from_m``, ``ground_to_m``), NaN where it
     passes none."""
 
-    from mining_pipeline.core.drilling.planning import design_path
+    from mining_pipeline.core.drilling.planning import design_samples
 
-    points = design_path(row, search)
-    depths = np.arange(search.step_m / 2, float(row["planned_depth_m"]), search.step_m)
+    depths, points = design_samples(row, search)
     index = model.cell_index(points)
     safe = np.where(index >= 0, index, 0)
     on = (index >= 0) & np.asarray(mask, bool)[safe]

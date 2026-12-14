@@ -210,9 +210,12 @@ def combine_sources(
         kept = kept * _dempster(members)[2]
     target, against, normaliser = _dempster(list(pooled.values()))
     kept = kept * normaliser
+    # Complete conflict inside a dependent group leaves the group's own cell uncommitted, which
+    # Dempster's rule would let a later source commit; the combination is undefined there.
+    undefined = ~(kept > 0.0)
     return CombinedBelief(
-        belief=target,
-        plausibility=1.0 - against,
+        belief=np.where(undefined, 0.0, target),
+        plausibility=1.0 - np.where(undefined, 0.0, against),
         conflict=1.0 - kept,
         sources=tuple(grouped),
     )
@@ -220,7 +223,11 @@ def combine_sources(
 
 def _dempster(layers: Sequence[BeliefLayer]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Dempster's rule over ``layers``: the target and against masses and, per cell, the share
-    of mass kept (one minus the conflict), zero where the conflict is complete."""
+    of mass kept (one minus the conflict), zero where the conflict is complete.
+
+    A cell whose conflict is complete at any step stays uncommitted after it: the rule is
+    undefined there, and no later source can make it defined again (audit DRL-02).
+    """
 
     target = np.zeros(layers[0].target.shape)
     against = np.zeros(layers[0].target.shape)
@@ -233,7 +240,7 @@ def _dempster(layers: Sequence[BeliefLayer]) -> tuple[np.ndarray, np.ndarray, np
         raw_target = target * layer.target + target * theta_l + theta * layer.target
         raw_against = against * layer.against + against * theta_l + theta * layer.against
         normaliser = 1.0 - conflict
-        defined = normaliser > 1e-12
+        defined = (normaliser > 1e-12) & (kept > 0.0)
         target = np.where(defined, raw_target / np.where(defined, normaliser, 1.0), 0.0)
         against = np.where(defined, raw_against / np.where(defined, normaliser, 1.0), 0.0)
         kept = kept * np.where(defined, normaliser, 0.0)

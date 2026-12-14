@@ -88,7 +88,12 @@ def test_a_drill_runs_holes_are_read_as_its_package_draws_them(tmp_path):
         ("granite", 60.0, 100.0),
     ]
     grade = intervals[("grade", 50.0)]
-    assert (grade["element"], grade["probability"], grade["expected_grade"]) == ("Cu", 0.35, 0.08)
+    assert (
+        grade["element"],
+        grade["expected_share"],
+        grade["probability_min"],
+        grade["expected_grade"],
+    ) == ("Cu", 0.35, 0.3, 0.08)
     # An option has no predicted log: its target zone alone.
     assert {row["kind"] for row in holes[3]["proposal"]["intervals"]} == {"target zone"}
 
@@ -407,7 +412,7 @@ setTimeout(()=>{
   check(inspector.pick(at.x,at.y)?.key==='hole:'+best,'a proposed hole is picked on its path');
   inspector.inspect('hole:'+best);
   const text=document.getElementById('feature-inspector').textContent;
-  for(const word of ['Proposed drill hole','1 of 3, by the value of its information less its cost','Resource hole','USD 1,000,000 ± USD 20,000 (standard error)','USD 55,000','USD 945,000','0.50 on the planned path; 0.45 over its deviated paths','Predicted intervals','Target zone','40–90 m','34.6–77.9 m','chalcopyrite (Cu)','Target ground','Predicted rock','volcanic','P(Cu > 0.1 %) 0.35; expected 0.08 %','1 of 3 candidates'])check(text.includes(word),'the details name '+word+': '+text);
+  for(const word of ['Proposed drill hole','1 of 3, by the value of its information less its cost','Resource hole','USD 1,000,000 ± USD 20,000 (standard error)','USD 55,000','USD 945,000','0.50 on the planned path; 0.45 over its deviated paths','Predicted intervals','Target zone','40–90 m','34.6–77.9 m','chalcopyrite (Cu)','Target ground','Predicted rock','volcanic','Cu > 0.1 %: expected share 0.35 of the length, least likely bin 0.30; expected 0.08 %','1 of 3 candidates'])check(text.includes(word),'the details name '+word+': '+text);
   // Each area's proposed holes switch on and off together.
   const west=document.querySelector('input[data-proposed="West"]');west.click();
   check(!document.querySelector('#labels .hole.proposed.best'),'the West holes hide');

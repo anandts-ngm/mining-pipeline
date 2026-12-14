@@ -171,7 +171,7 @@ def _dempster(target_mass, against_mass, layers, first, last, target, against, k
                 + theta * layer_against[cell]
             )
             normaliser = 1.0 - conflict
-            defined = normaliser > 1e-12
+            defined = normaliser > 1e-12 and kept[cell] > 0.0
             safe = normaliser if defined else 1.0
             target[cell] = raw_target / safe if defined else 0.0
             against[cell] = raw_against / safe if defined else 0.0
@@ -329,6 +329,9 @@ def _combine(
             top = -np.inf
             for cell in range(width):
                 kept[cell] = kept[cell] * normalised[cell]
+                if not kept[cell] > 0.0:
+                    target[cell] = 0.0
+                    against[cell] = 0.0
                 own_belief[cell] += target[cell]
                 own_plausibility[cell] += 1.0 - against[cell]
                 own_conflict[cell] += 1.0 - kept[cell]

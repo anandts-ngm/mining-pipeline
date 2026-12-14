@@ -3,6 +3,7 @@ rules gave, bit for bit, on any number of threads, and refuses what they refused
 
 from __future__ import annotations
 
+import itertools
 from concurrent.futures import ThreadPoolExecutor
 
 import numba
@@ -413,3 +414,44 @@ def test_a_built_model_is_the_one_the_numpy_loop_built(monkeypatch, dependent, l
     assert expected.family_largest_belief == found.family_largest_belief
     assert expected.largest_in_one_cell == found.largest_in_one_cell
     assert found.persistence.max() > 0.0 and found.largest_in_one_cell > 0.45
+
+
+@pytest.mark.parametrize("dependent", [(), (("a", "b"),)])
+def test_the_compiled_combination_leaves_a_cell_in_complete_conflict_uncommitted(dependent):
+    # Audit DRL-02: a wholly for, b wholly against and c partly for, in every order. The cell's
+    # conflict is complete, so no realisation reaches the cutoff there and its belief stays nil.
+    masses = {"a": (1.0, 0.0), "b": (0.0, 1.0), "c": (0.75, 0.0)}
+    active = ActiveCells.where(np.ones(8, bool))
+    for order in itertools.permutations("abc"):
+        every = [
+            SourceModel(
+                name,
+                [
+                    BeliefLayer(
+                        name,
+                        name,
+                        "volume",
+                        np.full(8, masses[name][0], np.float32),
+                        np.full(8, masses[name][1], np.float32),
+                    )
+                ],
+                np.ones(1),
+                [name],
+            )
+            for name in order
+        ]
+        draws = {name: np.zeros(4, dtype=np.int64) for name in order}
+        bits = PackedTargets.empty(4, 8).bits
+        found = combine_realisations(
+            every,
+            draws,
+            np.zeros(4, dtype=np.int64),
+            1,
+            active,
+            bits,
+            threshold=0.5,
+            dependent=dependent,
+        )
+        assert (found.conflict == 4.0).all()
+        assert (found.belief == 0.0).all() and (found.plausibility == 4.0).all()
+        assert (found.reached == 0).all() and not bits.any()

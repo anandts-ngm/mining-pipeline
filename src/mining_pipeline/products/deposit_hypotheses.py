@@ -206,6 +206,8 @@ LAYER_FIELDS = {
         "second_weight",
         "leading_deposit_model",
         "leading_bayes_factor",
+        "leading_tied_with",
+        "prior_only",
         "summary",
         "observed",
         "not_observed",
@@ -239,6 +241,38 @@ def _leading(compiled, scored) -> str | None:
     """The highest-ranked model other than barren ground."""
 
     return next((key for key in scored["ranked"] if key != compiled.barren), None)
+
+
+def _preference(compiled, scored) -> dict[str, Any]:
+    """The leading deposit model with the deposit models tied with it and whether the ranking
+    is the priors' alone (``deposit_hypotheses.deposit_preference``), as the records write it."""
+
+    from mining_pipeline.core.interpretation.deposit_hypotheses import deposit_preference
+
+    found = deposit_preference(scored, compiled.barren)
+    return {"leading_tied_with": OR.join(found["tied_with"]), "prior_only": found["prior_only"]}
+
+
+def _preference_words(compiled, scored) -> str:
+    """What the leading deposit model does not mean where the evidence prefers none: tied with
+    others, or no observation scored."""
+
+    found = _preference(compiled, scored)
+    words = []
+    if found["leading_tied_with"]:
+        tied = [
+            compiled.model.hypotheses[key]["label"] for key in found["leading_tied_with"].split(OR)
+        ]
+        words.append(
+            f"Tied with {', '.join(tied)}: the evidence prefers none of them, and the one named "
+            "first is first only in the catalogue's order."
+        )
+    if found["prior_only"]:
+        words.append(
+            "No observation was scored here, so every Bayes factor is 1 and the ranking is the "
+            "priors' alone: untested, not a preference."
+        )
+    return " ".join(words)
 
 
 def evidence_columns(
@@ -407,6 +441,7 @@ def _features(compiled, results, kind: str, epsg: int):
             "second_weight": weights[second] if second else None,
             "leading_deposit_model": leading,
             "leading_bayes_factor": factors[leading] if leading else None,
+            **_preference(compiled, scored),
             "summary": _ranking_line(compiled, scored),
             "observed": sum(1 for item in observations.values() if item.scored),
             "not_observed": sum(1 for item in observations.values() if not item.scored),
@@ -558,7 +593,7 @@ def _summary(project: str, compiled, results) -> str:
             "",
             f"Leading deposit model: {leading}, Bayes factor "
             f"{factor_text(scored['bayes_factors'][leading]) if leading else 'none'} against barren "
-            "ground.",
+            "ground." + (f" {words}" if (words := _preference_words(compiled, scored)) else ""),
             f"For it over barren ground: {'; '.join(favour) or 'nothing'}.",
             f"For barren ground over it: {'; '.join(against) or 'nothing'}.",
             "",
@@ -1163,6 +1198,7 @@ def write_results(
                 for rank, key in enumerate(scored["ranked"], start=1)
             ],
             "leading_deposit_model": _leading(compiled, scored),
+            **_preference(compiled, scored),
             "leading_against_barren": dict(
                 zip(
                     ("for", "against"),
@@ -1206,6 +1242,7 @@ def write_results(
                 "top_weight": scored["probabilities"][scored["ranked"][0]],
                 "leading_deposit_model": _leading(compiled, scored),
                 "leading_bayes_factor": scored["bayes_factors"].get(_leading(compiled, scored)),
+                **_preference(compiled, scored),
                 "summary": _ranking_line(compiled, scored),
                 "dimensions": {
                     key: value

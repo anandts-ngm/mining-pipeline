@@ -999,14 +999,21 @@ def grade_intervals(
 ) -> pd.DataFrame:
     """Runs of bins where a cutoff is exceeded with at least ``probability``.
 
-    Each row reads "element above the cutoff from A to B m with probability p", with p the mean
-    exceedance over the run and its weakest bin beside it. A bin the composites do not inform
-    has no exceedance, so it never joins a run. The grade is continuous along the
-    plane of the element's range ellipsoid (the mineralised structure), so for a hole running in
+    A run is consecutive bins each at least ``probability`` likely to lie above the cutoff. It
+    states two things about that event, neither the chance that the whole run lies above the
+    cutoff, which needs the bins' joint distribution and lies between ``max(0, sum(p) - n + 1)``
+    and the least ``p`` (audit DRL-06): ``expected_share``, the share of the run's length
+    expected above the cutoff (each bin's chance weighted by its length), and
+    ``probability_min``, its least likely bin, the most the whole run can be. Its
+    ``expected_grade`` is the mean of the bins' expected grades weighted by their lengths, so a
+    short last bin counts for its own metres. A bin the composites do not inform has no
+    exceedance, so it never joins a run. The grade is taken as continuous along the plane of the
+    element's range ellipsoid (the mineralised structure), so for a hole running in
     ``direction`` (east, north, up) the crossing angle is the angle to that plane, its sine the
-    true-thickness factor and the run's length times that factor its true thickness. A straight
-    hole in that direction reaches each depth along it at that depth times the downward part of
-    the direction below its collar, given as the run's vertical depths.
+    true-thickness factor and the run's length times that factor its true thickness, a thickness
+    that holds only if the mineralisation follows that plane. A straight hole in that direction
+    reaches each depth along it at that depth times the downward part of the direction below its
+    collar, given as the run's vertical depths.
     """
 
     rows = []
@@ -1032,7 +1039,10 @@ def grade_intervals(
                     stop += 1
                 run = slice(index, stop + 1)
                 length = float(ends[stop] - starts[index])
-                mean_chance = float(chance[run].mean())
+                metres = ends[run] - starts[run]
+                share = float(metres @ chance[run] / metres.sum())
+                least = float(chance[run].min())
+                expected = grades[f"{element}_mean"].to_numpy(float)[run]
                 rows.append(
                     {
                         "element": element,
@@ -1043,11 +1053,9 @@ def grade_intervals(
                         "vertical_from_m": float(starts[index]) * downward,
                         "vertical_to_m": float(ends[stop]) * downward,
                         "length_m": length,
-                        "probability_mean": mean_chance,
-                        "probability_min": float(chance[run].min()),
-                        "expected_grade": float(
-                            grades[f"{element}_mean"].to_numpy(float)[run].mean()
-                        ),
+                        "expected_share": share,
+                        "probability_min": least,
+                        "expected_grade": float(metres @ expected / metres.sum()),
                         "crossing_angle_deg": angle,
                         "true_thickness_factor": factor,
                         "true_thickness_m": length * factor,
@@ -1060,7 +1068,8 @@ def grade_intervals(
                                 if math.isfinite(downward)
                                 else ""
                             )
-                            + f" with probability {mean_chance:.2f}"
+                            + f": expected share {share:.2f} of its length above, its least "
+                            f"likely bin {least:.2f}"
                         ),
                     }
                 )
@@ -1074,7 +1083,7 @@ def grade_intervals(
         "vertical_from_m",
         "vertical_to_m",
         "length_m",
-        "probability_mean",
+        "expected_share",
         "probability_min",
         "expected_grade",
         "crossing_angle_deg",

@@ -163,3 +163,18 @@ def test_string_depths_are_ordered_as_numbers_so_adjacent_intervals_do_not_overl
     table = composites(intervals, columns=["cu_pct"], length_m=12.0, minimum_coverage=0.5)
     assert table.iloc[0]["cu_pct"] == pytest.approx((1.0 * 8 + 2.0 * 2) / 10)
     assert table.iloc[0]["cu_pct_coverage"] == pytest.approx(10 / 12)
+
+
+def test_coded_spans_join_one_code_and_withhold_two():
+    from itertools import permutations
+
+    from mining_pipeline.core.drilling.drillholes import CONFLICT, coded_spans
+
+    rows = [(0.0, 0.7, "GD"), (0.0, 0.7, "SK"), (0.2, 0.9, "GD"), (1.0, 2.0, "SK")]
+    for order in permutations(rows):
+        assert coded_spans(order) == [
+            (0.0, 0.7, CONFLICT),
+            (0.7, 0.9, "GD"),
+            (1.0, 2.0, "SK"),
+        ]
+    assert coded_spans([(0.0, 1.0, "A"), (1.0, 2.0, "A"), (2.0, 2.0, "B")]) == [(0.0, 2.0, "A")]

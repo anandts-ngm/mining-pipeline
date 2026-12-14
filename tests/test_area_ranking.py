@@ -1130,3 +1130,40 @@ def test_a_run_s_near_miss_or_exploration_holes_are_not_counted_as_its_programme
     record = read_drill_run(drill).record
     assert record["programme_holes"] == 0
     assert record["drill_statement"].startswith("No target hole was designed")
+
+
+def test_the_prior_flag_is_read_from_the_weights_the_area_is_ranked_on():
+    """Audit RNK-01: a hole replacing an informative surface reading with an uninformative one
+    leaves weights near the priors, and the reverse moves them. The flag of the ranking follows
+    the weights it ranks on, its own divergence beside the surface's, each named."""
+
+    from mining_pipeline.core.interpretation import area_ranking as ranking
+    from mining_pipeline.engine.workflows.area_ranking import _drilled_divergence
+    from mining_pipeline.products.area_ranking_words import _on_prior, _prior_words
+
+    priors = {"porphyry": 0.25, "skarn": 0.25, "barren": 0.5}
+    informative = {"porphyry": 0.7, "skarn": 0.1, "barren": 0.2}
+    quiet = {"porphyry": 0.26, "skarn": 0.25, "barren": 0.49}
+    for surface, after in ((informative, quiet), (quiet, informative)):
+        kl, ceiling = ranking.divergence(surface, priors)
+        row = {
+            "kl_share_of_ceiling": kl / ceiling,
+            "rests_on_prior": ranking.rests_on_prior(kl, ceiling, 0.1),
+        }
+        drilled = _drilled_divergence(
+            {key: {"drilled_relative_weight": value} for key, value in after.items()}, priors, 0.1
+        )
+        expected, ceiling = ranking.divergence(after, priors)
+        assert drilled["drilled_kl_posterior_prior_nats"] == pytest.approx(expected)
+        assert drilled["drilled_rests_on_prior"] == (after is quiet)
+        assert row["rests_on_prior"] == (surface is quiet)
+        # Before drilling the area is ranked on the surface's weights and flagged by them.
+        assert _on_prior(row) == (surface is quiet)
+        assert _on_prior({**row, **drilled}) == (after is quiet)
+        english, _ = _prior_words({**row, **drilled})
+        assert english.startswith("after drilling, as ranked: ")
+        assert ("the surface's weights before it: rests mostly on the priors" in english) == (
+            surface is quiet
+        )
+    # Holes adding no reading leave the surface's divergence the only one.
+    assert _drilled_divergence({"porphyry": {"weight_change": 0.0}}, priors, 0.1) == {}

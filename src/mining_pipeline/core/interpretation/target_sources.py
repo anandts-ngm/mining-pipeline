@@ -383,14 +383,25 @@ def halo_values(
     ``weight``: a cell's reading is as well known as its own low value (judgement: how well the
     readings fix the nearby high is not carried over). Low ground lies close to high ground by
     the deposit evidence's own rule (``proximity.halo``), in three dimensions.
+
+    A high cell stands above the low level as well as at or above its own, as the deposit
+    evidence's high does (``geophysical_levels.magnetic_background``), so high and low ground
+    never share a cell. A model without contrast, whose two percentiles coincide on a plateau,
+    has no high and no halo; without this every cell of it was a high lying at no distance from
+    itself (audit DRL-04).
     """
 
     from mining_pipeline.core.interpretation.proximity import halo
 
     values = np.asarray(member.values, float)
     supported = np.asarray(member.supported, bool) & np.isfinite(values)
-    high = supported & (values >= _level(values, supported, high_percentile, ranked=ranked))
-    low = supported & (values <= _level(values, supported, low_percentile, ranked=ranked))
+    low_level = _level(values, supported, low_percentile, ranked=ranked)
+    high = (
+        supported
+        & (values >= _level(values, supported, high_percentile, ranked=ranked))
+        & (values > low_level)
+    )
+    low = supported & (values <= low_level)
     indicator = halo(cell_centres(grid), high, low, distance_m).astype(float)
     return GridMember(f"{member.label}:{label}", indicator, supported, weight=member.weight)
 
@@ -409,7 +420,14 @@ def host_rock_source(
     absence_reliability: float,
     groups: Sequence[str] | None = None,
 ) -> SourceModel:
-    """Permissive host per geological model: inside a host class or within reach of its contact."""
+    """Permissive host per geological model: inside a host class or within reach of its contact.
+
+    Each model speaks only where it classifies a cell: a negative class is unknown, so ground a
+    model leaves unclassified commits nothing in that model, whatever another model says there.
+    A model with no host cell has no contact anywhere, and its classified ground is non-host
+    ground like any other; the distance transform of a grid with no host would otherwise find a
+    contact at the grid's edge (audit DRL-05).
+    """
 
     from scipy import ndimage
 
@@ -418,10 +436,14 @@ def host_rock_source(
     def make(row: int):
         def build():
             host = np.isin(classes[row], np.asarray(host_classes))
-            distance = ndimage.distance_transform_edt(~host.reshape(grid.shape)) * grid.cell
-            present = support & (host | (distance.ravel() <= contact_distance_m))
+            seen = support & (np.asarray(classes[row]) >= 0)
+            if host.any():
+                distance = ndimage.distance_transform_edt(~host.reshape(grid.shape)) * grid.cell
+                present = seen & (host | (distance.ravel() <= contact_distance_m))
+            else:
+                present = np.zeros(host.shape, dtype=bool)
             target = np.where(present, reliability, 0.0)
-            against = np.where(support & ~present, absence_reliability, 0.0)
+            against = np.where(seen & ~present, absence_reliability, 0.0)
             return BeliefLayer(f"{name}:{labels[row]}", name, "volume", target, against)
 
         return build

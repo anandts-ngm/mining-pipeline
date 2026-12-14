@@ -601,11 +601,20 @@ def geology_source(
     contact_distance_m: float,
     spec: dict[str, Any],
 ) -> SourceModel:
-    """Permissive host per geological model, with the declared reliabilities."""
+    """Permissive host per geological model, with the declared reliabilities. Each model is
+    read on its own classified cells below ground (``host_rock_source``), and a host class the
+    logs' rules do not name is refused rather than left out."""
 
     from mining_pipeline.core.interpretation.target_sources import host_rock_source
 
     host_names = set(host_classes)
+    named = {rule.name for rule in holes.rules}
+    unknown = sorted(host_names - named)
+    if unknown:
+        raise ValueError(
+            f"geology.host_classes names {', '.join(unknown)}, which no rule of the logs "
+            f"classifies (the rules are {', '.join(sorted(named))})"
+        )
     host = [i for i, rule in enumerate(holes.rules) if rule.name in host_names]
     labels = [f"geology-{i:03d}" for i in range(len(geology["weights"]))]
     return host_rock_source(
@@ -615,7 +624,7 @@ def geology_source(
         labels,
         grid,
         host_classes=host,
-        supported=below & (geology["classes"][0] >= 0),
+        supported=below,
         contact_distance_m=float(contact_distance_m),
         reliability=float(spec["reliability"]),
         absence_reliability=float(spec["absence_reliability"]),

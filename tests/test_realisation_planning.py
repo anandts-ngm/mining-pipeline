@@ -374,7 +374,7 @@ def test_existing_holes_block_designs_that_pass_too_close():
         boundary=box(0, 0, 1000, 1000),
         rigs=RIGS,
         search=search,
-        existing=existing,
+        existing=[existing],
         seed=3,
     )
     assert len(designs)

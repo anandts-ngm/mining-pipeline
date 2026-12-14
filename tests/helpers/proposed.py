@@ -109,7 +109,8 @@ def drill_run(folder: Path, e: float, n: float, *, epsg: int, prefix: str = "TH"
                 "element": "Cu",
                 "cutoff": 0.1,
                 "unit": "%",
-                "probability_mean": 0.35,
+                "expected_share": 0.35,
+                "probability_min": 0.3,
                 "expected_grade": 0.08,
                 "statement": "test",
             }

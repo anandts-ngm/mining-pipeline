@@ -451,6 +451,59 @@ def test_a_hole_reports_where_a_cutoff_is_expected_and_its_true_thickness():
     assert run.probability_min >= 0.5
 
 
+def _bins(chances, grades, edges):
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "from_m": edges[:-1],
+            "to_m": edges[1:],
+            "Cu_p_above_1": chances,
+            "Cu_mean": grades,
+        }
+    )
+
+
+def test_a_run_says_its_expected_share_above_the_cutoff_not_a_probability_of_the_whole_run():
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    # Audit DRL-06: two bins 0.8 and 0.6 likely above the cutoff. That the whole run lies above
+    # it is between 0.4 and 0.6 likely, never their mean, 0.7; the run states the length-weighted
+    # share expected above it and its weakest bin, and the grade by length, so a short end bin
+    # counts for its own metres: 2 % over 10 m and 8 % over 2 m is 3 %, not 5 %.
+    models: Any = {
+        "Cu": SimpleNamespace(cutoffs=(1.0,), unit="%", model=SimpleNamespace(anisotropy=None))
+    }
+    runs = grade_intervals(
+        _bins([0.8, 0.6], [2.0, 8.0], np.array([0.0, 10.0, 12.0])), models, probability=0.5
+    )
+    (run,) = runs.itertuples()
+    assert run.expected_share == pytest.approx((0.8 * 10 + 0.6 * 2) / 12)
+    assert run.probability_min == pytest.approx(0.6)
+    assert run.expected_grade == pytest.approx(3.0)
+    assert "probability_mean" not in runs.columns
+    statement = cast(str, run.statement)
+    assert "with probability" not in statement
+    assert "expected share 0.77 of its length above, its least likely bin 0.60" in statement
+    # Equal bins: the share is the plain mean, and a single bin's share is its own chance.
+    (equal,) = grade_intervals(
+        _bins([0.8, 0.6], [2.0, 8.0], np.array([0.0, 2.0, 4.0])), models, probability=0.5
+    ).itertuples()
+    assert equal.expected_share == pytest.approx(0.7) and equal.expected_grade == pytest.approx(5.0)
+    (single,) = grade_intervals(
+        _bins([0.9, 0.1], [4.0, 0.5], np.array([0.0, 2.0, 4.0])), models, probability=0.5
+    ).itertuples()
+    assert single.expected_share == single.probability_min == pytest.approx(0.9)
+    # An uninformed bin between two informed ones breaks the run in two.
+    split = grade_intervals(
+        _bins([0.8, np.nan, 0.7], [2.0, np.nan, 3.0], np.array([0.0, 2.0, 4.0, 6.0])),
+        models,
+        probability=0.5,
+    )
+    assert split[["from_m", "to_m"]].to_numpy().tolist() == [[0.0, 2.0], [4.0, 6.0]]
+
+
 def test_an_inclined_hole_reports_vertical_depths_and_its_angle_to_the_vein():
     from mining_pipeline.core.drilling.trajectories import directions
 

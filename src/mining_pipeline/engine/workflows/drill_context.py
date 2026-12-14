@@ -230,7 +230,7 @@ def _site_flags(found, designs, *, limits=False, existing=None, named=()) -> lis
 
 
 def kept_apart(existing, chosen, search):
-    """``existing`` (sampled points of the paths a design keeps clear of) with the planned paths
+    """``existing`` (the paths a design keeps clear of, each a polyline) with the planned paths
     of ``chosen`` added, so the next ground's search keeps clear of the holes already proposed."""
 
     from mining_pipeline.core.drilling.planning import design_path
@@ -238,4 +238,4 @@ def kept_apart(existing, chosen, search):
     paths = [design_path(row, search) for row in chosen.to_dict("records")]
     if not paths:
         return existing
-    return np.concatenate([*([existing] if existing is not None else []), *paths])
+    return [*(existing or []), *paths]

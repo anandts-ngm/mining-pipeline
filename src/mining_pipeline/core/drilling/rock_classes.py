@@ -14,8 +14,9 @@ logarithm of each element's ratio to the first declared element. It is linear di
 analysis, each class a normal distribution with its own mean and the covariance pooled over
 the classes, the prior of a class its share of the composites it was learnt from.
 
-A composite of a logged hole takes the logged code that covers more than half of it; a code no
-class names (a dyke or a rock logged in one hole only) trains nothing, and what the classifier
+A composite of a logged hole takes the logged code that covers more than half of it, each code
+counted over the union of its intervals and a stretch logged with two codes given to neither
+(``drillholes.coded_spans``); a code no class names (a dyke or a rock logged in one hole only) trains nothing, and what the classifier
 calls those composites is reported, because a rock it never learnt is still given one of the
 classes it knows. Each logged hole is classified by a classifier learnt from the other logged
 holes only, so its comparison with its own log is a test on unseen core; a hole nobody logged is
@@ -148,10 +149,15 @@ def logged_codes(
             & table.to_m.notna()
             & table[source.column].notna()
         ]
-        # A sampling sheet's field duplicates repeat their sample's interval and code.
-        rows = rows.drop_duplicates(["from_m", "to_m"])
         codes = rows[source.column].map(_code)
         rows, codes = rows[codes != ""], codes[codes != ""]
+        # A sampling sheet's field duplicates repeat their sample's interval and code; two
+        # codes on one interval are a disagreement, kept for the labelling to withhold.
+        kept = ~pd.DataFrame(
+            {"from_m": rows.from_m.to_numpy(float), "to_m": rows.to_m.to_numpy(float),
+             "code": codes.to_numpy()}
+        ).duplicated().to_numpy()  # fmt: skip
+        rows, codes = rows[kept], codes[kept]
         if rows.empty:
             raise ValueError(f"{hole} has no {source.table} intervals to read its rock codes from")
         parts.append(
@@ -168,17 +174,32 @@ def logged_codes(
 
 
 def _label(composites: pd.DataFrame, codes: pd.DataFrame, spec: RockClassSpec) -> pd.DataFrame:
-    logged = []
+    """Each composite's logged code: the one whose stretches (``drillholes.coded_spans``) cover
+    more than half of it, with the metres of it logged with conflicting codes
+    (``logged_conflict_m``), which count for no code (audit ML-04)."""
+
+    from mining_pipeline.core.drilling.drillholes import CONFLICT, coded_spans
+
+    spans = {
+        str(hole): coded_spans(zip(own.from_m, own.to_m, own.code, strict=True))
+        for hole, own in codes.groupby("hole_id")
+    }
+    logged, conflict = [], []
     starts, ends = composites.from_m.to_numpy(float), composites.to_m.to_numpy(float)
     for hole, start, end in zip(composites.hole_id, starts, ends, strict=True):
-        own = codes[codes.hole_id == hole]
-        overlap = np.minimum(own.to_m.to_numpy(float), end)
-        overlap = np.clip(overlap - np.maximum(own.from_m.to_numpy(float), start), 0.0, None)
-        by_code = pd.Series(overlap).groupby(own.code.to_numpy()).sum()
-        covered = len(by_code) > 0 and float(by_code.max()) > (end - start) / 2
-        logged.append(str(by_code.idxmax()) if covered else "")
+        by_code: dict[str, float] = {}
+        for low, high, code in spans.get(str(hole), ()):
+            metres = min(high, end) - max(low, start)
+            if metres > 0:
+                by_code[code] = by_code.get(code, 0.0) + metres
+        disputed = by_code.pop(CONFLICT, 0.0)
+        best = max(by_code, key=lambda code: (by_code[code], code), default="")
+        logged.append(best if best and by_code[best] > (end - start) / 2 else "")
+        conflict.append(disputed)
     return composites.assign(
-        logged_code=logged, logged_class=[spec.class_of(code) if code else "" for code in logged]
+        logged_code=logged,
+        logged_class=[spec.class_of(code) if code else "" for code in logged],
+        logged_conflict_m=conflict,
     )
 
 
