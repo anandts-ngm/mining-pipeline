@@ -365,7 +365,8 @@ def _solve_models(
             checkpoint_dir,
             key,
             stage,
-            lambda: solve(
+            sizes={"model": count, "sensitivity": count, "predicted": len(dc_data.dobs)},
+            compute=lambda: solve(
                 sim,
                 dc_data,
                 mesh,
@@ -424,6 +425,7 @@ def _solve_models(
                 kind="dc",
                 population=doi_geometry.of("dc").core,
             ),
+            cells=count,
         )
         if settings.posterior_sd
         else None
@@ -602,7 +604,8 @@ def _fit_chargeability(
             checkpoint_dir,
             key,
             stage,
-            lambda: solve(
+            sizes={"model": count, "sensitivity": count, "predicted": len(eta_obs)},
+            compute=lambda: solve(
                 simulation,
                 ip_data,
                 mesh,
@@ -635,6 +638,7 @@ def _fit_chargeability(
                 kind="ip",
                 population=doi_geometry.of("ip").core,
             ),
+            cells=count,
         )
         if settings.posterior_sd
         else None
