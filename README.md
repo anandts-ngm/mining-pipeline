@@ -176,6 +176,7 @@ tests/                   the test suite
 tools/git-publish        the publishing script (below)
 tools/git-local-docs     carries the local-only documents into agent worktrees and back
 BACKLOG.md               planned work, open items and known gaps, by area
+ROADMAP.md               the week's work in hand, pointing to its backlog items
 ```
 
 ## Publishing
@@ -199,3 +200,6 @@ remote.
 
 `BACKLOG.md` lists the planned work, the open items and the known gaps of each area. An item
 is added when it is found and removed in the change that resolves it.
+
+`ROADMAP.md` lists the work in hand this week, in the owner's order, each line with its status
+and a pointer to its backlog item; a finished week moves to its Done section.

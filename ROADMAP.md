@@ -1,0 +1,72 @@
+# Roadmap
+
+The work in hand, week by week, in the owner's order. Each line names its status and points to its item in [BACKLOG.md](BACKLOG.md), which holds the detail: this file says what is being done and when, the backlog says what is open and why. A line leaves when its item is resolved; at the start of each week the finished week moves to Done and the new week is written.
+
+## This week: 14 to 20 December 2026
+
+### 1. The external audit's checkpoint 01, all 187 findings
+
+*In progress.* BACKLOG: Open items, External audit.
+
+Each finding is verified against current main and resolved in its own worktree, with a finding-by-finding register (`C:\MINING_PIPELINE_WORK\design\audit_13cc647d_resolution\tracking.csv`). Corrections and exact optimisations are merged after their tests. Numerical and scientific alternatives stay behind settings that are off by default until the owner approves each comparison.
+
+| Group | Findings | Status |
+|---|---|---|
+| Retention and run safety (REP) | 17 | in progress |
+| Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | in progress |
+| Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | in progress |
+| Geophysics (IP, MAG, RAD) | 26 | next, once the first three are merged |
+| Satellite and structure (SAT, STR) | 29 | next |
+| Numerics, geometry, statistics, performance and documents (NUM, GEO, STAT, PER, DOC) | 22 | next |
+| Evidence and drilling (HYP, MAP, DRL, ML, RNK) | 31 | next |
+| Validation and economics (VAL, ECO) | 23 | next |
+
+When every group is merged and the full suite passes, the code is committed, pushed and published to GitHub and GitLab (the owner's word of 14 December 2026).
+
+### 2. BT-1's field release made unambiguous
+
+*In progress; nothing of BT-1 goes to the field meanwhile.* BACKLOG: Open items, BT-1 is held from field use.
+
+- A check that refuses to record or publish a set whose products come from different designs.
+- Hole and trench names that stay unique across designs, with a crosswalk to the withdrawn ones.
+- Then the owner's decision on recording BT-1's products of 14 December 2026.
+
+### 3. Recording and publishing the rebuilds of 14 December 2026
+
+*Built and checked; waiting on the owner's word.* BACKLOG: Open items, the rebuilds of 14 December 2026.
+
+These rebuilds carry the source-map geology colours and Nudengiin Khar's final geology declaration: the three views, the licence projects and the area ranking. The views passed their Chrome check on 14 December 2026, with no page errors and an opening time of 1.3 to 2.6 s.
+
+### 4. The incomplete sealed run `nu-scene-fixes-20261212-r1`
+
+*Waiting on the owner's choice.* BACKLOG: Open items.
+
+The choices are to leave it marked incomplete, to delete it as superseded, or to restore byte-identical copies.
+
+### 5. A glossary of terms
+
+*Stage 1 in progress.* The owner's decision of 14 December 2026.
+
+One source, in English and Mongolian, covers the terms the 3-D view and the packages show: for each, what it is, why it matters and what it does not mean.
+- Stage 1: the content, its loader and a test that keeps the glossary in step with the screen.
+- Stage 2: the view's hover meanings and its Glossary panel, and each package's "Terms used" page. It follows once the audit's release group has merged its changes to the view.
+- A company geologist reviews the drafted wording before it is published.
+
+### 6. Decisions waiting on the owner from earlier work
+
+*Waiting on the owner.* Each has its item in BACKLOG.
+
+- The one-reading-per-place rule and the other external-review settings.
+- The reasons recorded for Nudengiin Khar's unscored magnetic models.
+- pXRF control gating.
+- Trench and survey prices.
+- The "evidence score" naming.
+- Crossings by type.
+- Terrain-aware reduction to the pole.
+- The faint colours on the deposit maps' page 04.
+- The naming of cut pieces.
+- Coincidence volumes.
+
+## Done
+
+Finished weeks move here, one line per item, with the commit or run that closed it.
