@@ -27,6 +27,7 @@ __all__ = [
     "PRESENCE_BASIS",
     "STABILITY_BASIS",
     "attitude_change",
+    "axial_change",
     "compared_region",
     "marked_absent",
     "matched_region",
@@ -171,9 +172,9 @@ def attitude_change(base: Mapping[str, Any], variant: Mapping[str, Any]) -> dict
             float(variant["long_axis_plunge_deg"]) - float(base["long_axis_plunge_deg"])
         )
     found["dip_change_deg"] = quantity_change(base.get("dip_deg"), variant.get("dip_deg"))
-    turn = quantity_change(base.get("strike_deg"), variant.get("strike_deg"))
+    turn = axial_change(base.get("strike_deg"), variant.get("strike_deg"))
     if found["dip_change_deg"] is not None and turn is not None:
-        found["strike_change_deg"] = min(turn % 180.0, 180.0 - turn % 180.0)
+        found["strike_change_deg"] = turn
     else:
         found["dip_change_deg"] = None
     return found
@@ -184,6 +185,14 @@ def quantity_change(before: Any, after: Any) -> float | None:
 
     first, second = _finite(before), _finite(after)
     return abs(second - first) if first is not None and second is not None else None
+
+
+def axial_change(before: Any, after: Any) -> float | None:
+    """How far a bearing taken as a line turned, 0 to 90 degrees (10 and 190 degrees are the
+    same line, and 170 lies 20 from 10), ``None`` where either bearing is missing."""
+
+    turn = quantity_change(before, after)
+    return None if turn is None else min(turn % 180.0, 180.0 - turn % 180.0)
 
 
 def tested_variants(variants: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:

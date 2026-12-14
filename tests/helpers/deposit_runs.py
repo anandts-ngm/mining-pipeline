@@ -129,6 +129,7 @@ def hypotheses_run(
     selected=None,
     cells=None,
     project: str = "Test licence",
+    models=None,
 ) -> Path:
     """A deposit-hypotheses run of ``targets`` (``(kind, name, area, polygon, top, base,
     {evidence: levels})``), written by the operation's own product writer, with the operation
@@ -136,11 +137,14 @@ def hypotheses_run(
     drawn for and the levels that implies; what it shows of that kind is scored given them, as
     the operation scores it. ``cells`` gives a body its own cells, by name: the cell centres
     (easting, northing, elevation), their size and, optionally, each centre's depth below
-    ground; a body it does not name has none. ``project`` names the licence the run records."""
+    ground; a body it does not name has none. ``project`` names the licence the run records.
+    ``models`` gives a body, by name, the method and model key the operation records for the
+    model it drew the body from; a body it does not name has the method ``test`` and none."""
 
     from mining_pipeline.core.interpretation.evidence_inputs import Target
 
     held = cells or {}
+    recorded = models or {}
     return _scored_run(
         folder,
         licence_path,
@@ -154,7 +158,9 @@ def hypotheses_run(
                     polygon,
                     top,
                     base,
-                    {"method": "test"},
+                    dict(zip(("method", "model"), recorded[name], strict=True))
+                    if name in recorded
+                    else {"method": "test"},
                     points=held[name][0] if name in held else None,
                     cell_m=held[name][1] if name in held else 0.0,
                     selected=(selected or {}).get(name, {}),

@@ -149,17 +149,7 @@ def _read(path: str | Path | None, workflow: str, base: Path | None = None) -> S
     if path is None:
         return None
     folder = Path(path) if base is None or Path(path).is_absolute() else base / path
-    run = read_sealed_run(folder)
-    if run.workflow != workflow:
-        raise ValueError(f"{run.run_id} is a {run.workflow} run, not a {workflow} run")
-    return run
-
-
-def _scientific(run: SealedRun) -> Path:
-    phases = [phase.phase_id for phase in run.manifest.phases]
-    if len(phases) != 1:
-        raise ValueError(f"{run.run_id} ran {len(phases)} phases; one is expected")
-    return run.path / "phases" / phases[0] / "scientific"
+    return read_sealed_run(folder, workflow)
 
 
 def _facts(folder: Path) -> dict[str, Any]:
@@ -279,7 +269,7 @@ def _role(holes: list[str], roles: Roles) -> str:
 def _maps_series(run: SealedRun, roles: Roles, cost: bool) -> tuple[list[card.Series], dict]:
     """The deposit maps' drilled places, one series per tested model and score."""
 
-    folder = _scientific(run)
+    folder = run.scientific
     record = json.loads((folder / "Deposit_Maps.json").read_text("utf-8"))
     test = record.get("validation") or {}
     places = test.get("places") or []
@@ -353,13 +343,13 @@ def _maps_series(run: SealedRun, roles: Roles, cost: bool) -> tuple[list[card.Se
 def _check(run: SealedRun):
     from mining_pipeline.products.deposit_check import read_results
 
-    return read_results(_scientific(run))
+    return read_results(run.scientific)
 
 
 def _hypotheses(run: SealedRun):
     from mining_pipeline.products.deposit_hypotheses import read_results
 
-    return read_results(_scientific(run))
+    return read_results(run.scientific)
 
 
 def _hole_areas(check) -> dict[str, str]:
@@ -382,7 +372,7 @@ def _area_series(
             "made on the hypotheses run"
         )
     areas = _hole_areas(checked)
-    known = _date(_database(_scientific(check))[0].manifest.started_at)
+    known = _date(_database(check.scientific)[0].manifest.started_at)
     started = _date(hypotheses.manifest.started_at)
     retrospective = known is None or started is None or started > known
     table = run.rankings[run.rankings["kind"] == "area"]
@@ -469,7 +459,7 @@ def _check_series(
     hole showed, scored by the probability the prediction gave the level shown."""
 
     checked = _check(check)
-    folder = _scientific(check)
+    folder = check.scientific
     table = checked.table("evidence_verdicts")
     campaigns = dict(zip(checked.verdicts["hole_id"].astype(str),
                          checked.verdicts["campaign"].astype(str), strict=False))  # fmt: skip
@@ -592,11 +582,11 @@ def _leakage(side: Side) -> list[str]:
     for run in (side.maps, side.hypotheses):
         if run is None:
             continue
-        folder = _scientific(run)
+        folder = run.scientific
         labels = side.check or side.maps
         if labels is None:
             continue
-        database = dict(_inputs(_facts(_scientific(labels)))).get("database_run")
+        database = dict(_inputs(_facts(labels.scientific))).get("database_run")
         if database is None:
             continue
         lineage, unread = _lineage(folder)

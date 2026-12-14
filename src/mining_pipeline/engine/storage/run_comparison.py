@@ -147,6 +147,15 @@ class SealedRun:
     def file(self, relative: str) -> Path:
         return self.path / relative
 
+    @property
+    def scientific(self) -> Path:
+        """The scientific folder of the one phase an operation run seals."""
+
+        phases = [phase.phase_id for phase in self.manifest.phases]
+        if len(phases) != 1:
+            raise ValueError(f"{self.run_id} ran {len(phases)} phases; one is expected")
+        return self.path / "phases" / phases[0] / "scientific"
+
 
 def run_path(text: str, new_run: Path) -> Path:
     """The run folder ``text`` names: a folder, else a run id in the runs root of ``new_run``."""
@@ -157,8 +166,9 @@ def run_path(text: str, new_run: Path) -> Path:
     return Path(os.path.abspath(new_run)).parent / text
 
 
-def read_sealed_run(path: Path) -> SealedRun:
-    """The run at ``path``, its seals verified; it must have finished with every phase sealed."""
+def read_sealed_run(path: Path, workflow: str | None = None) -> SealedRun:
+    """The run at ``path``, its seals verified; it must have finished with every phase sealed
+    and, where ``workflow`` is given, be a run of that operation."""
 
     path = Path(os.path.abspath(path))
     if not is_run_folder(path):
@@ -172,7 +182,10 @@ def read_sealed_run(path: Path) -> SealedRun:
             "outputs to compare"
         )
     files = {item.path: item for phase in manifest.phases for item in phase.sealed_files}
-    return SealedRun(folder, manifest, files)
+    run = SealedRun(folder, manifest, files)
+    if workflow is not None and run.workflow != workflow:
+        raise ValueError(f"{run.run_id} is a {run.workflow} run, not a {workflow} run")
+    return run
 
 
 @dataclass(frozen=True)
@@ -494,12 +507,13 @@ def default_output(comparison: RunComparison, now: datetime | None = None) -> Pa
     return comparison.new.folder.runs_root.parent / "comparisons" / name
 
 
-def prepare_output(comparison: RunComparison, folder: Path) -> Path:
-    """``folder``, made: never inside either run, and new or empty, so no report is replaced."""
+def prepare_output(runs: Iterable[SealedRun], folder: Path) -> Path:
+    """``folder``, made: never inside any of ``runs``, and new or empty, so no report is
+    replaced."""
 
     folder = Path(os.path.abspath(folder))
     key = comparison_key(str(folder)) or str(folder)
-    for run in (comparison.old, comparison.new):
+    for run in runs:
         inside = comparison_key(str(run.path)) or str(run.path)
         if key == inside or key.startswith(inside.rstrip(os.sep) + os.sep):
             raise ValueError(f"{folder} lies inside run {run.run_id}; a run is never written to")
@@ -1067,7 +1081,7 @@ def write_report(comparison: RunComparison, folder: Path) -> dict[str, Path]:
     """``comparison.md`` (the summary) and ``comparison.csv`` (every compared quantity) in
     ``folder``, made by ``prepare_output``."""
 
-    folder = prepare_output(comparison, folder)
+    folder = prepare_output((comparison.old, comparison.new), folder)
     written = {"summary": folder / "comparison.md", "table": folder / "comparison.csv"}
     atomic_bytes(written["summary"], summary(comparison).encode("utf-8"))
     atomic_bytes(written["table"], _csv(comparison).encode("utf-8"))
