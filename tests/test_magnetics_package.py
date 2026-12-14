@@ -245,6 +245,7 @@ def test_the_package_draws_every_grid_of_the_run_and_the_best_covered_block_of_e
         "Flown_Euler",
         "Methods",
         "Sources",
+        "Terms_Used",
     ]
     areas = {item["name"]: item for item in facts["detail_areas"]}
     assert (areas["Walked"]["block_id"], areas["Flown"]["block_id"]) == ("GROUND-B01", "MAG-B01")
@@ -432,7 +433,7 @@ def test_the_package_writes_every_vector_and_grid_its_sheets_draw(tmp_path):
             )
     sources = pd.read_csv(folder / f"{stem}_Sources.csv")
     assert sources.read_by_run.tolist() == ["syn-mag-r1"]
-    assert [page["sheet"] for page in facts["pages"]][-2:] == ["Methods", "Sources"]
+    assert [page["sheet"] for page in facts["pages"]][-3:] == ["Methods", "Sources", "Terms_Used"]
 
 
 def test_table_1_gathers_the_runs_survey_corrections_and_gridding_under_their_criteria(

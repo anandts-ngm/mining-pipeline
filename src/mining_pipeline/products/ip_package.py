@@ -384,12 +384,17 @@ def write_package(
         ]
         ordered += _area_notes(context, area, ids)
         ordered += [sheet for sheet in own if sheet not in ordered]
-        # An area's notes are drawn for its document alone, so their footer names it, not a PNG.
+        # An area's notes are drawn for its document alone, and so is the "Terms used" page
+        # write_document ends it with (the terms its own pages print), so their footer names the
+        # document, not a PNG; the package's own terms page shares that page's name.
+        own = {sheet.name for sheet in [*ordered, *closing]}
         sheet_package.write_document(
             [*ordered, *closing],
             path,
             title=f"{project}: {drawn}, {area}",
-            footer=lambda sheet, name=path.name: footer(files.get(sheet.name, name)),
+            footer=lambda sheet, name=path.name, own=own: footer(
+                files.get(sheet.name, name) if sheet.name in own else name
+            ),
         )
     facts = _facts(context, pdf_path, area_paths, list(files.values()))
     if background is not None:

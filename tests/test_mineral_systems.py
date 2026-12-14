@@ -664,6 +664,7 @@ def test_the_package_draws_every_sheet_into_one_pdf(tmp_path, monkeypatch):
         "Zones",
         "Methods",
         "Sources",
+        "Terms_Used",
     ]
     folder = drawn / facts["folder"]
     assert facts["pdf"] == "Test_Mineral_Systems.pdf"

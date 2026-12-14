@@ -454,8 +454,9 @@ def _check_package(package: Path, spec: Path) -> None:
     summary = json.loads((package.parent / "Model_Check_Summary.json").read_text(encoding="utf-8"))
     assert facts == summary
     sheets = [page["sheet"] for page in facts["pages"]]
-    # The hole no model reaches has no sheet; the report closes with its Methods and Sources.
-    assert sheets == ["Summary", "Hole_H1", "Methods", "Sources"]
+    # The hole no model reaches has no sheet; the report closes with its Methods and Sources and
+    # the terms its pages print.
+    assert sheets == ["Summary", "Hole_H1", "Methods", "Sources", "Terms_Used"]
     index = json.loads((package / "Test_Model_Check_Index.json").read_text(encoding="utf-8"))
     roles = {item["file"]: item["role"] for item in index["outputs"]}
     assert roles["Test_Model_Check.gpkg"] == "layers"

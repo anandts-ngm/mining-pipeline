@@ -640,6 +640,7 @@ def test_the_package_draws_the_database_and_a_strip_log_only_of_holes_with_recor
         "Core_pXRF",
         "Methods",
         "Sources",
+        "Terms_Used",
     ]
     _assert_standard_outputs(root / "drawn" / "package", database)
     features = pd.read_csv(database / "csv" / "Log_Features.csv")

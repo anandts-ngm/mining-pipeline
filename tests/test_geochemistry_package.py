@@ -117,7 +117,7 @@ def test_the_package_draws_each_population_as_its_run_wrote_it(tmp_path):
     )
     sheets = [page["sheet"] for page in facts["pages"]]
     assert sheets[:4] == ["Summary", "Levels", "Suites", "Plan"]
-    assert sheets[-2:] == ["Methods", "Sources"]
+    assert sheets[-3:] == ["Methods", "Sources", "Terms_Used"]
     assert facts["levels_drawn"] == "runs' fences"
     # A population's elements as small panels on one sheet, then its controls.
     soil = [sheet for sheet in sheets if sheet.startswith("assay_soil_")]
@@ -247,11 +247,12 @@ def test_the_package_gathers_what_its_runs_record_under_each_criterion_of_table_
     table = _table1(package)
     assert list(dict.fromkeys(table.criterion)) == [name for _, name in table1.CRITERIA]
     assert _roles(package)["Test_Geochemistry_Package_JORC_Table1.csv"] == "jorc table 1"
-    # The table is a file of its own, not sheets of the PDF, which closes with Methods and Sources.
+    # The table is a file of its own, not sheets of the PDF, which closes with Methods and Sources
+    # and the terms its pages print.
     facts = json.loads((package / "Test_Geochemistry_Package_Facts.json").read_text("utf-8"))
     sheets = [page["sheet"] for page in facts["pages"]]
     assert not any(sheet.startswith("Table1") for sheet in sheets)
-    assert sheets[-2:] == ["Methods", "Sources"]
+    assert sheets[-3:] == ["Methods", "Sources", "Terms_Used"]
     # Each population's own records: its samples and register, its controls by material with
     # their verdicts, each batch's status, the laboratory's methods and the pXRF's insertions.
     sampling = _held(table, table1.SAMPLING)
@@ -808,9 +809,10 @@ def test_a_zonation_run_is_drawn_as_a_section_of_the_package(tmp_path, monkeypat
         "Zonation_Summary", "Zonation_soil_Index", "Zonation_soil_Cu_Zn",
         "Zonation_soil_Cu_Zn_Variance", "Zonation_soil_Zn_Pb", "Zonation_soil_Zn_Pb_Variance",
     ]  # fmt: skip
-    # The section follows the populations and the report still closes with its sources.
+    # The section follows the populations and the report still closes with its sources and the
+    # terms its pages print.
     assert sheets.index("Zonation_Summary") > sheets.index("Plan")
-    assert sheets[-2:] == ["Methods", "Sources"]
+    assert sheets[-3:] == ["Methods", "Sources", "Terms_Used"]
     assert facts["zonation"]["surfaces"] == {"soil": ["Cu_Zn", "Zn_Pb"]}
     # Every map and inset takes its whole panel, whatever the shape of the population's grid,
     # and every page is A4 landscape.

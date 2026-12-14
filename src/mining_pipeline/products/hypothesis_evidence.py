@@ -16,7 +16,7 @@ the run's records (``HypothesesRun.observations``) and scored again by the one s
 sensitivities, which change what is scored and never how. Bodies are anomaly bodies of
 inversion models and their rankings exploration results under the JORC Code (2012): the text
 names explanations a body's evidence favours, never what a body is
-(``hypothesis_evidence_pages.check_wording``).
+(``jorc_words.check_wording``).
 """
 
 from __future__ import annotations

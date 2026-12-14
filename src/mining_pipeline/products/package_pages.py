@@ -9,7 +9,6 @@ import textwrap
 import matplotlib.pyplot as plt
 
 from mining_pipeline.products import package_frame as frame
-from mining_pipeline.products.drill_package_sections import A4L
 from mining_pipeline.products.map_sheets import fit_width
 
 __all__ = ["fitted_text_page", "table_pages", "text_page", "text_pages"]
@@ -22,7 +21,7 @@ FOLD_SHARE = 0.15
 
 
 def text_page(title: str, lines: list[str], size: float = 7.4):
-    fig = plt.figure(figsize=A4L)
+    fig = plt.figure(figsize=frame.PAGE)
     heading = fig.text(frame.LEFT, frame.TOP, title, fontsize=frame.HEADING_SIZE,
                        fontweight="bold", va="top")  # fmt: skip
     fit_width(fig, heading, right=frame.RIGHT, smallest=8.0)
@@ -57,7 +56,7 @@ def text_pages(title: str, lines: list[str], per_page: int = 58, size: float = 7
     ]
 
 
-def table_pages(title, columns, rows, size=5.8, figsize=A4L, subtitle="") -> list:
+def table_pages(title, columns, rows, size=5.8, figsize=frame.PAGE, subtitle="") -> list:
     """A table drawn as text in columns, each cell wrapped to its column; rows run on to further
     pages. The columns' widths are shares of the page's width between its margins, so a table
     runs from the left margin to the right whatever its widths add up to."""

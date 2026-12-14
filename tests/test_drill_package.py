@@ -334,8 +334,12 @@ def test_a_programme_is_drawn_from_the_runs_own_tables(tmp_path):
     # The soil statement counts the stations converted from pXRF.
     assert "pXRF converted to the laboratory scale" in " ".join(first["expect"])
     assert any("galena" in line or "chalcopyrite" in line for line in first["expect"])
-    # The report closes with the Methods and Sources sheets.
-    assert facts["pages"][-2:] == ["Test_Area_Methods.png", "Test_Area_Sources.png"]
+    # The report closes with the Methods and Sources sheets, then the terms its pages print.
+    assert facts["pages"][-3:] == [
+        "Test_Area_Methods.png",
+        "Test_Area_Sources.png",
+        "Test_Area_Terms_Used.png",
+    ]
     layers = set(" ".join(facts["geopackage_layers"]).split())
     assert {"collars", "traces", "survey_10m", "target_footprints", "historical_holes"} <= layers
     assert {"soil_stations", "analysis_extent"} <= layers

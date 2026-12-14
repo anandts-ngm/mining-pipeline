@@ -45,7 +45,7 @@ The choices are to leave it marked incomplete, to delete it as superseded, or to
 
 ### 5. A glossary of terms
 
-*Stage 1 merged (43133ef1: 64 draft terms, loader and coverage test); stage 2, the view and packages, in progress.* The owner's decision of 14 December 2026.
+*Stage 1 merged (43133ef1: 64 draft terms, loader and coverage test); stage 2 built: the view's hover meanings, label links and Glossary panel, and each package's "Terms used" page. Each view and package shows it from its next build, the owner's operation.* The owner's decision of 14 December 2026.
 
 One source, in English and Mongolian, covers the terms the 3-D view and the packages show: for each, what it is, why it matters and what it does not mean.
 - Stage 1: the content, its loader and a test that keeps the glossary in step with the screen.

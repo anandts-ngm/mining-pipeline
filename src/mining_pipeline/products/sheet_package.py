@@ -4,7 +4,8 @@ The magnetics, DC/IP, drillhole, mineral-system and drill design packages are ea
 named sheets. Every sheet is drawn once, given its footer, written as a PNG and added to the
 package's PDF, and the package's facts list the pages. Keeping that loop here keeps the packages
 writing their files alike; what a sheet shows stays with its product. Nothing here computes a
-scientific quantity.
+scientific quantity. Every package and document ends with the "Terms used" page
+(``products.terms_page``): the glossary's explanation of each term its other pages print.
 
 A map page (:func:`map_page`, :func:`side_column`) is the one layout of a map: the map large on
 the left and a column on its right holding the colour bar, the key, the north arrow and the
@@ -46,6 +47,7 @@ __all__ = [
     "side_column",
     "to_aspect",
     "to_panel",
+    "drawn_text",
     "write_document",
     "write_sheets",
 ]
@@ -387,17 +389,24 @@ UNREADABLE: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+def drawn_text(figure) -> list[str]:
+    """Every piece of text drawn on ``figure`` and shown."""
+
+    from matplotlib.text import Text
+
+    return [
+        text
+        for artist in figure.findobj(Text)
+        if artist.get_visible() and (text := artist.get_text())
+    ]
+
+
 def unreadable_text(figure) -> list[str]:
     """Every piece of text drawn on ``figure`` that prints what :data:`UNREADABLE` forbids,
     each with what it is."""
 
-    from matplotlib.text import Text
-
     found = []
-    for artist in figure.findobj(Text):
-        text = artist.get_text()
-        if not text or not artist.get_visible():
-            continue
+    for text in drawn_text(figure):
         for pattern, meaning in UNREADABLE:
             hit = pattern.search(text)
             if hit is not None:
@@ -454,8 +463,9 @@ def write_sheets(
 
     ``footer`` gives a sheet's footer from its PNG's file name; ``describe`` adds what a page
     record should carry beyond its number, sheet and file, read right after the sheet is drawn.
-    The PDF replaces the earlier one only once every page is drawn. Returns one record per page,
-    in order.
+    The "Terms used" pages follow the sheets (:func:`_with_terms`), recorded without ``describe``,
+    which describes the caller's own sheets. The PDF replaces the earlier one only once every page
+    is drawn. Returns one record per page, in order.
     """
 
     from matplotlib.backends.backend_pdf import PdfPages
@@ -463,22 +473,37 @@ def write_sheets(
     pages: list[dict[str, Any]] = []
     document = io.BytesIO()
     with PdfPages(document, metadata={"Title": title} if title else None) as pdf:
-        for index, sheet in enumerate(sheets, start=1):
+        for index, (sheet, figure, own) in enumerate(_with_terms(sheets), start=1):
             destination = folder / file_name(index, sheet)
-            figure = sheet.draw()
             try:
                 if footer is not None:
                     map_sheets.footer(figure, footer(destination.name))
                 save_sheet(figure, destination, dpi=dpi)
                 pdf.savefig(figure, dpi=dpi)
                 record = {"page": index, "sheet": sheet.name, "file": destination.name}
-                if describe is not None:
+                if describe is not None and own:
                     record.update(describe(sheet))
                 pages.append(record)
             finally:
                 _release(figure)
     atomic_bytes(pdf_path, document.getvalue())
     return pages
+
+
+def _with_terms(sheets: Sequence[Sheet]):
+    """Each sheet with its figure, drawn as it is reached, and True; then the "Terms used" pages
+    for the terms the sheets' text uses (``terms_page.sheets``), each with False, so every package
+    ends with them. The text is read before the figure is handed on, since the caller frees it."""
+
+    from mining_pipeline.products import terms_page
+
+    texts: list[str] = []
+    for sheet in sheets:
+        figure = sheet.draw()
+        texts += drawn_text(figure)
+        yield sheet, figure, True
+    for sheet in terms_page.sheets(texts):
+        yield sheet, sheet.draw(), False
 
 
 def write_document(
@@ -490,14 +515,14 @@ def write_document(
     dpi: int = map_sheets.SHEET_DPI,
 ) -> None:
     """A PDF of ``sheets`` drawn again, for a document that gathers some of a package's
-    sheets in its own order, its images at ``dpi`` as :func:`write_sheets` draws them."""
+    sheets in its own order, its images at ``dpi`` as :func:`write_sheets` draws them, and
+    ending as it does with the "Terms used" pages."""
 
     from matplotlib.backends.backend_pdf import PdfPages
 
     document = io.BytesIO()
     with PdfPages(document, metadata={"Title": title} if title else None) as pdf:
-        for sheet in sheets:
-            figure = sheet.draw()
+        for sheet, figure, _own in _with_terms(sheets):
             try:
                 if footer is not None:
                     map_sheets.footer(figure, footer(sheet))

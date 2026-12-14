@@ -234,7 +234,7 @@ def test_a_variant_no_run_scored_reads_not_tested(packaged):
 
 
 def test_the_pages_never_call_a_body_what_the_jorc_code_reserves():
-    from mining_pipeline.products.hypothesis_evidence_pages import check_wording
+    from mining_pipeline.products.jorc_words import check_wording
 
     check_wording(
         "Leading deposit model porphyry Mo; deposit-hypotheses run; deposit:run:IP3D-01; "

@@ -86,7 +86,10 @@ def test_a_trench_package_draws_the_runs_trenches_apart_from_its_holes(tmp_path,
         "Test_Area_Trench_TR-01_Sheet.png",
     ]
     assert facts["pages"][6] == "Test_Area_Trench_Methods.png"
-    assert facts["pages"][-1] == "Test_Area_Trench_Sources.png"
+    assert facts["pages"][-2:] == [
+        "Test_Area_Trench_Sources.png",
+        "Test_Area_Trench_Terms_Used.png",
+    ]
     assert facts["drill_package"] == {
         "package": "Test_Area_Drill_Design_Package",
         "holes": ["AR-01", "AR-02"],
@@ -549,6 +552,7 @@ def test_a_run_that_designed_no_trench_gets_a_short_package_saying_why(tmp_path)
         "Test_Area_No_Trench.png",
         "Test_Area_Trench_Methods.png",
         "Test_Area_Trench_Sources.png",
+        "Test_Area_Trench_Terms_Used.png",
     ]
     assert any(line.startswith(f"No trench: {why['statement']}") for line in facts["methods"])
     assert not (package / "tables").exists() or not list((package / "tables").glob("*"))

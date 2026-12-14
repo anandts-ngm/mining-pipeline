@@ -353,6 +353,7 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         "Area_A_Plan.png",
         "Methods.png",
         "Sources.png",
+        "Terms_Used.png",
     ]
     # Table 1 is a file of its own beside the PDF, not sheets of it.
     assert (out / "package" / "Test_licence_IP_Package_JORC_Table1.csv").is_file()
@@ -361,7 +362,7 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
     # The area's own document opens with its plan, then its own notes to the line pages, drawn
     # for it alone and of its line alone (Altan Jim's held all the licence's lines, documents
     # audit of 5 December 2026), then its lines' sheets, one line a page, and closes with the
-    # package's Methods and Sources.
+    # package's Methods and Sources and the terms its own pages print, which name the document.
     document = facts["area_pdfs"]["Area A"]
     area = [
         page.extract_text().replace(" ", "") for page in PdfReader(out / "package" / document).pages
@@ -371,7 +372,8 @@ def test_a_package_draws_every_line_of_its_runs(tmp_path):
         document,
         pages[5],
         pages[6],
-        *pages[10:],
+        *pages[10:12],
+        document,
     ]
     package_notes = PdfReader(out / "package" / facts["pdf"]).pages[4].extract_text()
     assert "L2" in package_notes.replace(" ", "")
@@ -446,9 +448,13 @@ def test_a_package_writes_the_standard_outputs_beside_its_sheets(tmp_path):
     sources = pd.read_csv(package / "Test_licence_IP_Package_Sources.csv").fillna("")
     assert any(path.endswith("licence.gpkg") for path in sources.path)
 
-    # Every page closes the same way: Methods, then Sources.
+    # Every package closes the same way: Methods, then Sources, then the terms its pages print.
     pages = _facts(out)["pages"]
-    assert [page.split("_", 3)[-1] for page in pages[-2:]] == ["Methods.png", "Sources.png"]
+    assert [page.split("_", 3)[-1] for page in pages[-3:]] == [
+        "Methods.png",
+        "Sources.png",
+        "Terms_Used.png",
+    ]
 
 
 def test_table_1_gathers_each_lines_array_readings_fits_and_the_3d_model(tmp_path):

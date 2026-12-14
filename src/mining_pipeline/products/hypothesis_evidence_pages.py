@@ -4,8 +4,8 @@ sensitivities and variants, the context map, what would separate the leading mod
 provenance and limitations and the appendix, each a ``sheet_package.Sheet``. They draw the
 account (``BodyAccount``) and compute nothing the run did not record or its scorer give. The
 words every page shares are held here too: the families' titles, what an observation says of
-one model against another (:func:`stance`) and the JORC Code's reserved words
-(:func:`check_wording`), which every page is checked against (:func:`checked`).
+one model against another (:func:`stance`); every page is checked against the JORC Code's
+reserved words (``jorc_words.check_wording``, :func:`checked`).
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from mining_pipeline.core.interpretation import evidence_account as account_of
 from mining_pipeline.core.interpretation import evidence_contract as contract
 from mining_pipeline.core.interpretation.deposit_bands import TIE, evidence_band, glow_band
 from mining_pipeline.products import map_sheets
+from mining_pipeline.products.jorc_words import check_wording
 
 if TYPE_CHECKING:
     from mining_pipeline.products.hypothesis_evidence import BodyAccount
@@ -33,7 +34,6 @@ __all__ = [
     "FOOTER",
     "NOT_TESTED",
     "STANCES",
-    "check_wording",
     "checked",
     "family_rows",
     "matrix_rows",
@@ -66,17 +66,6 @@ FAMILY_TITLES = {
 STANCES = ("supports", "contradicts", "inconclusive", "unobserved", "set aside", "unknown")
 #: How a sensitivity the run's records cannot answer is reported, never as a result.
 NOT_TESTED = "not tested"
-#: The words no page may use of a body: it is an anomaly body of an inversion model and its
-#: ranking an exploration result (JORC Code 2012, clauses 18 and 19), not a deposit,
-#: mineralisation, an orebody, a resource, a reserve or an Exploration Target. ``deposit`` is
-#: allowed only as part of the name of the method (``deposit model``, ``deposit hypotheses``,
-#: ``deposit type``, ``deposit-check``) and of a body's reference (``deposit:<run>:<body>``).
-FORBIDDEN = re.compile(
-    r"\b(?:ore\s*bod(?:y|ies)|ores?|mineralis(?:ation|ed)|mineraliz(?:ation|ed)|resources?|"
-    r"reserves?|exploration\s+targets?|deposits?(?!\s*[- ]?(?:models?|hypothes[ie]s|types?|"
-    r"check|bands?)\b|:))\b",
-    re.IGNORECASE,
-)
 
 
 def stance(item: contract.Observation, factor: float | None) -> str:
@@ -92,15 +81,6 @@ def stance(item: contract.Observation, factor: float | None) -> str:
     if math.isclose(factor, 1.0, rel_tol=TIE):
         return "inconclusive"
     return "supports" if factor > 1.0 else "contradicts"
-
-
-def check_wording(text: str, name: str) -> None:
-    """Refuse a page whose text says what a body is beyond an anomaly body and its ranked
-    explanations (:data:`FORBIDDEN`), naming the page and the words."""
-
-    found = sorted({hit.group(0) for hit in FORBIDDEN.finditer(text)})
-    if found:
-        raise ValueError(f"{name} uses words the JORC Code reserves: {', '.join(found)}")
 
 
 def model_name(result: BodyAccount, key: str | None) -> str:
@@ -966,7 +946,7 @@ def _discrimination_rows(result: BodyAccount) -> list[dict[str, Any]]:
 
 
 def checked(sheet):
-    """``sheet`` drawn, its text refused where it uses the words :data:`FORBIDDEN` holds."""
+    """``sheet`` drawn, its text refused where it uses the words ``jorc_words.FORBIDDEN`` holds."""
 
     from matplotlib.text import Text
 
