@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import numpy as np
@@ -124,6 +125,47 @@ def test_a_lines_chargeable_floor_is_the_floor_of_its_own_chargeability_definiti
     assert section_products.chargeable_threshold(quiet, settings) == 8.0
     with pytest.raises(ValueError, match="finite and nonnegative"):
         InversionSettings(chargeable_min_by_definition_mv_v={GDP: -1.0})
+
+
+@pytest.mark.parametrize(
+    ("declared", "message"),
+    [
+        ({"max_iterations": 2.5}, "max_iterations"),
+        ({"max_iterations": True}, "max_iterations"),
+        ({"max_cg_iterations": 0}, "max_cg_iterations"),
+        ({"maximum_nrms": True}, "maximum_nrms"),
+        ({"eta_upper": True}, "eta_upper"),
+        ({"doi_threshold": float("nan")}, "doi_threshold"),
+        ({"conductivity_max": -1.0}, "conductivity_max"),
+        ({"chargeable_min_mv_v": False}, "chargeable floors"),
+        ({"chargeable_min_by_definition_mv_v": {GDP: True}}, "chargeable floors"),
+        ({"chargeable_min_by_definition_mv_v": {GDP: "16.7"}}, "chargeable floors"),
+        ({"regularization_lengths": [1.0, True]}, "regularization_lengths"),
+        ({"strip_depths_m": [50.0, False]}, "strip_depths_m"),
+        ({"doi": 1}, "doi"),
+        ({"sparse_ip": "yes"}, "sparse_ip"),
+    ],
+)
+def test_a_boolean_or_fractional_value_never_reaches_the_section_inversion(declared, message):
+    """CFG-02: a Boolean is no calibrated quantity and a fractional count no solver limit; JSON
+    declares both, so the settings refuse them before any fit (false would read as a 0 floor)."""
+
+    from mining_pipeline.core.ip.contracts import section_settings
+
+    with pytest.raises(ValueError, match=message):
+        section_settings(json.loads(json.dumps(declared)))
+
+
+def test_an_explicit_zero_floor_is_kept_and_an_unlisted_definition_takes_the_default():
+    from mining_pipeline.core.ip.contracts import section_settings
+
+    settings = section_settings(
+        {"chargeable_min_mv_v": 8.0, "chargeable_min_by_definition_mv_v": {GDP: 0, IRIS: 16.7}}
+    )
+    assert settings.chargeable_floor(GDP) == 0.0
+    assert settings.chargeable_floor(IRIS) == 16.7
+    assert settings.chargeable_floor("a definition no table lists") == 8.0
+    assert section_settings({"max_iterations": 33}).max_iterations == 33
 
 
 def test_a_runs_record_gives_the_floor_its_threshold_kept_to():

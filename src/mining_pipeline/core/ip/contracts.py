@@ -122,7 +122,20 @@ def recorded_chargeable_floor(metadata: Mapping[str, Any]) -> float | None:
     return None
 
 
+def _real(value) -> bool:
+    """A finite number that is a measured or declared quantity. JSON's true and false are
+    Python ints, and a floor of false would read as a floor of zero, so neither is one."""
+
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def _validate(settings, dimension):
+    for name in ("sensitivity_ensemble", "repeat_uncertainty", "doi", "sparse_ip"):
+        if not isinstance(getattr(settings, name), bool):
+            raise ValueError(f"{name} must be true or false")
+    for name in ("eta_upper", "doi_threshold", "doi_reference_factor", "doi_ip_reference_factor"):
+        if not _real(getattr(settings, name)):
+            raise ValueError(f"{name} must be a finite number")
     for name in (
         "cell_fraction",
         "depth_fraction",
@@ -141,7 +154,7 @@ def _validate(settings, dimension):
         "uncertainty_scale",
     ):
         value = getattr(settings, name)
-        if not math.isfinite(value) or value <= 0:
+        if not _real(value) or value <= 0:
             raise ValueError(f"{name} must be finite and positive")
     if settings.data_loss not in ("l2", "huber"):
         raise ValueError("data_loss must be l2 or huber")
@@ -160,36 +173,30 @@ def _validate(settings, dimension):
     if settings.doi_method not in DOI_METHODS:
         raise ValueError(f"doi_method must be one of {', '.join(DOI_METHODS)}")
     validate_sensitivity_doi(settings.doi_sensitivity_mode, settings.doi_sensitivity_cutoff)
-    if settings.max_iterations < 1 or settings.max_cg_iterations < 1:
-        raise ValueError("iteration limits must be positive")
+    for name in ("max_iterations", "max_cg_iterations"):
+        if type(getattr(settings, name)) is not int or getattr(settings, name) < 1:
+            raise ValueError(f"{name} must be a whole number of at least 1")
     for name in ("ensemble_workers", "line_workers"):
         workers = getattr(settings, name)
         if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
             raise ValueError(f"{name} must be a positive integer")
-    if (
-        not math.isfinite(settings.decay_warning_error_factor)
-        or settings.decay_warning_error_factor < 1
-    ):
+    if not _real(settings.decay_warning_error_factor) or settings.decay_warning_error_factor < 1:
         raise ValueError("decay_warning_error_factor must be at least one")
-    if (
-        not math.isfinite(settings.minimum_primary_voltage_mv)
-        or settings.minimum_primary_voltage_mv < 0
-    ):
+    if not _real(settings.minimum_primary_voltage_mv) or settings.minimum_primary_voltage_mv < 0:
         raise ValueError("minimum_primary_voltage_mv must be nonnegative")
     floors = settings.chargeable_min_by_definition_mv_v
     if not isinstance(floors, Mapping) or not all(isinstance(key, str) for key in floors):
         raise ValueError("chargeable_min_by_definition_mv_v maps definition labels to floors")
     if not all(
-        math.isfinite(float(value)) and float(value) >= 0
-        for value in (settings.chargeable_min_mv_v, *floors.values())
+        _real(value) and value >= 0 for value in (settings.chargeable_min_mv_v, *floors.values())
     ):
         raise ValueError("chargeable floors must be finite and nonnegative")
     if len(settings.sparse_norms) != dimension + 1 or any(
-        not 0 <= p <= 2 for p in settings.sparse_norms
+        not _real(p) or not 0 <= p <= 2 for p in settings.sparse_norms
     ):
         raise ValueError("sparse_norms must contain one 0..2 norm per model and spatial derivative")
     if len(settings.regularization_lengths) != dimension or any(
-        not math.isfinite(x) or x <= 0 for x in settings.regularization_lengths
+        not _real(x) or x <= 0 for x in settings.regularization_lengths
     ):
         raise ValueError("regularization_lengths must contain one positive scale per dimension")
     if not isinstance(settings.posterior_sd, bool):
@@ -202,15 +209,18 @@ def _validate(settings, dimension):
         value = getattr(settings, name)
         if type(value) is not int or value < least:
             raise ValueError(f"{name} must be a whole number of at least {least}")
-    if not 0 < settings.weakly_chargeable_fraction < 1:
+    if (
+        not _real(settings.weakly_chargeable_fraction)
+        or not 0 < settings.weakly_chargeable_fraction < 1
+    ):
         raise ValueError("weakly_chargeable_fraction must be between zero and one")
     split = settings.resistivity_split_ohm_m
-    if split is not None and (isinstance(split, bool) or not math.isfinite(split) or split <= 0):
+    if split is not None and (not _real(split) or split <= 0):
         raise ValueError("resistivity_split_ohm_m must be finite and positive when declared")
     depths = settings.strip_depths_m
     if (
         not depths
-        or any(not math.isfinite(depth) or depth <= 0 for depth in depths)
+        or any(not _real(depth) or depth <= 0 for depth in depths)
         or len(set(depths)) != len(depths)
     ):
         raise ValueError("strip_depths_m must hold distinct finite positive depths")
@@ -685,9 +695,7 @@ class Settings3D(InversionSettings):
         super().__post_init__()
         if self.sensitivity_mode not in ("auto", "dense", "bounded"):
             raise ValueError("sensitivity_mode must be auto, dense or bounded")
-        if self.core_cell_m is not None and not (
-            math.isfinite(self.core_cell_m) and self.core_cell_m > 0
-        ):
+        if self.core_cell_m is not None and not (_real(self.core_cell_m) and self.core_cell_m > 0):
             raise ValueError("core_cell_m must be finite and positive")
         if (
             type(self.electrode_refinement_levels) is not int
