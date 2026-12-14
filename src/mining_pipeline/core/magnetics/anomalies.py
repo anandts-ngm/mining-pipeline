@@ -53,18 +53,22 @@ PICK_COLUMNS = (
 #: A median absolute deviation as the standard deviation of a normal distribution that has it:
 #: one over 0.67449, the 75th percentile of the standard normal distribution.
 MAD_TO_SD = 1.4826
-#: The inducing inclination, in degrees either side of the equator, from which a body magnetised
-#: by induction alone gives a total-field anomaly whose larger lobe has the sign of the
-#: inclination: a high in the northern hemisphere, a low in the southern (Blakely 1995, ch. 12).
-#: Below it the anomaly of an induced body is dominated by its low even in the north.
+#: The inducing inclination, in degrees either side of the equator, from which a compact body
+#: more magnetic than its surroundings and magnetised by induction alone gives a total-field
+#: anomaly whose larger lobe is a high (Blakely 1995, ch. 12). The sign does not follow the
+#: hemisphere: the induced anomaly is the field direction's quadratic form, unchanged when the
+#: field is reversed, so it is a high under a field inclined 60 degrees up as under one inclined
+#: 60 degrees down. Nearer the equator an induced body's anomaly is dominated by its low.
 POLARITY_MIN_INCLINATION_DEG = 45.0
 REMANENCE_BASIS = (
-    "A pick whose larger residual-field lobe within its footprint has the opposite sign to the "
-    "inducing inclination (a dominant low under a field inclined 45 degrees or more downward) "
-    "cannot be produced by magnetisation induced by the present field: it marks remanent "
-    "magnetisation opposed to it, or a body less magnetic than its surroundings (Blakely 1995, "
-    "Potential Theory in Gravity and Magnetic Applications, ch. 12; Clark 1997, AGSO J. Aust. "
-    "Geol. Geophys. 17(2):83-103)."
+    "A pick whose larger residual-field lobe within its footprint is a low under a field "
+    "inclined 45 degrees or more, up or down, has the sign a compact body more magnetic than its "
+    "surroundings, magnetised by the present field alone, does not give. It is a sign "
+    "observation with more than one cause: remanent magnetisation opposed to the present field, "
+    "a body less magnetic than its surroundings, or a lobe cut off by the grid's edge or "
+    "overlapped by a neighbour's; the sign alone does not tell them apart, and a dominant high "
+    "does not rule remanence out (Blakely 1995, Potential Theory in Gravity and Magnetic "
+    "Applications, ch. 12; Clark 1997, AGSO J. Aust. Geol. Geophys. 17(2):83-103)."
 )
 
 
@@ -120,8 +124,9 @@ def pick_anomalies(
     sheet's business, not the table's.
 
     ``polarity`` is the sign of the larger lobe of the plane-detrended residual field within
-    the pick's footprint (``dominant_lobe_nt``), and ``remanence_indicated`` marks a lobe whose
-    sign opposes the inducing field's under ``inclination_deg`` (``REMANENCE_BASIS``).
+    the pick's footprint (``dominant_lobe_nt``), and ``remanence_indicated`` marks a dominant low
+    under a field inclined at least ``POLARITY_MIN_INCLINATION_DEG`` up or down, a sign
+    observation with several causes (``REMANENCE_BASIS``).
     """
 
     import geopandas as gpd
@@ -379,13 +384,14 @@ def _dominant_lobe(residual, row: int, column: int, radius_cells: float) -> floa
 
 
 def _remanence_indicated(lobe: float, inclination_deg: float | None) -> bool:
-    """Whether the dominant lobe opposes the inducing field's sign (see ``REMANENCE_BASIS``)."""
+    """Whether the dominant lobe is a low under a steep field, up or down (see
+    ``REMANENCE_BASIS``)."""
 
     if inclination_deg is None or not math.isfinite(lobe) or lobe == 0:
         return False
     if abs(float(inclination_deg)) < POLARITY_MIN_INCLINATION_DEG:
         return False
-    return bool(np.sign(lobe) != np.sign(float(inclination_deg)))
+    return bool(lobe < 0)
 
 
 GROUND_BLOCK_ID = "GROUND"

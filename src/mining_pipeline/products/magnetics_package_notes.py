@@ -80,7 +80,10 @@ def _rtp_note(run: MagneticRun, scope: str, name: str) -> tuple[str, ...]:
     if flagged:
         notes.append(
             f"{int(flagged)} of {int(run.metrics.get('anomaly_picks') or 0)} anomaly picks have a "
-            "dominant low where induced magnetisation gives a dominant high: remanence is likely."
+            "dominant low where induced magnetisation of a body more magnetic than its "
+            "surroundings gives a dominant high: remanence opposed to the present field, a body "
+            "less magnetic than its surroundings, or a lobe cut off or overlapped by a "
+            "neighbour's."
         )
     return tuple(notes)
 
