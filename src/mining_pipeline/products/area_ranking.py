@@ -145,7 +145,8 @@ COLUMNS = (
     "drilled_leading_label", "drilled_leading_weight", "drilled_leading_bayes_factor",
     "drilled_barren_weight", "drilled_holes", "drilled_holes_read", "drilled_kinds",
     "drilled_replaced", "drilled_moves", "kl_posterior_prior_nats",
-    "kl_ceiling_nats", "kl_share_of_ceiling", "rests_on_prior", "prior_flag",
+    "kl_ceiling_nats", "kl_share_of_ceiling", "rests_on_prior", "drilled_kl_posterior_prior_nats",
+    "drilled_kl_share_of_ceiling", "drilled_rests_on_prior", "prior_flag",
     "families_observed", "families", "drill_run", "persistence_bar",
     "persistence_max", "persistence_lower_max", "belief_cutoff", "attainable_belief",
     "target_attainable", "target_volumes", "target_volume_m3",
@@ -395,7 +396,10 @@ def _methods(
             "Rests mostly on prior assumptions",
             f"{PRIOR_FLAG_BASIS} The share is {prior_flag_share:g}: an area is flagged "
             f'"{PRIOR_FLAG_WORDS}" where its divergence is below {prior_flag_share:g} of its '
-            "ceiling (kl_share_of_ceiling, rests_on_prior).",
+            "ceiling (kl_share_of_ceiling, rests_on_prior). Where an area is ranked on its "
+            "weights after drilling, the flag is read from those weights' own divergence "
+            "(drilled_kl_share_of_ceiling, drilled_rests_on_prior) and the surface's stands "
+            "beside it, named as the surface's.",
         ),
         (
             "Value before drilling",
@@ -1269,6 +1273,8 @@ def write_ranking(
             },
             "kl_posterior_prior_nats": row.get("kl_posterior_prior_nats"),
             "rests_on_prior": row.get("rests_on_prior"),
+            "drilled_kl_posterior_prior_nats": row.get("drilled_kl_posterior_prior_nats"),
+            "drilled_rests_on_prior": row.get("drilled_rests_on_prior"),
             "top_three_in_licence": row.get("top_three_in_licence"),
             "top_three_overall": row.get("top_three_overall"),
             "leading_model_kept": row.get("leading_model_kept"),
