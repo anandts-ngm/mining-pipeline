@@ -647,7 +647,9 @@ def _bands(covered, geology: Geology, cuts: Mapping[str, float]) -> dict[str, fl
 
 
 def body_levels(target: Target, compiled: CompiledHypotheses) -> dict[str, Observation]:
-    """Shape, plan size and depth to top of a body; an area shows none of them."""
+    """Shape, size and depth to top of a body; an area shows none of them. The size is read on
+    the body's longest principal span in three dimensions (``length_m``), which for a steep body
+    is longer than its length in plan (``body_dimensions``' ``plan_length_m``)."""
 
     if target.kind != BODY:
         why = "an area is a declared outline, not a body"
@@ -677,7 +679,7 @@ def body_levels(target: Target, compiled: CompiledHypotheses) -> dict[str, Obser
         ),
         "size": observed(
             size,
-            f"plan length {geometry.get('length_m')} m",
+            f"longest principal span in 3-D {geometry.get('length_m')} m",
             {"length_m": geometry.get("length_m")},
         ),
         "depth": observed(

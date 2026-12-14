@@ -1544,6 +1544,33 @@ def test_a_bodys_shape_size_and_depth_follow_the_cuts_and_an_area_shows_none():
     assert all(item.levels is None for item in evidence.body_levels(AREA, CUTS).values())
 
 
+@pytest.mark.parametrize(
+    ("length", "size"), [(249.9, "small"), (250.0, "medium"), (300.0, "medium"), (750.0, "large")]
+)
+def test_a_bodys_size_is_read_on_its_longest_span_in_three_dimensions_and_says_so(length, size):
+    """GEO-03: the size row is scored on a body's longest principal span in 3-D (``length_m``),
+    which for an upright column 300 m tall and 100 m long in plan is 300 m, medium where its
+    plan length would be small; its reason called that span a plan length."""
+
+    body = Target(
+        "body:b",
+        evidence_inputs.BODY,
+        "b",
+        "A",
+        box(0, 0, 100, 25),
+        0.0,
+        300.0,
+        {"shape": "volume", "shape_class": "rod-like", "dip_deg": None, "length_m": length,
+         "depth_to_top_m": 0.0},
+    )  # fmt: skip
+
+    found = evidence.body_levels(body, CUTS)["size"]
+
+    assert found.levels == (size,)
+    assert f"longest principal span in 3-D {length} m" in found.reason
+    assert "plan length" not in found.reason
+
+
 # --------------------------------------------------------------------------- assembly and score
 
 

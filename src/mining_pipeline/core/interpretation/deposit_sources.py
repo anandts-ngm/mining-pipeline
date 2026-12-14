@@ -367,8 +367,9 @@ SELECTED_BY: dict[str, tuple[str, tuple[str, ...]]] = {
 
 def body_target(body, key: str, area: str | None) -> Target:
     """An inventory body as a target: the plan outline of its columns, the depths between its top
-    and base, its own cell centres with their depths below ground, the shape, dip, plan length and
-    depth to top of its base variant, the level it was cut at and its peak value in its model's
+    and base, its own cell centres with their depths below ground, the shape, dip, longest
+    principal span in 3-D (``length_m``, not its length in plan) and depth to top of its base
+    variant, the level it was cut at and its peak value in its model's
     unit, and the kind of evidence it was drawn for (:data:`SELECTED_BY`)."""
 
     from mining_pipeline.core.interpretation.body_inventory import plan_footprint

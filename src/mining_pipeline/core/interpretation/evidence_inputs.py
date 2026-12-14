@@ -46,7 +46,8 @@ AREA, BODY = "area", "body"
 class Target:
     """An area or a body: its plan ``footprint`` in the licence's CRS and the depths below ground
     it spans. ``area`` is the detail area it lies in (an area's own name). ``geometry`` holds a
-    body's shape class, dip, plan length and depth to top, and is empty for an area.
+    body's shape class, dip, longest principal span in 3-D (``length_m``) and depth to top, and
+    is empty for an area.
 
     A body also carries its own cell centres (``points``: easting, northing, elevation), their
     size (``cell_m``) and, where its inventory gave them, each centre's depth below the model's
