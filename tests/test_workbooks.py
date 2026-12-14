@@ -90,3 +90,32 @@ def test_a_phase_s_qaqc_log_is_written_whole_as_every_workbook_is(tmp_path):
     assert rows[2][2] == "Pending" and workbooks.LONG_TEXT_SHEET in rows[2][5]
     spilled = list(book[workbooks.LONG_TEXT_SHEET].iter_rows(values_only=True))
     assert "".join(row[-1] for row in spilled[1:]) == note
+
+
+def test_a_table_named_like_the_long_text_sheet_keeps_its_name_and_columns(tmp_path):
+    """A table of the long-text sheet's name lost its columns to the spilled parts (REP-16)."""
+
+    ordinary = pd.DataFrame({"metric": ["a", "b"], "value": [1.0, 2.0]})
+    long_key = "k" * (workbooks.EXCEL_CELL_CHARACTERS + 5)
+    text = "t" * (workbooks.EXCEL_CELL_CHARACTERS + 10)
+    tables = {
+        workbooks.LONG_TEXT_SHEET: ordinary,
+        "summary": pd.DataFrame({"key": [long_key], "text": [text]}),
+    }
+
+    book = openpyxl.load_workbook(workbooks.write_workbook(tmp_path / "book.xlsx", tables))
+
+    spill = f"{workbooks.LONG_TEXT_SHEET} (2)"
+    assert book.sheetnames == [workbooks.LONG_TEXT_SHEET, "summary", spill]
+    kept = list(book[workbooks.LONG_TEXT_SHEET].iter_rows(values_only=True))
+    assert kept == [("metric", "value"), ("a", 1), ("b", 2)]
+    summary = list(book["summary"].iter_rows(values_only=True))
+    assert f"on sheet {spill}, under summary!B2" in summary[1][1]
+    parts = list(book[spill].iter_rows(values_only=True))
+    header = parts[0]
+    rows = [dict(zip(header, row, strict=True)) for row in parts[1:]]
+    assert "".join(row["text"] for row in rows if row["cell"] == "B2") == text
+    assert "".join(row["text"] for row in rows if row["cell"] == "A2") == long_key
+    key = next(row["row_key"] for row in rows if row["cell"] == "B2")
+    assert key.startswith(f"[{len(long_key):,} characters, SHA-256 ")
+    assert len(key) < 100

@@ -9,8 +9,11 @@ from pathlib import Path
 #: The most characters an Excel cell holds. openpyxl cuts a longer string to this length without
 #: a word, so the workbook must never hand it one.
 EXCEL_CELL_CHARACTERS = 32_767
-#: The sheet holding, in parts, every text too long for its own cell.
+#: The sheet holding, in parts, every text too long for its own cell; numbered, ``long_text
+#: (2)``, when a table of the workbook already has the name.
 LONG_TEXT_SHEET = "long_text"
+#: The key of the long-text sheet's frame among its ``attrs``, by which it is styled.
+_LONG_TEXT_MARK = "long_text_parts"
 #: The most rows an Excel sheet holds, its header row among them.
 EXCEL_SHEET_ROWS = 1_048_576
 #: The most characters an Excel sheet's name holds, and the characters it may not hold.
@@ -46,12 +49,14 @@ def spill_long_text(tables):
     each such text as consecutive rows (`part` 1 to `parts`) under the sheet and cell it came
     from, so joining one cell's parts in order gives back exactly the original text. One
     whole-area run wrote a 318,334-character list of normalized sources into a single summary
-    cell, and every character past the limit was lost.
+    cell, and every character past the limit was lost. The sheet takes a name no table has, so
+    no table is displaced, and a row key too long for a cell is given by its length and SHA-256.
     """
 
     import pandas as pd
     from openpyxl.utils import get_column_letter
 
+    long_text = _sheet_name(LONG_TEXT_SHEET, {str(name).casefold() for name in tables})
     rows = []
     spilled = {}
     for sheet_name, frame in tables.items():
@@ -73,7 +78,7 @@ def spill_long_text(tables):
                     {
                         "sheet": sheet_name,
                         "cell": cell,
-                        "row_key": None if key is None or pd.isna(key) else str(key),
+                        "row_key": None if key is None or pd.isna(key) else _row_key(key),
                         "column": str(column),
                         "characters": len(value),
                         "part": number,
@@ -84,12 +89,27 @@ def spill_long_text(tables):
                 )
                 replaced.iloc[row_index, column_index] = (
                     f"[{len(value):,} characters, more than one cell holds: the full text is in "
-                    f"{len(parts)} parts on sheet {LONG_TEXT_SHEET}, under {sheet_name}!{cell}]"
+                    f"{len(parts)} parts on sheet {long_text}, under {sheet_name}!{cell}]"
                 )
         spilled[sheet_name] = frame if replaced is None else replaced
     if rows:
-        spilled[LONG_TEXT_SHEET] = pd.DataFrame(rows)
+        parts = pd.DataFrame(rows)
+        parts.attrs[_LONG_TEXT_MARK] = True
+        spilled[long_text] = parts
     return spilled
+
+
+def _row_key(key) -> str:
+    """A row's key as the long-text sheet gives it: itself, or, when longer than a cell holds
+    (its own text then spilled under its cell), its length and SHA-256."""
+
+    import hashlib
+
+    text = str(key)
+    if _excel_length(text) <= EXCEL_CELL_CHARACTERS:
+        return text
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return f"[{len(text):,} characters, SHA-256 {digest}]"
 
 
 def _sheet_name(wanted, taken: set[str], tail: str = "") -> str:
@@ -275,7 +295,7 @@ def style_workbook(
         if sheet_name in (row_heights or {}):
             for row_index in range(1, len(frame) + 1):
                 sheet.row_dimensions[row_index + 1].height = (row_heights or {})[sheet_name]
-        if sheet_name == LONG_TEXT_SHEET:
+        if frame.attrs.get(_LONG_TEXT_MARK):
             # A part can begin anywhere in its text, "=" included, and openpyxl stores a string
             # starting with "=" as a formula.
             text_column = get_column_letter(list(frame.columns).index("text") + 1)
