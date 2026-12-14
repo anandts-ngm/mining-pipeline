@@ -336,8 +336,66 @@ def test_evidence_ruling_out_deposit_models_ranks_none_of_them():
     values = _scores([0.25, 0.25, 0.5], [[0.0, 0.3], [0.0, 0.0], [0.4, 0.4]]).maps()
     assert values.deposits_against_barren[0] == -np.inf
     assert list(values.leading_deposit) == [-1, 0] and list(values.second_deposit) == [-1, -1]
-    assert np.isnan(values.leading_over_second[0]) and values.leading_over_second[1] == np.inf
+    # Audit MAP-03: with no second model there is no separation to measure, as for a licence
+    # of one deposit model, so the ratio is empty, not infinite, and no count takes it as one.
+    assert np.isnan(values.leading_over_second).all()
     assert values.deposits_against_barren[1] == pytest.approx(np.log10(0.3 / 2 / 0.4))
+
+
+def test_the_counts_of_the_ranking_agree_on_which_cells_have_a_second_model():
+    from types import SimpleNamespace
+
+    from mining_pipeline.products.deposit_maps import _deposit_facts
+
+    # One cell with two ranked models, one with a single model the evidence leaves, one with
+    # none, and one two models tie at.
+    values = _scores(
+        [0.25, 0.25, 0.5], [[0.6, 0.3, 0.0, 0.2], [0.1, 0.0, 0.0, 0.2], [0.4, 0.4, 0.4, 0.4]]
+    ).maps()
+    facts = _deposit_facts(values, SimpleNamespace(barren="barren"), {})
+    assert list(values.second_deposit) == [1, -1, -1, 1]
+    assert facts["cells_with_second"] == int((~np.isnan(values.leading_over_second)).sum()) == 2
+    assert facts["cells_single_deposit"] == 1
+    assert facts["cells_separation_weak"] == 1
+
+
+def test_a_faint_cell_still_counts_a_deposit_model_strong_on_its_own():
+    """Audit MAP-01: two deposit models of one prior, five times and half as likely as barren
+    ground. Together they stand 2.75 times above it, below the weak bound, while the first alone
+    stands 5 times above it: the facts count such cells and define faint as the models
+    together."""
+
+    from types import SimpleNamespace
+
+    from mining_pipeline.products.deposit_maps import _deposit_facts
+
+    values = _scores([0.25, 0.25, 0.5], [[0.5, 0.1], [0.05, 0.1], [0.1, 0.1]]).maps()
+    assert 10**values.deposits_against_barren == pytest.approx([2.75, 1.0])
+    assert 10 ** values.against_barren[0] == pytest.approx([5.0, 1.0])
+    facts = _deposit_facts(values, SimpleNamespace(barren="barren"), {})
+    assert facts["cells_faint"] == 2
+    assert facts["cells_faint_with_a_model_strong_alone"] == 1
+    assert "together" in facts["definitions"]["faint"]
+    assert "one deposit model alone" in facts["definitions"]["faint"]
+
+
+def test_a_part_of_the_map_is_scored_as_the_same_cells_of_the_whole():
+    # Audit MAP-02: a slice of one cell asked for every cell's shape and repeated its score.
+    scores = _scores([0.2, 0.3, 0.5], np.random.default_rng(1).uniform(0.1, 1.0, size=(3, 6)))
+    whole = scores.log_likelihood()
+    mask = np.array([True, False, True, False, False, True])
+    for cells in (
+        slice(0, 1), slice(0, 2), slice(2, None), slice(None, None, 2), slice(None, None, -1),
+        slice(3, 3), np.array([4, 1]), mask, np.zeros(6, bool),
+    ):  # fmt: skip
+        assert np.array_equal(scores.log_likelihood(cells), whole[:, cells])
+    # A family scoring nothing leaves every selected cell neutral, in the selection's shape.
+    empty = maps.Scores(
+        models=("a", "barren"), barren="barren", priors=np.array([0.5, 0.5]), families={},
+        observed={name: np.zeros(4, bool) for name in maps.FAMILIES},
+    )  # fmt: skip
+    assert empty.log_likelihood(slice(1, 3)).shape == (2, 2)
+    assert empty.log_likelihood(np.array([True, False, False, True])).shape == (2, 2)
 
 
 def test_a_cell_nothing_observes_holds_no_deposit_ranking():

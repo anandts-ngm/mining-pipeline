@@ -412,10 +412,12 @@ class Scores:
         return int(next(iter(self.observed.values())).size)
 
     def log_likelihood(self, cells: np.ndarray | slice = slice(None)) -> np.ndarray:
-        """Each model's log-likelihood of the evidence at ``cells`` (models by cells)."""
+        """Each model's log-likelihood of the evidence at ``cells`` (models by cells): an index
+        array, a mask or a slice, the shape that of the cells it selects. Without a family the
+        evidence is neutral, zero in every selected cell."""
 
         total = sum((values[:, cells] for values in self.families.values()), start=np.zeros(1))
-        shape = (len(self.models), self.cells if isinstance(cells, slice) else len(cells))
+        shape = (len(self.models), np.arange(self.cells)[cells].size)
         return np.broadcast_to(total, shape).copy()
 
     def against_barren(self, log_likelihood: np.ndarray) -> np.ndarray:
@@ -460,7 +462,9 @@ class Scores:
         the weights themselves, so two models far below barren ground are still told apart. A
         deposit model the evidence or its prior rules out (a weight of exactly zero) is ranked
         nowhere: the first is -1 where every deposit model is ruled out, the second -1 where at
-        most one is not; the ratio is NaN without a first and infinite without a second."""
+        most one is not. The ratio is NaN without a first or without a second: a single model
+        left has nothing to stand above, so no separation is measured there (audit MAP-03), as in
+        a licence of one deposit model."""
 
         deposits = np.array(
             [index for index, model in enumerate(self.models) if model != self.barren],
@@ -482,7 +486,7 @@ class Scores:
             runner = np.take_along_axis(score, order[1:2], axis=0)[0]
             second = np.where(np.isfinite(runner), deposits[order[1]], -1)
             with np.errstate(invalid="ignore"):
-                ratio = np.where(np.isfinite(top), (top - runner) / math.log(10.0), np.nan)
+                ratio = np.where(np.isfinite(runner), (top - runner) / math.log(10.0), np.nan)
         return DepositRanking(first, second, ratio)
 
     def maps(self) -> MapValues:

@@ -323,11 +323,12 @@ def _deposit_rasters(folder: Path, grid, values, compiled) -> tuple[list, dict[s
     ):  # fmt: skip
         name = f"rasters/{quantity}.tif"
         scale = scale_of(cells)
+        empty = "NaN: outside the licence, or no family observes the cell"
+        if quantity == "leading_over_second":
+            empty += ", or fewer than two deposit models are left to compare"
         _write_raster(
             folder / name, grid, [grid.spread(cells.astype(np.float32))], dtype="float32",
-            nodata=float("nan"),
-            tags={"quantity": quantity, "unit": "log10",
-                  "no_data": "NaN: outside the licence, or no family observes the cell"},
+            nodata=float("nan"), tags={"quantity": quantity, "unit": "log10", "no_data": empty},
         )  # fmt: skip
         project.append(
             package_outputs.Raster(
@@ -613,6 +614,17 @@ def _weak(log10_factors) -> np.ndarray:
         return below_bands(np.power(10.0, log10_factors))
 
 
+def _strong_alone(values, compiled) -> np.ndarray:
+    """The cells where at least one deposit model on its own stands at or above the weak band
+    against barren ground, whatever the deposit models together do."""
+
+    deposits = [index for index, model in enumerate(values.models) if model != compiled.barren]
+    if not deposits:
+        return np.zeros(values.leading_deposit.shape, bool)
+    alone = values.against_barren[deposits]
+    return (np.isfinite(alone) & ~_weak(alone)).any(axis=0)
+
+
 def _weak_words() -> str:
     """What the weak band is, as the sheets say it."""
 
@@ -706,10 +718,12 @@ def _leading_deposit_sheet(context):
     if drawn:
         key.append(
             Patch(facecolor=WEAK_SWATCH, alpha=WEAK_OPACITY,
-                  label=f"Faint: below {factor_text(WEAK_BELOW)} against barren ground")
+                  label=f"Faint: the deposit models together below {factor_text(WEAK_BELOW)} "
+                  "against barren ground")
         )  # fmt: skip
     seen = values.leading_deposit >= 0
     weak = _weak(values.deposits_against_barren) & seen
+    alone = weak & _strong_alone(values, compiled)
     counts = "; ".join(
         f"{labels[values.models[index]]['label']} {int(ranked.sum()):,}"
         f" ({int((ranked & weak).sum()):,} faint)"
@@ -726,8 +740,13 @@ def _leading_deposit_sheet(context):
             "map of the deposit models together against barren ground and the coverage.",
             "Drawn faint where the Bayes factor of the deposit models together against barren "
             f"ground is below {factor_text(WEAK_BELOW)} ({_weak_words()}): there the evidence "
-            "barely favours, or does not favour, any deposit model over barren ground. Faint: "
-            f"{int(weak.sum()):,} of {int(seen.sum()):,} cells.",
+            "barely favours, or does not favour, the deposit models taken together, each "
+            "weighted by its prior, over barren ground. One deposit model alone may still stand "
+            f"{factor_text(WEAK_BELOW)} or more times above barren ground in a faint cell (its "
+            "own map shows it), so faint does not say every deposit model is weak there. Faint: "
+            f"{int(weak.sum()):,} of {int(seen.sum()):,} cells, {int(alone.sum()):,} of them "
+            f"with a deposit model {factor_text(WEAK_BELOW)} or more times above barren ground "
+            "on its own.",
             f"Cells where each model ranks first: {counts}." if counts else "",
             between_centres_note(context["cell"]),
         ],
@@ -743,6 +762,7 @@ def _separation_sheet(context):
     cells = values.leading_over_second
     seen = ~np.isnan(cells)
     weak = _weak(cells) & seen
+    single = int(((values.leading_deposit >= 0) & (values.second_deposit < 0)).sum())
     _barren, _deposits, same = _deposit_priors(compiled)
     priors = (
         "The licence gives its deposit models one prior, so the ratio is the Bayes factor "
@@ -765,7 +785,8 @@ def _separation_sheet(context):
             f"Cells with a second deposit model: {int(seen.sum()):,} of {seen.size:,}; the "
             f"first less than {factor_text(WEAK_BELOW)} times the second in "
             f"{int(weak.sum()):,} ({_weak_words()}), 10 times or more in "
-            f"{int((cells[seen] >= 1).sum()):,}.",
+            f"{int((cells[seen] >= 1).sum()):,}. A cell where the evidence leaves one deposit "
+            f"model alone has no second and is left blank: {single:,}.",
         ],
         notes=[
             "A small value says the evidence does not separate the two: the map of the deposit "
@@ -1087,6 +1108,7 @@ def _deposit_facts(values, compiled, records: Mapping[str, Any]) -> dict[str, An
     weak = _weak(together) & seen
     close = _weak(values.leading_over_second)
     ranked = values.leading_deposit >= 0
+    seconded = values.second_deposit >= 0
     return {
         **records,
         "definitions": {
@@ -1101,7 +1123,14 @@ def _deposit_facts(values, compiled, records: Mapping[str, Any]) -> dict[str, An
                 "the cell is mineralised"
             ),
             "leading_over_second": (
-                "log10 of the leading deposit model's relative weight over the second's"
+                "log10 of the leading deposit model's relative weight over the second's; empty "
+                "where fewer than two deposit models are left, since one alone has nothing to "
+                "stand above"
+            ),
+            "faint": (
+                "a cell where the deposit models together, each weighted by its share of their "
+                "priors, stand less than weak_below times above barren ground; one deposit model "
+                "alone may still stand weak_below or more times above it there"
             ),
         },
         "weak_below": WEAK_BELOW,
@@ -1119,7 +1148,11 @@ def _deposit_facts(values, compiled, records: Mapping[str, Any]) -> dict[str, An
             if model != compiled.barren
         },
         "cells_faint": int((weak & ranked).sum()),
-        "cells_with_second": int((values.second_deposit >= 0).sum()),
+        "cells_faint_with_a_model_strong_alone": int(
+            (weak & ranked & _strong_alone(values, compiled)).sum()
+        ),
+        "cells_with_second": int(seconded.sum()),
+        "cells_single_deposit": int((ranked & ~seconded).sum()),
         # The cells where the leading deposit model's weight is less than ``weak_below`` times
         # the second's.
         "cells_separation_weak": int(close.sum()),
