@@ -21,7 +21,7 @@
       },
       "what": {
         "en": "A volume underground where an inversion model shows unusually high magnetic susceptibility or chargeability, which the pipeline scores against the deposit models.",
-        "mn": "Урвуу бодлогын загварт соронзон мэдрэх чадвар эсвэл цэнэгжих чадвар нь ер бусын өндөр гарсан газрын доорх эзлэхүүн бөгөөд түүнийг ордын загваруудтай харьцуулан үнэлдэг."
+        "mn": "Урвуу бодлогын загварт соронзон мэдрэх чадвар эсвэл цэнэглэгдэх чадвар нь ер бусын өндөр гарсан газрын доорх эзлэхүүн бөгөөд түүнийг ордын загваруудтай харьцуулан үнэлдэг."
       },
       "why": {
         "en": "It marks ground the survey found different from its surroundings, the places where it is worth asking whether a deposit could lie.",
@@ -29,7 +29,7 @@
       },
       "not": {
         "en": "It is not mineralisation and not a deposit: it is a contrast in a model built from readings, and only drilling and assays can show what rock it is.",
-        "mn": "Энэ нь эрдэсжилт ч биш, орд ч биш: хэмжилтээс бүтээсэн загвар дахь ялгарал бөгөөд ямар чулуулаг болохыг зөвхөн өрөмдлөг ба шинжилгээ харуулна."
+        "mn": "Энэ нь хүдэржилт ч биш, орд ч биш: хэмжилтээс бүтээсэн загвар дахь ялгарал бөгөөд ямар чулуулаг болохыг зөвхөн өрөмдлөг ба шинжилгээ харуулна."
       },
       "more": {
         "en": "Each body is cut from one magnetic or IP inversion model, from its cells at or above a high level of the model and within its depth of investigation. The deposit-hypotheses run scores each body's evidence against every deposit model the licence finds plausible and against barren ground. Under the JORC Code a body is exploration information.",
@@ -219,7 +219,7 @@
       },
       "not": {
         "en": "Strong evidence for a deposit model is not proof of mineralisation: it rests on drafted likelihoods and on what the survey could see.",
-        "mn": "Ордын загварын хүчтэй нотолгоо нь эрдэсжилтийн баталгаа биш: энэ нь төсөл үнэний хувь бүхий функцууд болон хэмжилтийн харж чадсан зүйлд тулгуурладаг."
+        "mn": "Ордын загварын хүчтэй нотолгоо нь хүдэржилтийн баталгаа биш: энэ нь төсөл үнэний хувь бүхий функцууд болон хэмжилтийн харж чадсан зүйлд тулгуурладаг."
       },
       "basis": {
         "published": ["Kass, R.E. and Raftery, A.E. (1995). Bayes factors. Journal of the American Statistical Association 90, 773-795, section 3.2."],
@@ -262,7 +262,6 @@
       "group": "bodies",
       "scientific": true,
       "refers": {"deposit_model": "barren_lithology"},
-      "term": {"mn": "Хүдэржилтгүй чулуулаг"},
       "aliases": {
         "en": ["barren ground"],
         "mn": ["хүдэржилтгүй"]
@@ -465,8 +464,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "porphyry_cu_mo"},
-      "term": {"mn": "Порфирын Cu-Mo"},
-      "aliases": {"en": [], "mn": ["Порфирын Cu-Mo"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "A very large, low-grade deposit of copper and molybdenum, sometimes with gold, in a mesh of thin veins in and around a buried intrusion.",
         "mn": "Далд интрузив ба түүний орчмын нарийн судлуудын торонд агуулагдах зэс, молибден, заримдаа алттай, маш том, бага агуулгатай орд."
@@ -490,8 +488,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "porphyry_mo"},
-      "term": {"mn": "Порфирын Mo"},
-      "aliases": {"en": [], "mn": ["Порфирын Mo"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "A large deposit of molybdenum, with some tungsten and copper, in a mesh of quartz veins around and above a small buried intrusion.",
         "mn": "Жижиг далд интрузивийн эргэн тойрон ба дээд хэсэгт кварцын судлуудын торонд агуулагдах молибден, бага зэрэг вольфрам, зэстэй том орд."
@@ -515,8 +512,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "buried_intrusion"},
-      "term": {"mn": "Далд интрузив"},
-      "aliases": {"en": [], "mn": ["Далд интрузив"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "The top of a buried body of granite-like rock that may hold molybdenum, tungsten and tin in and around its roof.",
         "mn": "Дээд хэсэг ба түүний орчимд молибден, вольфрам, цагаан тугалга агуулж болох, боржин төст чулуулгийн далд биетийн орой."
@@ -540,8 +536,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "cu_au_skarn"},
-      "term": {"mn": "Cu скарн"},
-      "aliases": {"en": [], "mn": ["Cu скарн"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "Copper, with some gold and molybdenum, in rock formed where a hot intrusion met limestone or other lime-rich rock.",
         "mn": "Халуун интрузив шохойн чулуу эсвэл шохойлог бусад чулуулагтай харилцан үйлчилсэн газарт үүссэн чулуулаг дахь зэс, бага зэрэг алт, молибден."
@@ -565,8 +560,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "fe_zn_skarn"},
-      "term": {"mn": "Fe-Zn скарн"},
-      "aliases": {"en": [], "mn": ["Fe-Zn скарн"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "Iron and zinc, with lead and silver, in rock formed where an intrusion met lime-rich beds.",
         "mn": "Интрузив шохойлог давхаргатай харилцан үйлчилсэн газарт үүссэн чулуулаг дахь төмөр, цайр, хар тугалга, мөнгө."
@@ -590,8 +584,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "polymetallic_vein"},
-      "term": {"mn": "Олон металлын судал"},
-      "aliases": {"en": [], "mn": ["Олон металлын судал"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "Silver, lead and zinc, sometimes with copper, in steep veins or in flat sheets that replaced beds.",
         "mn": "Эгц судлууд эсвэл давхаргыг орлосон хавтгай давхаргууд дахь мөнгө, хар тугалга, цайр, заримдаа зэс."
@@ -615,8 +608,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "epithermal_ag_au"},
-      "term": {"mn": "Эпитермал Ag-Au"},
-      "aliases": {"en": [], "mn": ["Эпитермал Ag-Au"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "Gold and silver in quartz veins laid down by hot water not far below the ancient ground surface.",
         "mn": "Эртний газрын гадаргаас төдийлөн гүн биш хэсэгт халуун усаар тогтсон кварцын судлууд дахь алт ба мөнгө."
@@ -640,7 +632,6 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "greisen"},
-      "term": {"mn": "Грейзен Sn-W"},
       "aliases": {"en": [], "mn": []},
       "what": {
         "en": "Tin and tungsten in the top of a granite that hot fluids turned into a rock of quartz and mica.",
@@ -665,8 +656,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "intrusion_related_gold"},
-      "term": {"mn": "Интрузитэй холбоотой Au"},
-      "aliases": {"en": [], "mn": ["Интрузитэй холбоотой Au"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "Gold in thin, closely spaced quartz veins in and above the top of a granite that is poor in magnetite.",
         "mn": "Магнетит багатай боржингийн орой ба түүний дээд хэсэгт орших нарийн, ойр ойрхон зэрэгцсэн кварцын судлууд дахь алт."
@@ -690,8 +680,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "cu_zn_vms"},
-      "term": {"mn": "Cu-Zn массив сульфид"},
-      "aliases": {"en": [], "mn": ["Cu-Zn массив сульфид"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "Copper and zinc in lenses of almost solid sulphide minerals laid down on an ancient sea floor by volcanic hot springs.",
         "mn": "Галт уулын халуун рашаанаар эртний далайн ёроолд тогтсон, бараг цул сульфид эрдсийн линзүүд дэх зэс ба цайр."
@@ -715,8 +704,7 @@
       "group": "deposit_models",
       "scientific": true,
       "refers": {"deposit_model": "pyritic_silicified_replacement"},
-      "term": {"mn": "Пириттэй орлуулалт"},
-      "aliases": {"en": [], "mn": ["Пириттэй орлуулалт"]},
+      "aliases": {"en": [], "mn": []},
       "what": {
         "en": "Silver and gold, with lead and zinc, spread through beds that hot fluids turned to silica and pyrite, often far out from an intrusion.",
         "mn": "Халуун уусмал цахиур ба пирит болгон хувиргасан давхаргуудад тархсан мөнгө, алт, хар тугалга, цайр бөгөөд ихэвчлэн интрузиваас алслагдсан байдаг."
@@ -991,10 +979,10 @@
       "id": "chargeability",
       "group": "geophysics",
       "scientific": true,
-      "term": {"en": "Chargeability", "mn": "Цэнэгжих чадвар"},
+      "term": {"en": "Chargeability", "mn": "Цэнэглэгдэх чадвар"},
       "aliases": {
         "en": ["chargeability", "chargeable"],
-        "mn": ["цэнэгжих чадвар", "цэнэглэгдэх", "цэнэглэгдэлт"]
+        "mn": ["цэнэглэгдэх", "цэнэглэгдэлт"]
       },
       "what": {
         "en": "How much electric charge rock stores for a moment when a current passed through it is switched off.",
@@ -1033,7 +1021,7 @@
       },
       "what": {
         "en": "A survey that passes electric current into the ground and measures how the ground stores and releases charge, giving chargeability and resistivity.",
-        "mn": "Газарт цахилгаан гүйдэл дамжуулж, газар цэнэгийг хэрхэн хуримтлуулж, буцааж ялгаруулахыг хэмждэг судалгаа бөгөөд цэнэгжих чадвар ба хувийн цахилгаан эсэргүүцлийг өгнө."
+        "mn": "Газарт цахилгаан гүйдэл дамжуулж, газар цэнэгийг хэрхэн хуримтлуулж, буцааж ялгаруулахыг хэмждэг судалгаа бөгөөд цэнэглэгдэх чадвар ба хувийн цахилгаан эсэргүүцлийг өгнө."
       },
       "why": {
         "en": "It is how the pipeline sees sulphide-bearing rock below the surface.",
@@ -1093,7 +1081,7 @@
       },
       "what": {
         "en": "A vertical slice of the ground under one IP survey line, coloured by the chargeability or resistivity its inversion gives along it.",
-        "mn": "Нэг ӨТ хэмжилтийн шугамын доорх газрын босоо огтлол бөгөөд урвуу бодлогын өгсөн цэнэгжих чадвар эсвэл хувийн эсэргүүцлээр будсан."
+        "mn": "Нэг ӨТ хэмжилтийн шугамын доорх газрын босоо огтлол бөгөөд урвуу бодлогын өгсөн цэнэглэгдэх чадвар эсвэл хувийн эсэргүүцлээр будсан."
       },
       "why": {
         "en": "It shows how deep a line's chargeable ground goes, with its depth of investigation and its chargeable threshold drawn on it.",
@@ -1290,7 +1278,7 @@
       },
       "not": {
         "en": "A target is ground worth testing, not a deposit, and a target hole can miss mineralisation that is there.",
-        "mn": "Зорилт нь шалгах нь зүйтэй газар бөгөөд орд биш, зорилтот цооног байгаа эрдэсжилтийг алгасаж болно."
+        "mn": "Зорилт нь шалгах нь зүйтэй газар бөгөөд орд биш, зорилтот цооног байгаа хүдэржилтийг алгасаж болно."
       },
       "basis": {
         "pipeline": {"architecture": ["Evidence combination and drill calculation"], "code": ["core/drilling/hole_tiers.py"]}
@@ -1628,7 +1616,7 @@
       },
       "what": {
         "en": "A hand-held instrument that reads the elements in rock, soil or core in seconds by shining X-rays at it; pXRF stands for portable X-ray fluorescence.",
-        "mn": "Чулуулаг, хөрс эсвэл кернд рентген туяа тусгаж, түүний элементүүдийг хэдхэн секундэд уншдаг гар багаж; pXRF нь зөөврийн рентген флуоресценц (portable X-ray fluorescence)-ийн товчлол."
+        "mn": "Чулуулаг, хөрс эсвэл кернд рентген туяа тусгаж, түүний элементүүдийг хэдхэн секундэд уншдаг гар багаж; pXRF нь зөөврийн рентген флуоресценцийн товчлол-ийн товчлол."
       },
       "why": {
         "en": "It gives many quick readings along trenches, core and soil grids, far more than laboratory assays could at the same cost.",
@@ -1660,7 +1648,7 @@
       },
       "why": {
         "en": "Only assays of drilled or trenched samples can show mineralisation and its grade; the rest of the view points to where to take them.",
-        "mn": "Зөвхөн өрөмдсөн эсвэл сувагласан дээжийн шинжилгээ эрдэсжилт ба түүний агуулгыг харуулж чадна; харагдацын бусад зүйл тэдгээрийг хаанаас авахыг заана."
+        "mn": "Зөвхөн өрөмдсөн эсвэл сувагласан дээжийн шинжилгээ хүдэржилт ба түүний агуулгыг харуулж чадна; харагдацын бусад зүйл тэдгээрийг хаанаас авахыг заана."
       },
       "not": {
         "en": "An assay measures its sample, not the ground around it: one rich sample does not make a deposit.",
@@ -1764,10 +1752,10 @@
       "id": "mineralisation",
       "group": "samples",
       "scientific": true,
-      "term": {"en": "Mineralisation", "mn": "Эрдэсжилт"},
+      "term": {"en": "Mineralisation", "mn": "Хүдэржилт"},
       "aliases": {
         "en": ["mineralisation", "mineralization", "mineralised", "mineralized"],
-        "mn": ["эрдэсжилт", "эрдэсжсэн", "хүдэржилт", "хүдэржсэн"]
+        "mn": ["хүдэржилт", "хүдэржсэн"]
       },
       "what": {
         "en": "Metal-bearing minerals found in rock, in whatever amount.",
@@ -1775,11 +1763,11 @@
       },
       "why": {
         "en": "Holes and trenches look for it, and only logged or assayed mineralisation is direct evidence of metal in the ground.",
-        "mn": "Цооног, суваг үүнийг хайдаг бөгөөд зөвхөн бүртгэсэн эсвэл шинжилгээ хийсэн эрдэсжилт газарт металл байгаагийн шууд нотолгоо болно."
+        "mn": "Цооног, суваг үүнийг хайдаг бөгөөд зөвхөн бүртгэсэн эсвэл шинжилгээ хийсэн хүдэржилт газарт металл байгаагийн шууд нотолгоо болно."
       },
       "not": {
         "en": "Mineralisation is not a deposit, since most of it is too small or too poor to mine, and a geophysical anomaly is not mineralisation.",
-        "mn": "Эрдэсжилт нь орд биш, учир нь ихэнх нь олборлоход хэт бага эсвэл ядуу байдаг бөгөөд геофизикийн гажил нь эрдэсжилт биш."
+        "mn": "Хүдэржилт нь орд биш, учир нь ихэнх нь олборлоход хэт бага эсвэл ядуу байдаг бөгөөд геофизикийн гажил нь хүдэржилт биш."
       },
       "basis": {
         "published": ["Joint Ore Reserves Committee (2012). Australasian Code for Reporting of Exploration Results, Mineral Resources and Ore Reserves (The JORC Code), 2012 Edition, Clause 18."],

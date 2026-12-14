@@ -7,7 +7,8 @@
    where the pointer moved meanwhile): the page reads there the status bar's point and the
    features with details stacked along the ray, the one a click opens first and the rest nearest
    the eye first (SceneEngineApi.under). A small card follows the pointer, naming the feature
-   highlighted, its kind and one or two of its key values, as its details give them, and listing
+   highlighted, its kind, the glossary's one-line meaning of that kind where the glossary explains
+   it (SceneGlossary.meaningIn), and one or two of its key values, as its details give them, and listing
    every feature under the pointer where there are more than one. The step key (STEP, and with
    Shift back) moves the highlight and the card through them, and a click on that point opens the
    one highlighted. The card goes as soon as nothing with details lies under the pointer, the
@@ -60,6 +61,15 @@ const SceneHover = (() => {
             title.textContent = content.title;
             kind.textContent = content.kind;
             card.replaceChildren(title, kind);
+            // What the kind of feature means, in a line of the glossary (SceneGlossary), since the
+            // card never takes the pointer and its words cannot be hovered.
+            const meaning = SceneGlossary.meaningIn(content.kind);
+            if (meaning) {
+                const line = document.createElement("p");
+                line.className = "meaning";
+                line.textContent = meaning;
+                card.append(line);
+            }
             if (content.rows.length) {
                 const list = document.createElement("dl");
                 for (const [label, value] of content.rows) {

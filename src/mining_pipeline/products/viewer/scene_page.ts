@@ -208,8 +208,9 @@ const certaintyOf=S.bodies.map(bd=>bd.certainty_of!=null?nodeIndex.get(bd.certai
 const CERTAINTY_ROWS: Record<string, string>={core:'Its certain core: every member draws it',widest:'Its widest extent: any member draws it'};
 const isCoincidence=(i: number)=>S.bodies[i].quantity==='coincidence';
 const isDeposit=(i: number)=>!!S.bodies[i].deposit;
-// The evidence row of the bodies that do not glow, their factor below 3.
-const EVIDENCE_NONE='below 3: no glow';
+// The evidence row of the bodies that do not glow, their factor below the lowest band's bound
+// (SceneGlossary.bands fills it).
+const EVIDENCE_NONE='below {0}: no glow';
 // How strongly a deposit-hypothesis body glows, by the band its leading deposit model's Bayes
 // factor against barren ground falls in whatever its run ranks first (scene_deposits.GLOW_RULE,
 // deposit_bands.glow_band, after Kass and Raftery, 1995): faint for positive evidence, bright for
@@ -742,7 +743,9 @@ function threePick(x: number,y: number,accept: (key: string)=>boolean=onSurface)
 function pointAt(x: number,y: number): Vec3 | null{return threePick(x,y)?.point??null;}
 /** A label the view could write (SceneLabels): its class names, the inspection key a click on it
     opens, its hover text, its opacity and a colour swatch beside it. */
-type LabelCandidate = {text: string; kind: string; cls: string; x: number; y: number; width: number; height: number; rank: number; order: number; dy?: number; opacity?: number; beside?: boolean; always?: boolean; shift?: [number, number]; key?: string; title?: string; swatch?: string; depth: number};
+type LabelCandidate = {text: string; kind: string; cls: string; x: number; y: number; width: number; height: number; rank: number; order: number; dy?: number; opacity?: number; beside?: boolean; always?: boolean; shift?: [number, number]; key?: string; title?: string; swatch?: string; depth: number;
+ /** The pieces of the text naming a term of the glossary, each with the term the data names it by. */
+ terms?: [string, GlossaryTerm | undefined][]};
 // Each label's size on the screen by its class and text, measured once in the page's own styles.
 const labelSizes=new Map<string, [number, number]>();
 function measureLabels(host: HTMLElement,items: LabelCandidate[]){
@@ -821,7 +824,8 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  // carries its recorded depth to top after its name.
  meshes.forEach((m,i)=>{const deposit=S.bodies[i].deposit;if(!deposit||!visible[i]||ghostBody(i)||!m.bounds||unnamed(i))return;const b=m.bounds,top: [number, number, number]=[(b[0]+b[3])/2,(b[1]+b[4])/2,b[5]+10];
   const depth=dropped(i)&&bodyTop(i)?` · ${format('top {0} m below ground',fmt(S.bodies[i].depth_to_top_m))}`:'';
-  put('deposit','deposit',SceneInspection.depositLabel(deposit,namedDeposits.has(i))+depth,top,at(...top),{key:`body:${i}`,title:SceneInspection.shellName(S.bodies[i]),order:(SceneInspection.barrenFirst(deposit)?BARREN_LABEL_ORDER:0)+deposit.rank,beside:true,always:true,swatch:`rgb(${(modelColour(i)??m.colour).map(v=>Math.round(v*255)).join(',')})`});});
+  const terms=SceneInspection.depositLabelTerms(deposit),meanings=SceneGlossary.linkedTitle(terms.map(([,term])=>term));
+  put('deposit','deposit',SceneInspection.depositLabel(deposit,namedDeposits.has(i))+depth,top,at(...top),{key:`body:${i}`,title:SceneInspection.shellName(S.bodies[i])+(meanings?`\n\n${meanings}`:''),terms,order:(SceneInspection.barrenFirst(deposit)?BARREN_LABEL_ORDER:0)+deposit.rank,beside:true,always:true,swatch:`rgb(${(modelColour(i)??m.colour).map(v=>Math.round(v*255)).join(',')})`});});
  // A best-ranked proposed hole is named before the other designs collared beside it, which
  // stand beside it or give way, and the designs by their rank.
  if(showHoles)holes.forEach((o,i)=>{if(!(o.path&&holeAreaShown(i)&&(o.kind!=='historical'||labelHistorical)))return;const best=!!o.h.proposal?.best,point: [number, number, number]=[o.h.e,o.h.n,o.z+6];
@@ -869,7 +873,7 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  const leaderSvg=leaders.length?`<svg class="leaders" width="${viewW}" height="${viewH}">${leaders.map(([x0,y0,x1,y1])=>{const d=`M${x0.toFixed(1)} ${y0.toFixed(1)}L${x1.toFixed(1)} ${y1.toFixed(1)}`;
   return `<path class="under" d="${d}"/><path d="${d}"/><circle cx="${x0.toFixed(1)}" cy="${y0.toFixed(1)}" r="2"/>`;}).join('')}</svg>`:'';
  host.innerHTML=leaderSvg+placed.map(item=>{const [x,y]=SceneLabels.at(item),style=[`left:${x.toFixed(1)}px`,`top:${y.toFixed(1)}px`];if(item.opacity!==undefined&&item.opacity<1)style.push(`opacity:${item.opacity.toFixed(2)}`);if(item.swatch)style.push(`--swatch:${item.swatch}`);
-  return `<div class="${item.cls}"${item.key?` data-inspect="${safe(item.key)}"`:''}${item.title?` title="${safe(item.title)}"`:''} style="${style.join(';')}">${safe(item.text)}</div>`;}).join('');}
+  return `<div class="${item.cls}"${item.key?` data-inspect="${safe(item.key)}"`:''}${item.title?` title="${safe(item.title)}"`:''} style="${style.join(';')}">${item.terms?.length?SceneGlossary.linked(item.text,item.terms):safe(item.text)}</div>`;}).join('');}
 // What an outline's label names, which decides its place among the labels: an area of the view,
 // an observed line, a trench, or any other feature. The view records it on the layer
 // (``label_role``); a view written before it did names its areas by the areas it declares.
@@ -1092,7 +1096,7 @@ function displayNotes(note: (text: string)=>string){let html='';
  if(!localHole)html+=note(say("Presentation only: the overview map, a panel the bar along the left edge opens, shows the licence, its sub-areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there."));
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; sections, holes and labels stay as they are. Show all or Esc ends it."));
  html+=note(say(LOOK_NOTE));
- html+=note(say("Presentation only: the labels give way to one another so that none covers another: the sub-areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. Every deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others'. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name, that model's weight as a percentage and its band of evidence, and, where its run ranks barren ground first, barren ground first with barren ground's weight after them; the full name is on the label's hover and in the body's details."));
+ html+=note(say("Presentation only: the labels give way to one another so that none covers another: the sub-areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. Every deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others'. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name, that model's Bayes factor against barren ground (BF) and its band of evidence; the weights of that model and of barren ground, and whether its run ranks barren ground first, are on the card the pointer shows over the body and in its details, and its full name and what its model and band mean are on the label's hover."));
  if(TER)html+=note(format("Presentation only: the ground is the terrain, drawn in grey and lit from the north-west as a hillshade is. The ground opacity, under Display, fades the whole ground alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.",Math.round(100*groundOverSolids)));
  if(PICTURES.some(isPhoto))html+=note(say("Presentation only: the satellite image, under Ground, is laid on the terrain over its own extent and lit by the same sun as the grey relief, in linear light over the light flat ground receives, as the packages shade their satellite backgrounds: flat ground keeps the picture's colours, a slope turned to the sun brightens and one turned away darkens, so the relief still reads. Close up each of its pixels is a block of its own colour, never blended with its neighbours, as a model's cells are; far off they are averaged; the ground beyond it, and wherever it holds no value, is grey. It fades with the ground."));
  if(PICTURES.some(record=>!isPhoto(record)))html+=note(say("The magnetic grids under Ground are data, not pictures: one at a time takes the satellite image's place on the terrain, each of its cells a block of its own colour on the colour scale the magnetics package draws it on, never blended with its neighbours, and lit by the same sun as the relief, so its colours are the bar's on flat ground. Where its run marked a merged cell inferred, and beyond the grid, the ground is grey."));
@@ -1489,7 +1493,7 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
    +`<div class="grp">${escapeHTML(say(dotted?'Deposit type (dot on the label)':'Deposit type (colour)'))}</div>`
    +[...models.values()].map(row=>`<div><span class="sw${dotted?' dot':''}" style="background:${css(row.colour)}"></span>${escapeHTML(say(row.label))} (${row.count})</div>`).join('')
    +`<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
-   +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(say(band==='none'?EVIDENCE_NONE:SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
+   +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(band==='none'?SceneGlossary.bands(EVIDENCE_NONE):SceneInspection.evidenceWords(band))} (${bands.get(band)})</div>`).join('')
    +(barren?`<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing',barren,barrenGlowing))}</div>`:'')
    +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Every body is labelled, whatever its Bayes factor; with Label every anomaly body, under Display, off, one too weak to glow is labelled only while the pointer is over it or its details are open. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
    +(dotted?`<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>`:'')+'</div>'});}
@@ -1533,7 +1537,7 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
  outlines.forEach(({classes,dashed,ticks,category,first},name)=>{entries.push({key:`outline:${name}`,order:legendOrder(category,400000+first),ticks,
   html:`<div class="entry"><b>${escapeHTML(say(name))}</b>${classes.slice(0,8).map(c=>`<div>${dashed?lineSwatch(c.colour,'dashed'):`<span class="sw" style="background:${css(c.colour)}"></span>`}${escapeHTML(say(c.label))} (${escapeHTML(c.count)})</div>`).join('')}</div>`});});
  if(isolated)prefix=`<div class="entry"><b>${escapeHTML(format('Isolated: {0}',isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>`;
- legend.render(prefix,entries);
+ legend.render(prefix,entries);SceneGlossary.mark(host);
  document.getElementById('section-stretch')?.addEventListener('change',event=>setSectionStretch((event.target as HTMLInputElement).checked));
  document.getElementById('legend-hint')!.textContent=entries.some(entry=>entry.ticks?.length)?say('A press on an entry hides its layers; another shows them again.'):'';
  // The legend is a panel of the action bar, offered whatever is shown; with nothing shown that
@@ -1548,6 +1552,10 @@ const VIEWS: Record<string, [number, number]>={plan:[0,0],n:[0,1.5707],s:[Math.P
 let inspecting=false;const toolbar=document.getElementById('toolbar')!,actionBar=document.getElementById('action-bar')!,dock=document.getElementById('dock')!;
 const tooltip=document.getElementById('tooltip')!;
 SceneToolbar.install(toolbar,tooltip);SceneToolbar.install(actionBar,tooltip,'right');SceneToolbar.install(dock.querySelector<HTMLElement>('.dock-header')!,tooltip);
+// The legend's terms give their meanings in the tooltip (SceneGlossary.mark); the Glossary panel
+// opens beside About.
+SceneToolbar.install(document.getElementById('legend-body')!,tooltip);
+SceneGlossary.install(document.getElementById('glossary') as HTMLDialogElement,document.getElementById('glossary-open')!);
 function buildToolbar(){document.getElementById('toolbar-title')!.textContent=say(S.project||'');
  nameThePage();
  document.querySelectorAll<HTMLElement>('[data-say]').forEach(el=>{el.textContent=say(el.dataset.say!);});

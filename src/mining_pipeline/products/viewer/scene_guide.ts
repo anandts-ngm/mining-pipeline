@@ -14,7 +14,9 @@
 const SceneGuide = (() => {
     const say = SceneI18n.t, format = SceneI18n.format;
     const KEY = "mining-pipeline.scene.guide";
-    /** Each card: its title and its rows, a term and what the reader should know of it. */
+    /** Each card: its title and its rows, a term and what the reader should know of it. A row
+        about the bands of evidence holds their bounds as slots, which the page fills from the
+        bounds it carries (SceneGlossary.bands). */
     const CARDS: {title: string; rows: [term: string, text: string][]}[] = [
         {title: "What the view shows", rows: [
             ["Anomaly bodies", "The bodies a deposit-hypotheses run ranked, each drawn on the cells of the inversion model it was found in and labelled with its rank in its area, its leading deposit model and that model's Bayes factor. B lists them by rank."],
@@ -25,7 +27,7 @@ const SceneGuide = (() => {
         {title: "What the colour and the glow mean", rows: [
             ["Anomaly bodies", "Filled in the colour of their leading deposit model, as the legend shows; with Colour bodies by deposit model off, under Display, in the colour of what was measured: chargeability yellow, magnetics red."],
             ["Model shells", "Coloured by their level on their quantity's fixed scale, so one colour is one value in every shell and area."],
-            ["Glow", "A body glows white as strongly as its leading deposit model's Bayes factor against barren ground: none below 3, faint from 3 (positive evidence), bright from 20 (strong), brightest above 150 (very strong). The glow says how strong the evidence is, not how much metal a body holds."],
+            ["Glow", "A body glows white as strongly as its leading deposit model's Bayes factor against barren ground: none below {0}, faint from {1} (positive evidence), bright from {2} (strong), brightest from {3} (very strong). The glow says how strong the evidence is, not how much metal a body holds."],
         ]},
         {title: "How to read the scores", rows: [
             ["Bayes factor", "How many times likelier a body's evidence is under its leading deposit model than under barren ground (Kass and Raftery, 1995). The bodies of each area are ranked by it."],
@@ -60,8 +62,9 @@ const SceneGuide = (() => {
             header.append(title, close);
             for (const [term, text] of card.rows) {
                 const name = document.createElement("dt"), said = document.createElement("dd");
-                name.textContent = say(term); said.textContent = say(text); rows.append(name, said);
+                name.textContent = say(term); said.textContent = /\{\d\}/.test(text) ? SceneGlossary.bands(text) : say(text); rows.append(name, said);
             }
+            SceneGlossary.mark(rows, true);
             footer.className = "guide-footer"; step.className = "guide-step"; step.textContent = format("{0} of {1}", at + 1, CARDS.length);
             footer.append(step);
             if (at > 0) footer.append(button("Back", () => turn(at - 1), "guide-back"));

@@ -34,6 +34,7 @@ import pandas as pd
 from mining_pipeline.core.drilling.crossings import TRACE_STEP_M
 from mining_pipeline.core.interpretation.deposit_bands import (
     EVIDENCE_BANDS,
+    band_bounds,
     evidence_band,
     glow_band,
     ranked_bodies,
@@ -81,7 +82,8 @@ OPENING_RULE = (
 #: the model it was found in (``color_ramps.BODY_FILL_COLOURS``), so its hue says what was
 #: measured, as a shell's does; glowing white by the band of that model's Bayes factor alone
 #: (``deposit_bands.glow_band``), so the glow says how strong the evidence is; solid whether it
-#: glows or not.
+#: glows or not. The bands' bounds are filled in from ``deposit_bands`` (``band_bounds``), here
+#: and in ``DEPOSIT_NOTE``, so the words say what the code does.
 GLOW_RULE = (
     "Each deposit-hypothesis body is drawn in the colour of the quantity it was found in: "
     "a chargeable body yellow, a magnetic body red (a body of a resistivity model would be "
@@ -89,13 +91,14 @@ GLOW_RULE = (
     "the model its run ranks highest other than barren ground, is named on its label after a dot "
     "in that model's colour; Colour bodies by deposit model, under Display and on when the page "
     "opens, fills the bodies in their models' colours instead. It glows white as strongly as that model's Bayes factor "
-    "against barren ground: no glow below 3, a faint glow from 3 to 20 (positive evidence on the "
-    "scale of Kass and Raftery, 1995), a bright glow from 20 to 150 (strong) and the brightest "
-    "above 150 (very strong). Every body is drawn solid, whether it glows or not. A body the run "
+    "against barren ground: no glow below {weak_below}, a faint glow from {positive_from} to "
+    "{strong_from} (positive evidence on the scale of Kass and Raftery, 1995), a bright glow from "
+    "{strong_from} to {very_strong_from} (strong) and the brightest from {very_strong_from} (very "
+    "strong). Every body is drawn solid, whether it glows or not. A body the run "
     "ranks barren ground first for "
     "(barren ground likelier than every deposit model) is drawn as the rest are and glows by the "
     "same rule; its details say barren ground is first."
-)
+).format_map(band_bounds())
 #: How a shown body and the shells it came from are drawn (the owner's decision of 14 December
 #: 2026, where both opened shown from 9 December and the shells of a body's inversion hidden from
 #: 3 December). A body is the body inventory's base body of its model, at the model's 90th
@@ -137,9 +140,10 @@ DEPOSIT_NOTE = (
     "deposit model's colour, which the legend and the layer tree give too; Colour bodies by "
     "deposit model, under Display, fills the bodies in their models' colours instead, and is on "
     "when the page opens. Its white glow says how strong the evidence is, "
-    "by that model's Bayes factor against barren ground: no glow below 3, a faint glow from 3 to "
-    "20 (positive evidence on the scale of Kass and Raftery, 1995), a bright glow from 20 to 150 "
-    "(strong) and the brightest above 150 (very strong). A body the run ranks barren ground first "
+    "by that model's Bayes factor against barren ground: no glow below {weak_below}, a faint glow "
+    "from {positive_from} to {strong_from} (positive evidence on the scale of Kass and Raftery, "
+    "1995), a bright glow from {strong_from} to {very_strong_from} (strong) and the brightest from "
+    "{very_strong_from} (very strong). A body the run ranks barren ground first "
     "for, barren ground likelier than every deposit model, is drawn as the rest are and glows "
     "by the same rule; its details say barren ground is first. Every body shown is labelled, "
     "whatever its Bayes factor, and with Label every anomaly body, under Display, off, one too "
@@ -158,7 +162,7 @@ DEPOSIT_NOTE = (
     "page opens and the shell hidden, one tick away under Geophysics, and with both shown the "
     "body is drawn over its shell. Where the view draws the shell at the body's own level, the "
     "piece of it that holds the body names the body in its details, with a link to it."
-)
+).format_map(band_bounds())
 #: The note behind About on the holes drawn through the bodies (``hole_crossings``).
 CROSSING_NOTE = (
     "Where a drill hole passes through a deposit-hypothesis body, that stretch of the hole is "

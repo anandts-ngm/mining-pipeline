@@ -3,7 +3,9 @@ line shows a small card by the pointer at the next frame, with no rest, naming t
 kind and one or two key values, and the card follows the pointer; the body under the pointer is
 outlined lightly; moving onto nothing, a press or a panel over the point hides the card; where
 features stack along the ray the card lists them nearest first, the step key moves the card and
-the highlight through them and a click opens the one highlighted; in English and in Mongolian."""
+the highlight through them and a click opens the one highlighted; the card says in a line of the
+glossary what its kind of feature means, since its words cannot be hovered; in English and in
+Mongolian."""
 
 from __future__ import annotations
 
@@ -32,7 +34,8 @@ window.addEventListener('load',()=>setTimeout(async()=>{
    let n=0;for(let i=0;i<data.length;i+=4)if(Math.abs(data[i]-__R__)<=3&&Math.abs(data[i+1]-__G__)<=3&&Math.abs(data[i+2]-__B__)<=3)n++;return n;};
   result.rest=typeof SceneHover.REST_MS;
   result.before=outlined();
-  const body=await over(__FIRST__,0,__DEPTH__);result.body=body.card;result.hovered=[hoveredBody,outlined()];
+  const meaning=()=>card.querySelector('p.meaning')?.textContent??null;
+  const body=await over(__FIRST__,0,__DEPTH__);result.body=body.card;result.meaning=meaning();result.hovered=[hoveredBody,outlined()];
   // The card follows the pointer at once, before the next frame reads.
   const left=parseFloat(card.style.left);move(body.at[0]+3,body.at[1]);result.followed=parseFloat(card.style.left)-left;
   // The status bar reads the point under the pointer in the same frame: the ground over the
@@ -65,7 +68,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   await over(__FIRST__,0,__DEPTH__);key('x');result.otherKey=read();
   // In Mongolian.
   document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));camera.orient(0,0);document.getElementById('view-reset').click();draw();await still();
-  SceneI18n.set('mn');result.mongolian=(await over(__FIRST__,0,__DEPTH__)).card;
+  SceneI18n.set('mn');result.mongolian=(await over(__FIRST__,0,__DEPTH__)).card;result.mongolianMeaning=meaning();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='hover-result';out.textContent=JSON.stringify(result);document.body.append(out);
 },500));
@@ -94,6 +97,11 @@ def test_a_card_names_what_lies_under_the_pointer_at_once(tmp_path):
             ["Barren ground", "25 % of the weight among the 2 models scored"],
         ],
     ]  # fmt: skip
+    # Under them, what a deposit-hypothesis body is, in the glossary's words.
+    from mining_pipeline.products.glossary import load
+
+    assert result["meaning"] == load()["anomaly_body"].what.en
+    assert result["mongolianMeaning"] == load()["anomaly_body"].what.mn
     assert result["followed"] == 3
     assert result["status"] == "Terrain", result["status"]
     # The body under the pointer is outlined, more lightly than when its details are open, and

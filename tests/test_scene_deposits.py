@@ -419,7 +419,7 @@ def test_bodies_are_ranked_in_their_areas_and_banded_by_their_evidence():
     """Bodies are ranked within the area the run assigned them to, the bodies of no area among
     themselves, by their leading deposit model's Bayes factor against barren ground, equal
     factors sharing a rank. Each glows by the band its factor falls in on the scale of Kass and
-    Raftery (1995): below 3 none, 3 to 20 positive, 20 to 150 strong, above 150 very strong, a
+    Raftery (1995): below 3 none, 3 to 20 positive, 20 to 150 strong, 150 and more very strong, a
     factor at a bound up to rounding in the band above it; a body the run ranks barren ground
     first for is barren, however strong its leading deposit model."""
 
@@ -811,16 +811,17 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["namedAway"] == result["namedClosed"] == ["#1"], result
     assert result["linkApplied"] == [False, False, ["#1"]], result
     # With the switch on both are named alike, each by its leading deposit model's Bayes factor
-    # and band; the barren-first one's hover says barren ground is first, with its weight. The
-    # checks below run with it on.
+    # and band; the barren-first one's hover says barren ground is first, with its weight, and
+    # what its model and band mean (tests/test_scene_glossary.py). The checks below run with it on.
     labels = sorted(result["labelsAll"])
-    assert labels[0] == [
+    text, hover, kind = labels[0]
+    assert [text, hover.split("\n")[0], kind] == [
         "#1 Porphyry Cu-Mo · BF 5.4 (positive)", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"
     ], labels  # fmt: skip
     barren, hover, kind = labels[1]
     assert re.fullmatch(r"#2 Cu skarn · BF [\d.]+ \(weak\)", barren) and kind == "deposit", labels
     assert hover.startswith("#2 magnetic body 01 of the B01 ground survey · Cu(-Au-Mo) skarn")
-    assert re.search(r" · barren ground first, weight 0\.\d\d$", hover), labels
+    assert re.search(r" · barren ground first, weight 0\.\d\d$", hover.split("\n")[0]), labels
     # Given a glow, the barren-first body is named in the same style, its band in its label.
     glowing = sorted(result["barrenGlowing"])
     assert [kind for _, kind in glowing] == ["deposit", "deposit"]

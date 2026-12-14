@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import optional_finite
+from mining_pipeline.core.interpretation.deposit_bands import band_bounds
 
 __all__ = [
     "BENCH_M",
@@ -45,7 +46,8 @@ TRENCH_LAYER = "Proposed trenches"
 #: design's: the design records only which of a trench's dug stretches are stepped, not its
 #: benches; 5 m is room for an excavator to stand on one bench and dig the next.
 BENCH_M = 5.0
-#: The note behind About where the view draws proposed trenches.
+#: The note behind About where the view draws proposed trenches, the bound a deposit body glows
+#: from filled in from ``deposit_bands`` (``band_bounds``).
 PROPOSED_TRENCH_NOTE = (
     "Proposed trenches are the programme trenches the drill calculations designed across each "
     "ground that reaches the surface: a target volume, a near miss (its id carries NM; ground "
@@ -54,8 +56,8 @@ PROPOSED_TRENCH_NOTE = (
     "of surface "
     "evidence argue for a target) or a deposit-hypothesis body that glows and comes within a "
     "trench's depth of the ground (DB; its leading deposit model's Bayes factor against barren "
-    "ground at least 3, trenched whether or not a hole is also proposed through it). Near "
-    "misses, shared anomalies and deposit bodies are not targets. Each is laid "
+    "ground at least {positive_from}, trenched whether or not a hole is also proposed through "
+    "it). Near misses, shared anomalies and deposit bodies are not targets. Each is laid "
     "as a straight line across the strike of the structure near it where one is known, and dug "
     "as the terrain allows: a trench on gentle ground, a stepped trench on steeper ground, pits "
     "where it is too steep for a trench, nothing where it is too steep for pits. A ground whose "
@@ -81,7 +83,7 @@ PROPOSED_TRENCH_NOTE = (
     "not a dug one: the brown "
     "channel is a plan, not a logged wall, and its target metres are predictions over the "
     "calculation's plausible models."
-)
+).format_map(band_bounds())
 #: What a trench's details show, as its run records it.
 RECORD_COLUMNS = (
     "design_id", "region_id", "ground_kind", "programme_rank", "length_m", "azimuth_deg",

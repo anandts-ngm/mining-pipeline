@@ -15,7 +15,7 @@ icons on 4 December 2026:
 
 What the view takes from them:
   The path data of twenty-four 16-pixel icons of @blueprintjs/icons (src/generated/16px/paths),
-  copied unchanged into scene_icons.ts: camera, caret-down, caret-right, caret-up, cube,
+  copied unchanged into scene_icons.ts: book, camera, caret-down, caret-right, caret-up, cube,
   document, double-caret-vertical, duplicate, eye-open, home, info-sign, key-command, layers,
   link, map, numbered-list, panel-stats, path-search, properties, search, small-cross,
   small-minus, small-tick, tick-circle, tint and zoom-to-fit.

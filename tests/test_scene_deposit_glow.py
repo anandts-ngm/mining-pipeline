@@ -267,7 +267,7 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
         "Porphyry Cu-Mo(-Au) stockwork (6)",
         "Intrusion-related gold (reduced) (1)",
         "Evidence (white glow)",
-        "very strong, a Bayes factor above 150: brightest glow (2)",
+        "very strong, a Bayes factor of 150 or more: brightest glow (2)",
         "positive, a Bayes factor of 3 to 20: faint glow (2)",
         "below 3: no glow (2)",
         "White glow, in three strengths: a deposit-hypothesis body's evidence",

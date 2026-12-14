@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import optional_finite
+from mining_pipeline.core.interpretation.deposit_bands import band_bounds
 from mining_pipeline.products import color_ramps
 
 __all__ = [
@@ -43,7 +44,8 @@ __all__ = [
     "proposed_holes",
 ]
 
-#: The note behind About where the view draws proposed holes.
+#: The note behind About where the view draws proposed holes, the bound a deposit-body hole's
+#: body glows from filled in from ``deposit_bands`` (``band_bounds``).
 PROPOSED_NOTE = (
     "Proposed drill holes are the holes the drill calculations designed, as their drill packages "
     "draw them: each drawn in the colour its drill package draws it in, by its place in its "
@@ -68,14 +70,14 @@ PROPOSED_NOTE = (
     "the bar without clearing it, at any depth, proposed beside the target holes or in their "
     "place; a "
     "deposit-body hole (DB) through a deposit-hypothesis body that glows, its leading deposit "
-    "model's Bayes factor against barren ground at least 3, brightest body first, where no hole "
-    "proposed before it already runs through the body, drawn a sleeve wider over its stretch "
-    "through the body, and its details name the body; a best exploration hole (EX) at the "
+    "model's Bayes factor against barren ground at least {positive_from}, brightest body first, "
+    "where no hole proposed before it already runs through the body, drawn a sleeve wider over "
+    "its stretch through the body, and its details name the body; a best exploration hole (EX) at the "
     "ground closest to being a target, only where the calculation proposes no target, "
     "near-miss or deposit-body hole. "
     "Near-miss, deposit-body and best exploration holes are not target holes, and their details "
     "say so."
-)
+).format_map(band_bounds())
 CLASSES = ("resource", "exploration")
 #: What a proposed hole's details say of where it stands and how it is drawn, the same for every
 #: hole the view draws from a design (``scene_i18n.ts`` holds their Mongolian).

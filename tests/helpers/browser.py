@@ -106,13 +106,20 @@ def run_node(
 
 def viewer_scripts(*names: str, language: str | None = "en") -> str:
     """The viewer scripts ``names`` (in ``products/viewer``) as one script, after the dictionary
-    every page runs first (scene_i18n.js), which the others read the page's words from. The
+    every page runs first (scene_i18n.js), which the others read the page's words from, and the
+    glossary (scene_glossary.js) given the glossary every page carries (``glossary.payload``),
+    which the others read the deposit models' Mongolian names and the bands' bounds from. The
     dictionary is set to ``language``, since a reader who has never chosen reads Mongolian; None
     leaves it as a new reader's."""
 
+    from mining_pipeline.products.glossary import payload
+
     viewer = SRC_PRODUCTS / "viewer"
-    ordered = ["scene_i18n.js", *(name for name in names if name != "scene_i18n.js")]
+    first = ("scene_i18n.js", "scene_glossary.js")
+    ordered = [*first, *(name for name in names if name not in first)]
     scripts = [(viewer / name).read_text(encoding="utf8") for name in ordered]
+    glossary = json.dumps(payload(), ensure_ascii=False)
+    scripts.insert(2, f"\nSceneGlossary.configure({glossary});\n")
     if language is not None:
         scripts.insert(1, f"\nSceneI18n.set({json.dumps(language)});\n")
     return "".join(scripts)

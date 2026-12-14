@@ -46,6 +46,7 @@ from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.interpretation import body_dimensions
 from mining_pipeline.core.interpretation.deposit_bands import (
     GLOWING_BANDS,
+    band_bounds,
     evidence_band,
     factor_text,
     glow_band,
@@ -153,8 +154,9 @@ DIMENSION_NOTES = (
     (
         "evidence",
         "barren where the run ranks barren ground first, else the band of the leading "
-        "model's Bayes factor (Kass and Raftery 1995): weak below 3, positive from 3, strong from "
-        "20, very strong above 150; a body glows in the 3-D view from 3",
+        "model's Bayes factor (Kass and Raftery 1995): weak below {weak_below}, positive from "
+        "{positive_from}, strong from {strong_from}, very strong from {very_strong_from}; a body "
+        "glows in the 3-D view from {positive_from}".format_map(band_bounds()),
     ),
     (
         "level, peak, unit",

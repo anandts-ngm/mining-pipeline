@@ -75,6 +75,17 @@ const SceneInspection = (() => {
         const band = deposit.glow ?? deposit.evidence ?? "", factor = lead.factor_text || number(lead.bayes_factor_vs_barren, 1);
         return `${head} ${short} · BF ${factor}${LABEL_BANDS.has(band) ? ` (${say(band)})` : ""}`;
     }
+    /** The pieces of a deposit body's label (depositLabel) that name a term of the glossary,
+        each with the term its data names: the leading deposit model by its key and the band of
+        evidence by its name, so a label links its words by what they are rather than by how
+        they read. */
+    function depositLabelTerms(deposit) {
+        const lead = deposit.leading, band = deposit.glow ?? deposit.evidence ?? "";
+        if (!lead)
+            return [];
+        return [[shortName(deposit), SceneGlossary.byRef("deposit_model", lead.model)],
+            ...(LABEL_BANDS.has(band) ? [[say(band), SceneGlossary.byRef("evidence_band", band)]] : [])];
+    }
     /** The places in ``deposits`` (one for each body, undefined where it is no deposit body) of
         the bodies whose labels would read the same as another's, which depositLabel therefore
         names. Bodies of equal evidence share a rank (scene_deposits.OPENING_RULE), so a run's
@@ -319,7 +330,7 @@ const SceneInspection = (() => {
             ["Leading deposit model", b.model_label ? say(b.model_label) : say("None")],
             ["Bayes factor against barren ground", number(b.bayes_factor, 1)]];
         if (b.band)
-            rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[b.band] ?? b.band)]);
+            rows.push(["Evidence (Kass and Raftery, 1995)", evidenceWords(b.band)]);
         if (b.flag)
             rows.push(["Flag", say(b.flag)]);
         rows.push(["Through the body", format("{0}–{1} m along the hole, {2} m inside", number(b.from_m), number(b.to_m), number(b.metres))]);
@@ -330,7 +341,7 @@ const SceneInspection = (() => {
         if (b.crossed.length)
             sections.push({ title: "Other bodies crossed", open: true, table: {
                     columns: [["interval", "Downhole depth"], ["body", "Body"], ["model", "Leading deposit model"], ["band", "Evidence (Kass and Raftery, 1995)"]],
-                    records: b.crossed.map(c => ({ interval: interval(c), body: c.body, model: c.model ? say(c.model) : say("None"), band: say(EVIDENCE_WORDS[c.band] ?? c.band) }))
+                    records: b.crossed.map(c => ({ interval: interval(c), body: c.body, model: c.model ? say(c.model) : say("None"), band: evidenceWords(c.band) }))
                 } });
         return sections;
     }
@@ -426,7 +437,7 @@ const SceneInspection = (() => {
             rows.push(["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", t.body_area_rank, t.body_area_ranked ?? "")]);
         rows.push(["Leading deposit model", t.body_model_label ? say(t.body_model_label) : say("None")], ["Bayes factor against barren ground", number(t.body_bayes_factor, 1)]);
         if (t.body_band)
-            rows.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[t.body_band] ?? t.body_band)]);
+            rows.push(["Evidence (Kass and Raftery, 1995)", evidenceWords(t.body_band)]);
         if (t.body_flag)
             rows.push(["Flag", say(t.body_flag)]);
         rows.push(["Across the body", format("{0} m dug or pitted across its own cells", number(t.body_m, 0))]);
@@ -547,14 +558,17 @@ const SceneInspection = (() => {
                 { title: "Location", rows: locationRows(epsg, bounds) }] };
     }
     // What a deposit-hypothesis body's band of evidence says, and how the view glows it (barren
-    // ground ranked first is the band a page written before 30 November 2026 records).
+    // ground ranked first is the band a page written before 30 November 2026 records), with the
+    // bands' bounds the page carries in their slots (SceneGlossary.bands).
     const EVIDENCE_WORDS = {
         barren: "barren ground ranked first",
-        weak: "a Bayes factor below 3, not worth more than a bare mention: no glow",
-        positive: "positive, a Bayes factor of 3 to 20: faint glow",
-        strong: "strong, a Bayes factor of 20 to 150: bright glow",
-        "very strong": "very strong, a Bayes factor above 150: brightest glow",
+        weak: "a Bayes factor below {0}, not worth more than a bare mention: no glow",
+        positive: "positive, a Bayes factor of {1} to {2}: faint glow",
+        strong: "strong, a Bayes factor of {2} to {3}: bright glow",
+        "very strong": "very strong, a Bayes factor of {3} or more: brightest glow",
     };
+    /** What the band of evidence ``band`` says, in the page's language. */
+    function evidenceWords(band) { const words = EVIDENCE_WORDS[band]; return words ? SceneGlossary.bands(words) : say(band); }
     // The same bands in a word each, with the glow, for a body's essentials.
     const EVIDENCE_SHORT = {
         weak: ["weak", "no glow"], positive: ["positive", "faint glow"], strong: ["strong", "bright glow"], "very strong": ["very strong", "brightest glow"],
@@ -564,7 +578,7 @@ const SceneInspection = (() => {
     function evidenceRow(deposit) {
         const band = deposit.glow ?? deposit.evidence, short = band ? EVIDENCE_SHORT[band] : undefined, lead = deposit.leading;
         if (!short)
-            return ["Evidence", band ? say(EVIDENCE_WORDS[band] ?? band) : say("Unknown")];
+            return ["Evidence", band ? evidenceWords(band) : say("Unknown")];
         return ["Evidence", lead ? format("Bayes factor {0} ({1})", lead.factor_text, say(short[1])) : say(short[1]), { tag: say(short[0]) }];
     }
     /** What a reader asks of a body first (the owner's request of 4 December 2026), one row
@@ -622,7 +636,7 @@ const SceneInspection = (() => {
         const d = body.deposit, lead = d.leading, band = d.glow ?? d.evidence;
         const drawn = [["Drawn", depositDrawn(d)]];
         if (band)
-            drawn.push(["Evidence (Kass and Raftery, 1995)", say(EVIDENCE_WORDS[band])]);
+            drawn.push(["Evidence (Kass and Raftery, 1995)", evidenceWords(band)]);
         const ranking = { title: "Deposit models", open: true,
             rows: [["Rank", format(d.area ? "{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground" : "{0} of {1} outside the detail areas, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)],
                 ["Weights", say("Each relative weight rests on the models' assumed starting weights (the licence's priors) as well as on the catalogue's drafted likelihoods; it is not a calibrated chance that a deposit exists.")]], table: {
@@ -1140,6 +1154,7 @@ const SceneInspection = (() => {
                 }
                 more.append(box);
             }
+            SceneGlossary.mark(panel, true);
             sidebar.scrollTop = 0;
             if (!reopen)
                 return;
@@ -1210,5 +1225,5 @@ const SceneInspection = (() => {
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
     return { drillDetails, historicalDetails, bodyDetails, heldBody, heldBodies, SHELL_IS, depositEssentials, drillBasis, barrenFirst, bodyName, shortName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, featureDetails,
-        proposedTrenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositSource, EVIDENCE_WORDS, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install };
+        proposedTrenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositLabelTerms, depositSource, evidenceWords, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install };
 })();

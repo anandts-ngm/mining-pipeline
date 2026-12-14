@@ -32,6 +32,7 @@ EARLY_SCRIPTS = (
 VIEWER_SCRIPTS = (
     "vendor_three.js",
     "scene_tools.js",
+    "scene_glossary.js",
     "scene_inspection.js",
     "scene_body_characteristics.js",
     "scene_camera.js",
@@ -79,6 +80,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_icons.js",
     "viewer/vendor_three.js",
     "viewer/scene_tools.js",
+    "viewer/scene_glossary.js",
     "viewer/scene_inspection.js",
     "viewer/scene_body_characteristics.js",
     "viewer/scene_camera.js",
@@ -230,6 +232,7 @@ def _assemble(before: str, after: list[str | None]) -> str:
 def render_scene_html(scene: dict) -> str:
     """Render existing models with shared drill symbols and source-preserving logs."""
     from mining_pipeline.core.drilling.interval_logs import build_scene_logs
+    from mining_pipeline.products import glossary
     from mining_pipeline.products.color_ramps import scene_style
     from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
 
@@ -271,6 +274,9 @@ def render_scene_html(scene: dict) -> str:
     log_data = json.dumps(logs_payload, allow_nan=False).replace("<", "\\u003c")
     style_data = json.dumps(style, allow_nan=False).replace("<", "\\u003c")
     scene_style_data = json.dumps(scene_style(), allow_nan=False)
+    glossary_data = json.dumps(glossary.payload(), ensure_ascii=False, allow_nan=False).replace(
+        "<", "\\u003c"
+    )
     names = html.escape(json.dumps(licence_names(scene), ensure_ascii=False), quote=True)
     filled = {
         "PAGE_NAMES": names,
@@ -290,6 +296,10 @@ def render_scene_html(scene: dict) -> str:
         *_data("drill-log-data", log_data),
         f'<script id="drillhole-style" type="application/json">{style_data}</script>\n',
         f'<script id="scene-style" type="application/json">{scene_style_data}</script>\n',
+        # The glossary the page explains its words by (scene_glossary.ts), written as every page
+        # is rendered, as the scene's style is, so a page holds the glossary of the code that
+        # drew it.
+        f'<script id="glossary-data" type="application/json">{glossary_data}</script>\n',
         _PREPARE,
     ]
     return _assemble(before, [fill(head), *data, fill(tail)])
@@ -395,9 +405,9 @@ select option:is(:hover,:focus-visible){background:var(--item-hover);outline-off
 select option:checked{color:var(--accent);font-weight:600}select option:checked::before{content:'';position:absolute;left:8px;top:6px;width:16px;height:16px;background:var(--icon-small-tick,none) center/16px no-repeat}
 select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(--fs-note)/16px var(--font-ui)}select optgroup+optgroup{margin-top:4px;border-top:1px solid var(--rule)}
 }
-.button,#about button,#shortcuts button,#slice-panel button,#measure-panel button,#volume-panel button,#isolation button,#hud button:not([data-inspect]),#feature-inspector button,#documents-panel [role=tab]{display:inline-flex;align-items:center;gap:8px;min-height:var(--control-h);padding:0 8px;border:1px solid var(--control-edge);border-radius:var(--radius);background:var(--control);color:var(--text);font:var(--fs-body)/1.2 var(--font-ui);cursor:pointer;text-align:left;box-shadow:var(--shadow-control)}
-:is(.button,#about button,#shortcuts button,#slice-panel button,#measure-panel button,#volume-panel button,#isolation button,#hud button:not([data-inspect]),#feature-inspector button,#documents-panel [role=tab]):hover{background:var(--control-hover);color:var(--bp-white)}
-:is(.button,#about button,#shortcuts button,#slice-panel button,#measure-panel button,#volume-panel button,#isolation button,#hud button:not([data-inspect]),#feature-inspector button,#documents-panel [role=tab]):active{background:var(--control-down)}
+.button,#about button,#glossary button,#shortcuts button,#slice-panel button,#measure-panel button,#volume-panel button,#isolation button,#hud button:not([data-inspect]),#feature-inspector button,#documents-panel [role=tab]{display:inline-flex;align-items:center;gap:8px;min-height:var(--control-h);padding:0 8px;border:1px solid var(--control-edge);border-radius:var(--radius);background:var(--control);color:var(--text);font:var(--fs-body)/1.2 var(--font-ui);cursor:pointer;text-align:left;box-shadow:var(--shadow-control)}
+:is(.button,#about button,#glossary button,#shortcuts button,#slice-panel button,#measure-panel button,#volume-panel button,#isolation button,#hud button:not([data-inspect]),#feature-inspector button,#documents-panel [role=tab]):hover{background:var(--control-hover);color:var(--bp-white)}
+:is(.button,#about button,#glossary button,#shortcuts button,#slice-panel button,#measure-panel button,#volume-panel button,#isolation button,#hud button:not([data-inspect]),#feature-inspector button,#documents-panel [role=tab]):active{background:var(--control-down)}
 :is(#hud button,#documents-panel [role=tab])[aria-pressed=true],#documents-panel [role=tab][aria-selected=true]{background:var(--pressed);border-color:var(--pressed);color:var(--pressed-text)}
 :is(:is(#hud button,#documents-panel [role=tab])[aria-pressed=true],#documents-panel [role=tab][aria-selected=true]):hover{background:var(--pressed-hover)}
 :is(:is(#hud button,#documents-panel [role=tab])[aria-pressed=true],#documents-panel [role=tab][aria-selected=true]):active{background:var(--pressed-down)}
@@ -516,8 +526,8 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #hud label.shell small{display:block;margin-top:1px}
 #hud button[data-inspect]{padding:0;border:0;border-radius:2px;background:none;color:var(--accent);font:inherit;cursor:pointer;text-align:left;text-decoration:underline transparent;text-underline-offset:2px}
 #hud button[data-inspect]:hover{text-decoration-color:currentColor}
-#hud .grp,#about .grp{display:flex;align-items:center;gap:8px;margin:10px 0 3px;color:var(--muted);font-size:var(--fs-note);font-weight:600;letter-spacing:.02em}
-#hud .grp::after,#about .grp::after{content:'';flex:1;height:1px;background:var(--rule)}
+#hud .grp,#about .grp,#glossary .grp{display:flex;align-items:center;gap:8px;margin:10px 0 3px;color:var(--muted);font-size:var(--fs-note);font-weight:600;letter-spacing:.02em}
+#hud .grp::after,#about .grp::after,#glossary .grp::after{content:'';flex:1;height:1px;background:var(--rule)}
 #hud .grpnote{margin:2px 0 4px;color:var(--muted);font-size:var(--fs-note);overflow-wrap:anywhere}
 #hud .grpnote b{display:block;margin-top:6px;color:var(--text-2);font-weight:600}
 #hud [role=status]:empty{display:none}
@@ -586,6 +596,20 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #about{max-width:720px;max-height:80vh;padding:16px 20px;background:var(--dialog);color:var(--text);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow-popover);font:var(--fs-body)/1.5 var(--font-ui)}
 #about::backdrop{background:rgba(17,20,24,.7)}#about h2{font-size:var(--fs-title);font-weight:600;margin:0 0 8px}#about .grpnote{margin:0 0 8px;color:var(--text-2)}#about .grpnote b{color:var(--text)}
 #about .credits{color:var(--muted)}
+#glossary{width:min(640px,calc(100vw - 48px));max-height:80vh;box-sizing:border-box;padding:16px 20px;overflow:hidden;background:var(--dialog);color:var(--text);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow-popover);font:var(--fs-body)/1.5 var(--font-ui)}
+#glossary::backdrop{background:rgba(17,20,24,.7)}#glossary h2{font-size:var(--fs-title);font-weight:600;margin:0 0 8px}
+#glossary .callout{margin:0 0 8px;padding:8px 10px;border-radius:var(--radius);background:rgba(143,153,168,.15);color:var(--text)}
+#glossary[open]{display:flex;flex-direction:column}#glossary-list{flex:1 1 auto;min-height:0;overflow:auto}
+#glossary-search{box-sizing:border-box;flex:none;width:100%;height:var(--control-h);margin:0 0 4px;padding:0 8px;border:0;border-radius:var(--radius);background:rgba(17,20,24,.3);box-shadow:inset 0 0 0 1px var(--edge);color:var(--text);font:var(--fs-body) var(--font-ui)}
+#glossary details{border-bottom:1px solid var(--rule)}#glossary summary{padding:4px 0;cursor:pointer;list-style:none}#glossary summary::-webkit-details-marker{display:none}
+#glossary summary small{color:var(--muted)}#glossary .glossary-what{display:block;color:var(--text-2)}
+#glossary .tag{display:inline-flex;padding:0 6px;border-radius:var(--radius);background:var(--bp-gray-1);color:var(--bp-light-gray-5);font-size:var(--fs-note)}
+#glossary dl{margin:0 0 6px}#glossary dt{color:var(--muted);font-weight:600}#glossary dd{margin:0 0 4px}#glossary-close{flex:none;align-self:flex-start;margin-top:8px}
+.term{text-decoration:underline dotted;text-decoration-thickness:1px;text-underline-offset:2px;cursor:help}.term[data-open]{cursor:pointer}
+/* A label's halo is a text shadow, which Chrome draws under a text decoration too, blurring every dot of it again
+   each frame the labels are written; a dotted border is drawn without it (Buduunkhad's view: 300 ms a frame, 24 without). */
+#labels .term{text-decoration:none;border-bottom:1px dotted currentColor}
+#hover-card p.meaning{margin:4px 0 0;color:var(--text-2)}
 #shortcuts{width:min(440px,calc(100vw - 48px));max-height:80vh;box-sizing:border-box;padding:16px 20px;background:var(--dialog);color:var(--text);border:1px solid var(--edge);border-radius:var(--radius);box-shadow:var(--shadow-popover);font:var(--fs-body)/1.5 var(--font-ui)}
 #shortcuts::backdrop{background:rgba(17,20,24,.7)}#shortcuts h2{font-size:var(--fs-title);font-weight:600;margin:0 0 8px}
 #shortcuts .grp{display:flex;align-items:center;gap:8px;margin:12px 0 4px;color:var(--muted);font-size:var(--fs-note);font-weight:600;letter-spacing:.02em}#shortcuts .grp::after{content:'';flex:1;height:1px;background:var(--rule)}
@@ -703,7 +727,7 @@ __EARLY_JS__</script>
 <span class="group"><button type="button" id="tool-slice" aria-pressed="false" data-tip="A section at any angle, a horizontal cut, or a 3-D model drawn on either or a depth below the ground"><scene-icon name="slice"></scene-icon><span data-say="Slice">Slice</span></button><button type="button" id="tool-volume" aria-pressed="false" data-tip="A 3-D model's cells at or above a cutoff"><scene-icon name="volume"></scene-icon><span data-say="Volume">Volume</span></button><button type="button" id="tool-measure" aria-pressed="false" data-tip="Distance, azimuth and plunge between two points"><scene-icon name="measure"></scene-icon><span data-say="Measure">Measure</span></button><button type="button" id="tool-sketch" aria-pressed="false" data-tip="Sketch a proposed hole and preview what it passes through"><scene-icon name="hole"></scene-icon><span data-say="Sketch">Sketch</span></button><button type="button" id="tool-snapshot" data-tip="Save the view as a PNG image with its title, scale and north arrow"><scene-icon name="camera"></scene-icon><span data-say="Snapshot">Snapshot</span></button><button type="button" id="tool-snapshot-size" class="icon" aria-haspopup="menu" aria-expanded="false" aria-controls="snapshot-menu" data-tip="Save a larger snapshot, for print"><scene-icon name="caret-down"></scene-icon></button></span>
 <span class="spacer"></span>
 <span class="group"><button type="button" data-language="en" aria-pressed="true" data-tip="Show the page in English">EN</button><button type="button" data-language="mn" aria-pressed="false" data-tip="Show the page in Mongolian">MN</button></span>
-<span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="link-views" class="icon" aria-pressed="false" data-tip="Link views: views of this coordinate system open in this browser follow one another's camera"><scene-icon name="duplicate"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
+<span class="group"><button type="button" id="copy-link" class="icon" data-tip="Copy a link to this view"><scene-icon name="link"></scene-icon></button><button type="button" id="link-views" class="icon" aria-pressed="false" data-tip="Link views: views of this coordinate system open in this browser follow one another's camera"><scene-icon name="duplicate"></scene-icon></button><button type="button" id="documents-open" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="documents-panel" data-tip="The licence's QGIS project to download and its reports to read"><scene-icon name="document"></scene-icon><span data-say="Documents">Documents</span></button><button type="button" id="glossary-open" class="icon" aria-haspopup="dialog" aria-controls="glossary" data-tip="Glossary: what the view's words mean"><scene-icon name="book"></scene-icon></button><button type="button" id="about-open" class="icon" data-tip="About this view"><scene-icon name="info-sign"></scene-icon></button></span></div>
 <div id="action-bar" role="toolbar" aria-orientation="vertical" aria-label="Panels" data-label="Panels"><button type="button" class="icon" data-panel="layers" aria-controls="hud" aria-expanded="false" data-tip="Layers"><scene-icon name="layers"></scene-icon></button><button type="button" class="icon" data-panel="legend" aria-controls="legend" aria-expanded="false" data-tip="Legend"><scene-icon name="properties"></scene-icon></button><button type="button" class="icon" data-panel="map" aria-controls="minimap" aria-expanded="false" data-tip="Overview map"><scene-icon name="path-search"></scene-icon></button><button type="button" class="icon" data-panel="details" aria-controls="panel" aria-expanded="false" data-tip="Details"><scene-icon name="panel-stats"></scene-icon></button><button type="button" class="icon" data-panel="bodies" aria-controls="bodies" aria-expanded="false" data-tip="Ranked anomaly bodies" data-key="B"><scene-icon name="numbered-list"></scene-icon></button></div>
 <div id="dock" hidden><div class="dock-header"><h2 id="dock-title"></h2><button type="button" id="dock-close" class="icon" data-tip="Close the panel" data-key="H"><scene-icon name="small-cross"></scene-icon></button></div>
 <div id="hud" role="region" aria-labelledby="dock-title" hidden></div>
@@ -718,7 +742,7 @@ __EARLY_JS__</script>
 <div id="coords"></div>
 <div id="tool-panels"><div id="slice-panel" hidden></div><div id="volume-panel" hidden></div><div id="measure-panel" hidden></div></div><div id="sketch-panel" hidden></div>
 <div id="isolation" role="status" hidden></div><div id="context-menu" role="menu" hidden></div>
-<dialog id="about"></dialog><dialog id="shortcuts" aria-labelledby="shortcuts-title"></dialog><section id="guide" role="dialog" aria-modal="false" aria-labelledby="guide-title" hidden></section><div id="warn" hidden></div>
+<dialog id="about"></dialog><dialog id="glossary" aria-labelledby="glossary-title"></dialog><dialog id="shortcuts" aria-labelledby="shortcuts-title"></dialog><section id="guide" role="dialog" aria-modal="false" aria-labelledby="guide-title" hidden></section><div id="warn" hidden></div>
 __DATA__<script>
 __VIEWER_JS__</script></body></html>
 """

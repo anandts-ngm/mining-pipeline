@@ -1522,6 +1522,22 @@ type FrameLook = {colour: Colour; alpha: number};
     the scene's coordinates), drawn as their look asks. */
 type FrameLines = FrameLook & {points: ArrayLike<number>};
 
+/** A text in the two languages the glossary is written in. */
+type GlossaryWords = {en: string; mn: string};
+/** A term of the glossary as every page carries it in its ``glossary-data`` element
+    (products/glossary.payload): its names, the strings that stand for it (``aliases``), what it
+    is, why it matters, what it does not mean and more, its published basis, the thing of the
+    data it names (a deposit model by its catalogue key, a band of evidence, a magnetic grid) and
+    whether a geologist has reviewed its wording. */
+type GlossaryTerm = {
+    id: string; group: string; scientific: boolean; term: GlossaryWords; aliases: {en: string[]; mn: string[]};
+    what: GlossaryWords; why: GlossaryWords; not: GlossaryWords | null; more: GlossaryWords | null; published: string[];
+    refers: {deposit_model?: string; magnetic_grid?: string; evidence_band?: string}; review: string;
+};
+/** The glossary a page carries: its groups in the panel's order, its terms, and the bounds of the
+    bands of evidence (deposit_bands.band_bounds), as printed. */
+type GlossaryPayload = {groups: {id: string; name: GlossaryWords}[]; terms: GlossaryTerm[]; bounds: Record<string, string>};
+
 /** The fixed colours the view draws in (color_ramps.scene_style, which every page carries in
     its ``scene-style`` element), each red, green and blue from 0 to 1: the glow of a
     deposit-hypothesis body and its halo, the terrain's relief where the ground has no image, the

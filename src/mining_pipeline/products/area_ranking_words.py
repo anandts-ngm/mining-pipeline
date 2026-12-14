@@ -20,13 +20,13 @@ from mining_pipeline.core.interpretation.area_ranking import PRIOR_FLAG_WORDS
 from mining_pipeline.core.interpretation.deposit_maps import FAMILIES
 from mining_pipeline.products import map_sheets
 from mining_pipeline.products.deposit_hypotheses import factor_text
+from mining_pipeline.products.model_names import MODEL_MONGOLIAN
 from mining_pipeline.products.site_page import both
 
 __all__ = [
     "DECISION_MONGOLIAN",
     "HOLE_KINDS",
     "LACKS",
-    "MODEL_MONGOLIAN",
     "NOT_RANKED",
     "NOT_SCORED",
     "PRIOR_FLAG_MONGOLIAN",
@@ -48,22 +48,6 @@ DECISION_MONGOLIAN = {
     "no-go": "үгүй",
     NOT_RANKED: "эрэмбэлээгүй",
 }
-#: The catalogue's deposit models on the page, as the 3-D view's dictionary
-#: (``products/viewer/scene_i18n.ts``) names them; a test holds the two equal.
-MODEL_MONGOLIAN = {
-    "Porphyry Cu-Mo(-Au) stockwork": "Порфирын Cu-Mo(-Au) штокверк",
-    "Porphyry Mo(-W-Cu) stockwork, low fluorine": "Порфирын Mo(-W-Cu) штокверк, фтор багатай",
-    "Buried mineralised intrusion (cupola)": "Далд хүдэржсэн интрузив (купол)",
-    "Cu(-Au-Mo) skarn": "Cu(-Au-Mo) скарн",
-    "Fe-Zn(-Pb) skarn": "Fe-Zn(-Pb) скарн",
-    "Polymetallic Ag-Pb-Zn(-Cu) vein or replacement": "Олон металлын Ag-Pb-Zn(-Cu) судал эсвэл орлуулалт",
-    "Epithermal Ag-Au vein (low or intermediate sulphidation)": "Эпитермал Ag-Au судал (бага эсвэл дунд сульфиджилттай)",
-    "Greisen Sn-W": "Грейзен Sn-W",
-    "Intrusion-related gold (reduced)": "Интрузитэй холбоотой алт (ангижирсан)",
-    "Cu-Zn volcanogenic massive sulphide": "Cu-Zn галт уулын гаралтай массив сульфид",
-    "Pyritic silicified replacement (distal or epithermal)": "Пириттэй цахиуржсан орлуулалт (алслагдсан эсвэл эпитермал)",
-    "Barren rock unit": "Хүдэржилтгүй чулуулгийн нэгж",
-}  # fmt: skip
 #: How an area's rank was taken, in English (the workflow's ``ranked_on``) and Mongolian.
 RANKED_ON: dict[str, Words] = {
     "after": ("after drilling", "өрөмдлөгийн дараах"),

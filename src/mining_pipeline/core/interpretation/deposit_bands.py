@@ -31,6 +31,7 @@ __all__ = [
     "WEAK_BAND",
     "WEAK_BELOW",
     "area_name",
+    "band_bounds",
     "below_bands",
     "evidence_band",
     "factor_text",
@@ -41,8 +42,8 @@ __all__ = [
 
 #: The bands of evidence a Bayes factor falls in, by its lower bound, on the scale of Kass and
 #: Raftery (1995, Journal of the American Statistical Association 90: 773-795, section 3.2):
-#: below 3 not worth more than a bare mention, 3 to 20 positive, 20 to 150 strong, above 150 very
-#: strong. A factor at a bound up to rounding (``TIE``) is in the band above it.
+#: below 3 not worth more than a bare mention, 3 to 20 positive, 20 to 150 strong, 150 and more
+#: very strong. A factor at a bound up to rounding (``TIE``) is in the band above it.
 EVIDENCE_BANDS = ((150.0, "very strong"), (20.0, "strong"), (3.0, "positive"))
 #: The bands a body glows in: every band of ``EVIDENCE_BANDS``, from positive evidence up.
 GLOWING_BANDS = tuple(band for _, band in EVIDENCE_BANDS)
@@ -57,6 +58,18 @@ WEAK_BELOW = min(bound for bound, _band in EVIDENCE_BANDS)
 #: the same levels score the same factor up to rounding, and share a rank; a factor recorded at
 #: a band's bound up to rounding reaches it.
 TIE = 1e-9
+
+
+def band_bounds() -> dict[str, str]:
+    """The bounds of the bands as a page prints them, by the name a text gives each: the lower
+    bound of each band of :data:`EVIDENCE_BANDS` (``positive_from``, ``strong_from``,
+    ``very_strong_from``) and the factor below which evidence is weak (``weak_below``). A text
+    for readers takes its bounds from here rather than writing them, so it says what the code
+    does."""
+
+    bounds = {f"{band.replace(' ', '_')}_from": bound for bound, band in EVIDENCE_BANDS}
+    bounds["weak_below"] = WEAK_BELOW
+    return {name: f"{bound:g}" for name, bound in bounds.items()}
 
 
 def area_name(value) -> str | None:

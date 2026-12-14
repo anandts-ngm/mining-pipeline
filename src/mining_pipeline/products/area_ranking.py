@@ -67,7 +67,6 @@ from mining_pipeline.core.interpretation.rank_stability import BASIS as STABILIT
 from mining_pipeline.core.interpretation.rank_stability import Stability
 from mining_pipeline.products import map_sheets, package_outputs, sheet_package
 from mining_pipeline.products.area_ranking_words import (
-    MODEL_MONGOLIAN,
     NOT_RANKED,
     Words,
     _added_words,
@@ -94,6 +93,7 @@ from mining_pipeline.products.area_ranking_words import (
 )
 from mining_pipeline.products.deposit_hypotheses import factor_text
 from mining_pipeline.products.deposit_value import HATCHED, decision_colours, decision_style
+from mining_pipeline.products.model_names import MODEL_MONGOLIAN
 from mining_pipeline.products.site_page import PAGE_STYLE, RANKING, both, page_head
 
 __all__ = [

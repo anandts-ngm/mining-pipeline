@@ -236,8 +236,9 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     const CERTAINTY_ROWS = { core: 'Its certain core: every member draws it', widest: 'Its widest extent: any member draws it' };
     const isCoincidence = (i) => S.bodies[i].quantity === 'coincidence';
     const isDeposit = (i) => !!S.bodies[i].deposit;
-    // The evidence row of the bodies that do not glow, their factor below 3.
-    const EVIDENCE_NONE = 'below 3: no glow';
+    // The evidence row of the bodies that do not glow, their factor below the lowest band's bound
+    // (SceneGlossary.bands fills it).
+    const EVIDENCE_NONE = 'below {0}: no glow';
     // How strongly a deposit-hypothesis body glows, by the band its leading deposit model's Bayes
     // factor against barren ground falls in whatever its run ranks first (scene_deposits.GLOW_RULE,
     // deposit_bands.glow_band, after Kass and Raftery, 1995): faint for positive evidence, bright for
@@ -1223,7 +1224,8 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 return;
             const b = m.bounds, top = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + 10];
             const depth = dropped(i) && bodyTop(i) ? ` · ${format('top {0} m below ground', fmt(S.bodies[i].depth_to_top_m))}` : '';
-            put('deposit', 'deposit', SceneInspection.depositLabel(deposit, namedDeposits.has(i)) + depth, top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]), order: (SceneInspection.barrenFirst(deposit) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: true, swatch: `rgb(${(modelColour(i) ?? m.colour).map(v => Math.round(v * 255)).join(',')})` });
+            const terms = SceneInspection.depositLabelTerms(deposit), meanings = SceneGlossary.linkedTitle(terms.map(([, term]) => term));
+            put('deposit', 'deposit', SceneInspection.depositLabel(deposit, namedDeposits.has(i)) + depth, top, at(...top), { key: `body:${i}`, title: SceneInspection.shellName(S.bodies[i]) + (meanings ? `\n\n${meanings}` : ''), terms, order: (SceneInspection.barrenFirst(deposit) ? BARREN_LABEL_ORDER : 0) + deposit.rank, beside: true, always: true, swatch: `rgb(${(modelColour(i) ?? m.colour).map(v => Math.round(v * 255)).join(',')})` });
         });
         // A best-ranked proposed hole is named before the other designs collared beside it, which
         // stand beside it or give way, and the designs by their rank.
@@ -1328,7 +1330,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 style.push(`opacity:${item.opacity.toFixed(2)}`);
             if (item.swatch)
                 style.push(`--swatch:${item.swatch}`);
-            return `<div class="${item.cls}"${item.key ? ` data-inspect="${safe(item.key)}"` : ''}${item.title ? ` title="${safe(item.title)}"` : ''} style="${style.join(';')}">${safe(item.text)}</div>`;
+            return `<div class="${item.cls}"${item.key ? ` data-inspect="${safe(item.key)}"` : ''}${item.title ? ` title="${safe(item.title)}"` : ''} style="${style.join(';')}">${item.terms?.length ? SceneGlossary.linked(item.text, item.terms) : safe(item.text)}</div>`;
         }).join('');
     }
     // What an outline's label names, which decides its place among the labels: an area of the view,
@@ -1709,7 +1711,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (S.bodies.length || (S.geology || []).length)
             html += note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; sections, holes and labels stay as they are. Show all or Esc ends it."));
         html += note(say(LOOK_NOTE));
-        html += note(say("Presentation only: the labels give way to one another so that none covers another: the sub-areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. Every deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others'. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name, that model's weight as a percentage and its band of evidence, and, where its run ranks barren ground first, barren ground first with barren ground's weight after them; the full name is on the label's hover and in the body's details."));
+        html += note(say("Presentation only: the labels give way to one another so that none covers another: the sub-areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. Every deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others'. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name, that model's Bayes factor against barren ground (BF) and its band of evidence; the weights of that model and of barren ground, and whether its run ranks barren ground first, are on the card the pointer shows over the body and in its details, and its full name and what its model and band mean are on the label's hover."));
         if (TER)
             html += note(format("Presentation only: the ground is the terrain, drawn in grey and lit from the north-west as a hillshade is. The ground opacity, under Display, fades the whole ground alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.", Math.round(100 * groundOverSolids)));
         if (PICTURES.some(isPhoto))
@@ -2384,7 +2386,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                     + `<div class="grp">${escapeHTML(say(dotted ? 'Deposit type (dot on the label)' : 'Deposit type (colour)'))}</div>`
                     + [...models.values()].map(row => `<div><span class="sw${dotted ? ' dot' : ''}" style="background:${css(row.colour)}"></span>${escapeHTML(say(row.label))} (${row.count})</div>`).join('')
                     + `<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
-                    + ['very strong', 'strong', 'positive', 'none'].filter(band => bands.has(band)).map(band => `<div>${glowSwatch(band)}${escapeHTML(say(band === 'none' ? EVIDENCE_NONE : SceneInspection.EVIDENCE_WORDS[band]))} (${bands.get(band)})</div>`).join('')
+                    + ['very strong', 'strong', 'positive', 'none'].filter(band => bands.has(band)).map(band => `<div>${glowSwatch(band)}${escapeHTML(band === 'none' ? SceneGlossary.bands(EVIDENCE_NONE) : SceneInspection.evidenceWords(band))} (${bands.get(band)})</div>`).join('')
                     + (barren ? `<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing', barren, barrenGlowing))}</div>` : '')
                     + `<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Every body is labelled, whatever its Bayes factor; with Label every anomaly body, under Display, off, one too weak to glow is labelled only while the pointer is over it or its details are open. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
                     + (dotted ? `<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>` : '') + '</div>' });
@@ -2457,6 +2459,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (isolated)
             prefix = `<div class="entry"><b>${escapeHTML(format('Isolated: {0}', isolatedName()))}</b><div><small>${escapeHTML(say('The other shells and surfaces are drawn as faint ghosts and cannot be picked.'))}</small></div></div>`;
         legend.render(prefix, entries);
+        SceneGlossary.mark(host);
         document.getElementById('section-stretch')?.addEventListener('change', event => setSectionStretch(event.target.checked));
         document.getElementById('legend-hint').textContent = entries.some(entry => entry.ticks?.length) ? say('A press on an entry hides its layers; another shows them again.') : '';
         // The legend is a panel of the action bar, offered whatever is shown; with nothing shown that
@@ -2484,6 +2487,10 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     SceneToolbar.install(toolbar, tooltip);
     SceneToolbar.install(actionBar, tooltip, 'right');
     SceneToolbar.install(dock.querySelector('.dock-header'), tooltip);
+    // The legend's terms give their meanings in the tooltip (SceneGlossary.mark); the Glossary panel
+    // opens beside About.
+    SceneToolbar.install(document.getElementById('legend-body'), tooltip);
+    SceneGlossary.install(document.getElementById('glossary'), document.getElementById('glossary-open'));
     function buildToolbar() {
         document.getElementById('toolbar-title').textContent = say(S.project || '');
         nameThePage();

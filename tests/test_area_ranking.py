@@ -879,7 +879,7 @@ def test_the_package_maps_tables_and_pages_the_ranking(runs, tmp_path):
 
 
 def test_every_deposit_model_on_the_page_is_named_as_the_3d_view_names_it():
-    from mining_pipeline.products.area_ranking_words import MODEL_MONGOLIAN
+    from mining_pipeline.products.model_names import MODEL_MONGOLIAN
 
     catalogue = json.loads(deposit_runs.CATALOGUE.read_text(encoding="utf-8"))
     labels = {item["label"] for item in catalogue["models"].values()}

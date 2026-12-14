@@ -25,6 +25,7 @@ from mining_pipeline.products.glossary import (
     load,
     read,
 )
+from mining_pipeline.products.model_names import SHORT_NAMES, SHORT_NAMES_MN
 from tests.helpers.viewer_words import viewer_words
 
 ARCHITECTURE = Path(__file__).resolve().parents[1] / "architecture.md"
@@ -32,6 +33,15 @@ RAW = json.loads(GLOSSARY.read_text(encoding="utf-8"))
 #: The entries a small glossary for the counterexamples is made of: plain, scientific, referring
 #: to a deposit model, a magnetic grid and a band, and one with placeholders.
 SAMPLE = ("glow", "bayes_factor", "positive_evidence", "porphyry_cu_mo", "residual_tmi", "trench")
+
+
+def _view_words() -> tuple[tuple[str, str], ...]:
+    """Every pair of words the view shows, English first: its dictionary's, and the deposit
+    models' short names, which the view learns from the glossary every page carries rather than
+    from its dictionary."""
+
+    names = tuple((SHORT_NAMES[key], SHORT_NAMES_MN[key]) for key in SHORT_NAMES)
+    return viewer_words() + names
 
 
 def _sample() -> dict:
@@ -62,6 +72,39 @@ def test_the_shipped_glossary_is_complete_in_both_languages_and_all_draft():
             assert term.aliases[language], (term.id, language)
         assert term.published or term.architecture or term.code, term.id
         assert term.not_ is not None or not term.scientific, term.id
+
+
+def test_a_terms_mongolian_meaning_holds_no_english_words():
+    """The one-line meaning the view's hover shows in Mongolian holds no English word but an
+    abbreviation or a unit the view keeps as written (pXRF, JORC, ppm); the panel's longer texts
+    may give a term's English original in brackets, as a glossary does."""
+
+    for term in load().terms:
+        english = re.findall(r"[A-Za-z]+", term.what.mn)
+        assert not [
+            word for word in english if word.islower() and len(word) > 2 and word != "ppm"
+        ], term.id
+
+
+#: Mongolian words the view and the glossary once used beside the forms they now use for the same
+#: thing, each with the form kept: the glossary's name of the term (found 14 December 2026).
+REPLACED_FORMS = {
+    "цэнэгжих": "chargeability",
+    "эрдэсж": "mineralisation",
+    "аномали": "anomaly_body",
+}
+
+
+def test_the_view_and_the_glossary_word_each_thing_one_way_in_mongolian():
+    texts = [mn for _, mn in _view_words()]
+    for term in load().terms:
+        texts += [term.term.mn, *term.aliases["mn"], term.what.mn, term.why.mn]
+        texts += [text.mn for text in (term.not_, term.more) if text is not None]
+    for replaced, kept in REPLACED_FORMS.items():
+        assert not [text for text in texts if replaced in text.lower()], (replaced, kept)
+    assert load()["chargeability"].term.mn == "Цэнэглэгдэх чадвар"
+    assert load()["mineralisation"].term.mn == "Хүдэржилт"
+    assert load()["anomaly_body"].term.mn.startswith("Гажл")
 
 
 def test_a_small_sample_of_the_file_reads(tmp_path):
@@ -104,14 +147,19 @@ def _copy_of(term_id: str, new_id: str, **fields):
             id="a Mongolian alias of another",
         ),
         pytest.param(
-            _copy_of(
-                "porphyry_cu_mo",
-                "porphyry_again",
-                aliases={"en": [], "mn": []},
-                term={"mn": "Өөр нэр"},
-            ),
+            _copy_of("porphyry_cu_mo", "porphyry_again", aliases={"en": [], "mn": []}),
             "claimed by",
             id="a deposit model referred to twice",
+        ),
+        pytest.param(
+            _set("porphyry_cu_mo.term", {"mn": "Өөр нэр"}),
+            "takes its Mongolian name from what it refers to",
+            id="a deposit model named in the file",
+        ),
+        pytest.param(
+            _set("trench.term", {"en": "Trench"}),
+            "has no Mongolian name",
+            id="a term without its Mongolian name",
         ),
         pytest.param(
             _set("porphyry_cu_mo.aliases.en", ["porphyry cu-mo"]),
@@ -240,8 +288,7 @@ def test_every_band_and_deposit_model_has_one_entry_named_as_the_code_names_it()
     from mining_pipeline.core.interpretation.deposit_models import load_catalogue
     from mining_pipeline.core.magnetics.interpretation import grid_product
     from mining_pipeline.core.methodology import methodology_resource_path
-    from mining_pipeline.products.area_ranking_words import MODEL_MONGOLIAN
-    from mining_pipeline.products.model_names import short_label
+    from mining_pipeline.products.model_names import MODEL_MONGOLIAN, short_label
 
     terms = load().terms
     catalogue = load_catalogue(methodology_resource_path("deposit_models.json"))[0]
@@ -253,8 +300,9 @@ def test_every_band_and_deposit_model_has_one_entry_named_as_the_code_names_it()
     assert set(referred["deposit_model"]) == set(catalogue.models)
     for key, term in referred["deposit_model"].items():
         label = catalogue.models[key].label
-        assert term.term.en == short_label(key, label)
+        assert term.term.en == short_label(key, label) and term.term.mn == SHORT_NAMES_MN[key]
         assert label in term.aliases["en"] and MODEL_MONGOLIAN[label] in term.aliases["mn"]
+        assert SHORT_NAMES_MN[key] in term.aliases["mn"]
         assert set(catalogue.models[key].references) <= set(term.published)
     bands = {band for _, band in deposit_bands.EVIDENCE_BANDS} | {deposit_bands.WEAK_BAND}
     assert set(referred["evidence_band"]) == bands
@@ -283,7 +331,7 @@ def test_a_term_the_view_names_takes_the_views_mongolian():
     name is that translation, so the Glossary panel and the page never name one thing two ways."""
 
     translations = defaultdict(set)
-    for english, mongolian in viewer_words():
+    for english, mongolian in _view_words():
         translations[english.casefold()].add(mongolian.casefold())
     named = [term for term in load().terms if term.term.en.casefold() in translations]
 
@@ -293,7 +341,7 @@ def test_a_term_the_view_names_takes_the_views_mongolian():
 
 
 def _places() -> dict[str, dict[str, list[str]]]:
-    words = viewer_words()
+    words = _view_words()
     places = {VIEW: {"en": [en for en, _ in words], "mn": [mn for _, mn in words]}}
     for term in load().terms:
         for place in term.shown:
@@ -331,7 +379,8 @@ def test_every_alias_is_shown_where_its_entry_says_and_every_place_shows_the_ent
     [
         ("the best exploration hole of the area", "en", [("best_exploration_hole", 4, 25)]),
         ("an exploration hole", "en", [("hole_class", 3, 19)]),
-        ("Хүдэржилтгүй чулуулаг", "mn", [("barren_ground", 0, 12)]),
+        ("Хүдэржилтгүй чулуулаг", "mn", [("barren_ground", 0, 21)]),
+        ("хүдэржилтгүй чулуулгийн", "mn", [("barren_ground", 0, 12)]),
         ("хүдэржилт илэрсэн", "mn", [("mineralisation", 0, 9)]),
         ("судалгааны гүнээс доош", "mn", [("depth_of_investigation", 0, 14)]),
         ("ӨТ-ийн огтлол", "mn", [("ip_section", 0, 13)]),

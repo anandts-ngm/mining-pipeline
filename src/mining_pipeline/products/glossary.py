@@ -10,9 +10,9 @@ The file never restates what the code or the deposit catalogue already holds. It
 instead (``refers``) and :func:`load` fills it in:
 
 - a deposit model (``deposit_model``, a key of ``config/methodology/deposit_models.json``) takes
-  its English name from ``products.model_names`` (the short name the packages and the view give
-  it), its catalogue label and that label's Mongolian (``area_ranking_words.MODEL_MONGOLIAN``) as
-  aliases, its references as its published basis, and its commodities and expected signatures
+  its names in English and Mongolian from ``products.model_names`` (the short name the packages
+  and the view give it), its catalogue label and that label's Mongolian
+  (``model_names.MODEL_MONGOLIAN``) as aliases, its references as its published basis, and its commodities and expected signatures
   as its ``source``;
 - a magnetic grid (``magnetic_grid``, a product of ``core.magnetics.interpretation``) takes its
   title, unit, technical definition and reference;
@@ -24,8 +24,10 @@ The bands' bounds are written in every text as placeholders (``{positive_from}``
 ``deposit_bands.EVIDENCE_BANDS``, and a bound written as a number is refused, so the glossary
 holds no threshold of its own.
 
-:meth:`Glossary.used_in` finds the terms a text uses by their aliases, the one matching rule the
-view's hover and a package's "Terms used" page are to share.
+:meth:`Glossary.spans` finds the terms a text uses by their aliases, the one matching rule: a
+package's "Terms used" page selects its terms by it (:meth:`Glossary.used_in`), and the 3-D view,
+which every page carries the glossary into (:func:`payload`), runs the same rule ported to its
+script (``viewer/scene_glossary.ts``), which a test holds to this one.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mining_pipeline.core.interpretation import deposit_bands
-from mining_pipeline.products.model_names import short_label
+from mining_pipeline.products.model_names import MODEL_MONGOLIAN, SHORT_NAMES_MN, short_label
 from mining_pipeline.strict_json import StrictJSONError, load_json
 
 __all__ = [
@@ -53,6 +55,7 @@ __all__ = [
     "Term",
     "Words",
     "load",
+    "payload",
     "placeholders",
     "read",
 ]
@@ -88,8 +91,12 @@ class _Text(_Contract):
 
 
 class _Name(_Contract):
+    """A term's name, in each language the file gives it: where the entry refers to a thing that
+    names itself (a deposit model in both languages, a magnetic grid and a band in English), the
+    file gives no name in that language."""
+
     en: str | None = Field(default=None, min_length=1)
-    mn: str = Field(min_length=1)
+    mn: str | None = Field(default=None, min_length=1)
 
 
 class _Aliases(_Contract):
@@ -120,7 +127,7 @@ class _Entry(_Contract):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     group: str
     scientific: bool
-    term: _Name
+    term: _Name = Field(default_factory=_Name)
     aliases: _Aliases
     what: _Text
     why: _Text
@@ -250,11 +257,7 @@ def placeholders() -> dict[str, str]:
     ``deposit_bands`` holds them (``{positive_from}``, ``{strong_from}``,
     ``{very_strong_from}``, and ``{weak_below}``, below which a factor is weak)."""
 
-    values = {
-        f"{band.replace(' ', '_')}_from": bound for bound, band in deposit_bands.EVIDENCE_BANDS
-    }
-    values["weak_below"] = deposit_bands.WEAK_BELOW
-    return {name: f"{value:g}" for name, value in values.items()}
+    return deposit_bands.band_bounds()
 
 
 def _filled(text: str, values: Mapping[str, str], where: str) -> str:
@@ -296,6 +299,7 @@ def _plain(text: str, where: str, *, limit: int | None = None) -> None:
 @dataclass
 class _Resolved:
     english: str | None = None
+    mongolian: str | None = None
     aliases: dict[str, list[str]] = field(default_factory=lambda: {"en": [], "mn": []})
     published: list[str] = field(default_factory=list)
     source: dict[str, Any] = field(default_factory=dict)
@@ -318,13 +322,14 @@ def _resolve(refers: _Refers, where: str) -> tuple[dict[str, str], _Resolved]:
         raise GlossaryError(f"{where}: refers must name exactly one thing, not {sorted(named)}")
     (kind, key), resolved = next(iter(named.items())), _Resolved()
     if kind == "deposit_model":
-        from mining_pipeline.products.area_ranking_words import MODEL_MONGOLIAN
-
         model = _catalogue().models.get(key)
         if model is None:
             raise GlossaryError(f"{where}: the deposit catalogue has no model {key!r}")
         resolved.english = short_label(key, model.label)
+        resolved.mongolian = SHORT_NAMES_MN.get(key)
         resolved.aliases["en"] += [resolved.english, model.label]
+        if resolved.mongolian is not None:
+            resolved.aliases["mn"].append(resolved.mongolian)
         if model.label in MODEL_MONGOLIAN:
             resolved.aliases["mn"].append(MODEL_MONGOLIAN[model.label])
         resolved.published += model.references
@@ -369,16 +374,20 @@ def _term(entry: _Entry, groups: Mapping[str, Words], values: Mapping[str, str])
     if entry.scientific and entry.not_ is None:
         raise GlossaryError(f"{where}: a scientific term must say what it does not mean (not)")
     refers, resolved = ({}, _Resolved()) if entry.refers is None else _resolve(entry.refers, where)
-    if (entry.term.en is None) == (resolved.english is None):
-        raise GlossaryError(
-            f"{where}: "
-            + (
-                f"takes its English name from what it refers to ({resolved.english!r}); "
-                "the file must not give one"
-                if resolved.english is not None
-                else "has no English name"
+    for language, given, supplied in (
+        ("English", entry.term.en, resolved.english),
+        ("Mongolian", entry.term.mn, resolved.mongolian),
+    ):
+        if (given is None) == (supplied is None):
+            raise GlossaryError(
+                f"{where}: "
+                + (
+                    f"takes its {language} name from what it refers to ({supplied!r}); "
+                    "the file must not give one"
+                    if supplied is not None
+                    else f"has no {language} name"
+                )
             )
-        )
     pipeline = entry.basis.pipeline
     if pipeline is not None and not (pipeline.architecture or pipeline.code):
         raise GlossaryError(f"{where}: its pipeline basis names no section and no module")
@@ -418,7 +427,9 @@ def _term(entry: _Entry, groups: Mapping[str, Words], values: Mapping[str, str])
         id=entry.id,
         group=entry.group,
         scientific=entry.scientific,
-        term=Words(en=entry.term.en or resolved.english or "", mn=entry.term.mn),
+        term=Words(
+            en=entry.term.en or resolved.english or "", mn=entry.term.mn or resolved.mongolian or ""
+        ),
         aliases=aliases,
         what=text(entry.what, "what"),
         why=text(entry.why, "why"),
@@ -474,3 +485,39 @@ def load() -> Glossary:
     """The glossary shipped with the pipeline (:data:`GLOSSARY`)."""
 
     return read(GLOSSARY)
+
+
+def payload() -> dict[str, Any]:
+    """The glossary as every page of the 3-D view carries it (``scene_browser.render_scene_html``
+    writes it into the page beside the scene, ``viewer/scene_glossary.ts`` reads it): its groups,
+    and each term's names, aliases, what it is, why it matters, what it does not mean, more,
+    published basis, what it refers to and review; and the bands' bounds as
+    ``deposit_bands.band_bounds`` gives them, which the view's own sentences about the bands are
+    filled with. The view holds no copy of any of it."""
+
+    glossary = load()
+
+    def words(value: Words | None) -> dict[str, str] | None:
+        return None if value is None else {language: value[language] for language in LANGUAGES}
+
+    return {
+        "groups": [{"id": key, "name": words(name)} for key, name in glossary.groups.items()],
+        "terms": [
+            {
+                "id": term.id,
+                "group": term.group,
+                "scientific": term.scientific,
+                "term": words(term.term),
+                "aliases": {language: list(term.aliases[language]) for language in LANGUAGES},
+                "what": words(term.what),
+                "why": words(term.why),
+                "not": words(term.not_),
+                "more": words(term.more),
+                "published": list(term.published),
+                "refers": dict(term.refers),
+                "review": term.review,
+            }
+            for term in glossary.terms
+        ],
+        "bounds": placeholders(),
+    }
