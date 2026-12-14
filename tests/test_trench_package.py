@@ -304,9 +304,13 @@ def test_the_package_says_what_its_trench_designs_do_not_show_and_each_gain_s_sh
         f"The ground a trench tests reaches the surface in a model of {cell:g} m cells, and each "
         "cell holds one value over its whole height, so it does not show that anomalous "
         "material lies within the trench's 3 m depth; the channel samples are what test that.",
-        "The trench shapes (dug 3 m deep, walls sloped 1 horizontal to 1 vertical below 1.52 m, "
-        "stepped on ground steeper than 20 degrees) serve the volume estimates only; they are "
-        "not an excavation-safety assessment.",
+        "The trench volumes are costed on a section of 12 m2 a metre, dug 3 m deep, walls "
+        "sloped 1 horizontal to 1 vertical over the whole depth, stepped on ground steeper than "
+        "20 degrees, and the 3-D view draws each trench with upright walls for its lowest 1.52 m "
+        "(5.19 m2 a metre). Both are planning conventions for the volume estimates and the "
+        "picture: neither is an excavation design or rests on an examination of the ground, and "
+        "a trench dug needs its own assessment of the ground by a competent person under the "
+        "rules that apply where it is dug.",
     ]
     words = " ".join(" ".join(summary_lines(view, None, [])).split())
     assert "WHAT THE TRENCH DESIGNS DO NOT SHOW" in words
@@ -325,6 +329,9 @@ def test_the_package_says_what_its_trench_designs_do_not_show_and_each_gain_s_sh
         "interpretations, 38% of the 6.81 nats of uncertainty among 1,078 interpretation groups."
     ) in statements
     assert "narrow" not in statements and "about 92%" not in statements
+    # TRN-03: no shape is called a bound, safe, or free of a protective system by its depth.
+    for claim in ("upper bound", "needs no protective system", "excavation-safety"):
+        assert claim not in statements
     # Without a reach recorded the package says nothing it cannot ground in the run's numbers.
     summary["trenches"]["settings"].pop("reach_m")
     (designs / "Designs_Summary.json").write_text(json.dumps(summary), encoding="utf-8")
@@ -664,3 +671,27 @@ def test_a_ground_whose_trench_would_settle_nothing_is_listed_and_not_drawn(tmp_
     assert why["reasons"] == [f"SA01: {CONSIDERED}, {reason}."]
     lines = unproposed_lines(scene)  # ty: ignore[invalid-argument-type]
     assert lines[1].startswith("CONSIDERED, NOT PROPOSED")
+
+
+def test_trench_settings_never_call_a_depth_or_wall_angle_a_safety_finding():
+    """TRN-03: the excavation references the trench settings cite qualify themselves. The US
+    rule's shallow exception needs a competent person's examination of the ground, a wall angle
+    says nothing of working on the slope, and the costed section bounds nothing."""
+
+    from mining_pipeline.core.drilling.trench_settings import TRENCH_BASES, TrenchSearch
+    from mining_pipeline.products.proposed_trenches import dimensions, drawn_section_m2
+
+    words = " ".join(TRENCH_BASES.values())
+    for claim in ("upper bound", "needs no protective system", "at which a protective system"):
+        assert claim not in words
+    assert "competent person" in TRENCH_BASES["pit_depth_m"]
+    assert "not about whether people can travel or work" in TRENCH_BASES["pit_slope_deg"]
+    assert "neither a bound nor a design" in TRENCH_BASES["wall_slope_h_per_v"]
+    # The two sections the package states: the costed one and the one the view draws.
+    search = TrenchSearch()
+    keys = ("reach_m", "width_m", "wall_slope_h_per_v", "pit_width_m", "pit_depth_m")
+    drawn = dimensions({}, {key: float(getattr(search, key)) for key in keys}, "defaults")
+    assert search.section_m2() == pytest.approx(12.0)
+    assert drawn_section_m2(drawn) == pytest.approx(3.0 + 1.48**2)
+    shallow = dimensions({"reach_m": 1.2}, {key: float(getattr(search, key)) for key in keys}, "")
+    assert drawn_section_m2(shallow) == pytest.approx(1.2)
