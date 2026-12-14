@@ -575,12 +575,8 @@ def write_values(
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{sheet_package.safe_name(project, 'Licence')}_Deposit_Value"
     labels = {key: item["label"] for key, item in compiled.model.hypotheses.items()}
-    unconfirmed = economics.unconfirmed()
-    status = (
-        f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
-        if unconfirmed
-        else "Every economic input is confirmed by the owner"
-    )
+    review = economics.review()
+    status = review["status"]
     decided = settings["existence"]["decided_by"]["value"]
     body_areas = {str(row.target): row.area for row in run.bodies.itertuples()}
     areas = _ranked(targets, "area", labels, {})
@@ -670,7 +666,7 @@ def write_values(
             "status": library.document.get("status"),
             "truncation": library.document.get("truncation"),
         },
-        "economics": {"status": economics.status, "unconfirmed": unconfirmed},
+        "economics": review,
         "mine_model": list(MINE_MODEL),
         "settings": dict(settings),
         "types": {

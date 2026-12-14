@@ -1056,3 +1056,29 @@ def test_the_declared_economics_value_every_catalogue_type_but_intrusion_related
         # something a tonne.
         assert (typed.net_per_t > 0).any(), key
     assert all(item.source for item in economics.values().values())
+
+
+def test_the_economics_status_is_counted_from_each_inputs_own_review_flag():
+    """REL-06: the valuation's economics status is counted from each declared input's review
+    flag, so it cannot say none is confirmed while every input is; the configuration's own
+    narrative is kept apart as what it declared, and a confirmation is not a calibration."""
+
+    from mining_pipeline.core.economics.mine_economics import review_status
+
+    document = json.loads(REAL_ECONOMICS.read_text(encoding="utf-8"))
+    document["status"] = "Proposed defaults for the owner's review; none is confirmed."
+    economics = MineEconomics.model_validate(document)
+    review = economics.review()
+    total = len(economics.values())
+    assert review["inputs"] == total and review["confirmed"] == total - len(review["unconfirmed"])
+    assert review["status"] == review_status(review["unconfirmed"])
+    assert review["declared_note"] == document["status"]
+    assert "not a calibration" in review["means"]
+    # A mixture: two inputs set back to proposed are counted, named and lead the status.
+    document["prices"]["Cu"]["review"] = "proposed"
+    document["prices"]["Zn"]["review"] = "proposed"
+    mixed = MineEconomics.model_validate(document).review()
+    assert {"prices.Cu", "prices.Zn"} <= set(mixed["unconfirmed"])
+    assert mixed["confirmed"] == total - len(mixed["unconfirmed"])
+    assert mixed["status"].startswith(f"PROVISIONAL: {len(mixed['unconfirmed'])} economic inputs")
+    assert review_status([]) == "Every economic input is confirmed by the owner"

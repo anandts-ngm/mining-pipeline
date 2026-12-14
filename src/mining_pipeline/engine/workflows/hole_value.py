@@ -865,13 +865,10 @@ def _common_facts(
     the hole's limits (``_site_footnotes``)."""
 
     from mining_pipeline.core.drilling.no_hole import attainability
+    from mining_pipeline.core.economics.mine_economics import review_status
     from mining_pipeline.products.drill_model_test import facts, read_target_test
 
-    status = (
-        f"PROVISIONAL: {len(unconfirmed)} economic inputs await the owner's confirmation"
-        if unconfirmed
-        else "Every economic input is confirmed by the owner"
-    )
+    status = review_status(unconfirmed)
     return {
         "project": spec.project,
         "epsg": spec.epsg,
