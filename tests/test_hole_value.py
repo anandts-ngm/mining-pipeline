@@ -1868,3 +1868,18 @@ def test_a_run_that_designed_no_hole_still_records_the_rates_it_measured(tmp_pat
     assert facts["rig_time"]["rates"]["Large"]["metres_per_shift"] == pytest.approx(31.0)
     assert facts["rig_time"]["programme"]["holes"] == []
     assert pd.read_csv(tmp_path / "out" / "Hole_Rig_Time.csv").empty
+
+
+def test_the_class_rules_say_where_a_hole_of_neither_class_is_drawn():
+    """REL-05: a hole that is neither a resource nor an exploration hole is drawn in a drill
+    package whose economics does not filter its holes (the default), with its value and no
+    class, so the rules may not say it is never in a drill package."""
+
+    from mining_pipeline.engine.workflows.hole_value import CLASS_RULES, CLASS_RULES_REALISED
+    from mining_pipeline.products.drill_package_value import NAMED_CLASSES
+
+    for rules in (CLASS_RULES, CLASS_RULES_REALISED):
+        neither = rules[-1]
+        assert "never in a drill package" not in neither
+        assert "economics_filter" in neither and "no class" in neither
+    assert len(NAMED_CLASSES) == len(CLASS_RULES) - 1
