@@ -417,6 +417,34 @@ def _either(*parts):
 FLOOR = {"body_absolute_levels_si": [0.01]}
 
 
+def test_a_body_says_how_many_of_its_cells_lie_beyond_the_support_its_model_cells_were_read_on(
+    tmp_path,
+):
+    """GEO-07: a model cell is read whole where its centre lies below the ground and inside the
+    depth core, and the inventory's finer cells take its status, so a model cell the ground or
+    the core's base cuts gives cells above the ground or below the core; the record counts them.
+    Here 25 m model cells, the ground 10 m below their tops and the core's base through the
+    centres of the third layer, are read on 12.5 m cells."""
+
+    from dataclasses import replace
+
+    top = np.array([CENTRE[0], CENTRE[1], TOP - 50.0])
+    paths = _write_scope(tmp_path, values=_box(top), constrained_m=10_000.0, record=FLOOR)
+    (model,) = _models(paths)
+    aligned = inventory.volume_inventory(model, variants=False).bodies[0].record
+    assert (aligned["cells_above_ground"], aligned["cells_below_core"]) == (0, 0)
+
+    cut = replace(model, depth=model.depth - 10.0, core_depth_m=52.5)
+    result = inventory.volume_inventory(cut, cell=12.5, variants=False)
+    (body,) = result.bodies
+    # Four by four model columns, each read as four finer columns, three model layers deep.
+    assert body.record["cell_count"] == 16 * 4 * 3 * 2
+    depths = np.asarray(body.depths, dtype=float)
+    assert body.record["cells_above_ground"] == 64 == int((depths < 0).sum())
+    assert body.record["cells_below_core"] == 64 == int((depths > 52.5).sum())
+    assert "inherit" in result.facts["support"]
+
+
 def test_cutoffs_the_floor_sets_at_the_body_level_test_nothing_and_say_so(tmp_path):
     """A cube under a twentieth of the ground: its 80th, 90th and 95th percentiles are the
     ground's, so the floor sets the body level and both cutoffs. Neither tests anything, so no

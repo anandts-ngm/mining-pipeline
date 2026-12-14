@@ -290,6 +290,21 @@ def _volume_variants(model: VolumeModel) -> list[_Variant]:
     return variants
 
 
+#: How a body's cells stand on its model's support. A model cell is read whole where its centre
+#: lies below the ground and inside the depth core, and the inventory's regular cells inherit the
+#: status and value of the model cell they fall in (``_owner_lattice``), so where the ground or
+#: the core's base cuts a model cell, some of a body's cells have their centres above the ground
+#: or below the core. They count in its volume as its model cell does; each body gives their
+#: numbers (``cells_above_ground``, ``cells_below_core``), so the convention is never hidden.
+SUPPORT = (
+    "Each model cell is read whole where its centre lies below the ground and inside the "
+    "{core:g} m depth core; the inventory's {cell:g} m cells inherit the status and value of the "
+    "model cell they fall in, so where the ground or the core's base cuts a model cell some of a "
+    "body's cells have their centres above the ground or below the core. They count in its "
+    "volume as their model cell does, and each body gives their numbers."
+)
+
+
 def _owner_lattice(model: VolumeModel, cell: float) -> tuple[np.ndarray, Lattice, np.ndarray]:
     """Each lattice cell's owning model cell (-1 for none), the lattice and its depth cube.
 
@@ -488,6 +503,7 @@ def volume_inventory(
         "doi_notes": list(model.doi_notes),
         "members": len(model.members),
         "core_depth_m": model.core_depth_m,
+        "support": SUPPORT.format(core=model.core_depth_m, cell=lattice.cell),
         "lattice": {
             "origin": list(lattice.origin),
             "cell_m": lattice.cell,
@@ -714,6 +730,8 @@ def volume_inventory(
             cell_m=size.cell_m,
             strong=bool(target.value_max >= strong),
             **_peak_and_median(base_grid[mask], depth_cube[mask]),
+            cells_above_ground=int((depth_cube[mask] < 0.0).sum()),
+            cells_below_core=int((depth_cube[mask] > model.core_depth_m).sum()),
             supporting_lines=list(supporting_lines(points, model.line_reach, lattice.cell)),
             **{
                 f"doi_constrained_fraction_{basis}": _fraction(cube, mask, model.doi_threshold)

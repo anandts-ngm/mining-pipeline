@@ -109,6 +109,8 @@ def inventory_row(item: Mapping[str, Any], hypothesis_keys: Sequence[str]) -> di
         "value_max": _number(record.get("value_max")),
         "value_median": _number(record.get("value_median")),
         "peak_depth_m": _number(record.get("peak_depth_m")),
+        "cells_above_ground": record.get("cells_above_ground"),
+        "cells_below_core": record.get("cells_below_core"),
         "supporting_lines": "; ".join(record.get("supporting_lines") or ()),
         "shape": attitude.get("shape"),
         "shape_class": attitude.get("shape_class"),
