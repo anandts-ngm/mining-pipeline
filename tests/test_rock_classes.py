@@ -323,3 +323,47 @@ def test_a_fold_that_cannot_be_learnt_leaves_its_hole_out_of_the_test(monkeypatc
     held = rock.composites.groupby("hole_id").held_out.all()
     assert not held["H2"] and held["H1"] and held["H3"]
     assert "H2" not in rock.summary["held_out_test"]["accuracy_by_hole"]
+
+
+def _labelled(rows, *, length=2.0):
+    """The logged code and conflicting metres of one composite 0 to ``length`` m of hole H1,
+    logged with ``rows`` of ``(from_m, to_m, code)``."""
+
+    from mining_pipeline.core.drilling.rock_classes import _label, logged_codes
+
+    geology = pd.DataFrame(
+        [("H1", float(a), float(b), code) for a, b, code in rows],
+        columns=["hole_id", "from_m", "to_m", "Code"],
+    )
+    spec = _spec(labels={"H1": {"table": "geology", "column": "Code"}})
+    codes = logged_codes(geology, pd.DataFrame(), spec)
+    composite = pd.DataFrame({"hole_id": ["H1"], "from_m": [0.0], "to_m": [length]})
+    found = _label(composite, codes, spec).iloc[0]
+    return found.logged_code, found.logged_conflict_m
+
+
+def test_overlapping_or_conflicting_logs_make_no_majority_in_any_order():
+    """Audit ML-04: two conflicting 0-0.7 m entries and a 0.2-0.9 m repeat of one of them cover
+    0.9 m of a 2 m composite. Summing the repeat gave that code 1.4 m, a majority, and keeping
+    the first of the equal intervals made the answer depend on their order. A code counts over
+    the union of its intervals, a stretch logged with two codes counts for neither, and the
+    answer is the same in every order."""
+
+    from itertools import permutations
+
+    rows = [(0.0, 0.7, "GD"), (0.0, 0.7, "SK"), (0.2, 0.9, "GD")]
+    for order in permutations(rows):
+        code, conflict = _labelled(order)
+        assert code == "" and conflict == pytest.approx(0.7)
+    # A true duplicate counts once: 0.8 m of 2 m is no majority however often it is logged.
+    assert _labelled([(0.0, 0.8, "GD")] * 3) == ("", 0.0)
+    # Exactly half is no majority; 60 % is, in either order of the split interval.
+    assert _labelled([(0.0, 1.0, "GD"), (1.0, 2.0, "SK")])[0] == ""
+    for order in permutations([(0.0, 0.6, "GD"), (0.6, 1.2, "GD"), (1.2, 2.0, "SK")]):
+        assert _labelled(order) == ("GD", 0.0)
+    # Touching intervals of one code join; a conflict over part leaves the rest to its code.
+    assert _labelled([(0.0, 1.3, "GD"), (1.0, 2.0, "SK"), (1.3, 2.0, "SK")]) == (
+        "",
+        pytest.approx(0.3),
+    )
+    assert _labelled([(0.0, 1.6, "GD"), (1.5, 2.0, "SK")]) == ("GD", pytest.approx(0.1))

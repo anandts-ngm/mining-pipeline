@@ -169,6 +169,32 @@ def merged_spans(spans) -> list[tuple[float, float]]:
     return [(start, stop) for start, stop in runs]
 
 
+#: The code :func:`coded_spans` gives a stretch logged with more than one code.
+CONFLICT = "\x00conflict"
+
+
+def coded_spans(intervals) -> list[tuple[float, float, str]]:
+    """``intervals`` ``(from_m, to_m, code)`` as disjoint stretches, each with its one code:
+    a stretch two intervals of one code cover counts once (their union, never their sum), and
+    a stretch intervals of different codes cover is :data:`CONFLICT`, given to neither, since
+    which code holds there is not known. Stretches no interval covers are left out. The result
+    is the same whatever the order of ``intervals``."""
+
+    rows = [(float(a), float(b), str(code)) for a, b, code in intervals if b > a]
+    edges = sorted({edge for start, stop, _ in rows for edge in (start, stop)})
+    found: list[tuple[float, float, str]] = []
+    for start, stop in zip(edges, edges[1:], strict=False):
+        codes = {code for a, b, code in rows if a <= start and stop <= b}
+        if not codes:
+            continue
+        code = codes.pop() if len(codes) == 1 else CONFLICT
+        if found and found[-1][2] == code and abs(found[-1][1] - start) <= OVERLAP_TOLERANCE_M:
+            found[-1] = (found[-1][0], stop, code)
+        else:
+            found.append((start, stop, code))
+    return found
+
+
 def intersections(spans, minimum_m: float = 0.0) -> list[tuple[float, float]]:
     """The runs of ``spans`` (:func:`merged_spans`) at least ``minimum_m`` long: a hole's
     intersections where ``spans`` are the stretches that reach a level.
