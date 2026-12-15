@@ -198,6 +198,9 @@ def test_the_porphyry_block_the_silica_strip_and_the_ranking_are_found(tmp_path)
     assert zone["runner_up"] and zone["shared_groups"]
     assert "not that a deposit exists" not in summary["qualification"]
     assert "never that a deposit exists" in summary["qualification"]
+    # SAT-08: the surrogates keep the spectra of the rank-normalised values, not the values.
+    assert "keep every indicator's values" not in summary["qualification"]
+    assert "relative to that surrogate model alone" in summary["qualification"]
     assert (out / "systems" / "porphyry.tif").is_file() and (
         out / "groups" / "silica.tif"
     ).is_file()
