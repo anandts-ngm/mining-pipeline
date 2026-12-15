@@ -20,7 +20,7 @@ from collections.abc import Iterable
 
 from mining_pipeline.products.glossary import Term, load
 from mining_pipeline.products.jorc_words import FORBIDDEN
-from mining_pipeline.products.sheet_package import Sheet
+from mining_pipeline.products.sheet import Sheet
 
 __all__ = ["NAME", "NOTE", "TITLE", "check_terms_wording", "sheets", "terms_used"]
 

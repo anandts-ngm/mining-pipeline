@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.products import map_sheets
 from mining_pipeline.products.geology_map import GeologyMap, MapsOverDeclaredAreas
+from mining_pipeline.products.sheet import Sheet
 
 if TYPE_CHECKING:
     from mining_pipeline.products.satellite_background import Background
@@ -51,14 +52,6 @@ __all__ = [
     "write_document",
     "write_sheets",
 ]
-
-
-@dataclass(frozen=True)
-class Sheet:
-    """One page of a package: its name and how to draw it."""
-
-    name: str
-    draw: Callable[[], Any]
 
 
 class AreaOutline(BaseModel):
