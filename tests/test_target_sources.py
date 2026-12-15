@@ -354,7 +354,12 @@ def test_a_floored_high_seeds_a_halo_only_where_its_member_reads_it():
     from mining_pipeline.engine.workflows.drill_calculation import check_halo_ground
 
     with pytest.raises(ValueError, match="geophysics.physical_floor is off"):
-        check_halo_ground({"targets": {"halo_ground": {"floored_high": True}}, "geophysics": {}})
+        check_halo_ground(
+            {
+                "targets": {"halo_ground": {"floored_high": True}},
+                "geophysics": {"physical_floor": False},
+            }
+        )
     check_halo_ground(
         {
             "targets": {"halo_ground": {"floored_high": True}},

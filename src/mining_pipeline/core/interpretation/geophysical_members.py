@@ -28,11 +28,11 @@ carries what the readings say against a target body there: each member gets a
 
 A target is rock of a physical kind, so a member's percentile alone should never make one. Held
 to its floor (``floored``, the specification's ``geophysics.physical_floor``,
-:func:`physical_floor_reading`; off until the owner approves it), each member carries the
-physical floor its model's run recorded (a section's or chargeability fit's chargeable floor,
-``ip.contracts.recorded_chargeable_floor``; a magnetic block's lowest fixed body level,
-``target_table.magnetic_level_floor``) and what its values must stand above their background by
-(:class:`ChargeableLeast`, :func:`magnetic_least`). A cell it sees at or above both may be a
+:func:`physical_floor_reading`; on since the owner's decision of 15 December 2026), each member
+carries the physical floor its model's run recorded (a section's or chargeability fit's
+chargeable floor, ``ip.contracts.recorded_chargeable_floor``; a magnetic block's lowest fixed
+body level, ``target_table.magnetic_level_floor``) and what its values must stand above their
+background by (:class:`ChargeableLeast`, :func:`magnetic_least`). A cell it sees at or above both may be a
 target (``GridMember.positive``), and only such a cell is read through the option's threshold.
 A cell it sees above the floor without standing out, or under the floor
 (``GridMember.below_floor``), is no target, and counts against one only as far as the body
@@ -75,6 +75,7 @@ from mining_pipeline.core.ip.contracts import chargeability_views, recorded_char
 from mining_pipeline.core.ip.model_support import FIT_TARGET_REACHED
 from mining_pipeline.core.ip.results import POSTERIOR_RATIO_CHARGEABILITY
 from mining_pipeline.core.model_support import ModelSupport
+from mining_pipeline.core.processing_standard import operation_standard
 
 __all__ = [
     "CHARGEABILITY_AT_BOUND",
@@ -225,11 +226,14 @@ def magnetic_least(floor: float | None, background: float) -> float:
 def physical_floor_reading(geophysics: dict[str, Any] | None) -> bool:
     """The specification's ``geophysics.physical_floor``: whether a member is held to its
     model's physical floor and to standing out of its background, the three states of the
-    external review of 10 December 2026 (the module's docstring). ``False`` where it sets none,
-    the method of record until the owner has seen its before and after; either way every
-    line, model and block records its floor, background, least target and cell states."""
+    external review of 10 December 2026 (the module's docstring). The processing standard's
+    value where it sets none (on since 15 December 2026), the one default a specification laid
+    over the standard and one read without it share; either way every line, model and block
+    records its floor, background, least target and cell states."""
 
-    floored = (geophysics or {}).get("physical_floor", False)
+    floored = (geophysics or {}).get("physical_floor")
+    if floored is None:
+        floored = operation_standard("drilling.calculate")["geophysics"]["physical_floor"]
     if not isinstance(floored, bool):
         raise ValueError("geophysics.physical_floor must be true or false")
     return floored

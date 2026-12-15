@@ -315,5 +315,5 @@ def test_the_inversions_a_drill_calculation_reads_carry_their_posterior_and_it_r
     assert magnetic.inversion_posterior_scopes == "areas"
     assert magnetic.inversion_irls_iterations == 0
     drilling = standard["operations"]["drilling.calculate"]
-    assert drilling["specification"]["geophysics"] == {"posterior": "information"}
+    assert drilling["specification"]["geophysics"]["posterior"] == "information"
     assert "Shafer" in drilling["basis"]["geophysics.posterior"]

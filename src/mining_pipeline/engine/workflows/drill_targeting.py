@@ -345,8 +345,9 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
     if not floored:
         ctx.notes.append(
             "Geophysics: members are not held to their physical floors "
-            "(geophysics.physical_floor is off, the method of record); each line, joint model "
-            "and magnetic block records the floor, background and cell states it would apply"
+            "(geophysics.physical_floor is off, the method before 15 December 2026); each line, "
+            "joint model and magnetic block records the floor, background and cell states it "
+            "would apply"
         )
     elif ip_states:
 

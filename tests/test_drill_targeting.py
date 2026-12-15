@@ -772,14 +772,40 @@ def test_the_least_target_is_the_definitions_floor_or_one_reading_error_above_th
     }
 
 
-def test_the_physical_floor_is_off_unless_the_specification_turns_it_on():
-    from mining_pipeline.core.interpretation.geophysical_members import physical_floor_reading
+def test_the_physical_floor_is_on_unless_a_specification_says_why_not():
+    """The owner's decision of 15 December 2026: the processing standard holds every member to
+    its physical floor, the one default a specification read with or without the standard
+    shares; a specification turning it off names why, and one restating it is refused."""
 
-    assert physical_floor_reading(None) is False
-    assert physical_floor_reading({}) is False
-    assert physical_floor_reading({"physical_floor": True}) is True
+    from mining_pipeline.core.interpretation.geophysical_members import physical_floor_reading
+    from mining_pipeline.core.processing_standard import (
+        operation_standard,
+        processing_standard,
+        standard_specification,
+    )
+
+    assert operation_standard("drilling.calculate")["geophysics"]["physical_floor"] is True
+    basis = processing_standard()["operations"]["drilling.calculate"]["basis"]
+    assert "15 December 2026" in basis["geophysics.physical_floor"]
+    assert physical_floor_reading(None) is True
+    assert physical_floor_reading({}) is True
+    assert physical_floor_reading({"physical_floor": False}) is False
     with pytest.raises(ValueError, match="physical_floor"):
         physical_floor_reading({"physical_floor": "yes"})
+    laid = standard_specification("drilling.calculate", {"geophysics": {}})
+    assert physical_floor_reading(laid["geophysics"]) is True
+    with pytest.raises(ValueError, match="standard_exceptions"):
+        standard_specification("drilling.calculate", {"geophysics": {"physical_floor": False}})
+    with pytest.raises(ValueError, match="restates"):
+        standard_specification("drilling.calculate", {"geophysics": {"physical_floor": True}})
+    off = standard_specification(
+        "drilling.calculate",
+        {
+            "geophysics": {"physical_floor": False},
+            "standard_exceptions": {"geophysics.physical_floor": "An ablation of the floor."},
+        },
+    )
+    assert physical_floor_reading(off["geophysics"]) is False
 
 
 def test_a_section_run_without_an_ensemble_is_refused(tmp_path):
