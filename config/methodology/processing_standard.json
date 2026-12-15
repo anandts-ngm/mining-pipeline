@@ -820,7 +820,8 @@
         "accepted_failures_set_aside": false,
         "exact_coverage": false,
         "geology_support_weight": false,
-        "suite_group": false
+        "suite_group": false,
+        "body_support": "model_cell"
       },
       "basis": {
         "magnetics.models": "See magnetics.basis.",
@@ -836,6 +837,7 @@
         "accepted_failures_set_aside": "The audit of 13 December 2026 (CHEM-08): a population may accept a failed batch control with the review it records (assays.process accepted_failures), and that batch's results of the element and method then count in full. Either way the levels table and each target's record count the results that rest on an accepted failure (on_accepted_failure). On, those results are set aside from the evidence after they were judged against their population's own fence or percentiles, which stay as the run drew them: an ablation showing how far the evidence rests on them, not a reliability for them, since no estimate of how much an accepted failure lowers a result's reliability is held. Off, the method of record. The owner's decision of 15 December 2026 kept it off, on the coordinator's recommendation, because it is an ablation and not a reliability estimate: no estimate is held of how much an accepted failure lowers a result. On, 2 of Nudengiin Khar's surface readings and 19 of Buduunkhad's change level (the audit resolution's before-and-after, C:\\MINING_PIPELINE_WORK\\design\\audit_13cc647d_resolution\\data\\geochem_alternatives.txt). A run that turns it on names it under standard_exceptions with its reason.",
         "exact_coverage": "The audit of 13 December 2026 (HYP-11): the share of a target's plan its model cells see is sampled on a square lattice of half coverage_within_m, and a footprint holding no lattice point is sampled at its representative point alone, so a 200 m by 2 m target seen by one cell reads 1 aligned and 0.06 turned 30 degrees, against an area share of 0.10. On, the share is the area of the footprint within coverage_within_m of a seen cell, measured on 256-sided polygons inscribed in and circumscribed about each disc (their mean; the two bound the true share and differ by 0.015 %). The share is the observation's power, and for the IP its coverage gate, so it can change levels and weights. Off, the method of record. A numerical-method change (AGENTS.md class C), off until the owner approves it after a before-and-after comparison; a run that turns it on names it under standard_exceptions with its reason.",
         "geology_support_weight": "The audit of 13 December 2026 (HYP-06): the host-rock shares are of the classed rock the governing map draws under a target, and the intrusion bands of the ground it draws, so a target 0.1 % of whose plan is drawn as felsic rock reads felsic host at the full weight of one observation, as a fully mapped one does. On, the host rock counts as the share of the plan drawn as classed rock and the intrusion proximity as the share drawn at all, each the weight of a power prior as the geophysical support is (Ibrahim and Chen 2000); the levels are unchanged. Every observation records the three shares whether on or off (mapped_share, classified_share, cover_share). Off, the method of record. A scientific-method change (AGENTS.md class D), off until the owner approves it after a before-and-after comparison on blocked data; a run that turns it on names it under standard_exceptions with its reason.",
+        "body_support": "The audit of 13 December 2026 (GEO-07): the body inventory paints each 3-D model on a 25 m lattice whose cells take the standing of the model cell they fall in, read at that model cell's centre (model_cell), so where the ground or the depth core's base cuts a model cell a body holds lattice cells centred above the ground or below the core (Zuun IP3D-01: 56 above and 16 below in the Nergui Undur hypotheses' sources), counted in its volume, its level's population and the evidence. cell_centre reads every model cell any part of whose height lies on the support and keeps a lattice cell where its own centre lies below the ground and inside the core, the usual rule for a voxel's membership (a cell belongs where its centre lies, as the lattice paints the model cells themselves; build_regular_grid); cell_fraction keeps it where any part of its cube lies there and counts it in a body's volume by that part, the partial-volume treatment of a straddling cell (judgement: the share of a cube between two horizontal planes, with the ground and the core's base taken level across the cell, as each model cell's own ground is); each counts every kept cell once in the level's percentile. Both move volumes, levels and bodies (the audit's fixed-level test removed a nine-cell magnetic body), a numerical-method change (AGENTS.md class C): built off by default under the owner's decision of 15 December 2026, which approved building it with a measured before and after (design/audit_13cc647d_resolution/owner_decisions_20261215/stats_geometry/GEO-07); model_cell, the method of record, until the owner approves another. A run that turns it on names it under standard_exceptions with its reason.",
         "suite_group": "The audit of 13 December 2026 (HYP-08): each plausible model's suite is a member of the soils' (and the rock chips') dependency group with an equal share, so two models whose suites hold the same elements (the buried intrusion and greisen suites, both Mo, W, Bi and Sn) give that one measurement two shares, and adding a model with an existing suite takes weight from every other. On, the members are keyed by their kind and elements: members measuring the same elements split one share between them. Off, the method of record. A scientific-method change (AGENTS.md class D), off until the owner approves it after a before-and-after comparison on development data; a run that turns it on names it under standard_exceptions with its reason."
       }
     },
@@ -868,7 +870,8 @@
         "accepted_failures_set_aside": false,
         "exact_coverage": false,
         "geology_support_weight": false,
-        "suite_group": false
+        "suite_group": false,
+        "body_support": "model_cell"
       },
       "basis": {
         "grid.cell_m": "Judgement: a fifth of the window's radius, so that the window, not the cell, sets what a map resolves and a map of 50 km2 is about 20,000 windows; no published source sets it.",
@@ -889,7 +892,8 @@
         "accepted_failures_set_aside": "See interpretation.deposit-hypotheses.",
         "exact_coverage": "See interpretation.deposit-hypotheses.",
         "geology_support_weight": "See interpretation.deposit-hypotheses.",
-        "suite_group": "See interpretation.deposit-hypotheses."
+        "suite_group": "See interpretation.deposit-hypotheses.",
+        "body_support": "See interpretation.deposit-hypotheses."
       }
     },
     "interpretation.area-ranking": {

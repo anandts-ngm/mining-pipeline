@@ -448,6 +448,88 @@ def test_a_body_says_how_many_of_its_cells_lie_beyond_the_support_its_model_cell
     assert "inherit" in result.facts["support"]
 
 
+def test_a_body_read_at_its_own_cells_stands_on_the_support_and_a_fraction_counts_its_share(
+    tmp_path,
+):
+    """GEO-07's alternatives, off by default: the 12.5 m cells of the cube above, under ground
+    10 m below its model cells' tops and a depth core ending 52.5 m down, are read at their own
+    centres (``cell_centre``) or wherever any part of them lies on the support, by that part
+    (``cell_fraction``). The cube's ground between the two is 100 by 100 by 52.5 m, which the
+    fraction measures exactly; the centres keep four of its cells' layers, none of them centred
+    above the ground or below the core; the method of record keeps its six, as before."""
+
+    from dataclasses import replace
+
+    from mining_pipeline.core.interpretation.deposit_sources import lattice_cells
+
+    top = np.array([CENTRE[0], CENTRE[1], TOP - 50.0])
+    paths = _write_scope(tmp_path, values=_box(top), constrained_m=10_000.0, record=FLOOR)
+    (model,) = _models(paths)
+    cut = replace(model, depth=model.depth - 10.0, core_depth_m=52.5)
+    cell = 12.5
+    drawn = {
+        support: inventory.volume_inventory(cut, cell=cell, variants=False, support=support)
+        for support in inventory_volumes.BODY_SUPPORTS
+    }
+    record = inventory.volume_inventory(cut, cell=cell, variants=False)
+    assert record.facts["body_support"] == "model_cell" and record.on_support is None
+    (of_record,) = drawn["model_cell"].bodies
+    np.testing.assert_array_equal(of_record.points, record.bodies[0].points)
+    assert of_record.record == record.bodies[0].record
+    volume = cell**3
+    assert of_record.record["volume_m3"] == 16 * 4 * 6 * volume
+
+    (centred,) = drawn["cell_centre"].bodies
+    assert centred.record["cell_count"] == 16 * 4 * 4
+    assert centred.record["volume_m3"] == 16 * 4 * 4 * volume
+    assert (centred.record["cells_above_ground"], centred.record["cells_below_core"]) == (0, 0)
+    depths = np.asarray(centred.depths, dtype=float)
+    assert depths.min() >= 0.0 and depths.max() <= 52.5
+    assert "own centre" in drawn["cell_centre"].facts["support"]
+
+    (shared,) = drawn["cell_fraction"].bodies
+    # The layer centred 3.75 m above the ground holds 2.5 m of it, a fifth of its cells.
+    assert shared.record["cell_count"] == 16 * 4 * 5
+    assert shared.record["volume_m3"] == pytest.approx(100.0 * 100.0 * 52.5)
+    assert shared.record["cells_above_ground"] == 64
+
+    # The evidence reads the same cells: under the alternatives no supported lattice cell lies
+    # off the support, while the method of record supports those its model cells admit.
+    for support, result in drawn.items():
+        _, cells = lattice_cells(cut, result, support)
+        kept = cells.depth[cells.supported]
+        if support == "model_cell":
+            assert (kept < 0).any() and (kept > 52.5).any()
+        elif support == "cell_centre":
+            assert kept.min() >= 0.0 and kept.max() <= 52.5
+        else:
+            assert kept.min() > -cell / 2 and kept.max() < 52.5 + cell / 2
+
+
+def test_the_body_support_of_record_is_the_model_cell_s_until_the_owner_approves_another():
+    """The setting is built off: the deposit evidence, the processing standard and a run that
+    recorded no body support all read the method of record."""
+
+    from mining_pipeline.core.processing_standard import operation_standard
+    from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
+    from mining_pipeline.products.deposit_hypotheses import HypothesesRun
+
+    assert EvidenceSettings().body_support == inventory_volumes.SUPPORT_OF_RECORD == "model_cell"
+    for operation in ("interpretation.deposit-hypotheses", "interpretation.deposit-maps"):
+        assert operation_standard(operation)["body_support"] == "model_cell"
+    old = HypothesesRun(Path("."), "old", {}, pd.DataFrame(), None, None)
+    assert old.body_support == "model_cell"
+    later = HypothesesRun(
+        Path("."),
+        "later",
+        {"inputs": {"evidence_settings": {"body_support": "cell_centre"}}},
+        pd.DataFrame(),
+        None,
+        None,
+    )
+    assert later.body_support == "cell_centre"
+
+
 def test_cutoffs_the_floor_sets_at_the_body_level_test_nothing_and_say_so(tmp_path):
     """A cube under a twentieth of the ground: its 80th, 90th and 95th percentiles are the
     ground's, so the floor sets the body level and both cutoffs. Neither tests anything, so no

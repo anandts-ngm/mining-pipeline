@@ -76,7 +76,10 @@ from mining_pipeline.core.interpretation.body_stability import (
 from mining_pipeline.core.interpretation.inventory_sections import SectionModel, section_doi
 from mining_pipeline.core.interpretation.inventory_volumes import (
     DOI_LABELS,
+    SUPPORT_OF_RECORD,
+    BodySupport,
     VolumeModel,
+    depth_support,
     held_by_rule,
     interpretable_cells,
     kept_cells,
@@ -98,6 +101,7 @@ from mining_pipeline.core.model_support import doi_supported_fraction
 
 __all__ = [
     "NO_RESOURCE_STATEMENT",
+    "SUPPORTS",
     "InventoryBody",
     "Lattice",
     "ModelBodies",
@@ -213,7 +217,10 @@ class ModelBodies:
 
     ``facts`` are JSON-safe. A 3-D model also carries its lattice, each lattice cell's owning
     model cell (``owner``, -1 for none), the per-cell interpretable mask of the base variant
-    (``keep``), its values and its base and strong levels; a section carries its painted planes.
+    (``keep``), its values and its base and strong levels, and, under a body support other than
+    the method of record (:data:`SUPPORTS`), which lattice cells are read on the support
+    (``on_support``; ``None`` where each takes its model cell's standing); a section carries its
+    painted planes.
     """
 
     key: str
@@ -226,6 +233,7 @@ class ModelBodies:
     level: float | None = None
     strong_level: float | None = None
     painted: dict[str, Any] | None = None
+    on_support: np.ndarray | None = None
 
 
 @dataclass
@@ -292,31 +300,71 @@ def _volume_variants(model: VolumeModel) -> list[_Variant]:
     return variants
 
 
-#: How a body's cells stand on its model's support. A model cell is read whole where its centre
-#: lies below the ground and inside the depth core, and the inventory's regular cells inherit the
+#: How a body's cells stand on its model's support (``inventory_volumes.BodySupport``), by setting.
+#: Under the method of record (``model_cell``) a model cell is read whole where its centre lies
+#: below the ground and inside the depth core, and the inventory's regular cells inherit the
 #: status and value of the model cell they fall in (``_owner_lattice``), so where the ground or
 #: the core's base cuts a model cell, some of a body's cells have their centres above the ground
 #: or below the core. They count in its volume as its model cell does; each body gives their
-#: numbers (``cells_above_ground``, ``cells_below_core``), so the convention is never hidden.
-SUPPORT = (
-    "Each model cell is read whole where its centre lies below the ground and inside the "
-    "{core:g} m depth core; the inventory's {cell:g} m cells inherit the status and value of the "
-    "model cell they fall in, so where the ground or the core's base cuts a model cell some of a "
-    "body's cells have their centres above the ground or below the core. They count in its "
-    "volume as their model cell does, and each body gives their numbers."
-)
+#: numbers (``cells_above_ground``, ``cells_below_core``), so the convention is never hidden. The
+#: two alternatives (audit finding GEO-07) read every model cell any part of whose height lies on
+#: the support and judge each regular cell on its own: ``cell_centre`` by its centre, and
+#: ``cell_fraction`` by any part of its cube, which then counts in a body's volume by the share
+#: of its cube that lies there (``support_share``). Every other rule of the mask (finite value,
+#: depth of investigation, sensitivity floor, cells held at a bound, the model's own core) stays
+#: the model cell's. The level is a percentile over the regular cells read, each counted once.
+SUPPORTS = {
+    "model_cell": (
+        "Each model cell is read whole where its centre lies below the ground and inside the "
+        "{core:g} m depth core; the inventory's {cell:g} m cells inherit the status and value of "
+        "the model cell they fall in, so where the ground or the core's base cuts a model cell "
+        "some of a body's cells have their centres above the ground or below the core. They "
+        "count in its volume as their model cell does, and each body gives their numbers."
+    ),
+    "cell_centre": (
+        "Each of the inventory's {cell:g} m cells takes the value and status of the model cell it "
+        "falls in and is read where its own centre lies below the ground and inside the {core:g} "
+        "m depth core (body_support cell_centre, a numerical-method change off by default; audit "
+        "finding GEO-07), so no body cell is centred above the ground or below the core."
+    ),
+    "cell_fraction": (
+        "Each of the inventory's {cell:g} m cells takes the value and status of the model cell it "
+        "falls in and is read where any part of it lies below the ground and inside the {core:g} "
+        "m depth core, and counts in a body's volume by the share of it that lies there "
+        "(body_support cell_fraction, a numerical-method change off by default; audit finding "
+        "GEO-07); the level counts each cell read once."
+    ),
+}
 
 
-def _owner_lattice(model: VolumeModel, cell: float) -> tuple[np.ndarray, Lattice, np.ndarray]:
-    """Each lattice cell's owning model cell (-1 for none), the lattice and its depth cube.
+@dataclass(frozen=True)
+class _Painting:
+    """One model painted on its lattice (:func:`_owner_lattice`): each lattice cell's owning
+    model cell (``owner``, -1 for none), the depth of its centre below its owner's ground, the
+    share of its cube lying between the ground and the depth core's base (``share``), and which
+    cells are read on the support (``on_support``: ``None`` under the method of record, where
+    every painted cell takes its model cell's standing)."""
+
+    owner: np.ndarray
+    lattice: Lattice
+    depth: np.ndarray
+    share: np.ndarray
+    on_support: np.ndarray | None
+    support: BodySupport
+
+
+def _owner_lattice(
+    model: VolumeModel, cell: float, support: BodySupport = SUPPORT_OF_RECORD
+) -> _Painting:
+    """Each lattice cell's owning model cell, the lattice, its depth cube and its standing on the
+    support (:class:`_Painting`).
 
     Every cell the variants could keep is painted once, by index, so every variant's grid is a
     lookup on one lattice and a body can be followed from one variant to the next cell by cell.
     """
 
     values = np.asarray(model.arrays[model.field], dtype=float)
-    candidates = np.isfinite(values) & np.isfinite(model.depth)
-    candidates &= (model.depth >= 0.0) & (model.depth <= model.core_depth_m)
+    candidates = np.isfinite(values) & depth_support(model, support)
     if model.in_core is not None:
         candidates &= np.isfinite(model.in_core) & (model.in_core == 1)
     if not candidates.any():
@@ -338,16 +386,42 @@ def _owner_lattice(model: VolumeModel, cell: float) -> tuple[np.ndarray, Lattice
     depth_cube[painted] = (
         ground[owner[painted]] - np.broadcast_to(z_centres[:, None, None], grid.shape)[painted]
     )
-    return owner, lattice, depth_cube
+    # The share of each cube between the ground (depth 0) and the core's base: its top lies half
+    # a cell above its centre's depth and its base half a cell below.
+    half = spacing / 2.0
+    share = (
+        np.clip(
+            np.minimum(depth_cube + half, model.core_depth_m) - np.maximum(depth_cube - half, 0.0),
+            0.0,
+            spacing,
+        )
+        / spacing
+    )
+    share[~painted] = 0.0
+    on_support = (
+        None
+        if support == SUPPORT_OF_RECORD
+        else painted & (depth_cube >= 0.0) & (depth_cube <= model.core_depth_m)
+        if support == "cell_centre"
+        else painted & (share > 0.0)
+    )
+    return _Painting(owner, lattice, depth_cube, share, on_support, support)
 
 
-def _lookup(owner: np.ndarray, per_cell: np.ndarray, keep: np.ndarray | None = None) -> np.ndarray:
+def _lookup(
+    owner: np.ndarray,
+    per_cell: np.ndarray,
+    keep: np.ndarray | None = None,
+    on_support: np.ndarray | None = None,
+) -> np.ndarray:
     cube = np.full(owner.shape, np.nan)
     painted = owner >= 0
     values = np.asarray(per_cell, dtype=float)[owner[painted]]
     if keep is not None:
         values = np.where(keep[owner[painted]], values, np.nan)
     cube[painted] = values
+    if on_support is not None:
+        cube[~on_support] = np.nan
     return cube
 
 
@@ -458,25 +532,163 @@ def _plan_area(mask: np.ndarray, cell: float) -> float:
     return float(np.count_nonzero(mask.any(axis=0)) * cell * cell)
 
 
-def painted(model: VolumeModel, *, cell: float = CELL_M) -> ModelBodies:
+def painted(
+    model: VolumeModel, *, cell: float = CELL_M, support: BodySupport = SUPPORT_OF_RECORD
+) -> ModelBodies:
     """``model`` painted on its lattice as :func:`volume_inventory` paints it, with the mask of
     the ground it interprets, and none of its bodies drawn: for reading the model at the cells of
     bodies of other models (``body_coincidence.PaintedModel``)."""
 
-    owner, lattice, _ = _owner_lattice(model, cell)
+    painting = _owner_lattice(model, cell, support)
     return ModelBodies(
         key=model.key,
         bodies=[],
         facts={},
-        lattice=lattice,
-        owner=owner,
-        keep=kept_cells(model, model.field, model.judged),
+        lattice=painting.lattice,
+        owner=painting.owner,
+        keep=kept_cells(model, model.field, model.judged, support=support),
         values=np.asarray(model.arrays[model.field], dtype=float),
+        on_support=painting.on_support,
     )
 
 
+@dataclass(frozen=True)
+class _BaseBodies:
+    """A model's base bodies as its variants are compared with them: each body's cells
+    (``masks``), peak cell, identifier and shape (``shapes``, ``None`` without axes)."""
+
+    masks: list[np.ndarray]
+    peaks: list[tuple[int, ...]]
+    ids: list[str]
+    shapes: list[dict[str, Any] | None]
+
+
+def _variant_records(
+    model: VolumeModel,
+    painting: _Painting,
+    base_grid: np.ndarray,
+    base: _BaseBodies,
+    cutoffs: Mapping[str, Mapping[str, Any]],
+    level: float,
+    facts: dict[str, Any],
+    volume_of,
+) -> list[list[dict[str, Any]]]:
+    """Every variant of ``model`` (:func:`_volume_variants`) drawn on its lattice, each base
+    body's record in each: present with its region's geometry and how it compares with the body,
+    or absent. Each variant's level and the bracket it came from are added to ``facts``.
+    ``volume_of`` measures a region's volume where it is not its cells' count times a cell's
+    (``cell_fraction``)."""
+
+    lattice, floor = painting.lattice, model.level_floor
+    masks, peaks, ids, base_shapes = base.masks, base.peaks, base.ids, base.shapes
+
+    def centroid(mask: np.ndarray) -> np.ndarray:
+        return lattice.centres(mask).mean(axis=0)
+
+    measured_variants: list[list[dict[str, Any]]] = [[] for _ in masks]
+    for variant in _volume_variants(model):
+        values = np.asarray(model.arrays[variant.field], dtype=float)
+        bracketed: Mapping[str, Any] = {}
+        if variant.family == "cutoff":
+            grid = base_grid
+            bracketed = cutoffs[variant.name]
+            variant_level = float(bracketed["level"])
+        else:
+            grid = _lookup(
+                painting.owner,
+                values,
+                kept_cells(model, variant.field, variant.doi, support=painting.support),
+                painting.on_support,
+            )
+            finite = grid[np.isfinite(grid)]
+            variant_level = (
+                level
+                if variant.family == "doi"
+                else floor.level(finite, float(variant.percentile or 90.0))
+                if finite.size
+                else float("nan")
+            )
+        entry = {
+            "name": variant.name,
+            "family": variant.family,
+            "level": variant_level,
+            **(
+                {
+                    "percentile_value": bracketed["percentile_value"],
+                    "set_by": bracketed["set_by"],
+                    "coincides_with": bracketed["coincides_with"],
+                }
+                if bracketed
+                else {}
+            ),
+        }
+        facts["variants"].append({**entry, "doi": variant.doi})
+        labels, count = tg.label_regions(grid, variant_level)
+        sizes = np.bincount(labels.ravel(), minlength=count + 1)
+        regions = [
+            matched_region(labels, peak, mask) for peak, mask in zip(peaks, masks, strict=True)
+        ]
+        for index, mask in enumerate(masks):
+            region = regions[index]
+            if not region:
+                measured_variants[index].append(marked_absent(entry))
+                continue
+            region_mask = labels == region
+            measured = tg.measure_body(
+                region_mask,
+                grid,
+                origin=lattice.origin,
+                cell=lattice.cell,
+                terrain_of=None,
+                doi=None,
+                doi_threshold=model.doi_threshold,
+                depth_below_surface=painting.depth,
+            )
+            shape = _attitude(
+                measured["orientation"],
+                lattice.centres(region_mask),
+                lattice.cell,
+                open_base_fraction(region_mask, grid),
+            )
+            compared = compared_region(labels, sizes, region, mask, MIN_BODY_CELLS, centroid)
+            base_shape = base_shapes[index]
+            measured_variants[index].append(
+                {
+                    **entry,
+                    "present": True,
+                    **compared,
+                    **topology(
+                        compared,
+                        [
+                            ids[other]
+                            for other, found in enumerate(regions)
+                            if other != index and found == region
+                        ],
+                    ),
+                    **{name: measured[name] for name in _VOLUME_MEASURES},
+                    **({"volume_m3": volume_of(region_mask)} if volume_of is not None else {}),
+                    "plan_area_m2": _plan_area(region_mask, lattice.cell),
+                    "true_thickness_m": shape["true_thickness_m"],
+                    "dip_deg": shape["dip_deg"],
+                    "strike_deg": shape["strike_deg"],
+                    "long_axis_azimuth_deg": shape["long_axis_azimuth_deg"],
+                    "long_axis_plunge_deg": shape["long_axis_plunge_deg"],
+                    **(attitude_change(base_shape, shape) if base_shape is not None else {}),
+                    "shape": shape["shape"],
+                    "shape_class": shape["shape_class"],
+                    "base_open_fraction": shape["base_open_fraction"],
+                    "normal": shape["normal"],
+                }
+            )
+    return measured_variants
+
+
 def volume_inventory(
-    model: VolumeModel, *, cell: float = CELL_M, variants: bool = True
+    model: VolumeModel,
+    *,
+    cell: float = CELL_M,
+    variants: bool = True,
+    support: BodySupport = SUPPORT_OF_RECORD,
 ) -> ModelBodies:
     """Every body of one 3-D model, with its variants and ranges.
 
@@ -484,15 +696,24 @@ def volume_inventory(
     with the same identifiers; the variants are drawn on the same lattice. Without ``variants``
     only the base bodies are drawn, for a reader of their cells and base geometry alone: every
     range is then its base value and separability across the cutoffs is not assessed.
+    ``support`` says how the lattice's cells stand on the model's support (:data:`SUPPORTS`);
+    the method of record unless a caller's setting names another.
     """
 
-    owner, lattice, depth_cube = _owner_lattice(model, cell)
+    painting = _owner_lattice(model, cell, support)
+    owner, lattice, depth_cube = painting.owner, painting.lattice, painting.depth
     base_values = np.asarray(model.arrays[model.field], dtype=float)
-    base_keep = kept_cells(model, model.field, model.judged)
-    base_grid = _lookup(owner, base_values, base_keep)
+    base_keep = kept_cells(model, model.field, model.judged, support=support)
+    base_grid = _lookup(owner, base_values, base_keep, painting.on_support)
     population = base_grid[np.isfinite(base_grid)]
     held = held_by_rule(model, model.field)
-    interpretable = interpretable_cells(model, model.field, model.judged)
+    interpretable = interpretable_cells(model, model.field, model.judged, support=support)
+    fraction = support == "cell_fraction"
+
+    def volume_of(mask: np.ndarray) -> float:
+        # Under cell_fraction a cell counts by the share of its cube on the support.
+        return float(painting.share[mask].sum()) * lattice.cell**3
+
     facts: dict[str, Any] = {
         "model": model.key,
         "path": str(model.path),
@@ -505,7 +726,8 @@ def volume_inventory(
         "doi_notes": list(model.doi_notes),
         "members": len(model.members),
         "core_depth_m": model.core_depth_m,
-        "support": SUPPORT.format(core=model.core_depth_m, cell=lattice.cell),
+        "body_support": support,
+        "support": SUPPORTS[support].format(core=model.core_depth_m, cell=lattice.cell),
         "lattice": {
             "origin": list(lattice.origin),
             "cell_m": lattice.cell,
@@ -532,6 +754,7 @@ def volume_inventory(
         owner=owner,
         keep=base_keep,
         values=base_values,
+        on_support=painting.on_support,
     )
     if population.size < MIN_BODY_CELLS:
         facts["empty_reason"] = "Too few interpretable cells to draw a body."
@@ -600,102 +823,25 @@ def volume_inventory(
         for target, mask in zip(targets, masks, strict=True)
     ]
 
-    def centroid(mask: np.ndarray) -> np.ndarray:
-        return lattice.centres(mask).mean(axis=0)
-
-    measured_variants: list[list[dict[str, Any]]] = [[] for _ in masks]
-    for variant in _volume_variants(model) if variants else ():
-        values = np.asarray(model.arrays[variant.field], dtype=float)
-        bracketed: Mapping[str, Any] = {}
-        if variant.family == "cutoff":
-            grid = base_grid
-            bracketed = cutoffs[variant.name]
-            variant_level = float(bracketed["level"])
-        else:
-            grid = _lookup(owner, values, kept_cells(model, variant.field, variant.doi))
-            finite = grid[np.isfinite(grid)]
-            variant_level = (
-                level
-                if variant.family == "doi"
-                else floor.level(finite, float(variant.percentile or 90.0))
-                if finite.size
-                else float("nan")
-            )
-        entry = {
-            "name": variant.name,
-            "family": variant.family,
-            "level": variant_level,
-            **(
-                {
-                    "percentile_value": bracketed["percentile_value"],
-                    "set_by": bracketed["set_by"],
-                    "coincides_with": bracketed["coincides_with"],
-                }
-                if bracketed
-                else {}
-            ),
-        }
-        facts["variants"].append({**entry, "doi": variant.doi})
-        labels, count = tg.label_regions(grid, variant_level)
-        sizes = np.bincount(labels.ravel(), minlength=count + 1)
-        regions = [
-            matched_region(labels, peak, mask) for peak, mask in zip(peaks, masks, strict=True)
-        ]
-        for index, mask in enumerate(masks):
-            region = regions[index]
-            if not region:
-                measured_variants[index].append(marked_absent(entry))
-                continue
-            region_mask = labels == region
-            measured = tg.measure_body(
-                region_mask,
-                grid,
-                origin=lattice.origin,
-                cell=lattice.cell,
-                terrain_of=None,
-                doi=None,
-                doi_threshold=model.doi_threshold,
-                depth_below_surface=depth_cube,
-            )
-            shape = _attitude(
-                measured["orientation"],
-                lattice.centres(region_mask),
-                lattice.cell,
-                open_base_fraction(region_mask, grid),
-            )
-            compared = compared_region(labels, sizes, region, mask, MIN_BODY_CELLS, centroid)
-            base_shape = base_shapes[index]
-            measured_variants[index].append(
-                {
-                    **entry,
-                    "present": True,
-                    **compared,
-                    **topology(
-                        compared,
-                        [
-                            ids[other]
-                            for other, found in enumerate(regions)
-                            if other != index and found == region
-                        ],
-                    ),
-                    **{name: measured[name] for name in _VOLUME_MEASURES},
-                    "plan_area_m2": _plan_area(region_mask, lattice.cell),
-                    "true_thickness_m": shape["true_thickness_m"],
-                    "dip_deg": shape["dip_deg"],
-                    "strike_deg": shape["strike_deg"],
-                    "long_axis_azimuth_deg": shape["long_axis_azimuth_deg"],
-                    "long_axis_plunge_deg": shape["long_axis_plunge_deg"],
-                    **(attitude_change(base_shape, shape) if base_shape is not None else {}),
-                    "shape": shape["shape"],
-                    "shape_class": shape["shape_class"],
-                    "base_open_fraction": shape["base_open_fraction"],
-                    "normal": shape["normal"],
-                }
-            )
+    measured_variants = (
+        _variant_records(
+            model,
+            painting,
+            base_grid,
+            _BaseBodies(masks, peaks, ids, base_shapes),
+            cutoffs,
+            level,
+            facts,
+            volume_of if fraction else None,
+        )
+        if variants
+        else [[] for _ in masks]
+    )
     for index, (target, mask) in enumerate(zip(targets, masks, strict=True)):
         variants_here = measured_variants[index]
         cutoff = [item for item in variants_here if item["family"] == "cutoff" and item["present"]]
-        volumes = [target.volume_m3, *(item["volume_m3"] for item in cutoff)]
+        own_volume = volume_of(mask) if fraction else target.volume_m3
+        volumes = [own_volume, *(item["volume_m3"] for item in cutoff)]
         spans = {"volume_m3": (min(volumes), max(volumes))} if variants else {}
         target = replace(
             target,
@@ -718,16 +864,17 @@ def volume_inventory(
             raise ValueError(f"{target.target_id}: a 3-D body was measured without its axes")
         # The volume as the deposit-hypotheses package measures the same cells, so the two agree.
         size = of_cells(points, lattice.cell)
+        volume = volume_of(mask) if fraction else size.volume_m3
         base_measured = {
             **{name: getattr(target, name) for name in _VOLUME_MEASURES},
-            "volume_m3": size.volume_m3,
+            "volume_m3": volume,
             "plan_area_m2": _plan_area(mask, lattice.cell),
             "true_thickness_m": shape["true_thickness_m"],
             "dip_deg": shape["dip_deg"],
         }
         record = _exportable(target_row(target))
         record.update(
-            volume_m3=size.volume_m3,
+            volume_m3=volume,
             cell_count=size.cells,
             cell_m=size.cell_m,
             strong=bool(target.value_max >= strong),

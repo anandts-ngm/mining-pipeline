@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -42,8 +42,12 @@ from mining_pipeline.core.sensitivity_doi import (
 )
 
 __all__ = [
+    "BODY_SUPPORTS",
     "DOI_LABELS",
+    "SUPPORT_OF_RECORD",
+    "BodySupport",
     "VolumeModel",
+    "depth_support",
     "held_by_rule",
     "interpretable_cells",
     "ip_volume_models",
@@ -54,6 +58,17 @@ __all__ = [
 ]
 
 DOI_LABELS = {"reference_pair": "reference-pair DOI", "sensitivity": "sensitivity DOI"}
+
+#: How the body inventory's regular cells stand on a model's support, the ground below the
+#: surface and above the depth core's base (audit finding GEO-07, ``body_inventory.SUPPORTS``):
+#: ``model_cell``, the method of record, each regular cell taking its model cell's standing, read
+#: at the model cell's centre; ``cell_centre``, each regular cell read at its own centre;
+#: ``cell_fraction``, each regular cell read where any part of it lies on the support, counting
+#: in a body's volume by that part. The two alternatives are a numerical-method change built off
+#: by default (the owner's decision of 15 December 2026).
+BodySupport = Literal["model_cell", "cell_centre", "cell_fraction"]
+BODY_SUPPORTS: tuple[BodySupport, ...] = ("model_cell", "cell_centre", "cell_fraction")
+SUPPORT_OF_RECORD: BodySupport = "model_cell"
 
 
 @dataclass
@@ -389,18 +404,37 @@ def held_by_rule(model: VolumeModel, field: str) -> dict[str, np.ndarray] | None
     return None if held is None else {"at_bound": held}
 
 
-def kept_cells(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
+def kept_cells(
+    model: VolumeModel, field: str, doi: str | None, *, support: BodySupport = SUPPORT_OF_RECORD
+) -> np.ndarray:
     """The interpretable cells of one variant, drawn on the model field ``field``: the mask the
     interpreted-body table applies. A cell its fit held at a bound carries the limit's value, not
     the readings', so it is left out where the model marks it (:func:`held_by_rule`), as the model's own
-    shells and their percentiles leave it out."""
+    shells and their percentiles leave it out. ``support`` says how a cell stands on the depth
+    core (:func:`depth_support`)."""
 
-    keep = interpretable_cells(model, field, doi)
+    keep = interpretable_cells(model, field, doi, support=support)
     held = held_by_rule(model, field)
     return keep & ~np.logical_or.reduce(list(held.values())) if held else keep
 
 
-def interpretable_cells(model: VolumeModel, field: str, doi: str | None) -> np.ndarray:
+def depth_support(model: VolumeModel, support: BodySupport = SUPPORT_OF_RECORD) -> np.ndarray:
+    """The model cells read as lying on the model's support, between the ground and the depth
+    core's base: by their centre's depth under the method of record (``model_cell``); where any
+    part of their height lies there under ``cell_centre`` and ``cell_fraction``, whose regular
+    cells each judge their own place on it (``body_inventory``), so a model cell the ground or
+    the core's base cuts gives the regular cells of it that lie on the support and none other."""
+
+    depth = np.asarray(model.depth, dtype=float)
+    if support == SUPPORT_OF_RECORD:
+        return np.isfinite(depth) & (depth >= 0.0) & (depth <= model.core_depth_m)
+    half = np.asarray(model.widths, dtype=float)[:, 2] / 2.0
+    return np.isfinite(depth) & (depth + half > 0.0) & (depth - half < model.core_depth_m)
+
+
+def interpretable_cells(
+    model: VolumeModel, field: str, doi: str | None, *, support: BodySupport = SUPPORT_OF_RECORD
+) -> np.ndarray:
     """The cells of one variant :func:`kept_cells` reads before the cells held at a bound are left
     out."""
 
@@ -412,7 +446,7 @@ def interpretable_cells(model: VolumeModel, field: str, doi: str | None) -> np.n
     if doi is not None:
         index = model.arrays[model.dois[doi]]
         keep &= np.isfinite(index) & (index >= 0) & (index <= model.doi_threshold)
-    keep &= np.isfinite(model.depth) & (model.depth >= 0.0) & (model.depth <= model.core_depth_m)
+    keep &= depth_support(model, support)
     if model.in_core is not None:
         keep &= np.isfinite(model.in_core) & (model.in_core == 1)
     return keep

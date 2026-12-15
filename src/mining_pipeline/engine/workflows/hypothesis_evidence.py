@@ -64,7 +64,9 @@ def execute(spec_path: Path, hypotheses_run: Path, output: Path) -> dict[str, An
     inventory = None
     if spec.variants:
         frame = run.bodies[run.bodies["target"].isin(targets)]
-        inventory = scored_bodies(frame, named["magnetic_runs"], named["ip_volume_runs"])
+        inventory = scored_bodies(
+            frame, named["magnetic_runs"], named["ip_volume_runs"], support=run.body_support
+        )
     boundary = (
         list(read_layer_in(beside(spec.boundary, base), spec.boundary_layer, spec.epsg).geometry)
         if spec.boundary

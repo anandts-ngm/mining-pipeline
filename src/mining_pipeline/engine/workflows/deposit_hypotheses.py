@@ -34,6 +34,7 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     Target,
     standard_setting,
 )
+from mining_pipeline.core.interpretation.inventory_volumes import BodySupport
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products import sheet_package
 
@@ -142,6 +143,16 @@ class EvidenceSettings(BaseModel):
     - ``suite_group`` (HYP-08): the suites of the soils and of the rock chips are counted by their
       elements, so models whose suites hold the same elements split one share of the group
       rather than each taking one (``evidence_contract.group_shares``).
+
+    The owner's decision of 15 December 2026 added one numerical-method change, off by default
+    in the same way:
+
+    - ``body_support`` (GEO-07): how the body inventory's lattice cells stand on a 3-D model's
+      support, the ground below the surface and above its depth core's base
+      (``body_inventory.SUPPORTS``): each by its model cell's centre (``model_cell``, the
+      method of record), by its own centre (``cell_centre``), or by any part of it, counting in
+      a body's volume by that part (``cell_fraction``). It moves the bodies and the cells the
+      3-D models' evidence reads.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -159,6 +170,7 @@ class EvidenceSettings(BaseModel):
     exact_coverage: bool = _standard("exact_coverage")
     geology_support_weight: bool = _standard("geology_support_weight")
     suite_group: bool = _standard("suite_group")
+    body_support: BodySupport = _standard("body_support")
 
     def reading_rule(self) -> ReadingRule:
         """How the readers count cells and rock chips under these settings."""
@@ -315,7 +327,13 @@ def read_magnetics(
                 label = f"{run_id}:{model.key}"
                 withheld = _withheld(label, model.support, notes)
                 # The evidence reads the base bodies and the interpretable mask, no variant.
-                result = None if withheld else inventory.volume_inventory(model, variants=False)
+                result = (
+                    None
+                    if withheld
+                    else inventory.volume_inventory(
+                        model, variants=False, support=settings.body_support
+                    )
+                )
                 if result is not None:
                     cells.append(lattice_cells(model, result, label, readings=readings)[1])
                     bodies += [(label, run_id, body) for body in result.bodies]
@@ -433,11 +451,23 @@ def read_ip(
             label = f"{run_id}:{model.key}"
             withheld = _withheld(label, model.support, notes)
             # As for the magnetic models: the base bodies and the interpretable mask, no variant.
-            result = None if withheld else inventory.volume_inventory(model, variants=False)
+            result = (
+                None
+                if withheld
+                else inventory.volume_inventory(
+                    model, variants=False, support=settings.body_support
+                )
+            )
             if result is not None:
                 cells.append(
                     ip_volume_cells(
-                        model, result, view, label, record=metadata, sensitivity_floor=floor
+                        model,
+                        result,
+                        view,
+                        label,
+                        record=metadata,
+                        sensitivity_floor=floor,
+                        support=settings.body_support,
                     )
                 )
                 bodies += [(label, run_id, body) for body in result.bodies]
@@ -462,7 +492,14 @@ def read_ip(
             # fits, so where every fit is withheld, so is the resistivity.
             admitted = fits_read
         layer = (
-            resistivity_cells(models[0], metadata, shells, label, sensitivity_floor=floor)
+            resistivity_cells(
+                models[0],
+                metadata,
+                shells,
+                label,
+                sensitivity_floor=floor,
+                support=settings.body_support,
+            )
             if admitted
             else None
         )

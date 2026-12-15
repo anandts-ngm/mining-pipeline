@@ -39,6 +39,7 @@ from mining_pipeline.core.interpretation.deposit_bands import (
     glow_band,
     ranked_bodies,
 )
+from mining_pipeline.core.interpretation.inventory_volumes import SUPPORT_OF_RECORD, BodySupport
 
 __all__ = [
     "CROSSING_NOTE",
@@ -214,10 +215,17 @@ def model_colour(model: str) -> str:
     return color_ramps.deposit_colour(model)
 
 
-def painted_models(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]]):
+def painted_models(
+    magnetics_runs,
+    ip_volume_runs,
+    wanted: set[tuple[str, str]],
+    *,
+    support: BodySupport = SUPPORT_OF_RECORD,
+):
     """The ``wanted`` models (run id, model key) of ``magnetics_runs`` and ``ip_volume_runs``
     (each a run id and its scientific folder), painted as the body inventory paints them for the
-    deposit hypotheses, and each run whose model files could not be read, with why; any other
+    deposit hypotheses, under the body support the run read them with (``support``,
+    ``HypothesesRun.body_support``), and each run whose model files could not be read, with why; any other
     error fails the caller, since it is a defect or a model the code no longer reads, not a
     missing file. The 3-D view and the deposit-hypothesis evidence packages
     (``products.hypothesis_evidence``) find a deposit-hypotheses run's bodies in them. Each base
@@ -238,17 +246,22 @@ def painted_models(magnetics_runs, ip_volume_runs, wanted: set[tuple[str, str]])
                 for model in run_models(kind, Path(run)):
                     if (run_id, model.key) in wanted:
                         painted[run_id, model.key] = PaintedModel(
-                            f"{run_id}: {model.key}", model, inventory.volume_inventory(model)
+                            f"{run_id}: {model.key}",
+                            model,
+                            inventory.volume_inventory(model, support=support),
                         )
             except (OSError, json.JSONDecodeError) as error:
                 unread[run_id] = str(error)
     return painted, unread
 
 
-def scored_bodies(frame, magnetics_runs, ip_volume_runs):
+def scored_bodies(
+    frame, magnetics_runs, ip_volume_runs, *, support: BodySupport = SUPPORT_OF_RECORD
+):
     """Each body of a deposit-hypotheses run's body layer ``frame`` found in the model of
     ``magnetics_runs`` or ``ip_volume_runs`` (each a run id and its scientific folder) the run
-    drew it from, painted again (:func:`painted_models`): by target, the key of its painted
+    drew it from, painted again under the run's body support (:func:`painted_models`,
+    ``support``): by target, the key of its painted
     model (run id, model key) and its inventory body. Also the bodies not found, by target with
     why (:data:`NOT_HELD`, :data:`NOT_READ` or :data:`MOVED`, a body the model now draws over
     other ground than the run scored, :func:`same_ground`), the painted models by key, and the
@@ -262,7 +275,10 @@ def scored_bodies(frame, magnetics_runs, ip_volume_runs):
         if run_id is not None:
             sources[target] = (run_id, str(row.model), target.removeprefix(f"{run_id} "))
     painted, unread = painted_models(
-        magnetics_runs, ip_volume_runs, {source[:2] for source in sources.values()}
+        magnetics_runs,
+        ip_volume_runs,
+        {source[:2] for source in sources.values()},
+        support=support,
     )
     found: dict[str, tuple[tuple[str, str], Any]] = {}
     missing: dict[str, str] = {}
@@ -535,7 +551,9 @@ def deposit_bodies(
     barren = str(hypotheses.facts["licence"]["barren"])
     frame = hypotheses.bodies
     ranks = ranked_bodies(frame)
-    found, missing, painted, unread = scored_bodies(frame, magnetics_runs, ip_volume_runs)
+    found, missing, painted, unread = scored_bodies(
+        frame, magnetics_runs, ip_volume_runs, support=hypotheses.body_support
+    )
     lattices = {
         key: {item.body_id: item for item in inventory_bodies(model)}
         for key, model in painted.items()

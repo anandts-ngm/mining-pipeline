@@ -36,7 +36,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -54,6 +54,9 @@ from mining_pipeline.core.interpretation.deposit_bands import (
     ranked_bodies,
 )
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
+
+if TYPE_CHECKING:
+    from mining_pipeline.core.interpretation.inventory_volumes import BodySupport
 from mining_pipeline.strict_json import finite_or_none
 
 __all__ = [
@@ -804,6 +807,24 @@ class HypothesesRun:
 
         settings = (self.facts.get("inputs") or {}).get("evidence_settings") or {}
         return dependence(settings)
+
+    @property
+    def body_support(self) -> BodySupport:
+        """How the run's 3-D bodies stood on their models' support (its facts'
+        ``evidence_settings``, ``inventory_volumes.BodySupport``), by which a reader paints its
+        bodies again; the method of record for a run recorded before the setting was."""
+
+        from mining_pipeline.core.interpretation.inventory_volumes import (
+            BODY_SUPPORTS,
+            SUPPORT_OF_RECORD,
+        )
+
+        settings = (self.facts.get("inputs") or {}).get("evidence_settings") or {}
+        recorded = settings.get("body_support") or SUPPORT_OF_RECORD
+        found = next((item for item in BODY_SUPPORTS if item == recorded), None)
+        if found is None:
+            raise ValueError(f"{self.run_id} records an unknown body support {recorded!r}")
+        return found
 
     def barren_rows(self, compiled):
         """``compiled`` with barren ground scoring the map kinds as this run scored them: by the

@@ -55,6 +55,7 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     Target,
     standard_setting,
 )
+from mining_pipeline.core.interpretation.inventory_volumes import SUPPORT_OF_RECORD, BodySupport
 
 __all__ = [
     "SELECTED_BY",
@@ -87,9 +88,11 @@ def lattice_cells(
 ) -> tuple[np.ndarray, Cells]:
     """The painted lattice cells of one inventory model as :class:`Cells` of its own quantity,
     with the model cell each lattice cell was painted from. Its cells are supported where the
-    inventory's interpretable mask keeps them, which leaves out the cells a fit held at a bound.
-    Each carries the lattice's cell and the size of the model cell it was painted from (the edge
-    of a cube of its volume), and the model the ``readings`` it was fitted to."""
+    inventory's interpretable mask keeps them, which leaves out the cells a fit held at a bound,
+    and, under a body support other than the method of record, where the lattice cell itself
+    lies on the support (``ModelBodies.on_support``). Each carries the lattice's cell and the
+    size of the model cell it was painted from (the edge of a cube of its volume), and the model
+    the ``readings`` it was fitted to."""
 
     if result.lattice is None or result.owner is None or result.keep is None:
         raise ValueError(f"{source}: the inventory painted no lattice")
@@ -98,6 +101,9 @@ def lattice_cells(
     points = result.lattice.centres(painted)
     ground = model.centres[:, 2] + np.asarray(model.depth, dtype=float)
     inverted = np.cbrt(np.prod(np.asarray(model.widths, dtype=float), axis=1))
+    supported = np.asarray(result.keep, dtype=bool)[own]
+    if result.on_support is not None:
+        supported = supported & result.on_support[painted]
     cells = Cells(
         source=source,
         method=model.method,
@@ -105,7 +111,7 @@ def lattice_cells(
         y=points[:, 1],
         depth=ground[own] - points[:, 2],
         value=np.asarray(model.arrays[model.field], dtype=float)[own],
-        supported=np.asarray(result.keep, dtype=bool)[own],
+        supported=supported,
         z=points[:, 2],
         cell_m=float(result.lattice.cell),
         model_cell_m=inverted[own],
@@ -168,7 +174,11 @@ def shell_levels(scope: Path) -> dict[str, float]:
 
 
 def resistivity_keep(
-    model, metadata: Mapping[str, Any], *, sensitivity_floor: bool | None = None
+    model,
+    metadata: Mapping[str, Any],
+    *,
+    sensitivity_floor: bool | None = None,
+    support: BodySupport = SUPPORT_OF_RECORD,
 ) -> np.ndarray:
     """The model cells a joint 3-D run's resistivity is interpreted in: a finite resistivity not
     held at a bound, inside the run's judged resistivity DOI, its core and its depth core, and,
@@ -180,12 +190,17 @@ def resistivity_keep(
     ``sensitivity_floor`` is the deposit specifications' ``resistivity_sensitivity_floor``
     (fix 5's condition), the processing standard's value where it is not given
     (``evidence_inputs.standard_setting``), so a reader that names no specification, as the 3-D
-    view's body characteristics do, reads as a deposit run under the standard does."""
+    view's body characteristics do, reads as a deposit run under the standard does. ``support``
+    is the body support the model's lattice is painted under (``inventory_volumes.depth_support``),
+    whose lattice cells then judge their own place on the depth core (:func:`lattice_cells`)."""
 
     if sensitivity_floor is None:
         sensitivity_floor = bool(standard_setting("resistivity_sensitivity_floor"))
 
-    from mining_pipeline.core.interpretation.inventory_volumes import sensitivity_admits
+    from mining_pipeline.core.interpretation.inventory_volumes import (
+        depth_support,
+        sensitivity_admits,
+    )
     from mining_pipeline.core.ip.model_support import recorded_doi_threshold
 
     arrays = model.arrays
@@ -199,8 +214,7 @@ def resistivity_keep(
         return np.zeros(len(rho), dtype=bool)
     index = np.asarray(arrays[field], dtype=float)
     keep &= np.isfinite(index) & (index >= 0) & (index <= threshold)
-    depth = np.asarray(model.depth, dtype=float)
-    keep &= np.isfinite(depth) & (depth >= 0) & (depth <= model.core_depth_m)
+    keep &= depth_support(model, support)
     if model.in_core is not None:
         keep &= np.isfinite(model.in_core) & (model.in_core == 1)
     if "resistivity_at_bound" in arrays:
@@ -218,6 +232,7 @@ def ip_volume_cells(
     *,
     record: Mapping[str, Any] | None = None,
     sensitivity_floor: bool | None = None,
+    support: BodySupport = SUPPORT_OF_RECORD,
 ) -> Cells:
     """A joint 3-D model's lattice cells of one chargeability fit with chargeability and
     resistivity, the fit's chargeable threshold, and the resistivity dividing conductive from
@@ -228,7 +243,8 @@ def ip_volume_cells(
     the model's own, whose resistivity DOI admits the resistivity (``metadata`` where omitted, a
     model of one fit), with the DC fit's sensitivity floor where ``sensitivity_floor``
     (:func:`resistivity_keep`). The cells name as their readings the lines whose chargeability
-    the fit inverted. The model's resistivity is read as evidence by :func:`resistivity_cells`."""
+    the fit inverted. The model's resistivity is read as evidence by :func:`resistivity_cells`.
+    ``support`` is the body support ``result`` was painted under."""
 
     lines = [
         line
@@ -240,8 +256,13 @@ def ip_volume_cells(
         model.arrays.get("resistivity_ohm_m", np.full(len(model.centres), np.nan)), float
     )[own]
     dc = resistivity_keep(
-        model, metadata if record is None else record, sensitivity_floor=sensitivity_floor
+        model,
+        metadata if record is None else record,
+        sensitivity_floor=sensitivity_floor,
+        support=support,
     )[own]
+    if result.on_support is not None:
+        dc = dc & result.on_support[result.owner >= 0]
     usable = dc & np.isfinite(rho) & (rho > 0)
     threshold = metadata.get("chargeable_threshold_mv_v")
     recorded = (metadata.get("chargeable_classes") or {}).get("resistivity_split_ohm_m")
@@ -262,7 +283,13 @@ def ip_volume_cells(
     )
 
 
-def resistivity_layer(model, metadata: Mapping[str, Any], *, sensitivity_floor: bool | None = None):
+def resistivity_layer(
+    model,
+    metadata: Mapping[str, Any],
+    *,
+    sensitivity_floor: bool | None = None,
+    support: BodySupport = SUPPORT_OF_RECORD,
+):
     """A joint 3-D model's resistivity as a model of its own, painted as the body inventory
     paints a model, with the model cells it is interpreted in: ``model`` (any of the model's
     chargeability fits, ``inventory_volumes.ip_volume_models``; they share the one resistivity) on
@@ -271,7 +298,7 @@ def resistivity_layer(model, metadata: Mapping[str, Any], *, sensitivity_floor: 
     on ``metadata``, the model's own record, never a fit's, with the DC fit's sensitivity floor
     where ``sensitivity_floor``. The deposit evidence (:func:`resistivity_cells`) and the 3-D
     view's body characteristics (``products.scene_characteristics``) both read the resistivity
-    so. ``None`` where the model holds no resistivity."""
+    so, under the body support ``support``. ``None`` where the model holds no resistivity."""
 
     from mining_pipeline.core.interpretation.body_inventory import painted
 
@@ -282,8 +309,8 @@ def resistivity_layer(model, metadata: Mapping[str, Any], *, sensitivity_floor: 
     layer = replace(model, field=field, quantity="resistivity", unit="ohm m")
     return (
         layer,
-        painted(layer),
-        resistivity_keep(model, metadata, sensitivity_floor=sensitivity_floor),
+        painted(layer, support=support),
+        resistivity_keep(model, metadata, sensitivity_floor=sensitivity_floor, support=support),
     )
 
 
@@ -294,6 +321,7 @@ def resistivity_cells(
     source: str,
     *,
     sensitivity_floor: bool | None = None,
+    support: BodySupport = SUPPORT_OF_RECORD,
 ) -> Cells | None:
     """A joint 3-D model's resistivity as a layer of evidence of its own, one per model.
 
@@ -305,19 +333,22 @@ def resistivity_cells(
     ``sensitivity_floor``), and read with the levels of the conductor and resistor shells its
     run drew (:func:`shell_levels`). It names every line as its readings. Which fit is read
     first or how many there are changes nothing here. ``None`` where the model holds no
-    resistivity."""
+    resistivity. ``support`` is the body support the layer is painted under."""
 
-    found = resistivity_layer(model, metadata, sensitivity_floor=sensitivity_floor)
+    found = resistivity_layer(model, metadata, sensitivity_floor=sensitivity_floor, support=support)
     if found is None:
         return None
     layer, painting, keep = found
     own, cells = lattice_cells(
         layer, painting, source, readings=line_readings(metadata.get("lines") or ())
     )
+    supported = keep[own]
+    if painting.on_support is not None:
+        supported = supported & painting.on_support[painting.owner >= 0]
     return replace(
         cells,
         method="resistivity_3d",
-        supported=keep[own],
+        supported=supported,
         conductor_ms_m=shells.get("conductor_ms_m"),
         resistor_ohm_m=shells.get("resistor_ohm_m"),
     )
