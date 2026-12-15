@@ -39,7 +39,8 @@ sees which choice moves it.
 A tabular body (intermediate span at least ``target_geometry.SHEET``, three, times the
 shortest, the rule used for drill targets: :meth:`Orientation.shape_class`) gets a plane: the
 principal axes of its cells give its dip and dip direction, and its true thickness is its volume
-divided by its area projected onto that plane, the mean thickness across it. The plane's uncertainty is the angle between it and the planes the variants make.
+divided by the area of the union of its cubes' shadows on that plane, the mean thickness across
+it. The plane's uncertainty is the angle between it and the planes the variants make.
 These are properties of a smooth model body, not mapped contacts.
 
 The inventory never multiplies a geophysical body by a density or a grade: no tonnage, grade
@@ -150,9 +151,9 @@ SECTION_RANGES = (
     "along_to_m",
 )
 THICKNESS_BASIS = (
-    "volume of the body's cells divided by their area projected onto the body's own best-fit "
-    "plane (principal axes of its cells): the mean thickness across the plane of a smooth "
-    "model body, not a measured contact or an independently mapped plane"
+    "volume of the body's cells divided by the area of the union of their cubes' shadows on the "
+    "body's own best-fit plane (principal axes of its cells): the mean thickness across the "
+    "plane of a smooth model body, not a measured contact or an independently mapped plane"
 )
 #: Said wherever the inventory gives a body's geometry. Until 2 December 2026 the inventory
 #: withheld every body's volume so that no tonnage could be taken from geophysics; the owner

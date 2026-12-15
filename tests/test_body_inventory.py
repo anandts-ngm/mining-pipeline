@@ -136,7 +136,10 @@ def test_a_dipping_sheet_gets_its_dip_and_its_true_thickness(tmp_path):
     assert body.attitude["dip_deg"] == pytest.approx(45.0, abs=4.0)
     assert body.attitude["dip_azimuth_deg"] == pytest.approx(90.0, abs=4.0)
     # A 100 m sheet: the mean thickness across its own plane, not the extent along the normal.
-    assert body.attitude["true_thickness_m"] == pytest.approx(100.0, rel=0.2)
+    # The model's top and base cut it horizontally, 400 m apart, so each end is a wedge 100 m
+    # long on its plane: the continuous sheet is 100 x 566 / 666 = 85 m thick on average, and
+    # the staircase of cubes a little less, its edges' shadows widening the area (GEO-01).
+    assert body.attitude["true_thickness_m"] == pytest.approx(85.0, rel=0.1)
     assert body.ranges["true_thickness_m"]["base"] == body.attitude["true_thickness_m"]
     assert "own best-fit plane" in body.attitude["basis"]
 

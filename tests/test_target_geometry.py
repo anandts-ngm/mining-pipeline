@@ -1047,37 +1047,73 @@ def test_a_vertical_long_axis_has_no_trend():
     assert orientation.long_axis_plunge_deg == pytest.approx(90.0, abs=0.5)
 
 
-def test_the_projected_cube_footprint_gives_the_analytic_thickness_wherever_the_cells_lie():
-    """GEO-01: the thickness of record counts the squares the cells' centres fall in, which
-    gives a unit cube under an oblique plane a thickness of 1 where its shadow, a hexagon of
-    area sqrt(3), gives 1/sqrt(3), and moves when the cells move. The projected-cube footprint,
-    off by default, is the union of the cubes' own shadows."""
+def _centre_square_thickness(points: np.ndarray, normal: np.ndarray, cell: float) -> float:
+    """The thickness the method before 15 December 2026 gave: the volume over the squares one
+    cell wide, fixed to the plane's axes, that the cells' centres fall in (audit GEO-01)."""
+
+    unit = normal / np.linalg.norm(normal)
+    helper = np.array([1.0, 0.0, 0.0]) if abs(unit[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    first = np.cross(unit, helper)
+    first /= np.linalg.norm(first)
+    second = np.cross(unit, first)
+    squares = np.floor(np.column_stack((points @ first, points @ second)) / cell)
+    return float(len(points) * cell / len(np.unique(squares, axis=0)))
+
+
+def test_the_thickness_is_the_analytic_one_wherever_the_cells_lie():
+    """GEO-01: the thickness is the volume over the union of the cubes' own shadows on the
+    plane, so a unit cube under an oblique plane, whose shadow is a hexagon of area sqrt(3), is
+    1/sqrt(3) thick, and a sheet keeps its thickness wherever it is moved. Counting the squares
+    the cells' centres fall in, the counterexample, gives the cube 1 and moves with the cells."""
 
     oblique = np.ones(3) / math.sqrt(3.0)
     one = np.zeros((1, 3))
-    assert tg.mean_thickness_across(one, oblique, 1.0) == pytest.approx(1.0)
-    exact = tg.mean_thickness_across(one, oblique, 1.0, footprint="projected cubes")
+    assert _centre_square_thickness(one, oblique, 1.0) == pytest.approx(1.0)
+    exact = tg.mean_thickness_across(one, oblique, 1.0)
     assert exact == pytest.approx(1.0 / math.sqrt(3.0), rel=1e-9)
-    level = tg.mean_thickness_across(
-        one, np.array([0.0, 0.0, 1.0]), 1.0, footprint="projected cubes"
-    )
+    level = tg.mean_thickness_across(one, np.array([0.0, 0.0, 1.0]), 1.0)
     assert level == pytest.approx(1.0, rel=1e-9)
-    # A staircase sheet of 432 cells: the default moves with the cells, the union does not.
+    # A staircase sheet of 432 cells: the centre squares move with the cells, the union does not.
     sheet = np.array(
         [(x, y, z - (x // 2)) for x in range(12) for y in range(18) for z in range(2)], float
     )
     axes, _, _ = tg.principal_frame(sheet)
     normal = axes[2]
     shifts = [(0, 0, 0), (0.5, 0.5, 0.5), (0.25, 0.5, 0.75), (0, 0, 0.25), (1000, 1000, 0)]
-    record = {tg.mean_thickness_across(sheet + s, normal, 1.0) for s in shifts}
-    union = [
-        tg.mean_thickness_across(sheet + s, normal, 1.0, footprint="projected cubes")
-        for s in shifts
-    ]
-    assert len(record) > 1
+    squares = {_centre_square_thickness(sheet + s, normal, 1.0) for s in shifts}
+    union = [tg.mean_thickness_across(sheet + s, normal, 1.0) for s in shifts]
+    assert len(squares) > 1
     assert max(union) - min(union) <= 1e-9 * max(union)
-    with pytest.raises(ValueError, match="footprint"):
-        tg.mean_thickness_across(one, oblique, 1.0, footprint="hull")
+
+
+def test_a_tabular_body_s_plane_and_the_view_s_characteristics_give_one_thickness():
+    """GEO-01 threaded through: the inventory's plane (``body_inventory.plane_of``) and the 3-D
+    view's characteristics read a sheet's true thickness from its cubes' shadows, so both give
+    the analytic thickness of a sheet two cells thick lying oblique to the axes."""
+
+    from mining_pipeline.core.interpretation import body_characteristics, body_inventory
+
+    cell = 25.0
+    sheet = np.array(
+        [
+            (x * cell, y * cell, (z - x) * cell)
+            for x in range(16)
+            for y in range(16)
+            for z in range(2)
+        ],
+        float,
+    )
+    axes, extents, _ = tg.principal_frame(sheet)
+    orientation = tg.orientation_of(axes, extents, cell=cell)
+    plane = body_inventory.plane_of(orientation, sheet, cell)
+    expected = tg.mean_thickness_across(sheet, orientation.upward_normal(), cell)
+    assert plane["true_thickness_m"] == pytest.approx(expected)
+    assert plane["true_thickness_m"] != pytest.approx(
+        _centre_square_thickness(sheet, orientation.upward_normal(), cell)
+    )
+    record = body_characteristics.of_cells(sheet, cell)
+    assert record["plane"] == "defined"
+    assert record["true_thickness_m"] == pytest.approx(expected, abs=0.5)
 
 
 def test_a_bracket_that_does_not_move_from_the_level_tests_nothing():

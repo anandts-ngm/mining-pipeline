@@ -426,32 +426,23 @@ def orientation_of(axes: np.ndarray, extents: np.ndarray, *, cell: float = 0.0) 
     )
 
 
-#: The footprints :func:`mean_thickness_across` can take a body's area on its plane by.
-THICKNESS_FOOTPRINTS = ("centre squares", "projected cubes")
-
-
-def mean_thickness_across(
-    points: np.ndarray, normal: np.ndarray, cell: float, *, footprint: str = "centre squares"
-) -> float:
+def mean_thickness_across(points: np.ndarray, normal: np.ndarray, cell: float) -> float:
     """Mean thickness of a voxel body across a plane: its volume over its area on the plane.
 
-    By default (``centre squares``, the method of record) the cell centres are projected onto
-    the plane and counted in squares one cell wide, so the area is the body's shadow on its own
-    plane. Dividing the volume by it gives the mean distance through the body along ``normal``.
-    The extent along the normal would instead be set by the single thickest place, which for a
-    curved or irregular sheet is several times its typical thickness.
+    The area is the union of the shadows the body's cubes cast on the plane, so dividing the
+    volume by it gives the mean distance through the body along ``normal``. The extent along the
+    normal would instead be set by the single thickest place, which for a curved or irregular
+    sheet is several times its typical thickness.
 
     A cube's shadow on a plane it does not lie square to is a hexagon wider than a square (of
-    area ``|n|_1`` cell squared), and squares fixed to the plane's axes through the origin catch
-    the centres differently as the cells move, so the default thickness of a unit cube under an
-    oblique plane is 1 where it is ``1/sqrt(3)``, and a sheet's changes when it is moved (audit
-    finding GEO-01). ``projected cubes`` takes the area as the union of the cubes' own shadows,
-    which is exact and does not move with the cells; it is a numerical-method change, off until
-    the owner approves it.
+    area ``|n|_1`` cell squared), so the area is taken from the cubes' own shadows rather than
+    from squares one cell wide that the centres fall in: such squares, fixed to the plane's axes
+    through the origin, gave a unit cube under an oblique plane a thickness of 1 where it is
+    ``1/sqrt(3)``, and catch the centres differently as the cells move, so a sheet's thickness
+    changed when it was moved (audit finding GEO-01). The shadows are exact and do not move with
+    the cells; they are the method since the owner's decision of 15 December 2026.
     """
 
-    if footprint not in THICKNESS_FOOTPRINTS:
-        raise ValueError(f"no thickness footprint {footprint!r}: one of {THICKNESS_FOOTPRINTS}")
     cloud = np.asarray(points, dtype=float)
     unit = np.asarray(normal, dtype=float)
     unit = unit / np.linalg.norm(unit)
@@ -459,11 +450,7 @@ def mean_thickness_across(
     first = np.cross(unit, helper)
     first /= np.linalg.norm(first)
     second = np.cross(unit, first)
-    if footprint == "projected cubes":
-        return _projected_cube_thickness(cloud, np.vstack((first, second)), float(cell))
-    squares = np.floor(np.column_stack((cloud @ first, cloud @ second)) / float(cell))
-    occupied = len(np.unique(squares, axis=0))
-    return float(len(cloud) * cell / occupied) if occupied else float("nan")
+    return _projected_cube_thickness(cloud, np.vstack((first, second)), float(cell))
 
 
 def _projected_cube_thickness(cloud: np.ndarray, plane: np.ndarray, cell: float) -> float:
