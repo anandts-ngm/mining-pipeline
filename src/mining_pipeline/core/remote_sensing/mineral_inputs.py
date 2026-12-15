@@ -23,6 +23,7 @@ __all__ = [
     "area_grid",
     "array_on_grid",
     "aster_bands_from",
+    "cells_outline",
     "geology_products",
     "native_pixel_m",
     "native_window",
@@ -100,6 +101,19 @@ def array_on_grid(values: np.ndarray, transform, crs, grid: Grid) -> np.ndarray:
     )
     out[~grid.inside] = np.nan
     return out
+
+
+def cells_outline(cells: np.ndarray, grid: Grid):
+    """The polygon the ``cells`` cover."""
+
+    from rasterio.features import shapes
+    from shapely.geometry import shape
+
+    polygon = None
+    for geometry, _ in shapes(cells.astype("uint8"), mask=cells, transform=grid.transform):
+        part = shape(geometry)
+        polygon = part if polygon is None else polygon.union(part)
+    return polygon
 
 
 def native_window(path: Path, grid: Grid) -> np.ndarray:
