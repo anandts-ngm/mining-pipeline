@@ -86,6 +86,7 @@ OPERATION = ScientificOperation(
             "rock_identified_tails",
             "pxrf_explained_weight",
             "accepted_failures_set_aside",
+            "suite_group",
             "geology_support_weight",
             "exact_coverage",
         }

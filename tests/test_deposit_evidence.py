@@ -2882,3 +2882,37 @@ def test_the_geology_can_count_as_the_share_of_the_plan_its_maps_draw():
     assert whole["host_rock"].support.weight == pytest.approx(1.0)
     weights = evidence_contract.weights(CUTS, {"host_rock": weighed["host_rock"]})
     assert weights["host_rock"] == pytest.approx(0.05)
+
+
+def test_suites_of_the_same_elements_split_one_share_when_counted_by_their_elements():
+    """Audit HYP-08's alternative, off by default: a second model whose suite holds the same
+    elements as another's (an alias) takes a share of the soils' group of its own in the method
+    of record, and the third model's suite loses weight to it. Counted by their elements
+    (``suite_group``) the alias splits its twin's share, and the third keeps its own."""
+
+    from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
+
+    assert EvidenceSettings().suite_group is False
+    assert evidence_contract.SUITE in evidence_contract.dependence({"suite_group": True})
+    priors = {"greisen": 0.15, "porphyry_mo": 0.15, "cu_au_skarn": 0.2, "barren_lithology": 0.5}
+    compiled = _compiled(priors)
+    twin = replace(compiled, suites={**compiled.suites, "porphyry_mo": compiled.suites["greisen"]})
+    absent = evidence_contract.Observation(("absent",), "nothing above its fences")
+    three = {f"geochemistry:{key}": absent for key in ("greisen", "porphyry_mo", "cu_au_skarn")}
+    two = {name: item for name, item in three.items() if "porphyry_mo" not in name}
+    record = evidence_contract.group_shares(twin, three)
+    assert record == pytest.approx(dict.fromkeys(three, 1 / 3))
+    keyed = replace(twin, dependence=frozenset({evidence_contract.SUITE}))
+    shares = evidence_contract.group_shares(keyed, three)
+    assert shares == pytest.approx(
+        {
+            "geochemistry:greisen": 0.25,
+            "geochemistry:porphyry_mo": 0.25,
+            "geochemistry:cu_au_skarn": 0.5,
+        }
+    )
+    without = evidence_contract.group_shares(keyed, two)
+    assert without["geochemistry:cu_au_skarn"] == shares["geochemistry:cu_au_skarn"]
+    # Suites of different elements are counted as before.
+    apart = replace(compiled, dependence=frozenset({evidence_contract.SUITE}))
+    assert evidence_contract.group_shares(apart, three) == pytest.approx(record)

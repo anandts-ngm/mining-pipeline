@@ -260,9 +260,16 @@ MORPHOLOGY_KINDS = ("shape", "size", "depth")
 MORPHOLOGY = "morphology"
 #: The name under which a scoring applies the acquisition rule of :data:`ELECTRICAL`.
 ACQUISITION = "acquisition"
+#: The name under which a scoring counts the suites of one group by their elements
+#: (:func:`group_shares`).
+SUITE = "suite"
 #: The setting of the deposit specifications (``deposit_hypotheses.EvidenceSettings``) that
 #: applies each dependency group beyond the method of record.
-DEPENDENCE_SETTINGS = {ACQUISITION: "acquisition_group", MORPHOLOGY: "morphology_group"}
+DEPENDENCE_SETTINGS = {
+    ACQUISITION: "acquisition_group",
+    MORPHOLOGY: "morphology_group",
+    SUITE: "suite_group",
+}
 
 
 def dependence(settings: Mapping[str, Any]) -> frozenset[str]:
@@ -387,7 +394,12 @@ def group_shares(
     together never weigh more than the group. The total is 1, and for the rock chips the
     declared ``rock_family_weight``, so that selective sampling of mineralised outcrop supports
     the soils rather than dominating them. An observation not observed, or set aside, is no
-    member of any group."""
+    member of any group.
+
+    Where ``compiled.dependence`` holds :data:`SUITE` (the audit's HYP-08, off by default), the
+    suites of a group are counted by their elements: models whose suites hold the same elements
+    are one measurement, so their members split one share between them and a second name for a
+    suite takes no weight from the rest. Otherwise each model's suite is a member of its own."""
 
     totals = {"rock_geochemistry": compiled.cut("geochemistry", "rock_family_weight")}
     members: dict[str, list[str]] = {}
@@ -395,11 +407,28 @@ def group_shares(
         if item.scored and name in compiled.model.likelihoods:
             group = dependency_group(name, observations, compiled.dependence)
             members.setdefault(group, []).append(name)
-    return {
-        name: float(totals.get(group, 1.0)) / len(names)
-        for group, names in members.items()
-        for name in names
-    }
+    if SUITE not in compiled.dependence:
+        return {
+            name: float(totals.get(group, 1.0)) / len(names)
+            for group, names in members.items()
+            for name in names
+        }
+    shares = {}
+    for group, names in members.items():
+        keys = {name: _measured(compiled, name) for name in names}
+        alike = {key: sum(1 for other in keys.values() if other == key) for key in keys.values()}
+        for name in names:
+            shares[name] = float(totals.get(group, 1.0)) / len(alike) / alike[keys[name]]
+    return shares
+
+
+def _measured(compiled: CompiledHypotheses, name: str) -> tuple[str, ...]:
+    """What a member of a group measures: a suite's kind and elements (``geochemistry:<model>``
+    by its model's suite), anything else its own name."""
+
+    kind, _, model = name.partition(":")
+    elements = compiled.suites.get(model) if model else None
+    return (kind, *sorted(elements)) if elements else (name,)
 
 
 def weights(

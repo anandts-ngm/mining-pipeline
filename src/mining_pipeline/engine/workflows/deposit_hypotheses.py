@@ -131,6 +131,9 @@ class EvidenceSettings(BaseModel):
       the governing map draws as classed rock, and the intrusion proximity as the share it
       draws at all (``deposit_evidence.geology_levels``), rather than as one observation however
       little of the plan is drawn.
+    - ``suite_group`` (HYP-08): the suites of the soils and of the rock chips are counted by their
+      elements, so models whose suites hold the same elements split one share of the group
+      rather than each taking one (``evidence_contract.group_shares``).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -147,6 +150,7 @@ class EvidenceSettings(BaseModel):
     accepted_failures_set_aside: bool = False
     exact_coverage: bool = False
     geology_support_weight: bool = False
+    suite_group: bool = False
 
     def reading_rule(self) -> ReadingRule:
         """How the readers count cells and rock chips under these settings."""
