@@ -4,7 +4,8 @@ A deposit model's size and grades come from its USGS grade-tonnage models
 (``grade_tonnage.GradeTonnageModel``), never from a geophysical body: the owner's rule is that no
 tonnage is derived from geophysics. Each USGS model is drawn as the lognormal it was plotted
 from, so a deposit drawn from it is as large and as rich as the well-explored deposits of its
-type were. Tonnage and each grade are drawn independently, as the USGS simulators draw them.
+type were. Tonnage and each grade are drawn independently, as the USGS simulators draw them,
+unless a run declares a grade's dependence on tonnage (``DrawOptions``, off by default).
 
 - **Tonnage, and a grade every deposit reports**: a two-piece lognormal through the printed
   10th, 50th and 90th percentiles (one log standard deviation below the median, another above
@@ -24,7 +25,8 @@ type were. Tonnage and each grade are drawn independently, as the USGS simulator
   is neither clipped to the ceiling, which would pile draws at the largest deposit, nor redrawn
   from the whole distribution below it, which would move every percentile under the printed
   one. So the share of deposits the source prints above a percentile stays above it, and every
-  printed percentile below the ceiling is reproduced. Tonnage and grades stay independent.
+  printed percentile below the ceiling is reproduced. Tonnage and grades stay independent
+  (unless a dependence is declared, which reorders a grade's draws after truncation).
 
 A deposit model with several USGS models (Zn-Pb and Fe skarn for the Fe-Zn skarn, say) draws each
 equally often: the catalogue keeps them as readings it cannot tell apart. Each draw is valued as
@@ -78,10 +80,13 @@ from mining_pipeline.core.economics.grade_tonnage import (
 from mining_pipeline.core.economics.mine_economics import MineEconomics
 
 __all__ = [
+    "DRAW_STREAMS",
     "P_GIVEN_DEPOSIT",
     "P_GIVEN_DEPOSIT_MEANING",
     "Decision",
     "DepositDraws",
+    "DrawOptions",
+    "GradeDependence",
     "TypeValue",
     "decision_row",
     "draw_deposits",
@@ -241,15 +246,112 @@ def _reporting_curve(grade: Distribution, share: float) -> tuple[_ReportingCurve
     return _ReportingCurve(z, log10), f"{how} through the percentiles above the zeros"
 
 
-def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDraws:
+#: How a model's quantities take their random numbers: ``shared``, the method of record, from
+#: one generator of the model in the library's order of its grades; ``per_quantity`` (audit
+#: ECO-04, 14 December 2026; off by default), each from a generator of its own.
+DRAW_STREAMS = ("shared", "per_quantity")
+
+
+@dataclass(frozen=True)
+class GradeDependence:
+    """A declared correlation between the logs of a grade-tonnage model's tonnage and of one of
+    its grades, over the deposits reporting the grade, with the source it is read from."""
+
+    model: str
+    commodity: str
+    log_correlation: float
+    source: str
+
+    def __post_init__(self) -> None:
+        where = f"{self.model} {self.commodity}"
+        if not -1.0 < float(self.log_correlation) < 1.0:
+            raise ValueError(
+                f"{where}: a log correlation must lie between -1 and 1, not {self.log_correlation}"
+            )
+        if not str(self.source).strip():
+            raise ValueError(f"{where}: a declared dependence needs its source")
+
+
+@dataclass(frozen=True)
+class DrawOptions:
+    """How deposits are drawn where a run departs from the method of record, each off by
+    default: the random streams (:data:`DRAW_STREAMS`) and the grades drawn against tonnage
+    (:class:`GradeDependence`; audit ECO-03, 14 December 2026). Both change the draws of a run
+    that sets them, so neither is a default without the owner's approval."""
+
+    streams: str = "shared"
+    dependence: tuple[GradeDependence, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.streams not in DRAW_STREAMS:
+            raise ValueError(f"draw streams must be one of {DRAW_STREAMS}, not {self.streams!r}")
+        pairs = [(item.model, item.commodity) for item in self.dependence]
+        if len(set(pairs)) != len(pairs):
+            raise ValueError("a grade's dependence on tonnage is declared more than once")
+
+    def of(self, model: str) -> dict[str, GradeDependence]:
+        """The dependences declared for ``model``, by commodity."""
+
+        return {item.commodity: item for item in self.dependence if item.model == model}
+
+
+def _rearranged(
+    grade: np.ndarray, tonnage: np.ndarray, correlation: float, rng: np.random.Generator
+) -> np.ndarray:
+    """``grade``'s own draws reordered among the draws reporting it (those above zero), so that
+    their ranks follow a Gaussian copula of ``correlation`` with the ranks of ``tonnage``: a
+    latent value, ``correlation`` times the normal score of a draw's tonnage rank plus the rest
+    of the variance from ``rng``, and the reporting grades given out in the latent's order
+    (Iman and Conover 1982, Communications in Statistics - Simulation and Computation 11(3),
+    311-334). Every grade drawn is kept and the zeros stay where they were, so the grade's
+    distribution, and whether a deposit reports it, are exactly as drawn."""
+
+    reporting = np.flatnonzero(grade > 0)
+    count = reporting.size
+    if count < 2:
+        return grade
+    ranks = np.argsort(np.argsort(tonnage[reporting], kind="stable"), kind="stable")
+    scores = np.array([_NORMAL.inv_cdf((rank + 1) / (count + 1)) for rank in ranks])
+    latent = correlation * scores + math.sqrt(1.0 - correlation**2) * rng.standard_normal(count)
+    found = grade.copy()
+    found[reporting[np.argsort(latent, kind="stable")]] = np.sort(grade[reporting], kind="stable")
+    return found
+
+
+def draw_deposits(
+    model: GradeTonnageModel, count: int, seed: int, options: DrawOptions | None = None
+) -> DepositDraws:
     """``count`` deposits of ``model``. The generator is seeded from ``seed`` and the model's
     key, so a model's draws do not depend on which other models are drawn beside it. Each
     quantity is truncated at its ceiling: a draw beyond it is drawn again between the highest
     printed percentile below the ceiling and the ceiling (``_redrawn_from``, ``_truncated``),
-    by a generator of its own seeded also from the quantity's name."""
+    by a generator of its own seeded also from the quantity's name.
 
+    By default (``options`` none) tonnage and then each grade, in the library's order, take
+    their draws in turn from the model's one generator, so reordering the library's grades or
+    adding one changes the draws after it. With ``per_quantity`` streams each quantity takes
+    them from a generator seeded also from its own name, and the grades are drawn in the order
+    of their names, so the draws depend on the model, the seed and the quantity alone. A grade
+    with a declared dependence is then reordered against tonnage (``_rearranged``), by a
+    generator seeded from the model, the seed and the grade's name."""
+
+    options = options or DrawOptions()
     key = zlib.crc32(model.key.encode("utf-8"))
     rng = np.random.default_rng([seed, key])
+    own_streams = options.streams == "per_quantity"
+    stream_note = "; random numbers of its own" if own_streams else ""
+    dependence = options.of(model.key)
+    unknown = sorted(set(dependence) - set(model.grades))
+    if unknown:
+        raise ValueError(
+            f"a grade dependence is declared on {model.key}, which draws no grade of "
+            f"{', '.join(unknown)}"
+        )
+
+    def stream(name: str) -> np.random.Generator:
+        if not own_streams:
+            return rng
+        return np.random.default_rng([seed, key, zlib.crc32(f"draw:{name}".encode())])
 
     def bounded(
         name: str, z: np.ndarray, ceiling: Ceiling, z_of, printed: Mapping[str, float]
@@ -263,19 +365,24 @@ def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDra
     tonnage = model.tonnage
     z, truncated = bounded(
         "tonnage",
-        rng.standard_normal(count),
+        stream("tonnage").standard_normal(count),
         tonnage.ceiling,
         lambda value: _two_piece_z(tonnage.percentiles, value),
         _PRINTED_Z,
     )
-    drawn_as = {"tonnage": f"two-piece lognormal through the printed percentiles, {truncated}"}
+    drawn_as = {
+        "tonnage": f"two-piece lognormal through the printed percentiles, {truncated}" + stream_note
+    }
     tonnage_mt = _two_piece(tonnage.percentiles, z)
     grades, units, not_drawn = {}, {}, {}
-    for commodity, grade in model.grades.items():
+    order = sorted(model.grades) if own_streams else list(model.grades)
+    for commodity in order:
+        grade = model.grades[commodity]
         units[commodity] = grade.unit
         share = model.share_reporting(commodity)
-        z = rng.standard_normal(count)
-        reported = rng.random(count) < share
+        drawn = stream(commodity)
+        z = drawn.standard_normal(count)
+        reported = drawn.random(count) < share
         percentiles = [grade.percentiles.get(name) for name in PERCENTILES]
         if share >= 1.0 and all(value is not None and value > 0 for value in percentiles):
             z, truncated = bounded(
@@ -287,7 +394,7 @@ def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDra
             )
             grades[commodity] = _two_piece(grade.percentiles, z)
             drawn_as[commodity] = (
-                f"two-piece lognormal through the printed percentiles, {truncated}"
+                f"two-piece lognormal through the printed percentiles, {truncated}{stream_note}"
             )
             continue
         curve, how = _reporting_curve(grade, share)
@@ -302,7 +409,25 @@ def draw_deposits(model: GradeTonnageModel, count: int, seed: int) -> DepositDra
             {name: rank for name, (rank, _) in _reporting_percentiles(grade, share).items()},
         )
         grades[commodity] = np.where(reported, curve.grade(z), 0.0)
-        drawn_as[commodity] = f"reported by {100 * share:.0f} % of deposits; {how}, {truncated}"
+        drawn_as[commodity] = (
+            f"reported by {100 * share:.0f} % of deposits; {how}, {truncated}{stream_note}"
+        )
+    for commodity, declared in dependence.items():
+        if commodity in not_drawn:
+            raise ValueError(
+                f"a grade dependence is declared on {model.key} {commodity}, which is not "
+                f"drawn: {not_drawn[commodity]}"
+            )
+        rearranging = np.random.default_rng(
+            [seed, key, zlib.crc32(f"dependence:{commodity}".encode())]
+        )
+        grades[commodity] = _rearranged(
+            grades[commodity], tonnage_mt, float(declared.log_correlation), rearranging
+        )
+        drawn_as[commodity] += (
+            f"; reordered against tonnage by rank to a log correlation of "
+            f"{declared.log_correlation:g} over the deposits reporting it ({declared.source})"
+        )
     return DepositDraws(model.key, tonnage_mt, grades, units, drawn_as, not_drawn)
 
 
@@ -409,18 +534,19 @@ def value_type(
     *,
     count: int,
     seed: int,
+    options: DrawOptions | None = None,
 ) -> TypeValue:
     """Value ``count`` draws of each of ``models`` (the deposit type ``key``'s grade-tonnage
     models), pooled with equal weight, by each mining method the type may be mined by: each draw
     as a mine (``cash_flow.value_projects``), worth its after-tax net present value where that
-    is positive and nothing otherwise."""
+    is positive and nothing otherwise. ``options`` are ``draw_deposits``'."""
 
     if not models:
         raise ValueError(f"{key} has no grade-tonnage model to value")
     nets, tonnages, notes, drawn_from, grades = [], [], [], [], []
     drawn_as: dict[str, dict[str, str]] = {}
     for model in models:
-        draws = draw_deposits(model, count, seed)
+        draws = draw_deposits(model, count, seed, options)
         drawn_as[model.key] = dict(draws.drawn_as)
         economics.require(key, draws.units)
         recovered = {

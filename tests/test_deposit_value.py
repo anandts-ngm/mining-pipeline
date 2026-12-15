@@ -198,6 +198,163 @@ def test_draws_reproduce_the_printed_percentiles_and_the_share_reporting_a_by_pr
     assert np.array_equal(pit.tonnage_mt, again.tonnage_mt)
 
 
+def _real_library():
+    from mining_pipeline.core.economics.grade_tonnage import load_grade_tonnage
+
+    return load_grade_tonnage(ROOT / "config" / "methodology" / "grade_tonnage_models.json")
+
+
+def _regraded(model, extra=None):
+    """``model`` with its grades in the reverse of the library's order, and ``extra`` added."""
+
+    import dataclasses
+
+    grades = dict(reversed(list(model.grades.items()))) | dict(extra or {})
+    return dataclasses.replace(model, grades=grades)
+
+
+def test_per_quantity_streams_draw_each_quantity_whatever_the_order_or_number_of_grades():
+    """Audit ECO-04: with one stream for a model, each grade takes the random numbers of its
+    place in the library, so reordering the library's keys or adding a metal moves every draw
+    after it. Per-quantity streams (off by default) give each quantity its own, in a fixed
+    order, so the draws depend on the model, the seed and the quantity alone."""
+
+    model = _real_library().models["porphyry_cu_mo_2008"]
+    shared = value.draw_deposits(model, 5_000, 1)
+    # Off by default: the default options are today's draws.
+    default = value.draw_deposits(model, 5_000, 1, value.DrawOptions())
+    assert all(np.array_equal(shared.grades[c], default.grades[c]) for c in model.grades)
+    moved = value.draw_deposits(_regraded(model), 5_000, 1)
+    assert np.array_equal(shared.tonnage_mt, moved.tonnage_mt)
+    assert not np.array_equal(shared.grades["Cu"], moved.grades["Cu"])
+
+    own = value.DrawOptions(streams="per_quantity")
+    first = value.draw_deposits(model, 5_000, 1, own)
+    unpriced = {"Bi": model.grades["Au"]}
+    for other in (_regraded(model), _regraded(model, unpriced)):
+        again = value.draw_deposits(other, 5_000, 1, own)
+        assert np.array_equal(first.tonnage_mt, again.tonnage_mt)
+        assert all(np.array_equal(first.grades[c], again.grades[c]) for c in model.grades)
+        assert list(again.grades) == sorted(again.grades)
+    assert all("random numbers of its own" in text for text in first.drawn_as.values())
+    assert not any("random numbers of its own" in text for text in shared.drawn_as.values())
+    # The draws are new, from the same distributions.
+    assert not np.array_equal(first.tonnage_mt, shared.tonnage_mt)
+    for name, drawn in (("tonnage", first.tonnage_mt), ("Cu", first.grades["Cu"])):
+        before = shared.tonnage_mt if name == "tonnage" else shared.grades["Cu"]
+        assert np.quantile(drawn, [0.1, 0.5, 0.9]) == pytest.approx(
+            np.quantile(before, [0.1, 0.5, 0.9]), rel=0.08
+        )
+
+    economics = load_economics(REAL_ECONOMICS)
+    valued = [
+        value.value_type("porphyry_cu_mo", [item], economics, count=2_000, seed=1, options=own)
+        for item in (model, _regraded(model))
+    ]
+    for method in valued[0].value_usd:
+        assert np.array_equal(valued[0].value_usd[method], valued[1].value_usd[method])
+
+
+def test_a_declared_grade_dependence_reorders_a_grade_s_own_draws_against_tonnage():
+    """Audit ECO-03: tonnage and grades are drawn independently, though a model's source may
+    record a correlation (porphyry Cu-Mo: Mo grade against tonnage, r = -0.40, n = 51). A declared
+    dependence (off by default) reorders the grade's own draws among the deposits reporting it
+    so that their ranks follow the declared correlation with tonnage's (Iman and Conover 1982):
+    every draw is kept, so each marginal is exactly as before."""
+
+    model = _real_library().models["porphyry_cu_mo_2008"]
+    source = "Singer, Berger and Moring (2008): r = -0.40, n = 51"
+    plain = value.draw_deposits(model, 20_000, 1)
+    declared = value.DrawOptions(
+        dependence=(value.GradeDependence("porphyry_cu_mo_2008", "Mo", -0.4, source),)
+    )
+    joint = value.draw_deposits(model, 20_000, 1, declared)
+    assert np.array_equal(plain.tonnage_mt, joint.tonnage_mt)
+    for commodity in ("Cu", "Au", "Ag"):
+        assert np.array_equal(plain.grades[commodity], joint.grades[commodity])
+    assert np.array_equal(np.sort(plain.grades["Mo"]), np.sort(joint.grades["Mo"]))
+    assert not np.array_equal(plain.grades["Mo"], joint.grades["Mo"])
+
+    def log_correlation(draws, commodity):
+        reported = draws.grades[commodity] > 0
+        logs = np.log10(draws.tonnage_mt[reported]), np.log10(draws.grades[commodity][reported])
+        return float(np.corrcoef(*logs)[0, 1])
+
+    assert log_correlation(plain, "Mo") == pytest.approx(0.0, abs=0.03)
+    assert log_correlation(joint, "Mo") == pytest.approx(-0.4, abs=0.03)
+    assert "-0.4" in joint.drawn_as["Mo"] and source in joint.drawn_as["Mo"]
+    # A by-product only some deposits report keeps its zeros where they were.
+    gold = value.DrawOptions(
+        dependence=(value.GradeDependence("porphyry_cu_mo_2008", "Au", 0.5, "test"),)
+    )
+    paired = value.draw_deposits(model, 20_000, 1, gold)
+    assert np.array_equal(paired.grades["Au"] == 0, plain.grades["Au"] == 0)
+    assert np.array_equal(np.sort(paired.grades["Au"]), np.sort(plain.grades["Au"]))
+    assert log_correlation(paired, "Au") == pytest.approx(0.5, abs=0.04)
+    # Another model's dependence leaves this one as it is.
+    other = value.DrawOptions(dependence=(value.GradeDependence("climax_mo", "Mo", -0.4, "test"),))
+    assert np.array_equal(
+        value.draw_deposits(model, 20_000, 1, other).grades["Mo"], plain.grades["Mo"]
+    )
+    with pytest.raises(ValueError, match="between -1 and 1"):
+        value.GradeDependence("porphyry_cu_mo_2008", "Mo", -1.0, source)
+    with pytest.raises(ValueError, match="source"):
+        value.GradeDependence("porphyry_cu_mo_2008", "Mo", -0.4, " ")
+    with pytest.raises(ValueError, match="draws no grade of Zn"):
+        value.draw_deposits(
+            model,
+            100,
+            1,
+            value.DrawOptions(
+                dependence=(value.GradeDependence("porphyry_cu_mo_2008", "Zn", -0.4, "test"),)
+            ),
+        )
+
+
+def test_the_draw_settings_are_off_by_default_and_recorded_with_the_run(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_value import DepositValueSpec, execute
+
+    spec, run = _value_inputs(tmp_path)
+    document = json.loads(spec.read_text(encoding="utf-8"))
+    assert DepositValueSpec.model_validate(document).draw_options() == value.DrawOptions()
+    execute(spec, tmp_path / "plain", hypotheses_run=run)
+    document |= {
+        "draw_streams": "per_quantity",
+        "grade_dependence": [
+            {
+                "model": "polymetallic_veins",
+                "commodity": "Ag",
+                "log_correlation": -0.3,
+                "source": "test",
+            }
+        ],
+    }
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    execute(spec, tmp_path / "joint", hypotheses_run=run)
+    facts = {
+        name: json.loads(
+            (tmp_path / name / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8")
+        )
+        for name in ("plain", "joint")
+    }
+    assert facts["plain"]["settings"]["draw_streams"] == "shared"
+    assert facts["plain"]["settings"]["grade_dependence"] == []
+    assert facts["joint"]["settings"]["draw_streams"] == "per_quantity"
+    assert facts["joint"]["settings"]["grade_dependence"][0]["log_correlation"] == -0.3
+    summary = (tmp_path / "joint" / "package" / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "polymetallic_veins Ag" in summary and "independently" not in summary
+    plain = (tmp_path / "plain" / "package" / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "independently" in plain
+    document["grade_dependence"][0]["commodity"] = "Zn"
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="draws no grade of Zn"):
+        execute(spec, tmp_path / "wrong", hypotheses_run=run)
+    document["grade_dependence"][0] |= {"commodity": "Ag", "model": "no_such_model"}
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="no_such_model"):
+        execute(spec, tmp_path / "unknown", hypotheses_run=run)
+
+
 def test_no_draw_passes_its_ceiling_and_draws_beyond_it_are_redrawn_not_clipped():
     from statistics import NormalDist
 

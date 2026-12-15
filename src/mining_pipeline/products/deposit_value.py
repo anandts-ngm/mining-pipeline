@@ -58,8 +58,10 @@ __all__ = [
     "CONDITIONAL_COLUMNS",
     "DECISIONS",
     "DECISION_READS",
+    "DRAWS",
     "EXISTENCE_RULE",
     "FOLDER",
+    "MINE_MODEL",
     "MIX_COLUMNS",
     "QUALIFICATION",
     "RATE_COLUMNS",
@@ -69,6 +71,7 @@ __all__ = [
     "decision_colours",
     "decision_style",
     "economic_inputs",
+    "mine_model",
     "read_results",
     "value_columns",
     "write_values",
@@ -137,6 +140,13 @@ BARREN_FLOOR = (
     "the evidence says nothing. It still sets how the relative weights rank the explanations, "
     "and with them the conditional value."
 )
+#: How the deposits are drawn by default, as the facts and the summary state it.
+DRAWS = (
+    "Draws: tonnage and each grade from the model's fitted distribution, independently, each "
+    "truncated at its ceiling (the largest recorded deposit, else the declared percentile): a "
+    "draw beyond it is drawn again between the highest printed percentile below the ceiling and "
+    "the ceiling, so every printed percentile below the ceiling is reproduced."
+)
 #: The mine each draw is valued as (``core.economics.cash_flow``), as the facts and the summary
 #: state it.
 MINE_MODEL = (
@@ -154,14 +164,49 @@ MINE_MODEL = (
     "the initial capital is spent evenly over the construction years, then constant production "
     "for the life, and the closure cost (a share of the initial capital) at its end; real terms, "
     "each cash flow at the end of its year, discounted at the real rate to the decision.",
-    "Draws: tonnage and each grade from the model's fitted distribution, independently, each "
-    "truncated at its ceiling (the largest recorded deposit, else the declared percentile): a "
-    "draw beyond it is drawn again between the highest printed percentile below the ceiling and "
-    "the ceiling, so every printed percentile below the ceiling is reproduced.",
+    DRAWS,
     "Value of a draw: its after-tax net present value where positive, zero where the deposit "
     "would not be built; economic where the after-tax net present value is positive.",
 )
 DECISIONS = ("go", "undecided", "no-go")
+
+
+def mine_model(settings: Mapping[str, Any]) -> list[str]:
+    """:data:`MINE_MODEL` with its account of the draws as the run's ``settings`` took them:
+    the default's words, or those of its own random streams and declared grade dependences
+    (``deposit_value.DrawOptions``)."""
+
+    streams = settings.get("draw_streams", "shared")
+    dependence = settings.get("grade_dependence") or []
+    if streams == "shared" and not dependence:
+        return list(MINE_MODEL)
+    paired = "; ".join(
+        f"{item['model']} {item['commodity']} at a log correlation of "
+        f"{item['log_correlation']:g} ({item['source']})"
+        for item in dependence
+    )
+    words = (
+        "Draws: tonnage and each grade from the model's fitted distribution, each truncated at "
+        "its ceiling (the largest recorded deposit, else the declared percentile): a draw beyond "
+        "it is drawn again between the highest printed percentile below the ceiling and the "
+        "ceiling, so every printed percentile below the ceiling is reproduced."
+    )
+    if streams == "per_quantity":
+        words += (
+            " Each quantity takes its random numbers from a generator of its own, seeded from "
+            "the seed, the model and the quantity, so they do not depend on the order or number "
+            "of a model's grades."
+        )
+    words += (
+        f" A declared grade is drawn against tonnage: its own draws, every one kept, reordered "
+        f"among the deposits reporting it to the declared correlation of the logs by rank "
+        f"(Iman and Conover 1982): {paired}. Every other grade is drawn on its own."
+        if dependence
+        else " Tonnage and the grades are drawn on their own, as the USGS simulators draw them."
+    )
+    return [words if line == DRAWS else line for line in MINE_MODEL]
+
+
 #: The value of record: the columns of the base rate the go rule decides by, unsuffixed.
 RECORD_COLUMNS = (
     "decision",
@@ -489,7 +534,7 @@ def _capped_words(capped: Mapping[str, Mapping[str, int]]) -> str:
     return f"{CAPPED_RULE} Capped: {counts}."
 
 
-def _summary(project, status, rule, areas, bodies, type_values, existence, capped) -> str:
+def _summary(project, status, rule, areas, bodies, type_values, existence, capped, mine) -> str:
     decided = existence["decided_by"]["value"]
     lines = [f"# {project}: value before drilling", "", status, "", QUALIFICATION, ""]
     lines += [
@@ -549,7 +594,7 @@ def _summary(project, status, rule, areas, bodies, type_values, existence, cappe
         "",
         *(f"- {row.target}: {row.decision} ({row.decision_basis})." for row in areas.itertuples()),
     ]
-    lines += ["", "## Mine model", "", *(f"- {line}" for line in MINE_MODEL)]
+    lines += ["", "## Mine model", "", *(f"- {line}" for line in mine)]
     lines += ["", "## Deposit types", ""]
     valued = type_values[type_values["valued"] == "valued"]
     for row in valued.itertuples():
@@ -684,6 +729,7 @@ def write_values(
             type_values,
             settings["existence"],
             capped,
+            mine_model(settings),
         ).encode("utf-8"),
     )
     summary_columns = (
@@ -727,7 +773,7 @@ def write_values(
             "truncation": library.document.get("truncation"),
         },
         "economics": review,
-        "mine_model": list(MINE_MODEL),
+        "mine_model": mine_model(settings),
         "settings": dict(settings),
         "types": {
             key: {
