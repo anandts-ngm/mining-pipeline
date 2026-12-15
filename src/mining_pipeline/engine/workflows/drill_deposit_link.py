@@ -19,14 +19,32 @@ def deposit_type_link(ctx: Context):
     """The specification's deposit-type link (``targets.deposit_types``) resolved against the
     runs it names, or ``None`` where it declares none; each block is read once per run."""
 
+    from mining_pipeline.engine.workflows.drill_dependence import source_readings
+
     block = ctx.spec.get("targets", {}).get("deposit_types")
     if block is None:
         return None
-    key = json.dumps(block, sort_keys=True, default=str)
+    # The prior is checked against the survey files the calculation's own sources read, so a
+    # variant reading other models resolves its link again.
+    readings = source_readings(ctx.spec, ctx.path)
+    key = json.dumps([block, readings], sort_keys=True, default=str)
     if key not in ctx.links:
-        ctx.links[key] = _resolve_link(block, ctx.path)
-    _check_linked_sources(ctx.links[key].block, ctx.spec["targets"]["sources"])
-    return ctx.links[key]
+        ctx.links[key] = _resolve_link(block, ctx.path, readings)
+    link = ctx.links[key]
+    _check_linked_sources(link.block, ctx.spec["targets"]["sources"])
+    shared = link.evidence.get("shares_readings_with_sources")
+    if shared and link.block.prior_evidence == "all":
+        note = (
+            f"The deposit-type prior is {link.hypotheses_run}'s weights, scored from observations "
+            "that read survey files this calculation's sources read ("
+            + "; ".join(f"{name}: {', '.join(sources)}" for name, sources in shared.items())
+            + "): the same measurements weigh the deposit types and score the target again "
+            "(targets.deposit_types.prior_evidence leave_sources_out scores the prior without "
+            "them)."
+        )
+        if note not in ctx.notes:
+            ctx.notes.append(note)
+    return link
 
 
 def _check_linked_sources(block, sources_spec: dict[str, Any]) -> None:
@@ -65,11 +83,13 @@ def _check_linked_sources(block, sources_spec: dict[str, Any]) -> None:
             )
 
 
-def _resolve_link(block: dict[str, Any], resolve):
+def _resolve_link(block: dict[str, Any], resolve, readings: dict[str, tuple[str, ...]]):
     """The link read through the repository's own loaders: the licence's hypotheses compiled
     against their catalogue, the deposit-hypotheses run (refused where it was scored with other
     priors), and, with economics on, the deposit-value run (refused where it valued another
-    run), with the value run's valuation and draws of each type at the linked target."""
+    run), with the value run's valuation and draws of each type at the linked target. The
+    prior is read from the target's evidence by the link's ``prior_evidence`` against the survey
+    files each of the calculation's sources reads (``readings``, :func:`_prior_weights`)."""
 
     from mining_pipeline.core.interpretation.deposit_models import load_licence
     from mining_pipeline.core.interpretation.deposit_type_link import (
@@ -93,9 +113,16 @@ def _resolve_link(block: dict[str, Any], resolve):
             f"targets.deposit_types: {hypotheses.run_id} ranks no {kind} {name!r}; its "
             f"{kind}s are {sorted(ranked['target'].astype(str).unique())}"
         )
+    weights, evidence = _prior_weights(link, compiled, hypotheses, weights, readings)
     if link.economics == "off":
         return linked_types(
-            link, compiled, weights, {}, hypotheses_run=hypotheses.run_id, value_run=None
+            link,
+            compiled,
+            weights,
+            {},
+            hypotheses_run=hypotheses.run_id,
+            value_run=None,
+            evidence=evidence,
         )
     values = read_values(resolve(link.value_run))
     if values.facts.get("hypotheses_run") != hypotheses.run_id:
@@ -136,6 +163,43 @@ def _resolve_link(block: dict[str, Any], resolve):
         hypotheses_run=hypotheses.run_id,
         value_run=values.run_id,
         base_rate=base_rate,
+        evidence=evidence,
+    )
+
+
+def _prior_weights(link, compiled, hypotheses, weights, readings):
+    """The linked target's weights the prior is read from and how
+    (``deposit_type_link.evidence_prior``): as the run scored them, with the observations that
+    share survey files with the calculation's sources recorded, or, with ``prior_evidence``
+    ``leave_sources_out``, scored again without them under the licence and catalogue the run
+    was scored with (refused under another catalogue). A run that recorded no observations of
+    the target keeps its weights, and its record says the sharing could not be checked."""
+
+    from mining_pipeline.core.interpretation.deposit_type_link import evidence_prior
+
+    kind, name = link.target.kind, link.target.name
+    leave = link.prior_evidence == "leave_sources_out"
+    if leave:
+        version = str((hypotheses.facts.get("catalogue") or {}).get("version"))
+        if compiled.catalogue.version != version:
+            raise ValueError(
+                f"targets.deposit_types.prior_evidence: {link.hypotheses} compiles against "
+                f"catalogue {compiled.catalogue.version}, while {hypotheses.run_id} was scored "
+                f"with {version}"
+            )
+    try:
+        observations = hypotheses.observations(name, kind)
+    except ValueError as error:
+        if leave:
+            raise
+        return weights, {"prior_evidence": "all", "observations_not_read": str(error)}
+    return evidence_prior(
+        hypotheses.scored_as(compiled),
+        observations,
+        weights,
+        linked_kinds=[source.kind for source in link.sources.values()],
+        readings=readings,
+        leave_out=leave,
     )
 
 

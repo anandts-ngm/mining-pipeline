@@ -297,6 +297,10 @@ class PackageScene:
     body_crossings: dict[str, list[dict[str, Any]]] | None = None
     #: The run's contingent plans and economics record (``package_plans.read_plans``).
     plans: RunPlans
+    #: The run's deposit-type link as its targets recorded it (``Target_Summary.json``'s
+    #: ``deposit_types``), none where it declares none; without barren ground among its types
+    #: every plan is conditional on a deposit (``drill_package_contingent.conditional_lines``).
+    deposit_link: dict[str, Any] | None = None
 
     def resolve(self, value) -> Path:
         return beside(value, self.spec_path.parent)
@@ -499,6 +503,7 @@ def _read_targets(S: PackageScene) -> None:
         "entropy": record.get("interpretation_entropy_nats"),
         "groups": record.get("interpretation_groups"),
     }
+    S.deposit_link = record.get("deposit_types")
     # The calculation writes grade grids only when its grade model built some.
     grade = targets / "Grade_Model.npz"
     S.grade = np.load(grade) if grade.is_file() else SimpleNamespace(files=[])

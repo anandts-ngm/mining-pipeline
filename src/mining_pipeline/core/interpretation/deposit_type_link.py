@@ -33,11 +33,19 @@ Where the drilled holes falsify every one of the link's leading deposit types ag
 fail, as the rejuvenation step of the hierarchical exploration code behind Mern et al. (2024,
 arXiv:2410.10610; Corso, HierarchicalMineralExploration.jl) takes them up, rather than carrying
 on with failed models.
+
+The prior is the linked target's weights as its run scored them from every kind of evidence,
+the magnetics and the IP among them, which the calculation's own sources then read again; the
+run records which of the target's observations share a survey file with a source of the
+calculation (:func:`evidence_prior`). With ``prior_evidence`` ``leave_sources_out`` the target is
+scored again without them and without every observation of a linked source's kind, so the type
+mixture does not recycle the evidence that also scores the target (audit DRL-08).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -53,12 +61,14 @@ from mining_pipeline.core.interpretation.target_model import DepositTypes
 __all__ = [
     "DRAW_COLUMNS",
     "HELD_RULE",
+    "PRIOR_EVIDENCE",
     "VALUE_RULE",
     "DepositTypeLink",
     "LinkedSource",
     "LinkedTypes",
     "Rejuvenation",
     "TypeValuation",
+    "evidence_prior",
     "held_in_regions",
     "lineage",
     "linked_types",
@@ -142,7 +152,9 @@ class DepositTypeLink(Contract):
     which the drill calculation values its holes and draws an economic contingent plan; with
     ``off`` the value run is named but not read, and the calculation is geological alone.
     ``rejuvenation`` says when the types are renewed after the holes falsify the leading ones;
-    without it they never are.
+    without it they never are. ``prior_evidence`` (:data:`PRIOR_EVIDENCE`) says whether the
+    prior is the target's weights as scored (``all``) or scored again without the evidence the
+    calculation's sources read (``leave_sources_out``, :func:`evidence_prior`).
     """
 
     hypotheses: str = Field(min_length=1)
@@ -154,6 +166,7 @@ class DepositTypeLink(Contract):
     economics: Literal["on", "off"]
     basis: str = Field(min_length=1)
     rejuvenation: Rejuvenation | None = None
+    prior_evidence: Literal["all", "leave_sources_out"] = "all"
 
 
 @dataclass(frozen=True)
@@ -198,6 +211,8 @@ class LinkedTypes:
     types: DepositTypes
     valuations: Mapping[str, TypeValuation]
     base_rate: str | None = None
+    #: How the prior was read from the target's evidence (:func:`evidence_prior`'s record).
+    evidence: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
     def record(self) -> dict[str, Any]:
         """The link as the run records it."""
@@ -237,6 +252,7 @@ class LinkedTypes:
                 for kind, item in self.valuations.items()
             },
             "base_rate": self.base_rate,
+            "prior_evidence": dict(self.evidence),
             "basis": self.block.basis,
             **lineage(self.block, hypotheses_run=self.hypotheses_run, value_run=self.value_run),
         }
@@ -341,6 +357,82 @@ def rejuvenation(link: LinkedTypes, verdicts: Mapping[str, str]) -> dict[str, An
     return record
 
 
+#: How the prior over deposit types is read from the linked target's evidence
+#: (``targets.deposit_types.prior_evidence``): ``all``, its weights as its run scored them, the
+#: method of record; ``leave_sources_out``, scored again without the evidence the calculation's
+#: own sources read (:func:`evidence_prior`).
+PRIOR_EVIDENCE = ("all", "leave_sources_out")
+
+
+def evidence_prior(
+    compiled,
+    observations: Mapping[str, Any],
+    recorded: Mapping[str, float],
+    *,
+    linked_kinds: Sequence[str],
+    readings: Mapping[str, Sequence[str]],
+    leave_out: bool,
+) -> tuple[dict[str, float], dict[str, Any]]:
+    """The linked target's weights over the deposit models the prior is read from, and how.
+
+    ``observations`` are what the target's run observed there (``HypothesesRun.observations``),
+    ``recorded`` its weights as the run scored them, ``compiled`` the licence as the run scored
+    it (``HypothesesRun.scored_as``), ``linked_kinds`` the catalogue kinds of the linked sources
+    and ``readings`` the survey files each of the calculation's sources reads, by source
+    (``drill_dependence.source_readings``). Every scored observation that names one of those
+    readings is recorded with the sources it shares them with: the prior and the calculation's
+    likelihood then read the same measurements, and Dempster's rule needs distinct bodies of
+    evidence (Shafer 1976).
+
+    Without ``leave_out`` the prior is ``recorded`` as it stands. With it the target is scored
+    again (``evidence_contract.score``) without those observations and without every
+    observation of a linked kind's family (``evidence_contract.without``), whose readings an
+    older run may not record; the rest keep their dependency groups, renormalised over what is
+    left. A run whose observations, scored again whole, do not give its recorded weights to
+    within 1e-9 is refused: its prior could not then be told apart from the rescoring.
+    """
+
+    from mining_pipeline.core.interpretation.evidence_contract import family_of, score, without
+
+    held = {source: set(found) for source, found in readings.items()}
+    shared = {
+        name: sorted(source for source, found in held.items() if found & set(item.readings))
+        for name, item in observations.items()
+        if item.scored and item.readings
+    }
+    shared = {name: sources for name, sources in shared.items() if sources}
+    families = sorted({family_of(kind) for kind in linked_kinds})
+    record: dict[str, Any] = {
+        "prior_evidence": "leave_sources_out" if leave_out else "all",
+        "shares_readings_with_sources": shared,
+        "linked_families": families,
+    }
+    if not leave_out:
+        return dict(recorded), record
+    whole = score(compiled, observations)["probabilities"]
+    differs = sorted(
+        model
+        for model in set(whole) | set(recorded)
+        if not math.isclose(whole.get(model, 0.0), recorded.get(model, 0.0), abs_tol=1e-9)
+    )
+    if differs:
+        raise ValueError(
+            "targets.deposit_types.prior_evidence: the linked target's observations scored "
+            f"again do not give its recorded weights ({', '.join(differs)}); read the run with "
+            "the licence file and catalogue it was scored with"
+        )
+    kept = {
+        name: item for name, item in without(observations, families).items() if name not in shared
+    }
+    left = score(compiled, kept)["probabilities"]
+    record.update(
+        left_out=sorted(set(observations) - set(kept)),
+        weights_scored=dict(recorded),
+        weights_left_out={model: float(weight) for model, weight in left.items()},
+    )
+    return {model: float(weight) for model, weight in left.items()}, record
+
+
 def type_prior(
     weights: Mapping[str, float], barren: str, *, include_barren: bool
 ) -> dict[str, float]:
@@ -396,11 +488,13 @@ def linked_types(
     hypotheses_run: str,
     value_run: str | None,
     base_rate: str | None = None,
+    evidence: Mapping[str, Any] | None = None,
 ) -> LinkedTypes:
     """The link resolved against the licence's compiled hypotheses (``compiled``), the linked
     target's relative ``weights`` and the value run's ``valuations`` of its types, which every
     type must have unless no value run was read (``value_run`` ``None``, economics off), and
-    the value run's base rate of record (``base_rate``).
+    the value run's base rate of record (``base_rate``); ``evidence`` records how the prior was
+    read from the target's evidence (:func:`evidence_prior`).
 
     Each linked source's group probability under a type is the type's catalogue row for the
     source's kind summed over the levels the group stands for. A kind the catalogue does not
@@ -444,6 +538,7 @@ def linked_types(
         types=DepositTypes(names, np.array([prior[kind] for kind in names]), linked),
         valuations={kind: valuations[kind] for kind in names if kind in valuations},
         base_rate=base_rate,
+        evidence=dict(evidence or {}),
     )
 
 

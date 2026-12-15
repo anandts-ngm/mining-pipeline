@@ -76,7 +76,10 @@ PROPOSED_NOTE = (
     "ground closest to being a target, only where the calculation proposes no target, "
     "near-miss or deposit-body hole. "
     "Near-miss, deposit-body and best exploration holes are not target holes, and their details "
-    "say so."
+    "say so. A calculation whose realisations are drawn from its deposit types without barren "
+    "ground plans conditional on a deposit being present: its holes, their predicted "
+    "intervals, chances and values are what they would be if a deposit of one of those types "
+    "is there, and do not weigh the chance that none is."
 ).format_map(band_bounds())
 CLASSES = ("resource", "exploration")
 #: What a proposed hole's details say of where it stands and how it is drawn, the same for every

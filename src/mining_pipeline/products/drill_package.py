@@ -873,7 +873,7 @@ def volume_lines(S: PackageScene) -> list[str]:
 def programme_lines(S: PackageScene) -> list[str]:
     """The summary's account of the drawn holes, one line each, and the pages."""
 
-    out: list[str] = []
+    out: list[str] = drill_package_contingent.conditional_lines(S, _wrap)
     declared = bool(S.settings.declared)
     heading = programme_heading(S)
     out += [

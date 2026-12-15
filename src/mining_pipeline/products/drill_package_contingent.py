@@ -14,12 +14,37 @@ from mining_pipeline.core.drilling.package_models import num
 from mining_pipeline.core.drilling.package_scene import PackageScene
 
 __all__ = [
+    "CONDITIONAL",
+    "conditional_lines",
     "contingent_plan_lines",
     "contingent_role",
     "design_stage",
     "plan_methods",
     "plan_tables",
 ]
+
+
+#: What a package says of a run's plans where its realisations are drawn from deposit types
+#: without barren ground (audit DRL-08), the types filled in from the run's record.
+CONDITIONAL = (
+    "Every realisation these holes and plans were designed on holds a deposit of one of the "
+    "linked deposit types ({types}); barren ground is not one of them (the deposit-type link's "
+    "include_barren is false). The holes, their predicted intervals, chances and values are "
+    "therefore conditional on a deposit being present: they are what they would be if one of "
+    "those deposits is there, and they do not weigh the chance that none is."
+)
+
+
+def conditional_lines(S: PackageScene, wrap) -> list[str]:
+    """The summary's statement that the run's plans are conditional on a deposit being present
+    (:data:`CONDITIONAL`), where its deposit-type link leaves barren ground out; nothing for a
+    run without a link or one whose types include barren ground."""
+
+    link = S.deposit_link
+    if not link or link.get("include_barren", True):
+        return []
+    types = ", ".join(str(name) for name in link.get("prior") or {}) or "none recorded"
+    return ["", "CONDITIONAL ON A DEPOSIT", *wrap(CONDITIONAL.format(types=types))]
 
 
 def design_stage(d: dict) -> str:
