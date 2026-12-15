@@ -187,14 +187,7 @@ def _validate_binding(contract: ScientificDatasetContract, processing: SpectralP
     sources = {asset.sha256 for asset in contract.provenance.source_components}
     if any(band.source_asset_sha256 not in sources for band in processing.bands):
         raise ValueError("spectral band references a source hash absent from canonical provenance")
-    support = [
-        band.native_resolution_m
-        for band in processing.bands
-        if band.native_resolution_m is not None
-    ]
-    support.extend(
-        spacing for band in processing.bands for spacing in band.source_resolution_m or ()
-    )
+    support = band_support_m(processing)
     if (
         support
         and contract.spatial.native_resolution
@@ -203,6 +196,32 @@ def _validate_binding(contract: ScientificDatasetContract, processing: SpectralP
         raise ValueError(
             "declared native support is finer than a contributing band; output grid spacing is not native support"
         )
+
+
+def band_support_m(processing: SpectralProcessing) -> list[float]:
+    """Every spatial sampling the bands of a spectral product declare: each band's native
+    resolution and its source sampling along both axes, in metres."""
+
+    support = [
+        band.native_resolution_m
+        for band in processing.bands
+        if band.native_resolution_m is not None
+    ]
+    support.extend(
+        spacing for band in processing.bands for spacing in band.source_resolution_m or ()
+    )
+    return support
+
+
+def declared_support_m(contract: ScientificDatasetContract) -> float | None:
+    """The coarsest spatial support a raster's contract declares: its native resolution and,
+    where it declares its spectral processing, every band's sampling (:func:`band_support_m`);
+    None where it declares none."""
+
+    found = list(contract.spatial.native_resolution)
+    if "spectral_processing" in contract.provenance.parameters:
+        found.extend(band_support_m(read_spectral_processing(contract)))
+    return max(found, default=None)
 
 
 def bind_spectral_processing(

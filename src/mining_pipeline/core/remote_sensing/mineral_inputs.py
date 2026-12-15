@@ -24,10 +24,13 @@ __all__ = [
     "array_on_grid",
     "aster_bands_from",
     "cells_outline",
+    "contract_support_m",
+    "footprint_support_m",
     "geology_products",
     "native_pixel_m",
     "native_window",
     "on_grid",
+    "pixel_footprint_m",
     "recorded_support_m",
     "satellite_products",
 ]
@@ -166,6 +169,57 @@ def recorded_support_m(path: Path) -> float | None:
         return float(value) if value else None
     except ValueError:
         return None
+
+
+def pixel_footprint_m(path: Path, grid: Grid) -> float:
+    """The side of a square of the same ground area as the raster's own pixel at the centre of
+    the grid, measured in the grid's CRS from the raster's transform alone. Unlike
+    :func:`native_pixel_m`, which takes the spacing a warp of the whole raster would choose, it
+    does not change with the extent or the shape of the raster's crop: a geographic pixel's
+    corners are the same places however many pixels surround it. One pixel at the centre stands
+    for the area's, whose ground size varies by well under one per cent across a licence."""
+
+    import rasterio
+    from pyproj import Transformer
+
+    with rasterio.open(path) as source:
+        transform, crs = source.transform, source.crs
+    x = grid.transform.c + grid.transform.a * grid.width / 2
+    y = grid.transform.f + grid.transform.e * grid.height / 2
+    col, row = ~transform * Transformer.from_crs(grid.crs, crs, always_xy=True).transform(x, y)
+    col, row = math.floor(col), math.floor(row)
+    corners = [transform * (col + dc, row + dr) for dc, dr in ((0, 0), (1, 0), (1, 1), (0, 1))]
+    xs, ys = Transformer.from_crs(crs, grid.crs, always_xy=True).transform(
+        [c[0] for c in corners], [c[1] for c in corners]
+    )
+    area = 0.5 * abs(sum(xs[k] * ys[k - 1] - xs[k - 1] * ys[k] for k in range(4)))
+    return math.sqrt(area)
+
+
+def contract_support_m(contract: Path | None) -> float | None:
+    """The coarsest spatial support a product's scientific contract declares
+    (``spectral_contract.declared_support_m``); None where it has no contract or declares
+    none."""
+
+    if contract is None:
+        return None
+    from mining_pipeline.core.datasets.scientific_contract import ScientificDatasetContract
+    from mining_pipeline.core.remote_sensing.spectral_contract import declared_support_m
+
+    return declared_support_m(
+        ScientificDatasetContract.model_validate_json(Path(contract).read_text(encoding="utf-8"))
+    )
+
+
+def footprint_support_m(path: Path, contract: Path | None, grid: Grid) -> float:
+    """The independent pixel the size gate counts under ``pixel_support`` ``local_footprint``
+    (audit SAT-03; not the method of record): the largest of the raster's
+    :func:`pixel_footprint_m`, the band sampling it records (:func:`recorded_support_m`) and the
+    coarsest support its contract declares (:func:`contract_support_m`). A delivered pixel finer
+    than the instrument's sampling is not an independent measurement, so the coarsest counts."""
+
+    found = [pixel_footprint_m(path, grid), recorded_support_m(path), contract_support_m(contract)]
+    return max(value for value in found if value is not None and math.isfinite(value))
 
 
 @dataclass

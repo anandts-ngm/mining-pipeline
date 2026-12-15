@@ -188,7 +188,8 @@ def _drawn(
     phases: np.ndarray,
     shape: tuple[int, int],
 ) -> dict[str, GroupMap]:
-    """The groups rebuilt from one surrogate set: every date drawn with the same phases."""
+    """The groups rebuilt from one surrogate set: every date drawn with the same phases, and
+    combined by the rule that combined the mapping's own (``GroupMap.combination``)."""
 
     return {
         group: GroupMap.of(
@@ -197,6 +198,7 @@ def _drawn(
                 reading.with_anomalous([_surrogate(d, phases, shape) for d in found])
                 for reading, found in zip(m.readings, dates[group], strict=True)
             ],
+            m.combination,
         )
         for group, m in maps.items()
     }

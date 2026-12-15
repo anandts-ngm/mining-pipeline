@@ -190,3 +190,29 @@ def test_declaration_revalidation_detects_unknown_schema_or_unit_tampering():
     )
     with pytest.raises(ScientificPrerequisiteError, match="spectral"):
         read_spectral_processing(corrupt)
+
+
+def test_the_declared_support_is_the_coarsest_the_contract_or_its_bands_declare():
+    """SAT-03: the size gate's alternative reads the support a product's contract declares,
+    which the tag the method of record reads leaves out for some products."""
+
+    from mining_pipeline.core.remote_sensing.spectral_contract import declared_support_m
+
+    assert declared_support_m(_contract()) == 30.0
+    processing = _processing()
+    band = processing.bands[0].model_copy(
+        update={
+            "source_resolution_m": (60.0, 45.0),
+            "source_resolution_basis": "Supplied raster affine in metres",
+        }
+    )
+    processing = processing.model_copy(update={"bands": (band,)})
+    assert (
+        declared_support_m(bind_spectral_processing(_contract(resolution=60.0), processing)) == 60.0
+    )
+    unresolved = _contract()
+    unresolved = unresolved.model_copy(
+        update={"spatial": unresolved.spatial.model_copy(update={"native_resolution": ()})}
+    )
+    assert declared_support_m(bind_spectral_processing(unresolved, processing)) == 60.0
+    assert declared_support_m(unresolved) is None

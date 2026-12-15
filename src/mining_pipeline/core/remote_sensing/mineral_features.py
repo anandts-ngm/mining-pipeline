@@ -35,6 +35,7 @@ __all__ = [
     "ACQUISITION",
     "GROUP_PRESENCE_SHARE",
     "SHARE_DECIMALS",
+    "Combination",
     "ElongatePart",
     "GroupMap",
     "Limits",
@@ -72,12 +73,47 @@ ACQUISITION = "acquisition: "
 SHARE_DECIMALS = 3
 
 
+@dataclass(frozen=True)
+class Combination:
+    """How a group is built from its readings (:meth:`GroupMap.of`). The defaults are the method
+    of record; the two alternatives answer the audit of 13 December 2026 and are not approved
+    (``MineralSystemsSpec``, off unless a specification turns them on).
+
+    ``site_radius_cells`` (audit SAT-05): where set, a reading answers the cells within this many
+    grid cells of one it calls anomalous, and leaves the rest of what it observes to the group's
+    next reading, instead of answering every cell it observes once it calls any cell of the area
+    anomalous. A detection far away then no longer decides a cell, so a change at one place
+    leaves the answer elsewhere unchanged.
+
+    ``cell_lineage`` (audit SAT-06): where set, a reading's response at a cell names only the
+    acquisitions of the dates that see that cell, and its pixel is the coarsest of those dates'
+    (:meth:`Reading.parts`), instead of every date's acquisition and the coarsest pixel of all
+    of them wherever any date sees the cell.
+    """
+
+    site_radius_cells: float | None = None
+    cell_lineage: bool = False
+
+    def capable(self, observed: np.ndarray, cells: np.ndarray) -> np.ndarray:
+        """Where a reading that observes ``observed`` and calls ``cells`` anomalous (at least
+        one) answers: everywhere it observes, or under the site rule only within the radius of
+        one of ``cells``."""
+
+        if self.site_radius_cells is None:
+            return observed
+        from scipy.ndimage import distance_transform_edt
+
+        return observed & (distance_transform_edt(~cells) <= self.site_radius_cells)
+
+
 @dataclass
 class Reading:
     """One indicator of a group as each of its dates reads it: per date, where the date has a
     value (``seen``), where it calls the indicator anomalous (``anomalous``) and its values
     (``values``, NaN where unseen; the chance test draws its surrogates from them). ``pixel_m``
-    is the coarsest of its dates' native pixels.
+    is the coarsest of its dates' native pixels; ``acquisitions`` and ``pixels`` give each
+    date's acquisition (marked ``ACQUISITION``) and native pixel, which
+    :attr:`Combination.cell_lineage` reads cell by cell.
 
     ``observed`` is where any date has a value, and ``needed`` how many dates must call a cell
     anomalous: at least half of the dates that see the cell, and at least two where two or more
@@ -94,6 +130,8 @@ class Reading:
     anomalous: Sequence[np.ndarray]
     values: Sequence[np.ndarray] = ()
     pixel_m: float = math.nan
+    acquisitions: Sequence[str] = ()
+    pixels: Sequence[float] = ()
     observed: np.ndarray = field(init=False)
     needed: np.ndarray = field(init=False)
 
@@ -123,25 +161,67 @@ class Reading:
         other.anomalous = anomalous
         return other
 
+    def parts(self, cells: np.ndarray, by_cell: bool) -> list[tuple[Response, np.ndarray, float]]:
+        """``cells`` with the response and the native pixel the reading answers them with: its
+        whole response and pixel for all of them, or, ``by_cell``
+        (:attr:`Combination.cell_lineage`), split by which of its dates see each cell, each part
+        naming only those dates' acquisitions and pixels. A date that sees a cell is named there
+        whether or not it calls the cell anomalous, because its vote took part in deciding the
+        cell (:meth:`agreed`). Parts without a cell are left out when split."""
+
+        if not by_cell or len(self.acquisitions) != len(self.seen):
+            return [(self.response, cells, self.pixel_m)]
+        features = tuple(t for t in self.response if not t.startswith(ACQUISITION))
+        where = np.flatnonzero(cells.ravel())
+        if not where.size:
+            return []
+        seen = np.stack([np.ravel(s)[where] for s in self.seen], axis=1)
+        subsets, inverse = np.unique(seen, axis=0, return_inverse=True)
+        out = []
+        for index, subset in enumerate(subsets):
+            dates = [int(d) for d in np.flatnonzero(subset)]
+            part = np.zeros(cells.size, bool)
+            part[where[inverse.ravel() == index]] = True
+            pixels = [self.pixels[d] for d in dates if math.isfinite(self.pixels[d])]
+            out.append(
+                (
+                    (*features, *sorted({self.acquisitions[d] for d in dates})),
+                    part.reshape(cells.shape),
+                    max(pixels, default=math.nan),
+                )
+            )
+        return out
+
 
 @dataclass
 class GroupMap:
     """Where a group is observed and anomalous, where it is anomalous through each response of
     its indicators (``responses``), the native pixel of the indicator answering each observed
-    cell (``pixel``, metres; NaN where none observes) and the readings those were made from."""
+    cell (``pixel``, metres; NaN where none observes), the readings those were made from and
+    the rule that combined them (``combination``). ``answered`` is where a reading answered the
+    group, ``fallback`` where that reading was not the first to observe the cell, and
+    ``overruled`` where the answer is not anomalous but a reading that did not answer calls the
+    cell anomalous."""
 
     observed: np.ndarray
     anomalous: np.ndarray
     responses: dict[Response, np.ndarray] = field(default_factory=dict)
     readings: Sequence[Reading] = ()
     pixel: np.ndarray | None = None
+    combination: Combination = Combination()
+    answered: np.ndarray | None = None
+    fallback: np.ndarray | None = None
+    overruled: np.ndarray | None = None
 
     @classmethod
-    def of(cls, shape, readings: Sequence[Reading]) -> GroupMap:
+    def of(
+        cls, shape, readings: Sequence[Reading], combination: Combination = Combination()
+    ) -> GroupMap:
         """A group from its indicators' readings, given most specific first: each indicator's
         dates are combined first (:meth:`Reading.agreed`), and at each cell the group takes the
-        answer of the first reading that observes the cell and detects anything in the area.
-        The group is observed where any reading has a value.
+        answer of the first reading that observes the cell and detects anything in the area
+        (or, under :attr:`Combination.site_radius_cells`, near the cell). The group is observed
+        where any reading has a value.
 
         Counting a cell wherever any indicator is anomalous lets the least specific indicator
         decide and makes a group with more indicators anomalous over more of the area; one
@@ -154,24 +234,42 @@ class GroupMap:
         """
 
         observed, claimed, anomalous = (np.zeros(shape, bool) for _ in range(3))
+        fallback, elsewhere = np.zeros(shape, bool), np.zeros(shape, bool)
         pixel, first = np.full(shape, np.nan), np.full(shape, np.nan)
         responses: dict[Response, np.ndarray] = {}
+        by_cell = combination.cell_lineage
         for reading in readings:
-            first[reading.observed & ~observed] = reading.pixel_m
+            new = reading.observed & ~observed
+            for _, part, size in reading.parts(new, by_cell):
+                first[part] = size
             observed |= reading.observed
             cells = reading.agreed()
             if not cells.any():
                 continue
-            answered = reading.observed & ~claimed
-            pixel[answered] = reading.pixel_m
-            claimed |= reading.observed
-            cells = cells & answered
-            if reading.response in responses:
-                cells = responses[reading.response] | cells
-            responses[reading.response] = cells
-            anomalous |= cells
+            capable = combination.capable(reading.observed, cells)
+            answered = capable & ~claimed
+            for _, part, size in reading.parts(answered, by_cell):
+                pixel[part] = size
+            claimed |= capable
+            fallback |= answered & ~new
+            elsewhere |= cells & ~answered
+            for response, part, _ in reading.parts(cells & answered, by_cell):
+                if response in responses:
+                    part = responses[response] | part
+                responses[response] = part
+                anomalous |= part
         pixel = np.where(np.isnan(pixel), first, pixel)
-        return cls(observed, anomalous, responses, readings, pixel)
+        return cls(
+            observed,
+            anomalous,
+            responses,
+            readings,
+            pixel,
+            combination,
+            claimed,
+            fallback,
+            elsewhere & ~anomalous,
+        )
 
     def raster(self, inside: np.ndarray) -> np.ndarray:
         """0 observed and not anomalous, 1 anomalous, 255 not observed or outside the area."""
@@ -258,10 +356,12 @@ def capacity_support(groups: list[str], maps: dict[str, GroupMap], shape) -> np.
     for group in groups:
         taken = np.zeros(shape, bool)
         responses: dict[Response, np.ndarray] = {}
+        by_cell = maps[group].combination.cell_lineage
         for reading in maps[group].readings:
             cells = reading.observed & ~taken
             taken |= reading.observed
-            responses[reading.response] = responses.get(reading.response, False) | cells
+            for response, part, _ in reading.parts(cells, by_cell):
+                responses[response] = responses.get(response, False) | part
         possible[group] = GroupMap(taken, taken, responses)
     return feature_support(groups, possible, shape)
 

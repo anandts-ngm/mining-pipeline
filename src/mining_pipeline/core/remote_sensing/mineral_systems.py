@@ -55,6 +55,7 @@ from mining_pipeline.core.remote_sensing.mineral_features import (
     ACQUISITION,
     GROUP_PRESENCE_SHARE,
     SHARE_DECIMALS,
+    Combination,
     GroupMap,
     Limits,
     Reading,
@@ -76,6 +77,7 @@ from mining_pipeline.core.remote_sensing.mineral_inputs import (
     area_grid,
     array_on_grid,
     cells_outline,
+    footprint_support_m,
     native_pixel_m,
     native_window,
     on_grid,
@@ -293,8 +295,45 @@ class MineralSystemsSpec(Contract):
     minimum_valid_pixels: int = Field(default=100, ge=1)
     structures: list[Structure] = Field(default_factory=list)
     silica_trend: SilicaTrend = Field(default_factory=SilicaTrend)
+    #: The independent pixel the size gate counts (audit SAT-03): ``warp_spacing``, the method of
+    #: record, or ``local_footprint``, an alternative the owner has not approved
+    #: (:func:`mineral_inputs.footprint_support_m`).
+    pixel_support: Literal["warp_spacing", "local_footprint"] = "warp_spacing"
+    #: Where an indicator that detects its group answers before the group's next indicator
+    #: (audit SAT-05): ``area``, the method of record, wherever it observes once it detects
+    #: anything in the area, or ``site``, an alternative the owner has not approved, only within
+    #: ``site_radius_m`` of a cell it calls anomalous (``mineral_features.Combination``).
+    indicator_priority: Literal["area", "site"] = "area"
+    site_radius_m: float = Field(default=500.0, gt=0)
+    #: Which acquisitions a reading's response names at a cell (audit SAT-06): ``reading``, the
+    #: method of record, all of its dates', or ``cell``, an alternative the owner has not
+    #: approved, only those of the dates that see the cell (``mineral_features.Combination``).
+    acquisition_lineage: Literal["reading", "cell"] = "reading"
     #: The processing standard's values this specification changes, each with its reason.
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
+
+    def combination(self, grid: Grid) -> Combination:
+        """How the mapping combines each group's readings on ``grid``."""
+
+        site = self.indicator_priority == "site"
+        return Combination(
+            self.site_radius_m / abs(grid.transform.a) if site else None,
+            self.acquisition_lineage == "cell",
+        )
+
+    def alternatives(self) -> dict[str, Any]:
+        """The settings that differ from the method of record, which the summary records; empty
+        under the method of record."""
+
+        found: dict[str, Any] = {}
+        if self.pixel_support != "warp_spacing":
+            found["pixel_support"] = self.pixel_support
+        if self.indicator_priority != "area":
+            found["indicator_priority"] = self.indicator_priority
+            found["site_radius_m"] = self.site_radius_m
+        if self.acquisition_lineage != "reading":
+            found["acquisition_lineage"] = self.acquisition_lineage
+        return found
 
 
 def load_library(path: Path) -> Library:
@@ -310,7 +349,9 @@ class Observation:
     physical ``floor`` (its median over the indicator's cells where the provider's uncertainty
     sets it cell by cell); ``screened_cells`` counts the cells the dry-vegetation screen
     removed; ``pixel_m`` is the size of the scene's own pixels (:func:`native_pixel_m`) and
-    ``acquisition`` the acquisition it was read from.
+    ``acquisition`` the acquisition it was read from. ``footprint_m`` is the independent pixel
+    the size gate counts under ``pixel_support`` ``local_footprint``
+    (:func:`footprint_support_m`); NaN under the method of record.
     """
 
     group: str
@@ -327,12 +368,15 @@ class Observation:
     screened_cells: int = 0
     pixel_m: float = math.nan
     acquisition: str = ""
+    footprint_m: float = math.nan
 
     @property
     def support_m(self) -> float:
         """The indicator's independent pixel: the larger of its delivered pixel and the band
-        sampling it records."""
+        sampling it records, or ``footprint_m`` where that is set."""
 
+        if math.isfinite(self.footprint_m):
+            return self.footprint_m
         if self.floor is None or not math.isfinite(self.floor.noise.support_m):
             return self.pixel_m
         return max(self.pixel_m, self.floor.noise.support_m)
@@ -415,6 +459,7 @@ class _Candidate:
     surface: bool = True
     acquisition: str = ""
     provider: np.ndarray | None = None
+    footprint_m: float = math.nan
 
 
 def provider_sigma(product: Product, grid: Grid) -> tuple[np.ndarray, Path] | None:
@@ -461,9 +506,10 @@ def provider_sigma(product: Product, grid: Grid) -> tuple[np.ndarray, Path] | No
     return array_on_grid(depth_sigma, transform, crs, grid), uncertainty
 
 
-def _product_candidate(product: Product, grid: Grid) -> _Candidate:
+def _product_candidate(product: Product, grid: Grid, footprint: bool) -> _Candidate:
     """One product on the grid, with the noise of one cell's value measured on its own pixels
-    and, where its provider records one, its value's uncertainty (:func:`provider_sigma`)."""
+    and, where its provider records one, its value's uncertainty (:func:`provider_sigma`); with
+    its :func:`footprint_support_m` where ``footprint``."""
 
     from mining_pipeline.core.datasets.fingerprints import sha256_file
 
@@ -497,12 +543,14 @@ def _product_candidate(product: Product, grid: Grid) -> _Candidate:
         product.surface,
         product.acquisition,
         None if provider is None else provider[0],
+        footprint_support_m(product.path, product.contract, grid) if footprint else math.nan,
     )
 
 
-def _emissivity_candidates(indicator, products, by_key, grid) -> list[_Candidate]:
+def _emissivity_candidates(indicator, products, by_key, grid, footprint) -> list[_Candidate]:
     """The emissivity index of every satellite scene that publishes all five ASTER-band
-    emissivities, on the grid, with its noise measured on the scene's own pixels."""
+    emissivities, on the grid, with its noise measured on the scene's own pixels; with the
+    coarsest of its bands' :func:`footprint_support_m` where ``footprint``."""
 
     out = []
     for scene in sorted({p.scene for p in products if p.run == "satellite"}):
@@ -542,6 +590,11 @@ def _emissivity_candidates(indicator, products, by_key, grid) -> list[_Candidate
                 [_source(p) for p in found.values()],
                 pixel,
                 acquisition=first.acquisition,
+                footprint_m=max(
+                    footprint_support_m(p.path, p.contract, grid) for p in found.values()
+                )
+                if footprint
+                else math.nan,
             )
         )
     return out
@@ -663,6 +716,7 @@ def observations(
         return dry[scene]
 
     corrected_by = library.crosstalk.corrected_by
+    footprint = spec.pixel_support == "local_footprint"
     out = []
     for group in groups:
         for indicator in library.groups[group].indicators:
@@ -681,9 +735,9 @@ def observations(
                             "5, the band it measures, carries band 4's crosstalk; not used"
                         )
                         continue
-                    candidates.append(_product_candidate(p, grid))
+                    candidates.append(_product_candidate(p, grid, footprint))
             else:
-                candidates = _emissivity_candidates(indicator, products, by_key, grid)
+                candidates = _emissivity_candidates(indicator, products, by_key, grid, footprint)
             for c in candidates:
                 values = c.values
                 if indicator.source == "geology":
@@ -732,6 +786,7 @@ def observations(
                         screened,
                         c.pixel_m,
                         c.acquisition,
+                        c.footprint_m,
                     )
                 )
     return out
@@ -759,7 +814,11 @@ def _acquisition(o: Observation) -> str:
 
 
 def group_maps(
-    groups: list[str], found: list[Observation], grid: Grid, notes: list[str] | None = None
+    groups: list[str],
+    found: list[Observation],
+    grid: Grid,
+    notes: list[str] | None = None,
+    combination: Combination = Combination(),
 ) -> dict[str, GroupMap]:
     """Each group's map from its indicators (``mineral_features.GroupMap.of``): the scenes of
     one indicator are its dates, combined first, and at each cell the group takes the answer of
@@ -767,7 +826,9 @@ def group_maps(
     to its indicator's features and to the acquisitions of its dates, and its pixel is the
     coarsest of its dates' independent pixels. ``found`` holds each group's indicators in the
     order its library declares them, most specific first, as :func:`observations` lists them;
-    ``notes`` receives each indicator that detects nothing and so answers nowhere."""
+    ``notes`` receives each indicator that detects nothing and so answers nowhere;
+    ``combination`` is the method of record unless a specification turns an alternative on
+    (``MineralSystemsSpec.combination``)."""
 
     maps = {}
     for group in groups:
@@ -786,6 +847,8 @@ def group_maps(
                 [o.anomalous for o in scenes],
                 [o.values for o in scenes],
                 max((o.support_m for o in scenes if math.isfinite(o.support_m)), default=math.nan),
+                [ACQUISITION + _acquisition(o) for o in scenes],
+                [o.support_m for o in scenes],
             )
             if notes is not None and reading.observed.any() and not reading.agreed().any():
                 notes.append(
@@ -793,7 +856,7 @@ def group_maps(
                     "combined, so it answers nowhere and the group's next indicator decides"
                 )
             readings.append(reading)
-        maps[group] = GroupMap.of((grid.height, grid.width), readings)
+        maps[group] = GroupMap.of((grid.height, grid.width), readings, combination)
     return maps
 
 
@@ -1063,7 +1126,7 @@ def indicator_record(o: Observation) -> dict[str, Any]:
         "valid_cells": int(np.isfinite(o.values).sum()),
         "anomalous_cells": int(o.anomalous.sum()),
         "sources": o.sources,
-    }
+    } | ({"footprint_support_m": _number(o.footprint_m)} if math.isfinite(o.footprint_m) else {})
 
 
 def group_record(group: Group, found: GroupMap, grid: Grid) -> dict[str, Any]:
@@ -1072,11 +1135,38 @@ def group_record(group: Group, found: GroupMap, grid: Grid) -> dict[str, Any]:
     own ground the anomaly rule calls anomalous once its indicators and dates are combined."""
 
     observed, anomalous = int(found.observed.sum()), int(found.anomalous.sum())
-    return {
+    record: dict[str, Any] = {
         "label": group.label,
         "observed_fraction": round(observed / int(grid.inside.sum()), 4),
         "anomalous_cells": anomalous,
         "anomalous_fraction": round(anomalous / observed, 4) if observed else None,
+    }
+    if found.combination.site_radius_cells is not None:
+        record["answer_states"] = answer_states(found, grid)
+    return record
+
+
+def answer_states(found: GroupMap, grid: Grid) -> dict[str, int]:
+    """The area's cells by what answered the group there, recorded under the site rule
+    (audit SAT-05): no reading has a value (``no_data``); readings have values but none detects
+    the group near enough to answer (``no_capability``); a reading answers and calls the group
+    not anomalous (``no_signal``) or anomalous (``anomalous``); the answering reading was not
+    the first to observe the cell (``fallback``); and the answer is not anomalous where a
+    reading that did not answer calls the cell anomalous (``overruled``)."""
+
+    inside = grid.inside
+    answered = found.observed if found.answered is None else found.answered
+
+    def count(cells: np.ndarray | None) -> int:
+        return 0 if cells is None else int((cells & inside).sum())
+
+    return {
+        "no_data": count(~found.observed),
+        "no_capability": count(found.observed & ~answered),
+        "no_signal": count(answered & ~found.anomalous),
+        "anomalous": count(found.anomalous),
+        "fallback": count(found.fallback),
+        "overruled": count(found.overruled),
     }
 
 
@@ -1105,7 +1195,7 @@ def map_mineral_systems(
     notes: list[str] = []
     screens: dict[str, dict[str, Any]] = {}
     found = observations(library, groups, products, grid, spec, notes, screens)
-    maps = group_maps(groups, found, grid, notes)
+    maps = group_maps(groups, found, grid, notes, spec.combination(grid))
     for group in groups:
         unmapped = library.groups[group].unmapped
         if unmapped:
@@ -1255,6 +1345,7 @@ def map_mineral_systems(
         "anomaly_basis": library.anomaly.basis,
         "minimum_polygon_area_m2": spec.minimum_polygon_area_m2,
         "minimum_native_pixels": spec.minimum_native_pixels,
+        **({"method_alternatives": spec.alternatives()} if spec.alternatives() else {}),
         "library": {
             "version": library.version,
             "basis": library.basis,
@@ -1323,6 +1414,13 @@ def map_mineral_systems(
             "to that surrogate model alone; p-values are adjusted for the number of systems and "
             "of zones tested together (Benjamini-Hochberg). "
             + ("" if trend_chance is None else f"{trend_chance['reading']} ")
+            + (
+                "This mapping is a comparison: it reads settings the owner has not approved "
+                f"({', '.join(f'{k} {v}' for k, v in spec.alternatives().items())}), not the "
+                "method of record. "
+                if spec.alternatives()
+                else ""
+            )
             + "A system map says where in the area its surface assemblage is best expressed, "
             f"never that a deposit exists. {library.dry_vegetation.unscreened} Thermal pixels "
             "of 70-100 m resolve silicified zones and vein swarms, not single narrow veins."
