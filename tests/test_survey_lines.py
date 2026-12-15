@@ -46,6 +46,72 @@ def test_roles_come_from_each_blocks_own_directions():
     assert "line_role" not in lines
 
 
+def _old_dominant_axis(azimuths, lengths):
+    angles = np.radians(azimuths % 180.0) * 2.0
+    value = math.atan2(
+        float(np.sum(lengths * np.sin(angles))), float(np.sum(lengths * np.cos(angles)))
+    )
+    return float(math.degrees(value) / 2.0 % 180.0)
+
+
+def _old_heading_axis(azimuths, weights):
+    doubled = np.radians(2.0 * azimuths)
+    angle = math.degrees(
+        math.atan2(
+            float(np.sum(weights * np.sin(doubled))), float(np.sum(weights * np.cos(doubled)))
+        )
+    )
+    return (angle / 2.0) % 180.0
+
+
+def _old_survey_axis(radians, weights):
+    doubled = 2.0 * radians
+    axis = (
+        math.atan2(
+            float(np.sum(weights * np.sin(doubled))), float(np.sum(weights * np.cos(doubled)))
+        )
+        / 2.0
+    )
+    return float(math.degrees(axis) % 180.0)
+
+
+def _old_table_axis(bearings):
+    doubled = np.radians(2.0 * np.asarray(bearings, float))
+    return float(np.degrees(np.arctan2(np.sin(doubled).sum(), np.cos(doubled).sum())) / 2 % 180)
+
+
+def test_every_line_axis_is_the_one_axial_mean_and_unchanged_bit_for_bit():
+    """GEO-08: the survey lines', the heading compensation's, the flight axis's and the table's
+    axial means were four copies of the doubled-angle mean. They now call
+    ``orientation_statistics.axial_mean`` and give the same bits as before on any lines; where
+    the directions cancel exactly there is no axis, and each refuses to make one up."""
+
+    from mining_pipeline.core.magnetics import heading_compensation, processing
+    from mining_pipeline.products import table1
+
+    rng = np.random.default_rng(11)
+    for _ in range(3000):
+        n = int(rng.integers(1, 40))
+        azimuths = rng.uniform(0.0, 360.0, n)
+        lengths = rng.uniform(1.0, 5000.0, n)
+        lines = pd.DataFrame({"azimuth_deg": azimuths, "length_m": lengths})
+        assert survey_lines.dominant_axis(lines) == _old_dominant_axis(azimuths, lengths)
+        assert heading_compensation._axis_deg(azimuths, lengths) == _old_heading_axis(
+            azimuths, lengths
+        )
+        radians = np.radians(azimuths) - np.pi
+        assert processing._flight_axis(radians, lengths) == _old_survey_axis(radians, lengths)
+        assert table1._mean_axis(list(azimuths)) == _old_table_axis(azimuths)
+    crossed = pd.DataFrame({"azimuth_deg": [0.0, 90.0, 180.0], "length_m": [100.0, 200.0, 100.0]})
+    with pytest.raises(ValueError, match="cancel"):
+        survey_lines.dominant_axis(crossed)
+    with pytest.raises(ValueError, match="cancel"):
+        heading_compensation._axis_deg(np.array([45.0, 135.0]), np.array([3.0, 3.0]))
+    with pytest.raises(processing.MagneticProcessingError, match="cancel"):
+        processing._flight_axis(np.array([0.0, np.pi / 2]), np.array([1.0, 1.0]))
+    assert table1._axis_words(table1._mean_axis([10.0, 100.0])) == "no common axis"
+
+
 def test_axial_angles_cluster_by_gap_and_join_across_north():
     clusters = survey_lines.cluster_axial_angles(np.array([8.0, 12.0, 190.0, 98.0, 102.0, 280.0]))
     np.testing.assert_allclose(clusters, [10.0, 100.0])
