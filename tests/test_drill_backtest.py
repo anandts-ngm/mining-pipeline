@@ -313,6 +313,106 @@ def test_overlapping_intervals_of_two_analysis_sources_count_once():
     assert longer.mineralised_m == 0.0 and longer.measured_m == 12.0
 
 
+def _two_cell_model(cell_zero_target: bool, cell_zero_class: int = 0):
+    from types import SimpleNamespace
+
+    # Two realisations alike: cell 1 is target and of class 1; cell 0 is unrelated ground.
+    target = np.array([[cell_zero_target, True]] * 2)
+    return SimpleNamespace(
+        count=2,
+        target=target,
+        classes=np.array([[cell_zero_class, 1]]),
+        geology_index=np.array([0, 0]),
+        class_names=("granite", "skarn"),
+        weights=np.array([0.5, 0.5]),
+    )
+
+
+@pytest.mark.parametrize("cell_zero_target", [False, True])
+def test_a_draw_outside_the_grid_is_no_target_and_no_class_whatever_cell_zero_holds(
+    cell_zero_target,
+):
+    # Audit VAL-03: bin 0 has one draw inside (the target cell) and one outside; bin 1 has both
+    # outside; bin 2 both inside.
+    from mining_pipeline.core.drilling.backtest import path_forecast
+    from mining_pipeline.core.drilling.target_test import HeldOutHole
+
+    cells = np.array([[1, -1, 1], [-1, -1, 1]])
+    model = _two_cell_model(cell_zero_target, cell_zero_class=0)
+    target, classes, inside = path_forecast(model, cells)
+    assert target.tolist() == [0.5, 0.0, 1.0]
+    assert inside.tolist() == [0.5, 0.0, 1.0]
+    # A bin wholly outside the grid has no class at all, so the blind test counts it outside.
+    assert classes[1].tolist() == [0.0, 0.0]
+    assert classes[0].tolist() == [0.0, 0.5] and classes[2].tolist() == [0.0, 1.0]
+    # The falsification test reads the same draws alike.
+    held = HeldOutHole.predicted(
+        model, cells, [1.0, 0.0, 1.0], hole_id="H", test="blind", outside_is_barren=True
+    )
+    assert held is not None
+    assert held.target_fraction.tolist() == pytest.approx(target.tolist())
+
+
+def test_metres_past_the_end_of_a_hole_are_not_measured(tmp_path):
+    # Audit VAL-04: a hole drilled to 10 m whose last nominal 4 m composite runs to 12 m.
+    composites = pd.DataFrame(
+        {
+            "hole_id": "A",
+            "element": "Ag",
+            "from_m": [0.0, 4.0, 8.0],
+            "to_m": [4.0, 8.0, 12.0],
+            "value": [1.0, 1.0, 50.0],
+            "reliability": 0.7,
+            "source": "assay",
+            "censored": 0.0,
+            "censored_bound": 0.0,
+        }
+    )
+    elements = {"Ag": {"threshold": 10.0, "width_log10": 0.25}}
+    found = hole_outcomes(composites, elements, 0.5, lengths={"A": 10.0}).loc["A"]
+    assert found.measured_m == pytest.approx(10.0)
+    assert found.mineralised_m == pytest.approx(2.0)
+    # An exactly full last composite keeps its length.
+    found = hole_outcomes(composites, elements, 0.5, lengths={"A": 12.0}).loc["A"]
+    assert found.measured_m == pytest.approx(12.0) and found.mineralised_m == pytest.approx(4.0)
+
+
+def test_a_hole_counts_as_barren_only_where_no_unjudged_stretch_could_hold_the_intersection():
+    # Audit VAL-01, with a 10 m intersection required and every hole drilled to 40 m (H1 100 m).
+    def stretch(hole, start, stop, value):
+        return [{"hole_id": hole, "element": "Ag", "from_m": a, "to_m": a + 4.0, "value": value,
+                 "reliability": 0.7, "source": "core pXRF", "censored": 0.0,
+                 "censored_bound": 0.0} for a in np.arange(start, stop, 4.0)]  # fmt: skip
+
+    rows = (
+        stretch("H1", 0, 4, 50.0)  # one high sample, the rest of the hole unmeasured
+        + stretch("H2", 0, 8, 1.0) + stretch("H2", 20, 28, 1.0)  # two barren 8 m runs
+        + stretch("H3", 0, 40, 1.0)  # judged barren throughout
+        + stretch("H4", 0, 12, 50.0) + stretch("H4", 12, 40, 1.0)  # a positive
+        + stretch("H5", 0, 20, 1.0) + stretch("H5", 20, 24, 50.0) + stretch("H5", 24, 36, 1.0)
+    )  # fmt: skip
+    composites = pd.DataFrame(rows)
+    elements = {"Ag": {"threshold": 10.0, "width_log10": 0.25}}
+    lengths = {"H1": 100.0, "H2": 40.0, "H3": 40.0, "H4": 40.0, "H5": 40.0}
+    found = hole_outcomes(composites, elements, 0.5, minimum_intersection_m=10.0, lengths=lengths)
+    assert found.outcome.to_dict() == {
+        "H1": "inconclusive",
+        "H2": "inconclusive",
+        "H3": "supported negative",
+        "H4": "mineralised",
+        "H5": "supported negative",
+    }
+    assert found.loc["H2"].longest_measured_m == 8.0 and found.loc["H2"].longest_possible_m == 12.0
+    assert found.loc["H1"].longest_possible_m == 100.0
+    assert found.loc["H5"].longest_possible_m == 4.0
+    assert set(found.outcome_sources) == {"core pXRF"}
+    # Without a required length any unjudged stretch could hold a mineralised interval.
+    plain = hole_outcomes(composites, elements, 0.5, lengths=lengths)
+    assert plain.loc["H3"].outcome == "supported negative"
+    assert plain.loc["H5"].outcome == "mineralised"
+    assert plain.loc["H2"].outcome == "inconclusive"
+
+
 # --------------------------------------------------------------------------- in the run
 
 # Holes H3 and H4 start in the vein where it reaches the ground, about 410 m east; H1 and H2,
@@ -321,15 +421,18 @@ DRILLED = {"H1": (655.0, 300.0), "H2": (655.0, 600.0), "H3": (410.0, 300.0), "H4
 SATELLITE = {"reliability": 0.6, "fit_prior_count": 5, "decay_lengths_m": [100.0]}
 
 
-def _blind_run(tmp_path, east, *, level=None, backtest=True):
+def _blind_run(tmp_path, east, *, level=None, backtest=True, settings=None, keep=None):
     from mining_pipeline.core.drilling.hole_evidence import CLASS_COLUMNS, class_rules
     from mining_pipeline.engine.workflows import drill_holdout
     from tests.test_grade_model import _evidence
     from tests.test_satellite_source import SOURCES, _anomalous_above, _context, _shared
 
     # One loggable class, which the one geological model puts everywhere; no hole is logged.
+    found = _evidence(DRILLED)
+    if keep is not None:
+        found = dataclasses.replace(found, composites=found.composites[keep(found.composites)])
     evidence = dataclasses.replace(
-        _evidence(DRILLED),
+        found,
         classes=pd.DataFrame(columns=CLASS_COLUMNS),
         rules=class_rules([{"name": "granite"}]),
     )
@@ -342,7 +445,7 @@ def _blind_run(tmp_path, east, *, level=None, backtest=True):
             "blind_together": True,
             "realisations": 8,
             "bin_m": 10.0,
-            **({"backtest": {"shuffles": 500}} if backtest else {}),
+            **({"backtest": {"shuffles": 500, **(settings or {})}} if backtest else {}),
         }
     )
     if level is not None:
@@ -374,6 +477,34 @@ def test_a_blind_together_run_back_tests_its_holes(tmp_path):
     ctx, _ = _blind_run(tmp_path / "beside_it", 655.0)
     order = pd.read_csv(ctx.output / "07_holdout" / "Backtest_Order.csv")
     assert sorted(order.model_rank[order.mineralised]) == [3, 4]
+
+
+def test_a_back_test_names_the_holes_whose_barren_result_is_not_supported(tmp_path):
+    # Audit VAL-01: H2 (barren, beside the vein) keeps only its first 8 m of analyses.
+    def keep(composites):
+        return (composites.hole_id != "H2") | (composites.to_m <= 8.0)
+
+    settings = {"minimum_intersection_m": 10.0}
+    ctx, _ = _blind_run(tmp_path / "measured", 410.0, settings=settings, keep=keep)
+    out = ctx.output / "07_holdout"
+    summary = json.loads((out / "Backtest_Summary.json").read_text(encoding="utf-8"))
+    order = pd.read_csv(out / "Backtest_Order.csv").set_index("hole_id")
+    # The method of record keeps it as barren and says the barren result is not supported.
+    assert "H2" in summary["back_tested"] and summary["inconclusive"] == ["H2"]
+    assert order.loc["H2", "outcome"] == "inconclusive"
+    assert order.loc["H2", "longest_measured_m"] == 8.0
+    assert order.loc["H1", "outcome"] == "supported negative"
+    assert summary["outcome_sources"]["H1"] == "assay"
+    assert any("not enough judged core" in note or "without enough judged core" in note
+               for note in ctx.notes)  # fmt: skip
+    # Supported negatives only: H2 leaves the orders and is named.
+    ctx, _ = _blind_run(
+        tmp_path / "supported", 410.0, settings={**settings, "negatives": "supported"}, keep=keep
+    )
+    summary = json.loads(
+        (ctx.output / "07_holdout" / "Backtest_Summary.json").read_text(encoding="utf-8")
+    )
+    assert "H2" not in summary["back_tested"] and summary["without_known_result"] == ["H2"]
 
 
 def test_the_blind_tests_score_at_the_declared_outcome_level(tmp_path):

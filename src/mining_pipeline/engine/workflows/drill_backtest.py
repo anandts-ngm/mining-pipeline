@@ -165,9 +165,19 @@ def backtest(
         ctx.spec["targets"]["sources"]["downhole"]["elements"],
         level,
         minimum_intersection_m=settings.minimum_intersection_m,
+        lengths={path.hole_id: float(path.length_m) for path in paths},
     )
-    known = [path for path in paths if outcomes.measured_m.get(path.hole_id, 0.0) > 0]
-    left_out = [path.hole_id for path in paths if outcomes.measured_m.get(path.hole_id, 0.0) <= 0]
+    outcome = outcomes.outcome.to_dict()
+    entering = ("mineralised", "supported negative")
+    inconclusive = [path.hole_id for path in paths if outcome.get(path.hole_id) == "inconclusive"]
+    if settings.negatives == "supported":
+        known = [path for path in paths if outcome.get(path.hole_id) in entering]
+        left_out = [path.hole_id for path in paths if outcome.get(path.hole_id) not in entering]
+    else:
+        known = [path for path in paths if outcomes.measured_m.get(path.hole_id, 0.0) > 0]
+        left_out = [
+            path.hole_id for path in paths if outcomes.measured_m.get(path.hole_id, 0.0) <= 0
+        ]
     if not known:
         ctx.notes.append(
             f"Back-test: none of the {len(paths)} blind holes has an analysis that decides the "
@@ -231,6 +241,10 @@ def backtest(
         date_source=lambda frame: [dates.get(hole, (None, ""))[1] for hole in frame.hole_id],
         longest_intersection_m=lambda frame: frame.hole_id.map(outcomes.longest_intersection_m),
         measured_m=lambda frame: frame.hole_id.map(outcomes.measured_m),
+        longest_measured_m=lambda frame: frame.hole_id.map(outcomes.longest_measured_m),
+        longest_possible_m=lambda frame: frame.hole_id.map(outcomes.longest_possible_m),
+        outcome=lambda frame: frame.hole_id.map(outcomes.outcome),
+        outcome_sources=lambda frame: frame.hole_id.map(outcomes.outcome_sources),
     )
     table.to_csv(out / ORDER_FILE, index=False)
     result.curves.to_csv(out / CURVES_FILE, index=False)
@@ -238,6 +252,11 @@ def backtest(
         **result.summary,
         "back_tested": ids,
         "without_known_result": left_out,
+        "negatives": _negatives_words(settings),
+        "inconclusive": inconclusive,
+        "outcome_sources": {
+            hole: outcomes.outcome_sources.get(hole, "") for hole in names if hole in outcomes.index
+        },
         "settings": settings.model_dump(),
         "minimum_target_m": float(search.minimum_target_m),
         "outcome_level": level,
@@ -263,7 +282,17 @@ def backtest(
     write_json(out / SUMMARY_FILE, summary)
     note = "Back-test: " + " ".join(summary["sentences"])
     if left_out:
-        note += f" Left out for want of a decided analysis: {', '.join(left_out)}."
+        why = (
+            "for want of a supported result"
+            if settings.negatives == "supported"
+            else "for want of a decided analysis"
+        )
+        note += f" Left out {why}: {', '.join(left_out)}."
+    if inconclusive and settings.negatives == "measured":
+        note += (
+            f" Counted barren without enough judged core to exclude the intersection: "
+            f"{', '.join(inconclusive)}."
+        )
     ctx.notes.append(note)
     return {"file": SUMMARY_FILE, "sentences": summary["sentences"]}
 
@@ -333,17 +362,18 @@ def plan_backtest(
         depths, paths = deviated_paths(row, search, rng=rng)
         plan_cells.append(grid_cell_index(grid, paths.reshape(-1, 3)).reshape(draws, len(depths)))
     composites = holes.composites[holes.composites.hole_id.isin(list(drilled))]
+    lengths = {
+        record["position"].hole_id: float(record["position"].length_m) for record in holes.records
+    }
     intersections = mineralised_intersections(
         composites,
         ctx.spec["targets"]["sources"]["downhole"]["elements"],
         outcome_level(ctx.spec["targets"]),
         minimum_intersection_m=settings.minimum_intersection_m,
+        lengths=lengths,
     )
     intersection_cells = _intersection_cells(ctx, holes, intersections, draws)
     found = found_by_plan(plan_cells, intersection_cells, grid.shape, settings.plan_reach_cells)
-    lengths = {
-        record["position"].hole_id: float(record["position"].length_m) for record in holes.records
-    }
     result = plan_measures(
         found,
         intersections,
@@ -485,6 +515,20 @@ def _mineralised_words(level: float, minimum_m: float) -> str:
     return (
         f"A hole counts as mineralised where {where} reaches the specification's follow-up "
         f"level (favour {level:g} of its strongest target metal)."
+    )
+
+
+def _negatives_words(settings: BacktestSettings) -> str:
+    if settings.negatives == "supported":
+        return (
+            "A hole without an intersection counts as barren only where no stretch of its "
+            "unmeasured, open and mineralised metres together, to its drilled length, is as long "
+            "as the required intersection; the others are inconclusive and left out."
+        )
+    return (
+        "A hole without an intersection counts as barren wherever any of it was measured, "
+        "whatever its unmeasured stretches could hold; the holes for which that is not "
+        "supported are listed as inconclusive."
     )
 
 

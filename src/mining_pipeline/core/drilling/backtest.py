@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -52,11 +52,14 @@ __all__ = [
     "BacktestSettings",
     "DrilledHoles",
     "HolePath",
+    "OUTCOMES",
     "drilled_order",
     "hole_outcomes",
+    "masked_draws",
     "masked_log_likelihood",
     "mineralised_intersections",
     "ordered_measures",
+    "path_forecast",
     "path_reading",
     "plain_sentences",
     "realisation_paths",
@@ -131,6 +134,13 @@ class BacktestSettings(BaseModel):
     # instead (``designs.search.minimum_target_m``, say, the length the designs call a hit),
     # and only the metres of such intersections count.
     minimum_intersection_m: float = Field(default=0.0, ge=0.0)
+    # Which holes without such an intersection enter the orders as barren: every hole with a
+    # measured metre ("measured", the method of record), or only a supported negative of
+    # :func:`hole_outcomes` ("supported"), the inconclusive ones left out and named. The
+    # processing standard gives the choice with its reason.
+    negatives: Literal["measured", "supported"] = Field(
+        default_factory=lambda: _standard_backtest("negatives")
+    )
     basis: str = ""
 
 
@@ -191,12 +201,20 @@ class DrilledHoles:
         )
 
 
+#: What a hole's result is (:func:`hole_outcomes`'s ``outcome``): an intersection of the
+#: required length is known; none can be where no stretch of that length is left unmeasured or
+#: open beside or between the barren ones; otherwise either is possible, and the hole is
+#: inconclusive. A hole with nothing measured has no result.
+OUTCOMES = ("mineralised", "supported negative", "inconclusive", "no result")
+
+
 def hole_outcomes(
     composites: pd.DataFrame,
     elements: dict[str, Any],
     level: float,
     *,
     minimum_intersection_m: float = 0.0,
+    lengths: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     """Each hole's result, by hole: the metres its analyses put at the outcome ``level`` in
     intersections of at least ``minimum_intersection_m`` (``mineralised_m``), its longest
@@ -207,33 +225,100 @@ def hole_outcomes(
     follow-up level (``evidence_sources.outcome_level``), as the calibration and the blind
     tests count it; one whose readings below detection leave it open is neither. An
     intersection is a run of mineralised intervals with no gap between them; intervals of
-    several analysis sources that overlap count once.
+    several analysis sources that overlap count once. ``lengths`` gives each hole's drilled
+    length: a composite's nominal span may reach past the end of its hole, but no metre
+    beyond it is measured, so every span is cut there.
+
+    Beside the result, what it rests on: the longest stretch whose outcome is known without a
+    break (``longest_measured_m``), the longest stretch that could still hold an intersection,
+    its mineralised, open and unmeasured metres together, the latter counted to the hole's end
+    where its length is given (``longest_possible_m``), what that makes the hole
+    (``outcome``, :data:`OUTCOMES`) and the analysis sources its known intervals come from
+    (``outcome_sources``). A hole with no intersection can count as barren only where no
+    stretch as long as the minimum is left that an analysis did not judge barren; without a
+    minimum, any such stretch leaves it inconclusive.
     """
 
-    from mining_pipeline.core.drilling.drillholes import intersections
+    from mining_pipeline.core.drilling.drillholes import (
+        OVERLAP_TOLERANCE_M,
+        intersections,
+        merged_spans,
+    )
 
-    columns = ["hole_id", "mineralised_m", "longest_intersection_m", "measured_m"]
+    columns = [
+        "hole_id",
+        "mineralised_m",
+        "longest_intersection_m",
+        "measured_m",
+        "longest_measured_m",
+        "longest_possible_m",
+        "outcome",
+        "outcome_sources",
+    ]
     rows = []
-    for hole, mineralised, measured in _outcome_spans(composites, elements, level):
+    for hole, mineralised, measured, sources in _outcome_spans(
+        composites, elements, level, lengths
+    ):
+        end = (lengths or {}).get(hole, max((stop for _, stop in measured), default=0.0))
+        unjudged = _gaps(measured, end)
+        possible = merged_spans([*mineralised, *unjudged])
+        found = sum(
+            stop - start for start, stop in intersections(mineralised, minimum_intersection_m)
+        )
+        longest_possible = max((stop - start for start, stop in possible), default=0.0)
+        if not measured:
+            outcome = OUTCOMES[3]
+        elif found > 0:
+            outcome = OUTCOMES[0]
+        elif (
+            longest_possible < minimum_intersection_m - OVERLAP_TOLERANCE_M
+            if minimum_intersection_m > 0
+            else not unjudged
+        ):
+            outcome = OUTCOMES[1]
+        else:
+            outcome = OUTCOMES[2]
         rows.append(
             {
                 "hole_id": hole,
-                "mineralised_m": sum(
-                    stop - start
-                    for start, stop in intersections(mineralised, minimum_intersection_m)
-                ),
+                "mineralised_m": found,
                 "longest_intersection_m": max(
                     (stop - start for start, stop in mineralised), default=0.0
                 ),
                 "measured_m": sum(stop - start for start, stop in measured),
+                "longest_measured_m": max((stop - start for start, stop in measured), default=0.0),
+                "longest_possible_m": longest_possible,
+                "outcome": outcome,
+                "outcome_sources": "; ".join(sources),
             }
         )
     return pd.DataFrame(rows, columns=columns).set_index("hole_id")
 
 
-def _outcome_spans(composites: pd.DataFrame, elements: dict[str, Any], level: float):
+def _gaps(spans: list[tuple[float, float]], end: float) -> list[tuple[float, float]]:
+    """The stretches from the collar to ``end`` that ``spans`` (merged, in order) leave."""
+
+    from mining_pipeline.core.drilling.drillholes import OVERLAP_TOLERANCE_M
+
+    found, reached = [], 0.0
+    for start, stop in spans:
+        if start - reached > OVERLAP_TOLERANCE_M:
+            found.append((reached, start))
+        reached = max(reached, stop)
+    if end - reached > OVERLAP_TOLERANCE_M:
+        found.append((reached, end))
+    return found
+
+
+def _outcome_spans(
+    composites: pd.DataFrame,
+    elements: dict[str, Any],
+    level: float,
+    lengths: dict[str, float] | None = None,
+):
     """Per hole: its mineralised intersections and the stretches whose outcome is known, each a
-    list of merged (from, to) spans, as :func:`hole_outcomes` counts them."""
+    list of merged (from, to) spans cut at the hole's drilled length where ``lengths`` gives it,
+    and the analysis sources of its known intervals, as :func:`hole_outcomes` counts them."""
 
     from mining_pipeline.core.drilling.drillholes import merged_spans
     from mining_pipeline.core.interpretation.evidence_sources import downhole_favour, outcome_known
@@ -242,10 +327,32 @@ def _outcome_spans(composites: pd.DataFrame, elements: dict[str, Any], level: fl
     if not len(intervals):
         return
     intervals = intervals.assign(known=outcome_known(intervals, level))
+    read = composites[composites["element"].isin(list(elements))] if len(composites) else composites
     for hole, block in intervals.groupby("hole_id"):
         spans = block[["from_m", "to_m"]].to_numpy(float)
+        if lengths is not None and str(hole) in lengths:
+            spans = np.minimum(spans, float(lengths[str(hole)]))
         known = block.known.to_numpy(float)
-        yield str(hole), merged_spans(spans[known == 1.0]), merged_spans(spans[np.isfinite(known)])
+        decided = np.isfinite(known)
+        # An interval's favour is read from the composites of its hole and span
+        # (``downhole_favour``), so those of the decided spans are what decided the hole.
+        own = read[read["hole_id"] == hole]
+        keys = set(map(tuple, block[["from_m", "to_m"]].to_numpy(float)[decided].tolist()))
+        sources = sorted(
+            {
+                str(source)
+                for source, start, stop in own[["source", "from_m", "to_m"]].itertuples(index=False)
+                if (float(start), float(stop)) in keys
+            }
+            if "source" in own
+            else ()
+        )
+        yield (
+            str(hole),
+            merged_spans(spans[known == 1.0]),
+            merged_spans(spans[decided]),
+            sources,
+        )
 
 
 def mineralised_intersections(
@@ -254,42 +361,81 @@ def mineralised_intersections(
     level: float,
     *,
     minimum_intersection_m: float = 0.0,
+    lengths: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     """Every mineralised intersection of the holes, as :func:`hole_outcomes` counts their metres:
-    each run of intervals at the outcome ``level`` at least ``minimum_intersection_m`` long, with
-    its ``hole_id``, ``from_m``, ``to_m`` and ``length_m``."""
+    each run of intervals at the outcome ``level`` at least ``minimum_intersection_m`` long, cut
+    at the hole's drilled length where ``lengths`` gives it, with its ``hole_id``, ``from_m``,
+    ``to_m`` and ``length_m``."""
 
     from mining_pipeline.core.drilling.drillholes import intersections
 
     rows = [
         {"hole_id": hole, "from_m": start, "to_m": stop, "length_m": stop - start}
-        for hole, mineralised, _ in _outcome_spans(composites, elements, level)
+        for hole, mineralised, _, _ in _outcome_spans(composites, elements, level, lengths)
         for start, stop in intersections(mineralised, minimum_intersection_m)
     ]
     return pd.DataFrame(rows, columns=["hole_id", "from_m", "to_m", "length_m"])
 
 
-def realisation_paths(model, path: HolePath) -> tuple[np.ndarray, np.ndarray, float]:
-    """Every realisation's target flag and class category along a hole's position draws, (R, D,
-    B) each, and the mean combined belief along the hole.
+def masked_draws(model, cells) -> tuple[np.ndarray, np.ndarray]:
+    """Every realisation's target flag and class category at each of ``cells`` (grid cells,
+    -1 outside the grid), (R, *cells.shape) each.
 
-    A cell outside the grid, or one the geological model gives no class, is the category
-    outside the model (``len(model.class_names)``), as the designs code it
-    (``planning.evaluate_path``), and no target. The belief is the length-weighted mean over
-    the draws inside the grid; a hole wholly outside it has none.
+    A draw outside the grid reads no cell: it is no target and the category outside the model
+    (``len(model.class_names)``), as is a cell the geological model gives no class, as the
+    designs code it (``planning.evaluate_path``). The draw is never read at a stand-in cell, so
+    what lies at any one cell of the grid cannot reach a draw outside it.
     """
 
-    cells = np.asarray(path.cells)
+    cells = np.asarray(cells)
     inside = cells >= 0
     safe = np.where(inside, cells, 0).ravel()
     count = int(model.count)
     flags = np.asarray(model.target[:, safe]).reshape(count, *cells.shape) & inside[None]
     unit = np.asarray(model.classes[:, safe])[model.geology_index].reshape(count, *cells.shape)
     categories = np.where(inside[None] & (unit >= 0), unit, len(model.class_names))
+    return flags, categories.astype(np.int16)
+
+
+def path_forecast(model, cells) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A hole's forecast per bin from its position draws ``cells`` (D, B): the weighted share of
+    the realisations' targets over all the draws (a draw outside the grid counting as no
+    target, as the back-test and ``target_test.HeldOutHole.predicted`` count it), each class's
+    weighted share of the draws (B, classes; a draw outside the model carrying no class, so a
+    bin's class shares sum to the part of it inside the model) and the share of the draws
+    inside the grid. Both forecasts come from :func:`masked_draws`."""
+
+    flags, categories = masked_draws(model, cells)
+    weights = np.asarray(model.weights, dtype=float)
+    bins = flags.shape[2]
+
+    def weighted(shares: np.ndarray) -> np.ndarray:
+        # One dot product per bin, over the realisations, so a bin wholly inside the grid sums
+        # in the order it always has.
+        return np.array([weights @ np.ascontiguousarray(shares[:, b]) for b in range(bins)])
+
+    target = weighted(flags.mean(axis=1))
+    classes = np.stack(
+        [weighted((categories == c).mean(axis=1)) for c in range(len(model.class_names))],
+        axis=1,
+    ).reshape(bins, len(model.class_names))
+    return target, classes, (np.asarray(cells) >= 0).mean(axis=0)
+
+
+def realisation_paths(model, path: HolePath) -> tuple[np.ndarray, np.ndarray, float]:
+    """Every realisation's target flag and class category along a hole's position draws, (R, D,
+    B) each (:func:`masked_draws`), and the mean combined belief along the hole: the
+    length-weighted mean over the draws inside the grid; a hole wholly outside it has none.
+    """
+
+    cells = np.asarray(path.cells)
+    inside = cells >= 0
+    flags, categories = masked_draws(model, cells)
     weight = inside * path.bin_lengths[None, :]
-    belief = np.asarray(model.belief_mean)[safe].reshape(cells.shape)
+    belief = np.asarray(model.belief_mean)[np.where(inside, cells, 0)]
     mean_belief = float((belief * weight).sum() / weight.sum()) if weight.sum() > 0 else 0.0
-    return flags, categories.astype(np.int16), mean_belief
+    return flags, categories, mean_belief
 
 
 def masked_log_likelihood(

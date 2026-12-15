@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.drilling.backtest import HolePath
+from mining_pipeline.core.drilling.backtest import HolePath, path_forecast
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.positions import HolePosition, position_draws
 from mining_pipeline.core.drilling.source_skill import (
@@ -338,7 +338,11 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     (``evidence_sources.outcome_level``), as the calibration counts a mineralised interval.
     Each bin also carries every source's own evidence there, read with the forecast
     (``source_skill.source_evidence``; a draw outside the grid commits nothing, as the target
-    fraction counts it).
+    fraction counts it). The forecast reads every draw through ``backtest.path_forecast``: a
+    draw outside the grid is no target and no class, never the class or target of a stand-in
+    cell, and ``draws_inside_grid`` keeps the share of the draws the forecast rests on. A bin's
+    observed target is read from the analyses sharing a positive length with it, cut at the
+    hole's drilled length (``validation.binned_outcomes``).
     """
 
     from mining_pipeline.core.drilling.validation import (
@@ -362,23 +366,17 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     centres = (edges[:-1] + edges[1:]) / 2
     cells = _path_cells(ctx, position, centres, int(spec["position_draws"]), rng)
     rules = holes.rules
-    forecast_rows = []
-    for b in range(len(centres)):
-        column = cells[:, b]
-        inside = column >= 0
-        safe = np.where(inside, column, 0)
-        target = model.target[:, safe].mean(axis=1) * inside.mean()
-        classes = model.classes[:, safe][model.geology_index]
-        entry = {
+    target, class_shares, inside = path_forecast(model, cells)
+    forecast = pd.DataFrame(
+        {
             "hole_id": hole_id,
-            "from_m": edges[b],
-            "to_m": edges[b + 1],
-            "target_fraction": float(model.weights @ target),
+            "from_m": edges[:-1],
+            "to_m": edges[1:],
+            "target_fraction": target,
+            **{f"class_{rule.name}": class_shares[:, c] for c, rule in enumerate(rules)},
+            "draws_inside_grid": inside,
         }
-        for c, rule in enumerate(rules):
-            entry[f"class_{rule.name}"] = float(model.weights @ (classes == c).mean(axis=1))
-        forecast_rows.append(entry)
-    forecast = pd.DataFrame(forecast_rows)
+    )
     grade = blind.get("grade")
     if grade is not None and grade.models:
         from mining_pipeline.core.drilling.grade_model import path_grades
@@ -406,6 +404,7 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
         outcome_known(analyses, outcome_level(ctx.spec["targets"])),
         centres,
         step=step,
+        end_m=position.length_m,
     )
     class_columns = [f"class_{rule.name}" for rule in rules]
     probabilities = forecast[class_columns].to_numpy(float)
@@ -436,16 +435,19 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
         scores["target_brier"] = float(np.mean((predicted[measured] - truth) ** 2))
         scores["target_brier_climatology"] = float(np.mean((truth.mean() - truth) ** 2))
 
+        # The last bin may reach past the end of the hole; the spans stop where it stops.
+        within = np.minimum(edges, position.length_m)
+
         def spans(flags):
             runs, start = [], None
             for b, flag in enumerate(flags):
                 if flag and start is None:
                     start = b
                 if not flag and start is not None:
-                    runs.append((edges[start], edges[b]))
+                    runs.append((within[start], within[b]))
                     start = None
             if start is not None:
-                runs.append((edges[start], edges[len(flags)]))
+                runs.append((within[start], within[len(flags)]))
             return runs
 
         scores["target_interval_iou"] = interval_iou(
