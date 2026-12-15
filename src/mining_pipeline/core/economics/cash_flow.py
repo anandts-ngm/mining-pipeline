@@ -20,7 +20,7 @@ declared economic inputs (``mine_economics``):
   the net present value is taken at the decision, at the declared real discount rate; the value
   at the start of construction, as studies state it, is that times ``(1 + r)^lead``. A life that
   is not a whole number of years is discounted as an annuity of that length,
-  ``(1 - (1 + r)^-L) / r``, which runs smoothly between the whole years.
+  ``(1 - (1 + r)^-L) / r``, which runs smoothly between the whole years (:func:`annuity`).
 - **Tax.** Each production year's taxable income is its operating cash flow (recovered metal
   after royalty and surtax, less operating cost and sustaining capital, the latter deducted in the
   year it is spent) less the straight-line depreciation of the initial capital over the life,
@@ -53,26 +53,23 @@ IRR_RANGE = (0.0, 10.0)
 _BISECTIONS = 60
 
 
-def annuity(rate, years, *, stable: bool = False) -> np.ndarray:
-    """The value at time 0 of 1 a year paid at the end of each of ``years`` years.
+def annuity(rate, years) -> np.ndarray:
+    """The value at time 0 of 1 a year paid at the end of each of ``years`` years,
+    ``(1 - (1 + r)^-L) / r``, and ``L`` at a rate of zero.
 
-    By default ``(1 - (1 + r)^-L) / r``, and ``L`` where the rate is under 1e-12. Just above that
-    switch the two nearly equal terms cancel, which magnifies rounding by about ``1 / (L r)``: at
-    a rate of 1e-12 a 20-year annuity comes out 9e-5 too large (audit finding NUM-01).
-    ``stable`` evaluates it as ``-expm1(-L log1p(r)) / r``, accurate to rounding at every rate,
-    and ``L`` at zero. It moves the value at ordinary rates in the last bits only, but it is a
-    numerical-method change, so it stays off until the owner approves it.
+    It is evaluated as ``-expm1(-L log1p(r)) / r``, which is accurate to rounding at every rate.
+    Written as the formula reads, the two nearly equal terms cancel at small rates and magnify
+    rounding by about ``1 / (L r)``: a 20-year annuity at a rate of 1e-12 comes out 9e-5 too
+    large (audit finding NUM-01). At ordinary rates the two differ in the last bits only (at most
+    4e-15 relative at 5 to 12 %); this form is the method since the owner's decision of
+    15 December 2026.
     """
 
     rate = np.asarray(rate, dtype=float)
     years = np.asarray(years, dtype=float)
-    if stable:
-        zero = rate == 0.0
-        nonzero = np.where(zero, 1.0, rate)
-        return np.where(zero, years, -np.expm1(-years * np.log1p(nonzero)) / nonzero)
-    flat = np.abs(rate) < 1e-12
-    safe = np.where(flat, 1.0, rate)
-    return np.where(flat, years, (1.0 - (1.0 + safe) ** -years) / safe)
+    zero = rate == 0.0
+    nonzero = np.where(zero, 1.0, rate)
+    return np.where(zero, years, -np.expm1(-years * np.log1p(nonzero)) / nonzero)
 
 
 def present_value(
@@ -84,19 +81,18 @@ def present_value(
     life,
     closure,
     lead_years: float,
-    stable: bool = False,
 ) -> np.ndarray:
     """The value, ``lead_years`` before construction starts, of a mine whose ``capital`` is spent
     evenly over ``construction_years`` years, which then yields ``annual`` a year for ``life``
     years, and whose ``closure`` falls at the end of the life. With no lead it is the value at
-    the start of construction. ``stable`` is :func:`annuity`'s."""
+    the start of construction."""
 
     rate = np.asarray(rate, dtype=float)
     discount = 1.0 / (1.0 + rate)
     built = construction_years
     at_construction = (
-        -np.asarray(capital) / built * annuity(rate, built, stable=stable)
-        + np.asarray(annual) * annuity(rate, life, stable=stable) * discount**built
+        -np.asarray(capital) / built * annuity(rate, built)
+        + np.asarray(annual) * annuity(rate, life) * discount**built
         - np.asarray(closure) * discount ** (built + np.asarray(life))
     )
     return at_construction * discount**lead_years

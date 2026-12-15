@@ -526,30 +526,30 @@ def _annuity_exactly(rate: str, years: str):
 
 
 @pytest.mark.parametrize("years", ["20", "5.5", "0.25", "60"])
-def test_the_stable_annuity_is_exact_on_both_sides_of_zero_and_the_default_is_unchanged(years):
-    """NUM-01: just above its zero-rate switch the default annuity subtracts two nearly equal
-    powers; the stable form, off by default, is accurate to rounding there and everywhere."""
+def test_the_annuity_is_exact_on_both_sides_of_zero_where_the_formula_as_written_is_not(years):
+    """NUM-01: the annuity written as it reads, ``(1 - (1 + r)^-L) / r``, subtracts two nearly
+    equal powers at small rates; the annuity of record (the stable form, the method since the
+    owner's decision of 15 December 2026) is accurate to rounding there and everywhere."""
 
     from mining_pipeline.core.economics.cash_flow import annuity, present_value
 
     for rate in ("0", "1e-300", "1e-15", "1e-12", "1e-9", "1e-6", "0.08", "0.35"):
         exact = _annuity_exactly(rate, years)
-        stable = float(annuity(float(rate), float(years), stable=True))
-        assert stable == pytest.approx(exact, rel=1e-14, abs=0.0)
-    # The default is the formula of record: at a rate of 1e-12 it is 9e-5 too large over
-    # 20 years, and at ordinary rates the two forms agree to rounding.
+        assert float(annuity(float(rate), float(years))) == pytest.approx(exact, rel=1e-14, abs=0)
+    # The counterexample: the formula as written is 9e-5 too large at 1e-12 over 20 years, and
+    # at ordinary rates the two forms agree to rounding.
     if years == "20":
-        assert float(annuity(1e-12, 20.0)) / _annuity_exactly("1e-12", "20") - 1 > 8e-5
-    assert float(annuity(0.08, float(years))) == pytest.approx(
-        float(annuity(0.08, float(years), stable=True)), rel=1e-14
-    )
+        written = (1.0 - (1.0 + 1e-12) ** -20.0) / 1e-12
+        assert written / _annuity_exactly("1e-12", "20") - 1 > 8e-5
+    written = (1.0 - 1.08 ** -float(years)) / 0.08
+    assert float(annuity(0.08, float(years))) == pytest.approx(written, rel=1e-14)
     mine: dict[str, Any] = {
         "capital": 100.0,
         "construction_years": 2,
         "life": float(years),
         "closure": 10.0,
     }
-    dated = present_value(1e-12, annual=30.0, lead_years=0.0, stable=True, **mine)
+    dated = present_value(1e-12, annual=30.0, lead_years=0.0, **mine)
     assert dated == pytest.approx(present_value(0.0, annual=30.0, lead_years=0.0, **mine))
 
 
