@@ -94,7 +94,7 @@ class SurfaceElement(Contract):
 
 #: How an infill's readings are paired with the element population's stations for its
 #: conversion (:func:`calibrated_infill`): every detected reading with its nearest station, the
-#: method of record, or each station once, with the reading of its own sample where one lies
+#: method of record before 15 December 2026, or each station once, with the reading of its own sample where one lies
 #: within the pair distance and otherwise with its nearest reading (audit CHEM-13).
 INFILL_PAIRS = ("every_reading", "one_per_station")
 
@@ -111,7 +111,7 @@ class SurfaceSpec(Contract):
     max_distance_m: float = Field(gt=0)
     variogram: Kind
     support_relative_variance: float = Field(gt=0)
-    infill_pairs: Literal["every_reading", "one_per_station"] = "every_reading"
+    infill_pairs: Literal["every_reading", "one_per_station"] = "one_per_station"
     basis: str | None = None
 
     @model_validator(mode="before")
@@ -416,7 +416,7 @@ def _assay_population(declared: SurfacePopulation, elements: list[str], resolve)
 
 
 def calibrated_infill(
-    stations: pd.DataFrame, fills, *, pairing: str = "every_reading"
+    stations: pd.DataFrame, fills, *, pairing: str = "one_per_station"
 ) -> dict[str, Any]:
     """pXRF readings converted to an element population's scale where it took no sample.
 
@@ -425,11 +425,11 @@ def calibrated_infill(
     order. Only detected readings are converted: a pXRF result below detection carries no limit
     here, so it could lie on either side of the fence.
 
-    With ``pairing`` ``every_reading`` (:data:`INFILL_PAIRS`, the method of record) a reading is
-    paired with the nearest station with a detected value within ``pair_distance_m``: a
-    neighbour on the ground, which may or may not be the same sample, and a station near several
-    readings is paired with each. With ``one_per_station`` (:func:`_one_per_station`) each
-    station is paired once, with the reading of its own sample where one lies within the
+    With ``pairing`` ``every_reading`` (:data:`INFILL_PAIRS`) a reading is paired with the
+    nearest station with a detected value within ``pair_distance_m``: a neighbour on the ground,
+    which may or may not be the same sample, and a station near several readings is paired with
+    each. With ``one_per_station`` (:func:`_one_per_station`, the processing standard's since 15
+    December 2026) each station is paired once, with the reading of its own sample where one lies within the
     distance and otherwise with the nearest reading whose own nearest station it is, so every
     pair is a separate comparison and the minimum counts independent stations. Each pair says
     whether the two ids name the same sample (``same_sample``, by ``sample_ids.normalise``) and

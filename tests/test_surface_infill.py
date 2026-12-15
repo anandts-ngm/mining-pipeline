@@ -105,7 +105,7 @@ def test_a_pair_by_distance_says_whether_it_is_the_same_sample_and_whether_its_s
     ids = [f"nk26-{k:03d}ss" for k in range(12)] + ["NK26-900SS"]
     ids[5] = "NK26-311SS"
     readings = _observations(readings_xy, np.linspace(40.0, 160.0, 13), ids)
-    infill = calibrated_infill(stations, [(_fill("first"), readings)])
+    infill = calibrated_infill(stations, [(_fill("first"), readings)], pairing="every_reading")
     pairs = infill["pairs"].set_index("sample_id")
     assert pairs.same_sample["nk26-000ss"] and not pairs.same_sample["NK26-311SS"]
     assert not pairs.same_sample["NK26-900SS"]
@@ -157,7 +157,7 @@ def test_one_pair_per_station_takes_its_own_sample_first_then_its_nearest_readin
 
     stations, readings = _station_case()
     fill = _fill("first", minimum_pairs=2)
-    plain = calibrated_infill(stations, [(fill, readings)])
+    plain = calibrated_infill(stations, [(fill, readings)], pairing="every_reading")
     by_station = calibrated_infill(stations, [(fill, readings)], pairing="one_per_station")
     every = plain["pairs"].groupby("station_id").sample_id.apply(list).to_dict()
     assert every["NK26-000SS"] == ["NK26-000SS", "NK26-100SS", "NK26-101SS"]
@@ -207,13 +207,14 @@ def test_the_minimum_counts_independent_stations_when_one_pair_per_station_is_ta
     near = [(x + 1.0, y) for x, y in laboratory_xy] + [(x, y + 1.0) for x, y in laboratory_xy]
     readings = _observations(near, np.linspace(20.0, 200.0, 20), [f"P{k}" for k in range(20)])
     fill = _fill("first", minimum_pairs=12)
-    assert calibrated_infill(stations, [(fill, readings)])["records"][0]["pairs"] == 20
+    plain = calibrated_infill(stations, [(fill, readings)], pairing="every_reading")
+    assert plain["records"][0]["pairs"] == 20
     with pytest.raises(ValueError, match="10 paired samples, fewer than the 12"):
-        calibrated_infill(stations, [(fill, readings)], pairing="one_per_station")
+        calibrated_infill(stations, [(fill, readings)])
     with pytest.raises(ValueError, match="pairs its readings by one of"):
         calibrated_infill(stations, [(fill, readings)], pairing="nearest")
     block = _block({"pxrf": [_fill("pxrf").model_dump()]})
-    assert SurfaceSpec.model_validate(block).infill_pairs == "every_reading"
+    assert SurfaceSpec.model_validate(block).infill_pairs == "one_per_station"
     with pytest.raises(ValidationError):
         SurfaceSpec.model_validate({**block, "infill_pairs": "nearest"})
 
