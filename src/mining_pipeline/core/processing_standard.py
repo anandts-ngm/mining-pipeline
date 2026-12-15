@@ -16,7 +16,8 @@ path under ``area``, outside the sections a config is laid over. A value without
 source says so: its reason begins "Judgement:". The pXRF laboratory gate is read by the code
 that applies it, the rules by which grids are drawn between their cell centres
 (``map_display``, a specification and its basis as an operation's section) by the code that
-draws them, and ``pending`` holds values decided for operations that do not read them yet, laid
+draws them, the ``structure_declaration`` section under every licence's structure declaration
+(``structures.load``), and ``pending`` holds values decided for operations that do not read them yet, laid
 under nothing.
 """
 
@@ -35,6 +36,7 @@ from mining_pipeline.strict_json import load_json
 __all__ = [
     "EXCEPTIONS",
     "STANDARD_FILE",
+    "STRUCTURE_DECLARATION",
     "lay_standard",
     "operation_standard",
     "processing_standard",
@@ -46,6 +48,8 @@ __all__ = [
 STANDARD_FILE = "processing_standard.json"
 #: The section of the rules by which grids are drawn between their cell centres.
 MAP_DISPLAY = "map_display"
+#: The section laid under every licence's structure declaration (``structures.load``).
+STRUCTURE_DECLARATION = "structure_declaration"
 #: Where a licence config, a native specification or an invocation names the standard values
 #: it changes, each by its dotted path, with the reason.
 EXCEPTIONS = "standard_exceptions"
@@ -73,10 +77,11 @@ def processing_standard() -> dict[str, Any]:
         raise ValueError(f"{STANDARD_FILE}: operations must map operation ids to sections")
     for operation, section in operations.items():
         _check_section(operation, section)
-    # How grids are drawn between their cell centres: read by the code that draws
-    # them (``products.between_centres``), laid under nothing.
-    if MAP_DISPLAY in document:
-        _check_section(MAP_DISPLAY, document[MAP_DISPLAY])
+    # How grids are drawn between their cell centres, read by the code that draws them
+    # (``products.between_centres``), and the rules laid under every structure declaration.
+    for name in (MAP_DISPLAY, STRUCTURE_DECLARATION):
+        if name in document:
+            _check_section(name, document[name])
     # Values decided for an operation that does not read them yet: checked alike, laid under
     # nothing until the operation adopts them and they move to ``operations``.
     pending = document.get("pending", {})

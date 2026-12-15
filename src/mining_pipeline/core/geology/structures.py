@@ -30,6 +30,13 @@ a type (:data:`BLANK`), so an attitude whose source does not say what it is can 
 ``undifferentiated``. Every kept row keeps its source file, layer, row, identifier and the
 values as recorded.
 
+A field record synced twice with different edits and the same edit time keeps both versions
+(``field_mapping._deduplicate``). Versions that agree on the type and the attitude are one
+pole. Versions that differ give a pole each under the method of record; under the declaration's
+``attitude_versions`` ``withheld`` (laid from the processing standard, :func:`load`; audit
+STR-01, a change of method the owner has not approved) they give none, set aside until a
+geologist's adjudication (:class:`Adjudication`) names the version that holds.
+
 A trace layer (:class:`TraceLayer`) is a line layer of mapped structures (faults, veins,
 contacts, dykes, bedding form lines), each with its declared type.
 
@@ -67,6 +74,7 @@ from mining_pipeline.core.geology.trench_logs import TrenchLogSource
 
 __all__ = [
     "FABRIC_TYPES",
+    "Adjudication",
     "TYPES",
     "MeasurementLayer",
     "Measurements",
@@ -99,6 +107,11 @@ MEASUREMENT_COLUMNS = (
 BLANK = ""
 #: How a row's correction is recorded where its dip and strike were entered in each other's fields.
 SWAPPED = "dip and strike fields swapped on entry"
+#: The check of a version of a field record withheld because its versions differ.
+VERSIONS_DIFFER = "versions of one record differ in type or attitude"
+#: How close an adjudication's dip direction and dip must lie to a version's, in degrees; the
+#: readings are kept to two decimals.
+ADJUDICATION_TOLERANCE_DEG = 0.01
 SET_ASIDE_COLUMNS = (
     "source_title", "source_file", "source_layer", "source_row", "identifier", "source_type",
     "recorded_dip_direction", "recorded_strike", "recorded_dip", "check", "reason",
@@ -185,6 +198,23 @@ class TraceLayer(_Layer):
     """A line layer of mapped structures."""
 
 
+class Adjudication(BaseModel):
+    """A geologist's choice of the version that holds of a field record whose versions differ
+    in type or attitude, read under ``attitude_versions`` ``withheld``. The version is named as
+    the reading lists it under ``versions_differing_attitude``: the measurement layer's title,
+    the record's identifier, and the version's type and grid dip direction and dip."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str = Field(min_length=1)
+    identifier: str = Field(min_length=1)
+    type: StructureType
+    dip_direction_deg: float = Field(ge=0.0, le=360.0)
+    dip_deg: float = Field(ge=0.0, le=90.0)
+    #: Who chose the version, and from what (the field book, a photograph, a revisit).
+    basis: str = Field(min_length=1)
+
+
 class StructureSpec(BaseModel):
     """A licence's structure declaration. Paths are relative to the declaration's folder."""
 
@@ -194,6 +224,13 @@ class StructureSpec(BaseModel):
     measurements: tuple[MeasurementLayer, ...] = ()
     traces: tuple[TraceLayer, ...] = ()
     trench_logs: tuple[TrenchLogSource, ...] = ()
+    #: What a field record whose versions differ in type or attitude gives: ``each`` (the
+    #: method of record) a pole per version, ``withheld`` none until an adjudication names the
+    #: version that holds. Its value is the processing standard's unless the declaration names
+    #: it under ``standard_exceptions`` (:func:`load`).
+    attitude_versions: Literal["each", "withheld"] = "each"
+    adjudications: tuple[Adjudication, ...] = ()
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _unique_titles(self) -> Self:
@@ -203,9 +240,37 @@ class StructureSpec(BaseModel):
             raise ValueError(f"structure layers declared more than once: {repeated}")
         return self
 
+    @model_validator(mode="after")
+    def _adjudications_where_read(self) -> Self:
+        if self.adjudications and self.attitude_versions != "withheld":
+            raise ValueError("adjudications are read only under attitude_versions withheld")
+        layers = {item.title for item in self.measurements}
+        unknown = sorted({item.title for item in self.adjudications} - layers)
+        if unknown:
+            raise ValueError(f"adjudications name no declared measurement layer: {unknown}")
+        named = Counter((item.title, item.identifier) for item in self.adjudications)
+        repeated = sorted(key for key, count in named.items() if count > 1)
+        if repeated:
+            raise ValueError(f"records adjudicated more than once: {repeated}")
+        return self
+
 
 def load(path: Path) -> StructureSpec:
-    return StructureSpec.model_validate(json.loads(Path(path).read_text(encoding="utf-8")))
+    """The structure declaration at ``path``, laid over the processing standard's
+    ``structure_declaration`` section, so a licence changes its rule only under
+    ``standard_exceptions`` with the reason."""
+
+    from mining_pipeline.core.processing_standard import (
+        STRUCTURE_DECLARATION,
+        lay_standard,
+        processing_standard,
+    )
+
+    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    standard = processing_standard()[STRUCTURE_DECLARATION]["specification"]
+    return StructureSpec.model_validate(
+        lay_standard(document, standard, label="structure declaration")
+    )
 
 
 def layer_files(item: SourceLayer, base: Path) -> list[Path]:
@@ -467,12 +532,39 @@ def _text(value) -> str:
     return str(value).strip()
 
 
-def _one_pole_per_record(kept: list[dict[str, Any]], geometries: list, start: int):
+def _agrees(row: dict[str, Any], adjudication: Adjudication) -> bool:
+    turn = abs(row["dip_direction_deg"] - adjudication.dip_direction_deg) % 360.0
+    return (
+        row["type"] == adjudication.type
+        and min(turn, 360.0 - turn) <= ADJUDICATION_TOLERANCE_DEG
+        and abs(row["dip_deg"] - adjudication.dip_deg) <= ADJUDICATION_TOLERANCE_DEG
+    )
+
+
+def _set_aside_version(row: dict[str, Any], reason: str) -> dict[str, Any]:
+    return {
+        **{name: row[name] for name in SET_ASIDE_COLUMNS[:-2]},
+        "check": VERSIONS_DIFFER,
+        "reason": reason,
+    }
+
+
+def _one_pole_per_record(
+    kept: list[dict[str, Any]],
+    geometries: list,
+    start: int,
+    *,
+    withheld: bool = False,
+    adjudications: tuple[Adjudication, ...] = (),
+):
     """Merge, in place from ``start``, the versions of one field record that agree on what was
     measured: one record is one observation, so versions whose edits changed only a note (synced
     twice with the same edit time, so neither replaces the other) give one pole, with
     ``merged_rows`` counting them. Versions whose type or attitude differ stay apart, as the
-    record's alternatives. Returns both lists of versions, each with its captures."""
+    record's alternatives, or under ``withheld`` give no pole: each is set aside, unless one of
+    ``adjudications`` (this layer's) names the version that holds, which is kept once. Returns
+    both lists of records, each with its captures and the differing ones with their versions,
+    and the rows set aside."""
 
     def capture(row: dict[str, Any]) -> str:
         return f"{row['source_file']} | {row['source_layer']} | row {row['source_row']}"
@@ -482,24 +574,58 @@ def _one_pole_per_record(kept: list[dict[str, Any]], geometries: list, start: in
         label = kept[index].get("edit_record")
         if label is not None and label == label:
             groups.setdefault(str(label), []).append(index)
-    one_attitude, differing, drop = [], [], set()
+    one_attitude, differing, set_aside, drop = [], [], [], set()
+    used: Counter = Counter()
     for indices in groups.values():
         measured = {
             (kept[i]["type"], kept[i]["dip_direction_deg"], kept[i]["dip_deg"]) for i in indices
         }
-        record = {
-            "identifier": kept[indices[0]]["identifier"],
-            "captures": [capture(kept[i]) for i in indices],
-        }
+        identifier = kept[indices[0]]["identifier"]
+        record = {"identifier": identifier, "captures": [capture(kept[i]) for i in indices]}
         if len(measured) == 1 and len(indices) > 1:
             kept[indices[0]]["merged_rows"] = len(indices)
             drop.update(indices[1:])
             one_attitude.append(record)
-        elif len(measured) > 1:
-            differing.append(record)
+            continue
+        if len(measured) == 1:
+            continue
+        record["versions"] = [
+            {"type": t, "dip_direction_deg": direction, "dip_deg": dip}
+            for t, direction, dip in sorted(measured)
+        ]
+        differing.append(record)
+        if not withheld:
+            continue
+        chosen = [item for item in adjudications if item.identifier == identifier]
+        holding = [i for i in indices if chosen and _agrees(kept[i], chosen[0])]
+        if chosen and not holding:
+            raise ValueError(
+                f"the adjudication of {identifier} names no version of it: {record['versions']}"
+            )
+        if chosen:
+            used[chosen[0]] += 1
+            kept[holding[0]]["merged_rows"] = len(holding)
+            drop.update(holding[1:])
+            reason = f"a geologist adjudicated another version to hold ({chosen[0].basis})"
+            record["resolution"] = "adjudicated"
+        else:
+            reason = (
+                f"the versions of {identifier or 'the record'} differ in type or attitude; "
+                "withheld until a geologist adjudicates which holds"
+            )
+            record["resolution"] = "withheld"
+        for i in indices:
+            if i not in holding:
+                set_aside.append(_set_aside_version(kept[i], reason))
+                drop.add(i)
+    stale = sorted(item.identifier for item in adjudications if used[item] != 1)
+    if withheld and stale:
+        raise ValueError(
+            f"adjudications name no record, or several, whose versions differ: {stale}"
+        )
     for index in sorted(drop, reverse=True):
         del kept[index], geometries[index]
-    return one_attitude, differing
+    return one_attitude, differing, set_aside
 
 
 def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurements:
@@ -597,7 +723,12 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                 }
             )
             geometries.append(point)
-        one_attitude, differing = _one_pole_per_record(kept, geometries, first_kept)
+        one_attitude, differing, withheld = _one_pole_per_record(
+            kept, geometries, first_kept,
+            withheld=spec.attitude_versions == "withheld",
+            adjudications=tuple(a for a in spec.adjudications if a.title == item.title),
+        )  # fmt: skip
+        set_aside += withheld
         sources.append(
             {
                 "title": item.title,
@@ -610,6 +741,8 @@ def read_measurements(spec: StructureSpec, base: Path, epsg: int) -> Measurement
                 "set_aside": reasons,
                 "versions_one_attitude": one_attitude,
                 "versions_differing_attitude": differing,
+                "attitude_versions": spec.attitude_versions,
+                "versions_withheld": len(withheld),
                 "corrected": corrected,
                 "no_attitude": dict(sorted(no_attitude.items())),
                 "undeclared_type_values": dict(sorted(untyped.items())),

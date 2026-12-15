@@ -297,6 +297,116 @@ def test_versions_of_one_reading_differing_only_in_their_notes_give_one_pole(tmp
     assert [item["identifier"] for item in source["versions_differing_attitude"]] == ["S2"]
 
 
+def _versions(tmp_path) -> dict:
+    """A layer of three records synced on two days: S1's versions agree, S2's differ in dip
+    (70 then 55) and S3's in type (fault then bedding); the stub BK26-S is two places."""
+
+    base = {"kind": "Fault", "strike": 10.0, "dip_dir": "100", "dip": 70.0, "created_at": "2026-05-25T09:00:00", "updated_at": "2026-05-27T10:00:00"}  # fmt: skip
+    one = base | {"obs_id": "S1", "note": "contact", "xy": (X0, Y0)}
+    changed = base | {"obs_id": "S2", "note": "", "xy": (X0 + 50, Y0)}
+    typed = base | {"obs_id": "S3", "note": "", "xy": (X0 + 80, Y0)}
+    stub = base | {"obs_id": "BK26-S", "note": "", "xy": (X0 + 100, Y0)}
+    root = tmp_path / "returns"
+    for day, rows in (
+        ("day1", [one, changed, typed, stub]),
+        ("day2", [one | {"note": "contact, sheared"}, changed | {"dip": 55.0}, typed | {"kind": "Bedding"}, stub | {"xy": (X0 + 130, Y0)}]),
+    ):  # fmt: skip
+        (root / day).mkdir(parents=True)
+        _points(root / day / "field.gpkg", rows)
+    layer = _layer(root, glob="**/field.gpkg", identifier="observation_id")
+    layer["path"] = "returns"
+    return layer
+
+
+def _declaration(tmp_path, layer, **rule) -> Path:
+    import json
+
+    path = tmp_path / "structures.json"
+    document = {"project": "Test", "measurements": [layer], **rule}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+WITHHELD = {
+    "attitude_versions": "withheld",
+    "standard_exceptions": {"attitude_versions": "Comparison of audit STR-01."},
+}
+
+
+def test_a_record_whose_versions_differ_is_withheld_until_a_geologist_chooses(tmp_path):
+    """STR-01: under attitude_versions withheld, exactly the versions of the records whose type
+    or attitude differ are set aside, with their reason, and every other row is read as under
+    the method of record; an adjudication keeps the version it names, once."""
+
+    layer = _versions(tmp_path)
+    before = structures.read_measurements(
+        structures.load(_declaration(tmp_path, layer)), tmp_path, EPSG
+    )
+    after = structures.read_measurements(
+        structures.load(_declaration(tmp_path, layer, **WITHHELD)), tmp_path, EPSG
+    )
+
+    assert sorted(before.frame["identifier"]) == ["BK26-S", "BK26-S", "S1", "S2", "S2", "S3", "S3"]
+    assert sorted(after.frame["identifier"]) == ["BK26-S", "BK26-S", "S1"]
+    columns = ["identifier", "type", "dip_direction_deg", "dip_deg", "merged_rows", "source_row"]
+    kept = before.frame[~before.frame["identifier"].isin(["S2", "S3"])]
+    assert (
+        after.frame[columns]
+        .sort_values(columns)
+        .reset_index(drop=True)
+        .equals(kept[columns].sort_values(columns).reset_index(drop=True))
+    )
+    withheld = after.set_aside[after.set_aside["check"] == structures.VERSIONS_DIFFER]
+    assert sorted(withheld["identifier"]) == ["S2", "S2", "S3", "S3"]
+    assert withheld["reason"].str.contains("withheld until a geologist adjudicates").all()
+    assert before.set_aside.empty
+    (source,) = after.sources
+    assert source["versions_withheld"] == 4 and source["attitude_versions"] == "withheld"
+    s2 = next(item for item in source["versions_differing_attitude"] if item["identifier"] == "S2")
+    assert s2["resolution"] == "withheld"
+    assert [version["dip_deg"] for version in s2["versions"]] == [55.0, 70.0]
+
+    adjudicated = WITHHELD | {
+        "adjudications": [
+            {"title": "Field attitudes", "identifier": "S2", "type": "fault", "dip_direction_deg": 100.0, "dip_deg": 55.0, "basis": "Field book p. 12, read by the mapping geologist"}
+        ]
+    }  # fmt: skip
+    chosen = structures.read_measurements(
+        structures.load(_declaration(tmp_path, layer, **adjudicated)), tmp_path, EPSG
+    )
+    s2 = chosen.frame[chosen.frame["identifier"] == "S2"]
+    assert list(s2["dip_deg"]) == [55.0] and list(s2["merged_rows"]) == [1]
+    aside = chosen.set_aside[chosen.set_aside["check"] == structures.VERSIONS_DIFFER]
+    assert sorted(aside["identifier"]) == ["S2", "S3", "S3"]
+    assert aside[aside["identifier"] == "S2"]["recorded_dip"].tolist() == ["70.0"]
+    assert "Field book p. 12" in aside[aside["identifier"] == "S2"]["reason"].iloc[0]
+
+
+def test_the_rule_comes_from_the_standard_and_a_stale_adjudication_is_refused(tmp_path):
+    """The declaration takes attitude_versions from the processing standard: restating it is
+    refused, and so is changing it without a reason. An adjudication is refused under the
+    method of record, and where it names no version of a record whose versions differ."""
+
+    layer = _versions(tmp_path)
+    assert structures.load(_declaration(tmp_path, layer)).attitude_versions == "each"
+    with pytest.raises(ValueError, match="restates the processing standard"):
+        structures.load(_declaration(tmp_path, layer, attitude_versions="each"))
+    with pytest.raises(ValueError, match="standard_exceptions"):
+        structures.load(_declaration(tmp_path, layer, attitude_versions="withheld"))
+    adjudication = {"title": "Field attitudes", "identifier": "S2", "type": "fault", "dip_direction_deg": 100.0, "dip_deg": 62.0, "basis": "Revisit"}  # fmt: skip
+    with pytest.raises(ValidationError, match="only under attitude_versions withheld"):
+        structures.load(_declaration(tmp_path, layer, adjudications=[adjudication]))
+    declared = structures.load(
+        _declaration(tmp_path, layer, **WITHHELD, adjudications=[adjudication])
+    )
+    with pytest.raises(ValueError, match="names no version"):
+        structures.read_measurements(declared, tmp_path, EPSG)
+    agreeing = adjudication | {"identifier": "S1", "dip_deg": 70.0}
+    declared = structures.load(_declaration(tmp_path, layer, **WITHHELD, adjudications=[agreeing]))
+    with pytest.raises(ValueError, match="name no record"):
+        structures.read_measurements(declared, tmp_path, EPSG)
+
+
 def test_traces_keep_their_declared_types_and_count_the_rest(tmp_path):
     path = tmp_path / "map.gpkg"
     gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]

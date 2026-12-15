@@ -939,6 +939,14 @@
       "subdivision_max": "Judgement: a page draws each cell as squares about one page pixel across, at most 8 to a cell side; finer squares change nothing a 200 dpi page can show."
     }
   },
+  "structure_declaration": {
+    "specification": {
+      "attitude_versions": "each"
+    },
+    "basis": {
+      "attitude_versions": "each, the method of record: a field record whose synced versions differ in structure type, dip direction or dip (a QField return synced twice with different edits and the same edit time, so that neither replaces the other; field_mapping._deduplicate labels them edit_record) gives a pole for each version, as the record's alternatives, and the reading lists the record with its versions under versions_differing_attitude. The audit of 13 December 2026 (STR-01) found that this counts one observation as two or more poles, of which a geologist would keep at most one. withheld, an alternative the owner has not approved (a scientific-method change, AGENTS.md class D): such a record gives no pole, each version set aside with the check 'versions of one record differ in type or attitude' (structures.VERSIONS_DIFFER), until the declaration's adjudications name the version that holds (by the measurement layer's title, the record's identifier, the version's type and grid dip direction and dip, within 0.01 degrees) and who chose it from what; that version is then kept once and the others set aside. The record stays visible as unadjudicated rather than counted; no statistic gains a pole it cannot vouch for, and one with few readings may fall below its minimum count. Judgement: no published source; versions that disagree say nothing about which is right, and only a geologist with the field notes can say. The owner's decision of 15 December 2026 approved building it, off by default; it stays off until the owner approves it after the before-and-after comparison of 15 December 2026 on Buduunkhad's structure readings, and a declaration that turns it on names it under standard_exceptions."
+    }
+  },
   "pending": {
     "description": "Values decided for operations that do not yet read them from this standard. They are laid under nothing until the operation adopts them, when they move to operations.",
     "drilling.database-package": {
