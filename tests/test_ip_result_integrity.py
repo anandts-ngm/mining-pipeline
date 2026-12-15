@@ -84,7 +84,17 @@ def writer_stub(monkeypatch):
         "read_line",
         lambda line: LineReadings(
             {},
-            pd.DataFrame({"x_a": [0, 100], "z_a": [1000, 1000]}),
+            pd.DataFrame(
+                {
+                    "x_a": [0.0, 100.0],
+                    "x_b": [np.nan, np.nan],
+                    "remote_b": [True, True],
+                    "x_m": [25.0, 125.0],
+                    "x_n": [np.nan, np.nan],
+                    "remote_n": [True, True],
+                    "z_a": [1000, 1000],
+                }
+            ),
             (Path(line["source_file"]),),
             (),
         ),
