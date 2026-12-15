@@ -105,12 +105,26 @@ def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional")
         if tree is None or not len(points):
             return found
         half = _edges(models[j])[index] / 2.0
-        distance, nearest = tree.query(
-            points, k=1, p=np.inf, distance_upper_bound=_reach(float(half.max()))
-        )
-        hit = np.isfinite(distance)
-        hit[hit] = distance[hit] <= _reach(half[nearest[hit]])
-        found[hit] = index[nearest[hit]]
+        reach = _reach(float(half.max()))
+        if half.min() == half.max():
+            # Cells of one size: the nearest centre's cube is the one that holds the point.
+            distance, nearest = tree.query(points, k=1, p=np.inf, distance_upper_bound=reach)
+            hit = np.isfinite(distance)
+            hit[hit] = distance[hit] <= _reach(half[nearest[hit]])
+            found[hit] = index[nearest[hit]]
+            return found
+        # Cells of several sizes: a smaller neighbour's centre can lie nearer a point than the
+        # centre of the larger cell that holds it, so every cell near enough to hold it is
+        # tested, and of the cells that do (two share a face) the nearest, then the first.
+        centres = tree.data
+        for row, near in enumerate(tree.query_ball_point(points, reach, p=np.inf)):
+            if not near:
+                continue
+            near = np.asarray(sorted(near))
+            apart = np.abs(centres[near] - points[row]).max(axis=1)
+            holds = apart <= _reach(half[near])
+            if holds.any():
+                found[row] = index[near[holds][np.argmin(apart[holds])]]
         return found
 
     def rank(j: int, points: np.ndarray, held: np.ndarray) -> tuple[np.ndarray, ...]:
@@ -134,12 +148,14 @@ def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional")
         best = tuple(key.copy() for key in mine)
         owner = np.full(cells.value.size, -1, dtype=np.int64)
         place = np.full(index.size, -1, dtype=np.int64)
+        ahead = np.zeros((len(shared[i]), cells.value.size), dtype=bool)
         for k, j in enumerate(shared[i]):
             held = holder(j, points)
             hit = np.flatnonzero(held >= 0)
             if not hit.size:
                 continue
             theirs = rank(j, points[hit], held[hit])
+            ahead[k, index[hit]] = _before(theirs, tuple(key[hit] for key in mine))
             better = _before(theirs, tuple(key[hit] for key in best))
             where = hit[better]
             place[where] = k
@@ -150,7 +166,14 @@ def one_per_place(models: Sequence[Cells], ownership: Ownership = "provisional")
         rule[index] = _deciding_key(best, mine, place >= 0)
         owners = tuple(models[j].source for j in shared[i])
         found.append(
-            replace(cells, owner=owner, owners=owners, owner_rule=rule, ownership=ownership)
+            replace(
+                cells,
+                owner=owner,
+                owners=owners,
+                owner_rule=rule,
+                ownership=ownership,
+                ahead=ahead,
+            )
         )
     return found
 

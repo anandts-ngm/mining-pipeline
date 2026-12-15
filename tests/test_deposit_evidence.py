@@ -2681,3 +2681,71 @@ def test_a_leading_deposit_model_says_when_the_evidence_prefers_none():
     }
     tied = deposit_preference(scored, "barren_lithology")
     assert tied["tied_with"] == ["cu_au_skarn"] and not tied["prior_only"]
+
+
+def _block(source, xs, sizes, *, readings=("survey",), section=False):
+    """A one-row model of cubes centred at ``xs`` (easting) with edges ``sizes``, at 0 m north
+    and 990 m elevation, every cell interpreted."""
+
+    x = np.asarray(xs, float)
+    return Cells(
+        source, "ip_2d" if section else "magnetic", x, np.zeros(x.size), np.full(x.size, 10.0),
+        np.ones(x.size), np.ones(x.size, bool), z=np.full(x.size, 990.0),
+        cell_m=np.asarray(sizes, float), model_cell_m=np.asarray(sizes, float),
+        readings=tuple(readings),
+    )  # fmt: skip
+
+
+def test_the_cell_that_holds_a_place_is_found_among_cells_of_several_sizes():
+    """Audit HYP-12: a 10 m cell centred at 0 holds the point x = 4.7; a 1 m neighbour at 5.5,
+    whose centre lies nearer, does not. The place is the 10 m cell's, in either order of the
+    cells, wherever the pair lies; a point on a face shared by two cells is held by one of
+    them, and a point no cell holds by none."""
+
+    from mining_pipeline.core.interpretation.evidence_ownership import one_per_place
+
+    for order in ((0.0, 5.5), (5.5, 0.0)):
+        sizes = [10.0 if x == 0.0 else 1.0 for x in order]
+        for shift in (0.0, 1e5):
+            coarse = _block("coarse", [x + shift for x in order], sizes)
+            # A finer model whose one cell, at 4.7, the coarse cell holds: the finer cell
+            # is ranked first, so the coarse model gives up the cell that holds it.
+            fine = _block("fine", [4.7 + shift], [0.5])
+            owned_coarse, _ = one_per_place([coarse, fine])
+            big = order.index(0.0)
+            assert owned_coarse.owner is not None
+            assert owned_coarse.owner[big] == -1  # the fine cell's centre is not in it
+            _, owned_fine = one_per_place([coarse, fine], "reversed")
+            # Reversed, the coarser cell comes first, and the fine model gives up its cell
+            # because the coarse cell holds its centre.
+            assert owned_fine.owner is not None and owned_fine.owner[0] == 0
+    # A point on the face two 10 m cells share is held by one; past both, by none.
+    pair = _block("pair", [0.0, 10.0, 30.0], [10.0, 10.0, 1.0])
+    on_face, outside = _block("probe", [5.0], [0.5]), _block("probe", [20.0], [0.5])
+    _, probed = one_per_place([pair, on_face], "reversed")
+    assert probed.owner is not None and probed.owner[0] == 0
+    _, alone = one_per_place([pair, outside], "reversed")
+    assert alone.owner is not None and alone.owner[0] == -1
+
+
+def test_a_place_goes_to_the_first_model_that_judges_the_target_whoever_abstains():
+    """Audit HYP-13: three one-cell models of the same readings at one place, ranked a before b
+    before c by their cell size. Whichever of them judge the target, the place is read by the
+    first of those alone, never by two, in every order of the models; models of other readings
+    keep every place."""
+
+    from itertools import permutations
+
+    from mining_pipeline.core.interpretation.evidence_ownership import one_per_place
+
+    sizes = {"a": 1.0, "b": 2.0, "c": 3.0}
+    for order in permutations("abc"):
+        models = one_per_place([_block(name, [0.0], [sizes[name]]) for name in order])
+        by_name = {cells.source: cells for cells in models}
+        for judging in ({"a", "b", "c"}, {"b", "c"}, {"a", "c"}, {"c"}, {"a"}, {"b"}):
+            readers = sorted(name for name in judging if by_name[name].owned(judging)[0])
+            assert readers == [min(judging)], (order, judging, readers)
+    apart = one_per_place(
+        [_block("a", [0.0], [1.0]), _block("x", [0.0], [2.0], readings=("other",))]
+    )
+    assert all(cells.owned({"a", "x"})[0] for cells in apart)

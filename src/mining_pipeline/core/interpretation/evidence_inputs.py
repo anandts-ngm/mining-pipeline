@@ -143,7 +143,10 @@ class Cells:
     (``evidence_ownership.one_per_place``): -1 where this model owns the place, else the index in
     ``owners`` of the model that does; ``None`` where no other model stands for its readings.
     ``owner_rule`` says, for each place another model owns, which key of the rule in force
-    (``ownership``, :data:`OWNERSHIP`) gave it that place, -1 elsewhere.
+    (``ownership``, :data:`OWNERSHIP`) gave it that place, -1 elsewhere. ``ahead`` says, for
+    each model of ``owners`` (rows) and each place (columns), whether that model interprets the
+    place and the rule puts it before this one, so the place goes to the first of the models
+    judging a target, whichever of them abstain (:meth:`owned`).
     """
 
     source: str
@@ -167,6 +170,7 @@ class Cells:
     owners: tuple[str, ...] = ()
     owner_rule: np.ndarray | None = None
     ownership: Ownership = "provisional"
+    ahead: np.ndarray | None = None
 
     @property
     def section(self) -> bool:
@@ -184,9 +188,10 @@ class Cells:
 
     def owned(self, judging: Collection[str] | None = None) -> np.ndarray:
         """The cells this model scores: those whose place it owns, and, where ``judging`` names
-        the models that judge the present target, those whose owner does not judge it (a model
-        of which the target holds most, say), so that ground is read by the next representation
-        of the same readings rather than by none."""
+        the models that judge the present target, those where no model judging it comes before
+        this one (:attr:`ahead`), so that ground the owner does not judge (a model of which the
+        target holds most, say) is read by the next representation of the same readings, one
+        of them, rather than by none or by every one (audit HYP-13)."""
 
         count = self.value.size
         if self.owner is None:
@@ -194,9 +199,11 @@ class Cells:
         mine = self.owner < 0
         if judging is None:
             return mine
-        silent = np.array([name not in judging for name in self.owners], dtype=bool)
+        judges = np.array([name in judging for name in self.owners], dtype=bool)
+        if self.ahead is not None:
+            return ~self.ahead[judges].any(axis=0) if judges.any() else np.ones(count, bool)
         index = np.where(mine, 0, self.owner)
-        return mine | (silent[index] if silent.size else mine)
+        return mine | (~judges[index] if judges.size else mine)
 
     def owned_by(self, mask: np.ndarray) -> list[dict[str, Any]]:
         """Which models own the places of the cells ``mask`` marks, each with the key of the
