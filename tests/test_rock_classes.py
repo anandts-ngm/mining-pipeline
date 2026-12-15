@@ -266,9 +266,9 @@ def test_the_package_draws_each_hole_classified_and_the_test_of_the_logged_ones(
         run, tmp_path / "drawn", PackageSpec(project="T", epsg=32649, elements=("Cu",))
     )
     sheets = [page["sheet"] for page in facts["pages"]]
-    assert sheets[-3:] == ["Rock_Classes", "Methods", "Sources"]
+    assert sheets[-4:] == ["Rock_Classes", "Methods", "Sources", "Terms_Used"]
     assert facts["strip_logs"] == list(LAYOUT)
-    assert facts["pdf_pages"] == 2 + len(LAYOUT) + 2 + 2
+    assert facts["pdf_pages"] == 2 + len(LAYOUT) + 2 + 2 + 1
     # The test table and each hole's classes are written beside the sheets, and the classes lie
     # along the traces in the GeoPackage, ended at each hole's length.
     import geopandas as gpd
