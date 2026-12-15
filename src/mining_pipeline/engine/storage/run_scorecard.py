@@ -533,6 +533,7 @@ def _check_series(
                         ),
                         "sources": sources,
                         "mixed_sources": len(sources) > 1,
+                        "support": "the hole's whole length",
                     },
                 )
             )

@@ -992,3 +992,25 @@ def test_a_table_naming_an_alteration_group_the_library_lacks_is_refused(tmp_pat
     database = deposit_runs.database_run(tmp_path / "database")
     with pytest.raises(ValueError, match="groups the mineral-systems library lacks"):
         execute(spec, tmp_path / "out", database_run=database)
+
+
+def test_a_logged_share_says_it_is_of_the_rated_metres_not_of_the_hole():
+    # Audit VAL-14: 3 m of magnetite ratings in a long hole decide the hole, and the words must
+    # say the share is of the metres the log rates, the rest of the hole counting neither way.
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.deposit_check import (
+        HOLE_PRESENT,
+        FeatureProxy,
+        _response,
+    )
+
+    features = pd.DataFrame(
+        {"hole_id": "H", "from_m": [100.0, 101.0, 102.0], "to_m": [101.0, 102.0, 103.0],
+         "feature": "magnetite", "intensity": [2, 2, 1]}
+    )  # fmt: skip
+    proxy = FeatureProxy(features=("magnetite",), level=2, minimum_share=0.1, basis="test")
+    found = _response(features, proxy, HOLE_PRESENT["magnetic"], "magnetic")
+    assert found.levels == HOLE_PRESENT["magnetic"]
+    assert "over 2 of the 3 m the log rates for it" in found.reason
+    assert "core left unrated is not counted" in found.reason

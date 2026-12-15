@@ -298,10 +298,14 @@ def _response(
         if share >= proxy.minimum_share
         else tuple(level for level in LEVELS[kind] if level not in present)
     )
+    # The share is of the metres the log rates for one of the features, not of the hole: core
+    # the log leaves unrated counts neither way, so a few rated metres can decide a long hole
+    # (audit VAL-14), and the words say so.
     return Observation(
         levels,
         f"{', '.join(proxy.features)} at intensity {proxy.level} or more over {reached:.0f} of "
-        f"{logged:.0f} logged m ({100 * share:.0f} %)",
+        f"the {logged:.0f} m the log rates for {'it' if len(proxy.features) == 1 else 'them'} "
+        f"({100 * share:.0f} %; core left unrated is not counted)",
         {"metres": reached, "logged_m": logged, "share": share},
     )
 
