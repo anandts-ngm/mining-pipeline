@@ -337,12 +337,17 @@ class ReadingRule:
     known at, each level's share over the chips known there, against the background share of
     the chips' own populations (``deposit_evidence.rock_suite_levels``); off, a chip is read
     only where both levels know it, against the share each percentile nominally leaves above
-    it."""
+    it.
+
+    ``exact_coverage`` (the audit's HYP-11): the share of a target's plan a model's cells see is
+    measured as an area (``geophysical_levels.exact_coverage``); off, it is sampled on a lattice
+    of half the coverage distance, which a thin target can fall between."""
 
     ground_weighting: bool = False
     ip_partial_coverage: bool = False
     resistivity_sensitivity_floor: bool = False
     rock_identified_tails: bool = False
+    exact_coverage: bool = False
 
     def weights(self, cells: Cells, keep: np.ndarray) -> np.ndarray:
         """Each cell's weight in its model's shares: its physical support, or 1, and 0 outside

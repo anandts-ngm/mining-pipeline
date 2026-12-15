@@ -81,6 +81,7 @@ OPERATION = ScientificOperation(
             "rock_identified_tails",
             "pxrf_explained_weight",
             "accepted_failures_set_aside",
+            "exact_coverage",
         }
     ),
     native_sources=_sources,

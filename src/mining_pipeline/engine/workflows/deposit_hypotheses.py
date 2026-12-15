@@ -124,6 +124,9 @@ class EvidenceSettings(BaseModel):
     - ``accepted_failures_set_aside`` (CHEM-08): a laboratory result that rests on a batch whose
       failed control was accepted is set aside from the evidence; otherwise it counts, and the
       levels and each target's record say how many such results there are.
+    - ``exact_coverage`` (HYP-11): the share of a target's plan the model cells see is measured
+      as an area (``geophysical_levels.exact_coverage``), not sampled on a lattice of half the
+      coverage distance that a thin target can fall between.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -138,6 +141,7 @@ class EvidenceSettings(BaseModel):
     rock_identified_tails: bool = False
     pxrf_explained_weight: bool = False
     accepted_failures_set_aside: bool = False
+    exact_coverage: bool = False
 
     def reading_rule(self) -> ReadingRule:
         """How the readers count cells and rock chips under these settings."""
@@ -147,6 +151,7 @@ class EvidenceSettings(BaseModel):
             ip_partial_coverage=self.ip_partial_coverage,
             resistivity_sensitivity_floor=self.resistivity_sensitivity_floor,
             rock_identified_tails=self.rock_identified_tails,
+            exact_coverage=self.exact_coverage,
         )
 
     def dependence(self) -> frozenset[str]:

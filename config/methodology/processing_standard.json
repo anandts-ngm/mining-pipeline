@@ -769,7 +769,8 @@
         "morphology_group": false,
         "rock_identified_tails": false,
         "pxrf_explained_weight": false,
-        "accepted_failures_set_aside": false
+        "accepted_failures_set_aside": false,
+        "exact_coverage": false
       },
       "basis": {
         "magnetics.models": "See magnetics.basis.",
@@ -782,7 +783,8 @@
         "morphology_group": "Fix 7: a body's shape, plan size and depth to top, measured on the same thresholded cells, count as one dependency group. Off, the method of record: each is a group of its own. Off until the owner approves it after the before-and-after comparison of 10 December 2026 (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
         "rock_identified_tails": "The audit of 13 December 2026 (CHEM-02): a percentile drawn with every result below detection at its limit, and compared inclusively, is not the share it names where results tie or lie below detection. A uniform population reaches its own percentiles everywhere, and the Nudengiin Khar 2025 rock chips' silver has its 75th percentile at the 2 ppm limit of 123 of its 157 chips, so the method of record leaves those 123 out of both levels and reads 17 of 34, not 17 of 157, at the 90th. On, a percentile is drawn only where its population's results identify it: computed with every result below detection at zero and at its limit, and every result over range at its ceiling and above every value, the two agree, so it does not depend on where those results truly lie; a percentile that does not is not drawn and judges no chip, and the levels table says why. A result below a limit at or under a drawn percentile is below it. Each level's share is taken over the chips known at that level, and the share a target must reach is rock_share_ratio times its chips' populations' own share at or above the level, ties included, rather than the share the percentile nominally leaves; the credibility k is unchanged. Off, the method of record. Off until the owner approves it after a before-and-after comparison (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
         "pxrf_explained_weight": "The audit of 13 December 2026 (CHEM-04): the method of record weighs a pXRF result by the chance, by Fisher's z, that its element's correlation with the laboratory reaches the gate's r, which grows with the number of pairs at a fixed r (0.61 on ten pairs, 0.97 on three hundred, at r 0.75), so the precision that admitted the element is used a second time as its weight. On, a result counts as r2 of a laboratory result: the share of the laboratory results' variance its readings follow on the scale the gate fitted, the reliability of a measure against a reference in classical test theory (Lord and Novick 1968, ch. 3), the same at any number of pairs. That one result counts as that share is a judgement. The gate still admits or holds out each element by its interval. A bias between the instrument and the laboratory lowers neither weight, and need not, because each pXRF population is judged against its own fence. Off, the method of record. Off until the owner approves it after a before-and-after comparison (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
-        "accepted_failures_set_aside": "The audit of 13 December 2026 (CHEM-08): a population may accept a failed batch control with the review it records (assays.process accepted_failures), and that batch's results of the element and method then count in full. Either way the levels table and each target's record count the results that rest on an accepted failure (on_accepted_failure). On, those results are set aside from the evidence after they were judged against their population's own fence or percentiles, which stay as the run drew them: an ablation showing how far the evidence rests on them, not a reliability for them, since no estimate of how much an accepted failure lowers a result's reliability is held. Off, the method of record. Off until the owner approves it after a before-and-after comparison (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason."
+        "accepted_failures_set_aside": "The audit of 13 December 2026 (CHEM-08): a population may accept a failed batch control with the review it records (assays.process accepted_failures), and that batch's results of the element and method then count in full. Either way the levels table and each target's record count the results that rest on an accepted failure (on_accepted_failure). On, those results are set aside from the evidence after they were judged against their population's own fence or percentiles, which stay as the run drew them: an ablation showing how far the evidence rests on them, not a reliability for them, since no estimate of how much an accepted failure lowers a result's reliability is held. Off, the method of record. Off until the owner approves it after a before-and-after comparison (a scientific-method change, AGENTS.md class D); a run that turns it on names it under standard_exceptions with its reason.",
+        "exact_coverage": "The audit of 13 December 2026 (HYP-11): the share of a target's plan its model cells see is sampled on a square lattice of half coverage_within_m, and a footprint holding no lattice point is sampled at its representative point alone, so a 200 m by 2 m target seen by one cell reads 1 aligned and 0.06 turned 30 degrees, against an area share of 0.10. On, the share is the area of the footprint within coverage_within_m of a seen cell, measured on 256-sided polygons inscribed in and circumscribed about each disc (their mean; the two bound the true share and differ by 0.015 %). The share is the observation's power, and for the IP its coverage gate, so it can change levels and weights. Off, the method of record. A numerical-method change (AGENTS.md class C), off until the owner approves it after a before-and-after comparison; a run that turns it on names it under standard_exceptions with its reason."
       }
     },
     "interpretation.deposit-maps": {
@@ -811,7 +813,8 @@
         "morphology_group": false,
         "rock_identified_tails": false,
         "pxrf_explained_weight": false,
-        "accepted_failures_set_aside": false
+        "accepted_failures_set_aside": false,
+        "exact_coverage": false
       },
       "basis": {
         "grid.cell_m": "Judgement: a fifth of the window's radius, so that the window, not the cell, sets what a map resolves and a map of 50 km2 is about 20,000 windows; no published source sets it.",
@@ -829,7 +832,8 @@
         "morphology_group": "See interpretation.deposit-hypotheses.",
         "rock_identified_tails": "See interpretation.deposit-hypotheses.",
         "pxrf_explained_weight": "See interpretation.deposit-hypotheses.",
-        "accepted_failures_set_aside": "See interpretation.deposit-hypotheses."
+        "accepted_failures_set_aside": "See interpretation.deposit-hypotheses.",
+        "exact_coverage": "See interpretation.deposit-hypotheses."
       }
     },
     "interpretation.area-ranking": {

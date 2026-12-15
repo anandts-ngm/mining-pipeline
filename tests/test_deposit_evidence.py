@@ -2812,3 +2812,48 @@ def test_the_geology_says_how_much_of_a_footprint_its_maps_draw():
 
 
 DRAWN = ("mapped_share", "classified_share", "cover_share")
+
+
+def test_the_exact_coverage_measures_a_thin_target_whatever_its_bearing():
+    """Audit HYP-11: one seen point at the centre of a 200 m by 2 m target, 10 m reach. The
+    lattice reads 1 aligned and about 0.06 turned 30 degrees; the area within 10 m is 0.0998
+    of it whatever the bearing. A disc inside a square, duplicate points, a footprint with a
+    hole and one in two parts read their areas too, and the default stays the lattice's."""
+
+    from shapely import affinity
+    from shapely.geometry import MultiPolygon, Point
+
+    coverage = geophysical_levels.coverage
+    centre = np.array([[0.0, 0.0]])
+    strip = box(-100.0, -1.0, 100.0, 1.0)
+    # The area within 10 m of the centre: the strip's width 2 m over the disc's chord.
+    analytic = 2 * (2 * math.sqrt(100 - 0.25) + 0.0) / 400.0
+    lattice = [
+        coverage(affinity.rotate(strip, angle, origin=(0, 0)), centre, 10.0) for angle in (0, 30)
+    ]
+    assert lattice[0] == 1.0 and lattice[1] < 0.1
+    for angle in (0, 17, 30, 45, 90):
+        turned = affinity.rotate(strip, angle, origin=(0, 0))
+        assert coverage(turned, centre, 10.0, exact=True) == pytest.approx(analytic, rel=2e-3)
+    square = box(-50, -50, 50, 50)
+    disc = math.pi * 10**2 / 100**2
+    assert coverage(square, centre, 10.0, exact=True) == pytest.approx(disc, rel=1e-4)
+    assert coverage(square, np.repeat(centre, 3, axis=0), 10.0, exact=True) == pytest.approx(
+        disc, rel=1e-4
+    )
+    holed = square.difference(Point(0, 0).buffer(5.0, quad_segs=64))
+    ring = (math.pi * 100 - math.pi * 25) / holed.area
+    assert coverage(holed, centre, 10.0, exact=True) == pytest.approx(ring, rel=1e-3)
+    parts = MultiPolygon([box(-50, -50, 0, 50), box(200, -50, 250, 50)])
+    assert coverage(parts, centre, 10.0, exact=True) == pytest.approx(
+        (math.pi * 100 / 2) / parts.area, rel=1e-4
+    )
+    assert coverage(square, np.array([[500.0, 500.0]]), 10.0, exact=True) == 0.0
+
+
+def test_the_exact_coverage_is_a_setting_off_by_default():
+    from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
+
+    assert EvidenceSettings().exact_coverage is False
+    assert EvidenceSettings(exact_coverage=True).reading_rule().exact_coverage
+    assert not evidence_inputs.ReadingRule().exact_coverage

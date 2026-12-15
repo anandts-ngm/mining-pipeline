@@ -103,19 +103,23 @@ def _near(cells: Cells, target: Target, mask: np.ndarray, distance: float) -> np
     return selected
 
 
-def coverage(footprint, xy: np.ndarray, within: float) -> float:
+def coverage(footprint, xy: np.ndarray, within: float, *, exact: bool = False) -> float:
     """The share of ``footprint``'s plan within ``within`` of a cell of ``xy`` (plan positions
     of the cells a reader judged under it): the share of the target the source sees.
 
     The footprint is sampled on a square lattice of half ``within``, so that every point of it
     lies within a third of ``within`` of a sample; a footprint too thin to hold a lattice point
-    is sampled at its representative point."""
+    is sampled at its representative point, so a thin footprint's share is 0 or 1 and turns
+    with its bearing (audit HYP-11). ``exact`` (an alternative off by default) measures the
+    area instead (:func:`exact_coverage`)."""
 
     import shapely
     from scipy.spatial import KDTree
 
     if not len(xy) or footprint is None or footprint.is_empty:
         return 0.0
+    if exact:
+        return exact_coverage(footprint, xy, within)
     step = within / 2.0
     west, south, east, north = footprint.bounds
     xx, yy = np.meshgrid(
@@ -131,8 +135,39 @@ def coverage(footprint, xy: np.ndarray, within: float) -> float:
     return float(np.isfinite(distance).mean())
 
 
+#: The sides of the polygons :func:`exact_coverage` stands for each disc: the inscribed and
+#: circumscribed polygons of 256 sides differ in area by 0.015 %.
+DISC_SIDES = 256
+
+
+def exact_coverage(footprint, xy: np.ndarray, within: float) -> float:
+    """The share of ``footprint``'s area within ``within`` of a point of ``xy``, measured on
+    polygons: the mean of the shares under each disc's inscribed and circumscribed polygon of
+    :data:`DISC_SIDES` sides, which bound the true share and differ by at most 0.015 % of it.
+    Points farther than ``within`` from the footprint cannot reach it and are left out."""
+
+    import shapely
+
+    points = np.asarray(xy, dtype=float)
+    near = points[shapely.dwithin(footprint, shapely.points(points), within)]
+    area = float(footprint.area)
+    if not len(near) or area <= 0:
+        return 0.0
+    segments = DISC_SIDES // 4
+    shares = []
+    for radius in (within, within / math.cos(math.pi / DISC_SIDES)):
+        discs = shapely.buffer(shapely.points(near), radius, quad_segs=segments)
+        shares.append(float(shapely.intersection(footprint, shapely.union_all(discs)).area))
+    return min(1.0, sum(shares) / 2.0 / area)
+
+
 def _covered(
-    target: Target, xy: Sequence[np.ndarray], cuts: Mapping[str, float], cells: int, what: str
+    target: Target,
+    xy: Sequence[np.ndarray],
+    cuts: Mapping[str, float],
+    cells: int,
+    what: str,
+    exact: bool = False,
 ) -> Support | None:
     """The support of a level read from ``cells`` model cells at the plan positions ``xy``: the
     share of the target's plan they see, which the observation counts as (a power prior whose
@@ -140,7 +175,7 @@ def _covered(
     of it."""
 
     seen = np.concatenate(xy) if xy else np.empty((0, 2))
-    share = coverage(target.footprint, seen, cuts["coverage_within_m"])
+    share = coverage(target.footprint, seen, cuts["coverage_within_m"], exact=exact)
     if share <= 0:
         return None
     return Support(
@@ -229,7 +264,7 @@ def _part(
     rule: ReadingRule,
 ) -> _Part:
     xy = np.column_stack((cells.x[mask], cells.y[mask]))
-    plan = coverage(target.footprint, xy, cuts["coverage_within_m"])
+    plan = coverage(target.footprint, xy, cuts["coverage_within_m"], exact=rule.exact_coverage)
     return _Part(cells, mask, weight, plan, flags, expected, record, rule.ground_weighting)
 
 
@@ -465,7 +500,10 @@ def magnetic_level(
             return _none_judges("magnetic model", apart, "share_of_run", "models_not_judging", rule)
         return unobserved("no magnetic model interprets the ground under it")
     count = sum(part.count for part in scored)
-    support = _covered(target, [part.xy() for part in scored], cuts, count, "magnetic models")
+    support = _covered(
+        target, [part.xy() for part in scored], cuts, count, "magnetic models",
+        rule.exact_coverage,
+    )  # fmt: skip
     if support is None:
         return unobserved("the magnetic cells under it see none of its plan")
 
@@ -750,7 +788,9 @@ def ip_level(
             why += f" ({', '.join(unjudged)} record no chargeable threshold)"
         return unobserved(why)
     count = sum(part.count for part in scored)
-    support = _covered(target, [part.xy() for part in scored], cuts, count, "IP fits")
+    support = _covered(
+        target, [part.xy() for part in scored], cuts, count, "IP fits", rule.exact_coverage
+    )
 
     def chargeable(parts: Sequence[_Part]) -> tuple[float, float, float, bool]:
         share = _share(parts, "chargeable", rule.ground_weighting)
@@ -937,8 +977,9 @@ def resistivity_level(
         else float(np.median(values)),
     }
     support = _covered(
-        target, [part.xy() for part in scored], cuts, count, "joint 3-D models' resistivity"
-    )
+        target, [part.xy() for part in scored], cuts, count, "joint 3-D models' resistivity",
+        rule.exact_coverage,
+    )  # fmt: skip
     if support is None:
         return unobserved("the resistivity cells under it see none of its plan", **measure)
     representation = _representation(scored, unscored, lambda parts: " or ".join(shells(parts)[2]))
