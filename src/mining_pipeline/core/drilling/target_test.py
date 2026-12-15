@@ -57,7 +57,9 @@ from mining_pipeline.core.drilling.information import LoggingChannel, logging_ch
 
 __all__ = [
     "BEATS",
+    "FALSIFICATION_RULES",
     "FALSIFIED",
+    "INTERVAL_RULE_WORDS",
     "MINIMUM_HOLES",
     "NOT_DISTINGUISHED",
     "SIGNIFICANCE",
@@ -116,6 +118,21 @@ RULE_WORDS = (
     f"sum over holes resampled with replacement is at or below zero in at most {SIGNIFICANCE:.0%} "
     "of resamples (Efron and Tibshirani 1993; the level a judgement, the back-test's); otherwise "
     "not distinguished from the null. Fewer than two holes test nothing."
+)
+#: How a sum below the null is judged (``holdout.falsification``; the processing standard gives
+#: the choice with its reason). ``point``: falsified wherever the sum is negative, whatever its
+#: spread over resampled holes. ``interval``: falsified only where the sum is at or below zero in
+#: at least 1 - SIGNIFICANCE of the resamples, the beating rule's level turned the other way, so
+#: a small negative sum among few dependent holes is not distinguished from the null either way.
+FALSIFICATION_RULES = ("point", "interval")
+INTERVAL_RULE_WORDS = (
+    "Falsified where the sum over holes resampled with replacement is at or below zero in at "
+    f"least {1 - SIGNIFICANCE:.0%} of resamples; beats the null where it is at or below zero in "
+    f"at most {SIGNIFICANCE:.0%} of them (Efron and Tibshirani 1993; the level a judgement, the "
+    "back-test's, the same both ways); otherwise not distinguished from the null, however the "
+    "sum itself falls. A predictive shortfall on few dependent holes is evidence against the "
+    "model's reading of the targets, not a falsified geological hypothesis. Fewer than two holes "
+    "test nothing."
 )
 
 
@@ -237,11 +254,18 @@ def _left_out_reading(index: int, holes: Sequence[HeldOutHole], search):
     return channel, blank.off_target, floored
 
 
-def summed_verdict(factors, *, draws: int, rng: np.random.Generator) -> dict[str, Any]:
-    """The verdict on per-hole log Bayes factors against the null (:data:`RULE_WORDS`): the sum,
-    its 5-95 % interval over holes resampled with replacement, the share of resamples at or below
-    zero and the verdict; :data:`UNTESTED` with fewer than :data:`MINIMUM_HOLES` holes."""
+def summed_verdict(
+    factors, *, draws: int, rng: np.random.Generator, falsification: str = "point"
+) -> dict[str, Any]:
+    """The verdict on per-hole log Bayes factors against the null (:data:`RULE_WORDS`, or
+    :data:`INTERVAL_RULE_WORDS` where ``falsification`` is ``interval``): the sum, its 5-95 %
+    interval over holes resampled with replacement, the share of resamples at or below zero and
+    the verdict; :data:`UNTESTED` with fewer than :data:`MINIMUM_HOLES` holes."""
 
+    if falsification not in FALSIFICATION_RULES:
+        raise ValueError(
+            f"falsification must be one of {FALSIFICATION_RULES}, not {falsification!r}"
+        )
     values = np.asarray(factors, dtype=float)
     if len(values) < MINIMUM_HOLES:
         return {"holes": int(len(values)), "log_bayes_factor": None, "verdict": UNTESTED}
@@ -249,7 +273,8 @@ def summed_verdict(factors, *, draws: int, rng: np.random.Generator) -> dict[str
     sums = values[rng.integers(0, len(values), (int(draws), len(values)))].sum(axis=1)
     low, high = np.percentile(sums, BAND, method="nearest")
     share = float(np.mean(sums <= ZERO_NATS))
-    if total < -ZERO_NATS:
+    below = total < -ZERO_NATS if falsification == "point" else share >= 1.0 - SIGNIFICANCE
+    if below:
         verdict = FALSIFIED
     elif share <= SIGNIFICANCE:
         verdict = BEATS
@@ -315,6 +340,7 @@ def score_against_null(
     order_basis: str,
     bootstrap_draws: int,
     seed: int,
+    falsification: str = "point",
 ) -> NullTest:
     """The target model, and each deposit type its realisations carry, against the null.
 
@@ -323,6 +349,7 @@ def score_against_null(
     ids in the order drilled, in which the table and its running sums are given (the sum after
     the last hole does not depend on it). The bootstrap draws ``bootstrap_draws`` resamples from
     the stream ``(seed, STREAM, 0)``, and each type's from ``(seed, STREAM, 1 + k)``.
+    ``falsification`` is the rule a sum below the null is judged by (:data:`FALSIFICATION_RULES`).
     """
 
     by_id = {hole.hole_id: hole for hole in holes}
@@ -394,6 +421,7 @@ def score_against_null(
         table.log_bayes_factor.to_numpy(float),
         draws=bootstrap_draws,
         rng=np.random.default_rng((seed, STREAM, 0)),
+        falsification=falsification,
     )
     summary: dict[str, Any] = {
         **verdict,
@@ -414,9 +442,14 @@ def score_against_null(
             brier_null=null_brier,
             brier_skill=1.0 - model_brier / null_brier if null_brier > 0 else None,
         )
-    summary["by_type"] = _type_verdicts(by_type, ranked, bootstrap_draws, seed)
+    summary["by_type"] = _type_verdicts(by_type, ranked, bootstrap_draws, seed, falsification)
     summary["sentence"] = sentence(summary)
-    summary.update(null=NULL_WORDS, score=SCORE_WORDS, rule=RULE_WORDS)
+    summary.update(
+        null=NULL_WORDS,
+        score=SCORE_WORDS,
+        rule=RULE_WORDS if falsification == "point" else INTERVAL_RULE_WORDS,
+        falsification=falsification,
+    )
     return NullTest(table, by_type, summary)
 
 
@@ -424,7 +457,9 @@ def score_against_null(
 _RUNNING = {"below_null", "cumulative_log_bayes_factor", "cumulative_below_null"}
 
 
-def _type_verdicts(by_type: pd.DataFrame, ranked, draws: int, seed: int) -> dict[str, Any]:
+def _type_verdicts(
+    by_type: pd.DataFrame, ranked, draws: int, seed: int, falsification: str
+) -> dict[str, Any]:
     """Each deposit type's verdict over the holes whose model drew a realisation of it."""
 
     names = list(dict.fromkeys(name for hole in ranked for name in hole.type_names))
@@ -436,6 +471,7 @@ def _type_verdicts(by_type: pd.DataFrame, ranked, draws: int, seed: int) -> dict
                 rows.log_bayes_factor.to_numpy(float),
                 draws=draws,
                 rng=np.random.default_rng((seed, STREAM, 1 + k)),
+                falsification=falsification,
             ),
             "realisations": int(rows.realisations.sum()),
         }

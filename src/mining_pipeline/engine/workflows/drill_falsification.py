@@ -84,6 +84,7 @@ def target_model_test(ctx: Context, holes, blind, historical) -> dict[str, Any]:
         order_basis=basis,
         bootstrap_draws=int(ctx.spec.get("holdout", {}).get("bootstrap_draws", 2000)),
         seed=ctx.seed,
+        falsification=_falsification(ctx),
     )
     out = ctx.stage("07_holdout")
     result.table.to_csv(out / TABLE, index=False)
@@ -181,7 +182,15 @@ def _drawn_types(by_type: pd.DataFrame, prior: dict[str, float], ctx: Context) -
         np.asarray(factors),
         draws=int(ctx.spec.get("holdout", {}).get("bootstrap_draws", 2000)),
         rng=np.random.default_rng((ctx.seed, STREAM, 1)),
+        falsification=_falsification(ctx),
     )
+
+
+def _falsification(ctx: Context) -> str:
+    """The rule a sum below the null is judged by: the specification's hold-out names it, laid
+    over the processing standard's (``holdout.falsification``)."""
+
+    return str(ctx.spec.get("holdout", {}).get("falsification", "point"))
 
 
 def variant_test(ctx: Context, holes, blind, historical) -> dict[str, Any]:

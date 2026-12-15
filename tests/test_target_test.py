@@ -18,6 +18,7 @@ from mining_pipeline.core.drilling.target_test import (
     decision,
     outcome_log_likelihood,
     score_against_null,
+    summed_verdict,
 )
 
 SEARCH = TrajectorySearch(mineralised_base_rate=0.05, target_reliability=0.2, target_prior_count=5)
@@ -145,6 +146,47 @@ def test_a_hole_is_scored_whole_as_the_mixture_of_its_realisations():
     on, off = row.on_target, row.off_target
     assert row.log_likelihood_model == pytest.approx(np.log(0.5 * on**4 + 0.5 * off**4))
     assert whole > product
+
+
+def test_a_negative_sum_within_its_spread_is_falsified_only_by_the_point_rule():
+    # Audit VAL-07: two holes of -1 and +0.999999 nats sum just below zero, with a 5-95 % span
+    # over resampled holes of about -2 to +2.
+    factors = [-1.0, 0.999999]
+
+    def judged(rule):
+        return summed_verdict(factors, draws=2000, rng=np.random.default_rng(3), falsification=rule)
+
+    point, interval = judged("point"), judged("interval")
+    assert point["verdict"] == FALSIFIED
+    assert interval["verdict"] == NOT_DISTINGUISHED
+    assert interval["interval"][0] < -1.5 and interval["interval"][1] > 1.5
+    # The interval rule is symmetric: mirrored factors beat the null by neither rule.
+    mirrored = summed_verdict(
+        [1.0, -0.999999], draws=2000, rng=np.random.default_rng(3), falsification="interval"
+    )
+    assert mirrored["verdict"] == NOT_DISTINGUISHED
+    # A shortfall in every hole is falsified by both rules, and an unknown rule is refused.
+    clear = [-2.0, -1.5, -2.5, -1.0]
+    for rule in ("point", "interval"):
+        found = summed_verdict(clear, draws=2000, rng=np.random.default_rng(3), falsification=rule)
+        assert found["verdict"] == FALSIFIED
+    with pytest.raises(ValueError, match="falsification"):
+        summed_verdict(clear, draws=10, rng=np.random.default_rng(3), falsification="loose")
+
+
+def test_the_interval_rule_judges_the_spread_over_holes_and_says_which_rule_judged():
+    # The target on barren ground is read at the chance off target (its lift floored), so its
+    # sum, -0.74 nats, lies well inside its spread over resampled holes (-4.6 to +3.1, at or
+    # below zero in 64 % of them): falsified by the point rule only.
+    point = _score(_holes("on barren ground")).summary
+    interval = _score(_holes("on barren ground"), falsification="interval").summary
+    assert point["verdict"] == FALSIFIED and point["falsification"] == "point"
+    assert interval["verdict"] == NOT_DISTINGUISHED and interval["falsification"] == "interval"
+    assert interval["log_bayes_factor"] == pytest.approx(point["log_bayes_factor"])
+    assert "at least 95%" in interval["rule"]
+    # A model that beats the null does so by either rule.
+    beats = _score(_holes("on the mineralised"), falsification="interval").summary
+    assert beats["verdict"] == BEATS
 
 
 def test_one_hole_tests_nothing():
