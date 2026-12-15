@@ -386,3 +386,49 @@ def test_the_log_of_each_labelled_hole_is_kept_whole_beside_its_composites():
         [56.0, 70.0, "RHY", ""],
     ]
     assert not logged.conflict.any() and set(logged.hole_id) == {"H1", "H2", "H3"}
+
+
+def test_a_hole_is_tested_on_composites_its_own_conversion_did_not_shape_when_asked():
+    """Audit ML-01's alternative, off by default: with ``refit`` the tested hole's composites
+    and the training composites come from the series it gives for that hole. A refit that
+    returns the series unchanged reproduces the method of record; one that rescales the other
+    holes' chemistry for H1's fold moves H1's held-out probabilities and no unlogged hole's."""
+
+    rng = np.random.default_rng(3)
+    geology, sampling = _logs()
+    series = _series(rng, LAYOUT)
+    spec = _spec()
+    assert spec.fold_conversions is False
+    assert _spec(fold_conversions=True).fold_conversions is True
+    record = classify(series, geology, sampling, spec)
+    same = classify(series, geology, sampling, spec, refit=lambda hole: series)
+    columns = ["p_granitoid", "p_skarn", "held_out", "learnt_from"]
+    pd.testing.assert_frame_equal(record.composites[columns], same.composites[columns])
+    assert same.summary["held_out_test"]["conversions"] == "fitted without the tested hole"
+    assert same.summary["held_out_test"]["composites_not_reached"] == 0
+
+    # For H1's fold the other holes read as if each element were scaled from granodiorite to
+    # skarn, so the fold's granitoid looks like H1's skarn.
+    toward = series.element.map({e: ROCKS["SK"][e] / ROCKS["GD"][e] for e in ELEMENTS})
+
+    def shifted(hole):
+        if hole != "H1":
+            return series
+        other = series.hole_id != hole
+        return series.assign(value_ppm=series.value_ppm.where(~other, series.value_ppm * toward))
+
+    moved = classify(series, geology, sampling, spec, refit=shifted)
+    before, after = record.composites, moved.composites
+    skarn = ((before.hole_id == "H1") & (before.logged_class == "skarn")).to_numpy()
+    assert (before.rock_class[skarn] == "skarn").all()
+    assert (after.rock_class[skarn] == "granitoid").all()
+    others = (before.hole_id != "H1").to_numpy()
+    pd.testing.assert_frame_equal(before[columns][others], after[columns][others])
+    # A refit series that forms none of H2's composites alike leaves H2 out of the test.
+    gone = classify(
+        series, geology, sampling, spec,
+        refit=lambda hole: series[series.hole_id != hole] if hole == "H2" else series,
+    )  # fmt: skip
+    h2 = gone.composites[gone.composites.hole_id == "H2"]
+    assert not h2.held_out.any() and set(h2.learnt_from) == {"H1, H2, H3"}
+    assert gone.summary["held_out_test"]["composites_not_reached"] == len(h2[h2.logged_class != ""])

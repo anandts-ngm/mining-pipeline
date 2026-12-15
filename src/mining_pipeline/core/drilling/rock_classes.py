@@ -26,6 +26,7 @@ classified by the classifier learnt from every logged hole.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Self
 
@@ -54,6 +55,12 @@ class RockClassSpec(_Contract):
     hole, the table and column its codes are read from. ``elements`` are read on the reference
     scale, the first the one every other is taken as a ratio to. A classifier is learnt only
     where every class has at least ``minimum_composites`` composites.
+
+    Each logged hole is tested on a classifier learnt without it, but on composites whose
+    instrument conversion was fitted on every hole's pairs, its own among them (the audit of 13
+    December 2026, ML-01). ``fold_conversions``, an alternative off by default, fits the
+    conversion without the tested hole too (``core_pxrf.CorePXRF.series_without``), so its test
+    reads as a forecast for core never seen; off, the method of record.
     """
 
     classes: dict[str, list[str]]
@@ -62,6 +69,7 @@ class RockClassSpec(_Contract):
     composite_length_m: float = Field(gt=0)
     minimum_composites: int = Field(ge=2)
     basis: str = Field(min_length=1)
+    fold_conversions: bool = False
 
     @model_validator(mode="after")
     def distinct(self) -> Self:
@@ -261,10 +269,75 @@ def _posterior(model: _Model, features: np.ndarray) -> np.ndarray:
     return probability / probability.sum(axis=1, keepdims=True)
 
 
+def _learnt(
+    features: np.ndarray,
+    labels: np.ndarray,
+    mask: np.ndarray,
+    classes: tuple[str, ...],
+    minimum: int,
+    *,
+    strict: bool = False,
+) -> _Model | None:
+    counts = [int(np.sum(mask & (labels == name))) for name in classes]
+    if min(counts) < minimum:
+        return None
+    try:
+        return _fit(features[mask], labels[mask], classes)
+    except ValueError:
+        # A fold whose ratios are collinear without one hole cannot be learnt: that hole
+        # takes the classifier of every logged hole and is not counted in the test.
+        if strict:
+            raise
+        return None
+
+
+def _fold_posterior(
+    series: pd.DataFrame, hole: str, codes, spec: RockClassSpec, own: pd.DataFrame
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """The posterior of ``hole``'s composites ``own`` from a classifier learnt on the other
+    logged holes, every composite read from ``series`` (one whose conversions were fitted
+    without ``hole``), and which of ``own`` it reaches: a composite the fold's series does
+    not form alike (an element left unconverted) is not reached. ``None`` where the fold
+    cannot be learnt."""
+
+    classes = tuple(spec.classes)
+    fold = _label(chemistry_composites(series, spec), codes, spec)
+    features = _features(fold, spec.elements)
+    labels = fold.logged_class.to_numpy()
+    rows = (fold.hole_id.astype(str) == str(hole)).to_numpy()
+    model = _learnt(features, labels, (labels != "") & ~rows, classes, spec.minimum_composites)
+    if model is None:
+        return None
+    spans = {
+        (round(float(a), 6), round(float(b), 6)): index
+        for index, (a, b) in enumerate(zip(fold.from_m[rows], fold.to_m[rows], strict=True))
+    }
+    found = [
+        spans.get((round(float(a), 6), round(float(b), 6)))
+        for a, b in zip(own.from_m, own.to_m, strict=True)
+    ]
+    reached = np.array([index is not None for index in found], bool)
+    probability = np.full((len(own), len(classes)), math.nan)
+    if reached.any():
+        held = features[rows][[index for index in found if index is not None]]
+        probability[reached] = _posterior(model, held)
+    return probability, reached
+
+
 def classify(
-    series: pd.DataFrame, geology: pd.DataFrame, sampling: pd.DataFrame, spec: RockClassSpec
+    series: pd.DataFrame,
+    geology: pd.DataFrame,
+    sampling: pd.DataFrame,
+    spec: RockClassSpec,
+    *,
+    refit: Callable[[str], pd.DataFrame] | None = None,
 ) -> RockClasses:
-    """Classify every composite of every hole and test the classifier on each logged hole."""
+    """Classify every composite of every hole and test the classifier on each logged hole.
+
+    ``refit`` gives, for a tested hole, every hole's series with the conversions fitted
+    without it (``RockClassSpec.fold_conversions``): the hole is then tested on a classifier
+    learnt from that series, and a composite of it the series does not form alike takes the
+    classifier of every logged hole and is not counted in the test."""
 
     classes = tuple(spec.classes)
     codes = logged_codes(geology, sampling, spec)
@@ -275,17 +348,7 @@ def classify(
     holes = composites.hole_id.to_numpy()
 
     def learnt(mask: np.ndarray, *, strict: bool = False) -> _Model | None:
-        counts = [int(np.sum(mask & (labels == name))) for name in classes]
-        if min(counts) < spec.minimum_composites:
-            return None
-        try:
-            return _fit(features[mask], labels[mask], classes)
-        except ValueError:
-            # A fold whose ratios are collinear without one hole cannot be learnt: that hole
-            # takes the classifier of every logged hole and is not counted in the test.
-            if strict:
-                raise
-            return None
+        return _learnt(features, labels, mask, classes, spec.minimum_composites, strict=strict)
 
     every = learnt(trained, strict=True)
     if every is None:
@@ -299,10 +362,21 @@ def classify(
     for hole in sorted(set(holes)):
         rows = holes == hole
         model, sources = every, logged_holes
+        others = [name for name in logged_holes if name != hole]
+        if hole in spec.labels and refit is not None:
+            probability[rows] = _posterior(every, features[rows])
+            learnt_from[rows] = ", ".join(sources)
+            fold = _fold_posterior(refit(hole), hole, codes, spec, composites[rows])
+            if fold is not None:
+                where = np.flatnonzero(rows)[fold[1]]
+                probability[where] = fold[0][fold[1]]
+                held_out[where] = True
+                learnt_from[where] = ", ".join(others)
+            continue
         if hole in spec.labels:
             own = learnt(trained & ~rows)
             if own is not None:
-                model, sources = own, [name for name in logged_holes if name != hole]
+                model, sources = own, others
                 held_out[rows] = True
         probability[rows] = _posterior(model, features[rows])
         learnt_from[rows] = ", ".join(sources)
@@ -323,11 +397,17 @@ def classify(
     )
     called = called.reindex(columns=list(classes), fill_value=0).add_prefix("called_")
     called.insert(0, "composites", called.sum(axis=1))
+    summary = _summary(composites, tested, spec, classes, every)
+    if refit is not None:
+        summary["held_out_test"]["conversions"] = "fitted without the tested hole"
+        summary["held_out_test"]["composites_not_reached"] = int(
+            np.sum(np.isin(holes, list(spec.labels)) & trained & ~held_out)
+        )
     return RockClasses(
         composites=composites,
         validation=validation,
         untrained=called.reset_index(),
-        summary=_summary(composites, tested, spec, classes, every),
+        summary=summary,
         logged=logged_intervals(codes, spec),
     )
 

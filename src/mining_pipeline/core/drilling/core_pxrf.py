@@ -1075,6 +1075,7 @@ class CorePXRF:
     (:func:`reference_series`), or, where every hole was read by one instrument only, that
     instrument's readings as read. ``pairs`` and ``relation`` are empty where nothing needed
     converting. ``partial_shots`` lists the partial shots set aside (:func:`partial_shots`).
+    ``maximum_spacing_m`` is each hole's declared widest spacing between readings.
     """
 
     readings: pd.DataFrame
@@ -1088,6 +1089,27 @@ class CorePXRF:
     partial_shots: pd.DataFrame = field(
         default_factory=lambda: pd.DataFrame(columns=PARTIAL_COLUMNS)
     )
+    maximum_spacing_m: dict[str, float] = field(default_factory=dict)
+
+    def series_without(self, hole: str) -> pd.DataFrame:
+        """Every hole's series on the reference's scale with each conversion fitted on the
+        other holes' readings and pairs alone, so a classifier tested on ``hole`` learns
+        nothing of that hole from its conversion (the audit's ML-01): its readings of an
+        instrument or element no other hole relates stay off the series. The series itself
+        where nothing needed converting."""
+
+        if self.scale is None or self.relation.empty:
+            return self.series
+        keep = self.readings.hole_id.astype(str) != str(hole)
+        pairs = self.pairs[self.pairs.hole_id.astype(str) != str(hole)]
+        relation = instrument_relation(self.readings[keep], pairs, self.scale)
+        instruments = sorted(self.readings.instrument.dropna().unique())
+        return reference_series(
+            self.readings,
+            relation,
+            ranked=self.scale.ranked(instruments),
+            maximum_spacing_m=self.maximum_spacing_m,
+        )
 
     def summary(self) -> dict[str, Any]:
         counts = (
@@ -1202,6 +1224,7 @@ def read_core_pxrf(
             series,
             reference,
             partial_shots=partial,
+            maximum_spacing_m=spacing,
         )
     pairs = instrument_pairs(readings, scale)
     relation = instrument_relation(readings, pairs, scale)
@@ -1218,4 +1241,5 @@ def read_core_pxrf(
         scale.reference,
         scale,
         partial_shots=partial,
+        maximum_spacing_m=spacing,
     )

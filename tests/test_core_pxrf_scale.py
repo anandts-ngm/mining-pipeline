@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.drilling.core_pxrf import (
+    CorePXRF,
     ScaleSpec,
     instrument_pairs,
     instrument_relation,
@@ -206,3 +207,49 @@ def test_holes_whose_factors_disagree_are_each_converted_by_their_own_pairs_or_n
     # H1's Bruker core outside its Vanta takes H1's own factor; H3's Bruker is left unconverted.
     assert set(converted.hole_id) == {"H1"}
     assert converted.conversion_factor.unique() == pytest.approx([1 / 0.6])
+
+
+def _three_holes(h1_factor: float) -> CorePXRF:
+    """A Bruker reading each hole to 40 m and the Vanta beside it, in H1 to 30 m and in H2 and
+    H3 to 10 m, so H1 holds most of the pairs; the Bruker reads 0.6 of the Vanta scale in H2
+    and H3 and ``h1_factor`` of it in H1."""
+
+    rng = np.random.default_rng(17)
+    frames = []
+    for hole, factor, paired in (("H1", h1_factor, 30), ("H2", 0.6, 10), ("H3", 0.6, 10)):
+        truth = rng.lognormal(np.log(300.0), 0.6, 40)
+        frames.append(_readings("Vanta", np.arange(0.0, paired), truth[:paired], hole=hole))
+        frames.append(_readings("Bruker", np.arange(0.0, 40.0), truth * factor, hole=hole))
+    readings = pd.concat(frames, ignore_index=True)
+    scale = SCALE.model_copy(update={"maximum_hole_spread": 10.0, "order": ["Bruker"]})
+    pairs = instrument_pairs(readings, scale)
+    relation = instrument_relation(readings, pairs, scale)
+    spacing = dict.fromkeys(("H1", "H2", "H3"), 1.0)
+    series = reference_series(
+        readings, relation, ranked=["Vanta", "Bruker"], maximum_spacing_m=spacing
+    )
+    return CorePXRF(
+        readings, pd.DataFrame(), [], pairs, relation, series, "Vanta", scale,
+        maximum_spacing_m=spacing,
+    )  # fmt: skip
+
+
+def test_a_conversion_fitted_without_a_hole_learns_nothing_of_that_holes_pairs():
+    """Audit ML-01: the pooled conversion takes every hole's pairs, so changing H1's moves the
+    scale H2 and H3 are read on, which a classifier tested on H1 learns from. Fitted without H1
+    (``series_without``), H2's and H3's converted values do not move whatever H1's pairs say."""
+
+    def converted(series, hole):
+        part = series[(series.hole_id == hole) & series.converted.astype(bool)]
+        return part.sort_values("depth_m").value_ppm.to_numpy()
+
+    alike, apart = _three_holes(0.6), _three_holes(0.3)
+    assert not np.allclose(converted(alike.series, "H2"), converted(apart.series, "H2"))
+    for hole in ("H2", "H3"):
+        assert converted(alike.series_without("H1"), hole) == pytest.approx(
+            converted(apart.series_without("H1"), hole)
+        )
+    # H1's own Bruker readings are converted by the other holes' factor, 1 / 0.6.
+    without = apart.series_without("H1")
+    h1 = without[(without.hole_id == "H1") & without.converted.astype(bool)]
+    assert h1.conversion_factor.to_numpy() == pytest.approx(1 / 0.6)

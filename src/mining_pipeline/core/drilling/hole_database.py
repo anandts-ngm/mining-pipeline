@@ -413,7 +413,13 @@ def read_database(
         rock_classes=(
             None
             if plan.rock_classes is None
-            else classify(core.series, geology_table, sampling, plan.rock_classes)
+            else classify(
+                core.series,
+                geology_table,
+                sampling,
+                plan.rock_classes,
+                refit=core.series_without if plan.rock_classes.fold_conversions else None,
+            )
         ),
         log_sources=log_sources,
         log_features=features,
