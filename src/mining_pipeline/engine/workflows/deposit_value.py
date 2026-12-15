@@ -15,14 +15,27 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
-__all__ = ["DepositValueSpec", "execute", "source_paths"]
+__all__ = ["DepositValueSpec", "GradeDependenceSpec", "execute", "source_paths"]
+
+
+class GradeDependenceSpec(BaseModel):
+    """A grade a run draws against tonnage (``deposit_value.GradeDependence``): the
+    grade-tonnage model, the commodity, the correlation of their logs over the deposits
+    reporting it and the source it is read from."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model: str = Field(min_length=1)
+    commodity: str = Field(min_length=1)
+    log_correlation: float = Field(gt=-1.0, lt=1.0)
+    source: str = Field(min_length=1)
 
 
 class DepositValueSpec(BaseModel):
@@ -39,8 +52,23 @@ class DepositValueSpec(BaseModel):
     economics: str = Field(min_length=1)
     draws: int = Field(ge=1000)
     seed: int
+    # Both change the draws, so both stay off unless a run sets them (audit ECO-04, ECO-03).
+    draw_streams: Literal["shared", "per_quantity"] = "shared"
+    grade_dependence: tuple[GradeDependenceSpec, ...] = ()
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
+
+    def draw_options(self):
+        """How the run draws its deposits (``deposit_value.DrawOptions``)."""
+
+        from mining_pipeline.core.economics import deposit_value as value
+
+        return value.DrawOptions(
+            streams=self.draw_streams,
+            dependence=tuple(
+                value.GradeDependence(**item.model_dump()) for item in self.grade_dependence
+            ),
+        )
 
     @model_validator(mode="before")
     @classmethod
@@ -108,7 +136,8 @@ def _existence(outline, weights, priors, worthless, economics) -> dict[str, dict
     given, under each base rate (``mine_economics.BASE_RATES``): the ground the deposit's
     counted location may lie in (the outline grown by the type's reach), the type's published
     deposit density over it (``existence_chance``) and that given the type explains the target
-    (``existence_given_type``, over the licence's ``priors``)."""
+    (``existence_given_type``, over the licence's ``priors``), with the base rate over the prior
+    before its cap and whether the cap applies (``existence_ratio``, ``existence_capped``)."""
 
     from mining_pipeline.core.economics import deposit_value as value
     from mining_pipeline.core.economics.mine_economics import BASE_RATES
@@ -129,6 +158,8 @@ def _existence(outline, weights, priors, worthless, economics) -> dict[str, dict
                 "reach_area_km2": ground,
                 "deposit_chance": chance,
                 "given_type": value.existence_given_type(chance, priors[key]),
+                "ratio_to_prior": value.existence_ratio(chance, priors[key]),
+                "capped": value.existence_capped(chance, priors[key]),
             }
     return found
 
@@ -181,8 +212,17 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
     mapped = value.type_models(compiled.model.hypotheses, library)
     worthless = {key for key, item in compiled.model.hypotheses.items() if not item["commodities"]}
     economics.require_existence(key for key in compiled.model.hypotheses if key not in worthless)
+    options = spec.draw_options()
+    drawn = {model.key for models, _basis in mapped.values() for model in models}
+    undrawn = sorted({item.model for item in options.dependence} - drawn)
+    if undrawn:
+        raise ValueError(
+            f"a grade dependence is declared on {', '.join(undrawn)}, which no valued type draws"
+        )
     types = {
-        key: value.value_type(key, models, economics, count=spec.draws, seed=spec.seed)
+        key: value.value_type(
+            key, models, economics, count=spec.draws, seed=spec.seed, options=options
+        )
         for key, (models, _basis) in mapped.items()
         if models
     }
@@ -239,6 +279,8 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
         settings={
             "draws": spec.draws,
             "seed": spec.seed,
+            "draw_streams": spec.draw_streams,
+            "grade_dependence": [item.model_dump() for item in spec.grade_dependence],
             "decision": economics.decision.model_dump(mode="json"),
             "decision_rule": rule.describe(),
             "existence": economics.existence.model_dump(mode="json"),

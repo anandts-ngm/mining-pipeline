@@ -1076,3 +1076,25 @@ def test_a_database_run_without_a_log_table_is_read_by_its_composites_as_before(
     assert rocks.code.tolist() == ["SK", "GD", "GD"]
     assert rocks.code_source.tolist() == ["logged", "pXRF rock class", "pXRF rock class"]
     assert classify_rocks(composites, _units(), inferred=False).code.tolist() == ["SK"]
+
+
+def test_a_logged_share_says_it_is_of_the_rated_metres_not_of_the_hole():
+    # Audit VAL-14: 3 m of magnetite ratings in a long hole decide the hole, and the words must
+    # say the share is of the metres the log rates, the rest of the hole counting neither way.
+    import pandas as pd
+
+    from mining_pipeline.core.drilling.deposit_check import (
+        HOLE_PRESENT,
+        FeatureProxy,
+        _response,
+    )
+
+    features = pd.DataFrame(
+        {"hole_id": "H", "from_m": [100.0, 101.0, 102.0], "to_m": [101.0, 102.0, 103.0],
+         "feature": "magnetite", "intensity": [2, 2, 1]}
+    )  # fmt: skip
+    proxy = FeatureProxy(features=("magnetite",), level=2, minimum_share=0.1, basis="test")
+    found = _response(features, proxy, HOLE_PRESENT["magnetic"], "magnetic")
+    assert found.levels == HOLE_PRESENT["magnetic"]
+    assert "over 2 of the 3 m the log rates for it" in found.reason
+    assert "core left unrated is not counted" in found.reason

@@ -51,6 +51,7 @@ __all__ = [
     "drilled_places",
     "hole_labels",
     "reaching",
+    "open_text",
     "rule_text",
     "validate",
 ]
@@ -210,26 +211,54 @@ def hole_labels(
     commodities: Mapping[str, Sequence[str]],
     *,
     minimum_intersection_m: float = 0.0,
-) -> dict[str, dict[str, bool]]:
-    """Per model, each hole reaching the cut (true) or not (false) in the model's commodities
-    that have a cut (:func:`reaching`); a hole none of whose composites of them can be judged, and
-    a model with no such commodity, are left out."""
+) -> dict[str, dict[str, bool | None]]:
+    """Per model, each hole reaching the cut (true), not reaching it (false) or left open
+    (``None``) in the model's commodities that have a cut (:func:`reaching`); a hole none of
+    whose composites of them can be judged is open, and a model with no such commodity is left
+    out.
 
-    found: dict[str, dict[str, bool]] = {}
+    A hole reaches the cut where its composites at the cut run along at least
+    ``minimum_intersection_m`` without a break. It does not reach it only where no stretch that
+    could still hold such a run is left: its composites at the cut, those left open (a metal
+    not judged there, or a range straddling the cut) and the gaps between its composites taken
+    together never run that long, and without a minimum where none is open at all. Otherwise
+    its outcome depends on what was not judged, and it is open: a judged barren stretch cannot
+    speak for an unjudged one beside it."""
+
+    from mining_pipeline.core.drilling.drillholes import OVERLAP_TOLERANCE_M, merged_spans
+
+    found: dict[str, dict[str, bool | None]] = {}
+    holes = intervals["hole_id"].astype(str).to_numpy()
+    starts, ends = intervals["from_m"].to_numpy(float), intervals["to_m"].to_numpy(float)
     for model, elements in commodities.items():
         read = [element for element in elements if element in intervals.columns]
         if not read:
             continue
         reached = reaching(intervals, read, minimum_intersection_m).fillna(False).to_numpy(bool)
+        barren = np.asarray(_flags(intervals, read).fillna(True), dtype=bool) == False  # noqa: E712
         judged = intervals[read].notna().any(axis=1).to_numpy(bool)
-        holes = intervals["hole_id"].astype(str).to_numpy()
-        labels: dict[str, bool] = {}
+        labels: dict[str, bool | None] = {}
         for hole in dict.fromkeys(holes):
             own = holes == hole
             if reached[own].any():
                 labels[hole] = True
-            elif judged[own].any():
-                labels[hole] = False
+                continue
+            if not judged[own].any():
+                labels[hole] = None
+                continue
+            spans = merged_spans(np.column_stack([starts[own], ends[own]]))
+            gaps = [(stop, start) for (_, stop), (start, _) in zip(spans, spans[1:], strict=False)]
+            unjudged = own & ~barren
+            possible = merged_spans(
+                [*np.column_stack([starts[unjudged], ends[unjudged]]).tolist(), *gaps]
+            )
+            longest = max((stop - start for start, stop in possible), default=0.0)
+            if minimum_intersection_m > 0:
+                labels[hole] = (
+                    None if longest >= minimum_intersection_m - OVERLAP_TOLERANCE_M else False
+                )
+            else:
+                labels[hole] = None if possible else False
         found[model] = labels
     return found
 
@@ -289,6 +318,23 @@ def rule_text(minimum_intersection_m: float, composite_m: float | None = None) -
     return (
         "core pXRF reaches the declared cut of one of the model's commodities along at least "
         f"{minimum_intersection_m:g} m of {composites} without a break"
+    )
+
+
+def open_text(minimum_intersection_m: float) -> str:
+    """When a hole does not reach the cut, and when it is left open (:func:`hole_labels`)."""
+
+    stretch = (
+        f"together run {minimum_intersection_m:g} m"
+        if minimum_intersection_m > 0
+        else "hold any metre"
+    )
+    return (
+        "A hole does not reach it only where its composites at the cut, those left open (a "
+        "commodity not read there, or a reading straddling the cut) and the gaps between its "
+        f"composites never {stretch}; otherwise its result depends on what was not judged, and it "
+        "is left open and out of the test, as is a place with an open hole that no hole of it "
+        "reaches."
     )
 
 
@@ -419,7 +465,11 @@ def validate(
         reached[model] = []
         for members in groups:
             known = [held[hole] for hole in members if hole in held]
-            reached[model].append(any(known) if known else None)
+            # A place reaches the cut where one of its holes does; it does not only where every
+            # hole judged is known not to, so one left open leaves the place open.
+            reached[model].append(
+                True if any(known) else (None if not known or None in known else False)
+            )
     over = "" if minimum_intersection_m <= 0 else f" over at least {minimum_intersection_m:g} m"
     results = []
     for model, elements in commodities.items():
@@ -434,7 +484,7 @@ def validate(
             results += [
                 {"model": model, "score": name, "places": 0, "holes": 0, "reaching": 0,
                  "not_reaching": 0, "reaching_places": [], "not_reaching_places": [],
-                 "elements": [], "auc": None, "reason": why}
+                 "open_places": [], "elements": [], "auc": None, "reason": why}
                 for name in SCORES
             ]  # fmt: skip
             continue
@@ -443,6 +493,12 @@ def validate(
         label = np.array([bool(outcome[k]) for k in tested], dtype=bool)
         yes = [names[k] for k in tested if outcome[k]]
         no = [names[k] for k in tested if not outcome[k]]
+        held = labels.get(model, {})
+        open_places = [
+            names[k]
+            for k, members in enumerate(groups)
+            if outcome[k] is None and any(held.get(hole, False) is None for hole in members)
+        ]
         base = {
             "places": len(tested),
             "holes": sum(len(groups[k]) for k in tested),
@@ -450,6 +506,7 @@ def validate(
             "not_reaching": len(no),
             "reaching_places": yes,
             "not_reaching_places": no,
+            "open_places": open_places,
             "elements": cut[model],
         }
         enough = len(yes) >= MINIMUM_HOLES and len(no) >= MINIMUM_HOLES
@@ -493,6 +550,7 @@ def validate(
         "results": results,
         "unit": unit,
         "rule": rule_text(minimum_intersection_m, composite_m),
+        "open_rule": open_text(minimum_intersection_m),
         "minimum_intersection_m": float(minimum_intersection_m),
         "composite_m": composite_m,
         "intervals": int(len(intervals)),

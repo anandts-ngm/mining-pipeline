@@ -190,6 +190,28 @@ def test_a_body_trench_worth_nothing_is_not_worth_digging_at_any_price():
     assert trench_class(22_632.0, 30_000.0) == "not worth digging"
 
 
+def test_a_body_trench_s_class_carries_why_it_was_given(tmp_path):
+    """Audit ECO-06: an unpriced trench worth nothing and a costed trench worth less than its
+    cost are both not worth digging, for different reasons."""
+
+    from mining_pipeline.core.economics.information_value import VALUE_STATUSES
+    from mining_pipeline.engine.workflows.hole_value_trenches import trench_status
+
+    nan = float("nan")
+    assert trench_status(0.0, nan) == "changes no decision"
+    assert trench_status(22_632.0, nan) == "no cost"
+    assert trench_status(22_632.0, 5_000.0) == "above cost"
+    assert trench_status(22_632.0, 30_000.0) == "below cost"
+    assert trench_status(22_632.0, 5_000.0, further=True) == "continuity"
+    assert "continuity" in VALUE_STATUSES
+    _, trench, facts = _valued(tmp_path)
+    assert trench["value_status"] == "no cost"
+    for rate in ("low", "high"):
+        assert trench[f"value_status_{rate}"] == "no cost"
+    _, dear, _ = _valued(tmp_path / "dear", cost=1e12, hole=False)
+    assert (dear["trench_class"], dear["value_status"]) == ("not worth digging", "below cost")
+
+
 def test_a_further_trench_along_a_body_s_strike_is_a_continuity_trench(tmp_path):
     """The valuation reads one crossing of a body, its first trench's; a further trench along the
     body's strike adds nothing it values, and is classed a continuity trench at every base rate,

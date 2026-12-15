@@ -44,6 +44,7 @@ from mining_pipeline.core.datasets.value_comparison import Rules, Tolerance, com
 from mining_pipeline.core.interpretation import hypotheses_scorecard as card
 from mining_pipeline.core.interpretation.deposit_map_validation import SCORES
 from mining_pipeline.engine.storage.run_comparison import SealedRun, read_sealed_run
+from mining_pipeline.engine.storage.run_storage import ProcessLock
 
 __all__ = [
     "BenchmarkDeclaration",
@@ -168,8 +169,11 @@ def _inputs(facts: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
 
 def identity(run: SealedRun) -> dict[str, Any]:
     """A run's methodology identity: its id and operation, when it ran, the digests of its
-    manifest, its operation's code and the methodology contract, and of every configuration
-    and methodology file it bound (the catalogue, the mineral-systems library, the priors)."""
+    manifest, its operation's code, the methodology contract and the specification it ran on
+    (``Operation_Native_Spec.json``, with every value read over the processing standard), and
+    of every configuration and methodology file it bound (the catalogue, the mineral-systems
+    library, the priors), each by its path below ``config/``: two files of one name in
+    different folders are two files."""
 
     ident = run.manifest.execution_identity or {}
     bound = {}
@@ -177,7 +181,11 @@ def identity(run: SealedRun) -> dict[str, Any]:
         for entry in snapshot.entries:
             path = str(entry.configured_path).replace("\\", "/")
             if "/config/" in path and path.endswith(".json") and entry.sha256:
-                bound[path.rsplit("/", 1)[-1]] = entry.sha256
+                bound[path.rsplit("/config/", 1)[-1]] = entry.sha256
+    try:
+        native = run.scientific / "Operation_Native_Spec.json"
+    except ValueError:
+        native = None
     return {
         "run_id": run.run_id,
         "workflow": run.workflow,
@@ -187,17 +195,33 @@ def identity(run: SealedRun) -> dict[str, Any]:
         "workflow_code_sha256": ident.get("workflow_code_sha256"),
         "code_version": ident.get("code_version"),
         "methodology_contract_sha256": ident.get("methodology_contract_sha256"),
+        "native_specification_sha256": sha256_bytes(native.read_bytes())
+        if native is not None and native.is_file()
+        else None,
         "bound_configuration_sha256": dict(sorted(bound.items())),
     }
 
 
+#: What a method's digest is made of: every part of a prediction run's identity that can change
+#: what it predicts. Its id, times and manifest are not: they change with every run.
+METHOD_PARTS = (
+    "workflow",
+    "workflow_code_sha256",
+    "methodology_contract_sha256",
+    "native_specification_sha256",
+    "bound_configuration_sha256",
+)
+
+
 def _method(identities: list[dict[str, Any]]) -> str:
-    """A digest of the prediction runs' code and the configuration they bound: what an
+    """A digest of the prediction runs' complete identity (:data:`METHOD_PARTS`): their code,
+    the methodology contract, the specification each ran on and the configuration they bound,
+    so that changing any setting that changes a prediction changes the method. It is what an
     independent dataset's frozen method is compared with."""
 
     return sha256_json(
         [
-            [item["workflow"], item["workflow_code_sha256"], item["bound_configuration_sha256"]]
+            [item.get(part) for part in METHOD_PARTS]
             for item in sorted(identities, key=lambda item: item["workflow"])
         ]
     )
@@ -509,6 +533,7 @@ def _check_series(
                         ),
                         "sources": sources,
                         "mixed_sources": len(sources) > 1,
+                        "support": "the hole's whole length",
                     },
                 )
             )
@@ -759,40 +784,121 @@ def _interval(value) -> str:
     return "" if not value else f"{value[0]:.3g} to {value[1]:.3g}"
 
 
+#: The prediction run whose finish dates a series' predictions: the maps predict their own
+#: places; the deposit hypotheses predict their areas and the check's levels.
+PREDICTED_BY = {
+    "deposit maps": "maps",
+    "deposit hypotheses": "hypotheses",
+    "deposit check": "hypotheses",
+}
+
+
+def _role_guards(
+    base: card.Series,
+    *,
+    frozen_method: str | None,
+    method: str,
+    looks: list[card.Look],
+    identities: dict[str, dict[str, Any]],
+    lineage: list[str],
+) -> dict[str, str | None]:
+    """Why each dataset of ``base`` other than development cannot be read by the candidate,
+    ``None`` where it can, decided before any label is read. An independent dataset needs the
+    frozen method (``hypotheses_scorecard.independent_refusal``); a prospective one needs the
+    series' own prediction run (:data:`PREDICTED_BY`) finished before each hole was started;
+    both need a lineage that was read in full. A prediction whose lineage reaches the run its
+    labels come from is refused in every dataset (``label_source_refusal``)."""
+
+    read = [item for item in lineage if "(unchecked)" not in item]
+    if read:
+        reason = "the prediction read the run its labels come from: " + "; ".join(read)
+        return dict.fromkeys(base.units["role"], reason)
+    leaked = "; ".join(lineage)
+    finished = _date((identities.get(PREDICTED_BY[base.source]) or {}).get("finished_at"))
+    guards: dict[str, str | None] = {}
+    for role in dict.fromkeys(base.units["role"]):
+        if role == "development":
+            guards[role] = None
+            continue
+        if role == "independent":
+            reason = card.independent_refusal(frozen_method, method, looks)
+        else:
+            mine = base.units["role"] == role
+            reasons = (
+                {card.prospective_refusal(finished, _date(start))
+                 for start in base.units.loc[mine, "started"]}
+                if "started" in base.units
+                else {card.prospective_refusal(finished, None)}
+            )  # fmt: skip
+            reason = "; ".join(sorted(filter(None, reasons))) or None
+        if reason is None and leaked:
+            reason = f"the prediction's lineage was not read in full: {leaked}"
+        guards[role] = reason
+    return guards
+
+
 def score(
     frozen_path: Path, *, maps: Path | None = None, hypotheses: Path | None = None,
     check: Path | None = None,
 ) -> dict[str, Any]:  # fmt: skip
-    """The scorecard of the candidate runs against the frozen benchmark."""
+    """The scorecard of the candidate runs against the frozen benchmark.
+
+    Every dataset's guard (:func:`_role_guards`) is decided before any label is read, and a
+    refused dataset's units enter nothing: no metric, regression check, calibration table,
+    leading-model change or refutation. A reading of the independent dataset is logged before
+    its labels are read, so a reading that fails part way is still on record."""
 
     content = read_frozen(frozen_path)
     declaration = BenchmarkDeclaration.model_validate(content["declaration"])
     settings, digest = card.load_settings()
     tolerance = Tolerance(**content["tolerance"])
     side = Side(_read(maps, MAPS), _read(hypotheses, HYPOTHESES), _read(check, CHECK))
-    places = (content["record"] or {}).get("check_places")
-    base_series = _frozen_series(content)
-    found, record = _side_series(side, declaration.roles, declaration.cost_per_metre is not None,
-                                 places, base_series)  # fmt: skip
-    given = {"deposit maps": side.maps, "deposit hypotheses": side.hypotheses,
-             "deposit check": side.check}  # fmt: skip
     identities = {name: identity(run) for name, run in (("maps", side.maps),
                   ("hypotheses", side.hypotheses), ("check", side.check)) if run}  # fmt: skip
     method = _method([identities[name] for name in ("maps", "hypotheses") if name in identities])
+    lineage = _leakage(side)
+    given = {"deposit maps": side.maps, "deposit hypotheses": side.hypotheses,
+             "deposit check": side.check}  # fmt: skip
+    frozen_series = _frozen_series(content)
+    base_series = [item for item in frozen_series if given.get(item.source) is not None]
     looks_path = Path(str(frozen_path) + ".looks.json")
-    looks = [card.Look(**item) for item in json.loads(looks_path.read_text("utf-8"))] if (
-        looks_path.is_file()) else []  # fmt: skip
+    # The looks are read, judged and extended under one lock, so two scorecards run at once
+    # cannot both find the independent dataset unread, nor lose each other's look.
+    with ProcessLock(Path(str(frozen_path) + ".looks.lock"), {"purpose": "scorecard looks"}):
+        looks = [card.Look(**item) for item in json.loads(looks_path.read_text("utf-8"))] if (
+            looks_path.is_file()) else []  # fmt: skip
+        guards = {
+            (base.source, base.name): _role_guards(
+                base, frozen_method=declaration.independent.frozen_method, method=method,
+                looks=looks, identities=identities, lineage=lineage,
+            )
+            for base in base_series
+        }  # fmt: skip
+        if any(found.get("independent", "refused") is None for found in guards.values()):
+            looks.append(card.Look(datetime.now(UTC).isoformat(), method))
+            atomic_bytes(looks_path, json.dumps([look.__dict__ for look in looks]).encode("utf-8"))
+    refused_holes = {
+        hole
+        for base in base_series
+        for role, reason in guards[(base.source, base.name)].items()
+        if reason is not None
+        for holes in base.units.loc[base.units["role"] == role, "holes"]
+        for hole in str(holes).split("; ")
+    }
+    places = (content["record"] or {}).get("check_places")
+    found, record = _side_series(side, declaration.roles, declaration.cost_per_metre is not None,
+                                 places, frozen_series)  # fmt: skip
     rows: list[dict[str, Any]] = []
     regression: list[dict[str, Any]] = []
     calibration: list[dict[str, Any]] = []
-    independent_read = False
     for base in base_series:
-        if given.get(base.source) is None:
-            continue
+        guard_of = guards[(base.source, base.name)]
+        open_roles = [role for role, why in guard_of.items() if why is None]
+        admitted = base.units["role"].isin(open_roles).to_numpy(bool)
         candidate_units = _fixed(base, found)
         quantities, shape = compare_tables(
-            base.units[_compared(base.units)].reset_index(drop=True),
-            candidate_units[_compared(base.units)].reset_index(drop=True),
+            base.units.loc[admitted, _compared(base.units)].reset_index(drop=True),
+            candidate_units.loc[admitted, _compared(base.units)].reset_index(drop=True),
             Rules(tolerance=tolerance),
         )
         regression.append({
@@ -802,7 +908,8 @@ def score(
         })  # fmt: skip
         if base.label_kind == "logged_level":
             for role_units, name in ((base.units, "baseline"), (candidate_units, "candidate")):
-                known = role_units[role_units["mode_observed"].notna()]
+                kept = role_units[admitted]
+                known = kept[kept["mode_observed"].notna()]
                 calibration.append({
                     "series": base.name, "run": name,
                     "table": _calibration(known, settings.calibration_bins),
@@ -811,23 +918,7 @@ def score(
             mine = base.units["role"] == role
             if not mine.any():
                 continue
-            guard = None
-            if role == "independent":
-                guard = card.independent_refusal(declaration.independent.frozen_method, method,
-                                                 looks)  # fmt: skip
-                independent_read = guard is None
-            if role == "prospective":
-                finished = _date((identities.get("hypotheses") or identities.get("maps")
-                                  or {}).get("finished_at"))  # fmt: skip
-                reasons = (
-                    {
-                        card.prospective_refusal(finished, _date(start))
-                        for start in base.units.loc[mine, "started"]
-                    }
-                    if "started" in base.units
-                    else {card.prospective_refusal(finished, None)}
-                )
-                guard = "; ".join(sorted(filter(None, reasons))) or None
+            guard = guard_of[role]
             for metric in settings.metrics():
                 if metric.form != card.LABEL_KINDS[base.label_kind].form:
                     continue
@@ -866,30 +957,7 @@ def score(
                     "abstentions_counted_wrong": paired.get("abstentions_counted_wrong", 0),
                     "reason": paired["reason"],
                 })  # fmt: skip
-    if independent_read:
-        looks.append(card.Look(datetime.now(UTC).isoformat(), method))
-        atomic_bytes(looks_path, json.dumps([look.__dict__ for look in looks]).encode("utf-8"))
-    interpretive = []
-    base_record = content["record"] or {}
-    for source in ("maps", "hypotheses", "check"):
-        if source in record and source in base_record:
-            for change in card.leading_changes(base_record[source]["leading"],
-                                               record[source]["leading"]):  # fmt: skip
-                interpretive.append({"source": source, "what": "leading model", **change})
-    if "check" in record and "check" in base_record:
-        for reference in ("uniform", "null"):
-            before = sorted(base_record["check"]["falsified"].get(reference) or [])
-            after = sorted(record["check"]["falsified"].get(reference) or [])
-            if before != after:
-                interpretive.append(
-                    {
-                        "source": "check",
-                        "what": f"falsified against {reference}",
-                        "unit": reference,
-                        "baseline": before,
-                        "candidate": after,
-                    }
-                )
+    interpretive = _interpretive(content["record"] or {}, record, refused_holes)
     numerical = [item for item in regression if item["changed"] or item["shape"]]
     return {
         "benchmark": {"path": str(frozen_path), "name": content["declaration"]["name"],
@@ -903,11 +971,13 @@ def score(
         "candidate": identities,
         "candidate_method": method,
         "rows": rows,
-        "unmeasurable": card.unmeasurable(settings.metrics(), base_series),
+        "unmeasurable": card.unmeasurable(settings.metrics(), frozen_series),
         "regression": {"numerical": numerical, "interpretive": interpretive,
-                       "changed": bool(numerical or interpretive)},
+                       "changed": bool(numerical or interpretive),
+                       "datasets_left_out": sorted({role for found in guards.values()
+                                                    for role, why in found.items() if why})},
         "calibration": calibration,
-        "lineage": _leakage(side),
+        "lineage": lineage,
         "populations": [
             {"source": item.source, "series": item.name, "units": len(item.units),
              "places": int(item.units["group"].nunique()),
@@ -915,9 +985,45 @@ def score(
              "label_kind": item.label_kind,
              "label_meaning": card.LABEL_KINDS[item.label_kind].meaning,
              "provenance": item.provenance}
-            for item in base_series
+            for item in frozen_series
         ],
     }  # fmt: skip
+
+
+def _interpretive(
+    base_record: dict[str, Any], record: dict[str, Any], refused: set[str]
+) -> list[dict[str, Any]]:
+    """The leading models and refutations that changed. The check's leading model of a hole is
+    its verdict on the hole's own logs, and its refutations are read over every hole it
+    checked, so a hole of a refused dataset (``refused``) is left out of the first and, where
+    any is checked, the second is not compared: either would show what the labels said."""
+
+    found = []
+    for source in ("maps", "hypotheses", "check"):
+        if source in record and source in base_record:
+            for change in card.leading_changes(base_record[source]["leading"],
+                                               record[source]["leading"]):  # fmt: skip
+                if source == "check" and change["unit"] in refused:
+                    continue
+                found.append({"source": source, "what": "leading model", **change})
+    if "check" in record and "check" in base_record:
+        checked = set(base_record["check"]["leading"]) | set(record["check"]["leading"])
+        if checked & refused:
+            return found
+        for reference in ("uniform", "null"):
+            before = sorted(base_record["check"]["falsified"].get(reference) or [])
+            after = sorted(record["check"]["falsified"].get(reference) or [])
+            if before != after:
+                found.append(
+                    {
+                        "source": "check",
+                        "what": f"falsified against {reference}",
+                        "unit": reference,
+                        "baseline": before,
+                        "candidate": after,
+                    }
+                )
+    return found
 
 
 def _compared(units: pd.DataFrame) -> list[str]:

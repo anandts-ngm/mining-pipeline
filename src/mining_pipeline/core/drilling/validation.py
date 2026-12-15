@@ -5,6 +5,28 @@ from typing import Any
 import numpy as np
 
 
+def _forecast(probabilities, observed) -> tuple[np.ndarray, np.ndarray]:
+    """``probabilities`` (N, C) and ``observed`` (N,) checked as a categorical forecast and its
+    outcomes: every chance finite and in [0, 1], every row summing to one, every outcome a whole
+    class index below C. A class index of -1 (no class) would otherwise select the last column,
+    and a chance above one would score better than certainty, so both are refused."""
+
+    p = np.asarray(probabilities, dtype=float)
+    y = np.asarray(observed)
+    if p.ndim != 2 or y.ndim != 1 or len(p) != len(y) or not len(y):
+        raise ValueError("one probability row per observation is required")
+    if not np.isfinite(p).all() or (p < 0).any() or (p > 1).any():
+        raise ValueError("forecast probabilities must be finite and between 0 and 1")
+    if not np.allclose(p.sum(axis=1), 1.0, atol=1e-6):
+        raise ValueError("forecast probabilities must sum to one in every row")
+    classes = y.astype(float)
+    if not np.isfinite(classes).all() or (classes != np.round(classes)).any():
+        raise ValueError("every observed class must be a whole class index")
+    if (classes < 0).any() or (classes >= p.shape[1]).any():
+        raise ValueError(f"every observed class must be one of the {p.shape[1]} forecast classes")
+    return p, classes.astype(int)
+
+
 def brier_score(probabilities, observed) -> float:
     """Mean squared distance between forecast class probabilities and the logged class.
 
@@ -12,15 +34,16 @@ def brier_score(probabilities, observed) -> float:
     is a perfect forecast; a forecast that spreads evenly over C classes scores ``1 - 1/C``.
     """
 
-    p = np.asarray(probabilities, dtype=float)
-    y = np.asarray(observed, dtype=int)
-    if p.ndim != 2 or len(p) != len(y) or not len(y):
-        raise ValueError("one probability row per observation is required")
-    if not np.allclose(p.sum(axis=1), 1.0, atol=1e-6):
-        raise ValueError("forecast probabilities must sum to one in every row")
+    p, y = _forecast(probabilities, observed)
     truth = np.zeros_like(p)
     truth[np.arange(len(y)), y] = 1.0
     return float(np.mean(np.sum((p - truth) ** 2, axis=1)))
+
+
+def _floor(floor: float) -> float:
+    if not (np.isfinite(floor) and 0.0 < floor < 1.0):
+        raise ValueError(f"the probability floor must lie between 0 and 1, not {floor}")
+    return float(floor)
 
 
 def log_score(probabilities, observed, *, floor: float = 1e-6) -> float:
@@ -30,27 +53,45 @@ def log_score(probabilities, observed, *, floor: float = 1e-6) -> float:
     numerical guard, not a claimed chance of that class.
     """
 
-    p = np.asarray(probabilities, dtype=float)
-    y = np.asarray(observed, dtype=int)
-    if p.ndim != 2 or len(p) != len(y) or not len(y):
-        raise ValueError("one probability row per observation is required")
-    return float(-np.mean(np.log(np.maximum(p[np.arange(len(y)), y], floor))))
+    p, y = _forecast(probabilities, observed)
+    return float(-np.mean(np.log(np.maximum(p[np.arange(len(y)), y], _floor(floor)))))
 
 
-def binned_outcomes(intervals, outcomes, centres, *, step: float):
+def event_log_score(p_observed, *, floor: float = 1e-6) -> float:
+    """Mean negative log of the chance each unit's forecast gave what was observed (nats), where
+    only that chance is held (a logged level, of a forecast over levels not kept); ``floor`` as
+    in :func:`log_score`. A chance outside [0, 1] is refused: it is no forecast."""
+
+    p = np.asarray(p_observed, dtype=float).reshape(-1)
+    if not len(p):
+        raise ValueError("at least one observed chance is required")
+    if not np.isfinite(p).all() or (p < 0).any() or (p > 1).any():
+        raise ValueError("every observed chance must be finite and between 0 and 1")
+    return float(-np.mean(np.log(np.maximum(p, _floor(floor)))))
+
+
+def binned_outcomes(intervals, outcomes, centres, *, step: float, end_m: float | None = None):
     """The observed outcome in each bin of a hole, and which bins any analysis reached.
 
     ``intervals`` are (N, 2) depths, ``outcomes`` (N,) 1 at the outcome level, 0 known below it
     and NaN where readings below detection leave it open; ``centres`` are the bin centres
-    ``step`` apart. A bin takes the highest known outcome of the intervals reaching it and stays
-    NaN where only open intervals do: an open interval is analysed but not an observation.
+    ``step`` apart. A bin takes the highest known outcome of the intervals sharing a positive
+    length with it and stays NaN where only open intervals do: an open interval is analysed but
+    not an observation. An interval that only touches a bin's edge shares no length with it and
+    tells it nothing. ``end_m``, the depth the hole was drilled to, cuts every interval there: a
+    composite's nominal span can reach past the end of its hole, but no observation can.
     """
 
+    from mining_pipeline.core.drilling.drillholes import OVERLAP_TOLERANCE_M
+
     centres = np.asarray(centres, dtype=float)
+    low, high = centres - step / 2, centres + step / 2
     observed = np.full(len(centres), np.nan)
     analysed = np.zeros(len(centres), dtype=bool)
     for (start, end), value in zip(np.reshape(intervals, (-1, 2)), outcomes, strict=True):
-        hit = (centres >= start - step / 2) & (centres < end + step / 2)
+        if end_m is not None:
+            end = min(end, float(end_m))
+        hit = np.minimum(end, high) - np.maximum(start, low) > OVERLAP_TOLERANCE_M
         analysed |= hit
         if not np.isnan(value):
             observed[hit] = np.fmax(observed[hit], value)
@@ -208,8 +249,11 @@ def to_first_success(scores, labels, cost=None) -> float | None:
 
 
 def precision_recall_f1(predicted, labels) -> dict:
-    """Precision, recall and F1 of a yes-or-no prediction; each ``None`` where undefined (no
-    unit predicted, no positive, or both zero)."""
+    """Precision, recall and F1 of a yes-or-no prediction. Precision is ``None`` where no unit
+    was predicted and recall where no unit is positive. F1 is counted, ``2 TP / (2 TP + FP +
+    FN)``, as :func:`macro_f1` counts each class's: zero where predictions and positives exist
+    and share no unit, and ``None`` only where there is neither, so a total miss is never left
+    out of a comparison."""
 
     p = np.asarray(predicted, dtype=bool)
     y = np.asarray(labels, dtype=bool)
@@ -218,11 +262,8 @@ def precision_recall_f1(predicted, labels) -> dict:
     hits = int((p & y).sum())
     precision = hits / int(p.sum()) if p.any() else None
     recall = hits / int(y.sum()) if y.any() else None
-    f1 = (
-        2 * precision * recall / (precision + recall)
-        if precision is not None and recall is not None and precision + recall > 0
-        else None
-    )
+    counted = int(p.sum()) + int(y.sum())
+    f1 = 2 * hits / counted if counted else None
     return {"precision": precision, "recall": recall, "f1": f1}
 
 
@@ -230,10 +271,9 @@ def top_k_accuracy(probabilities, observed, k: int) -> float:
     """The share of units whose observed class is among the ``k`` classes given the highest
     probability; a class tied at the cut counts by its chance of being kept."""
 
-    p = np.asarray(probabilities, dtype=float)
-    y = np.asarray(observed, dtype=int)
-    if p.ndim != 2 or len(p) != len(y) or not len(y):
-        raise ValueError("one probability row per observation is required")
+    p, y = _forecast(probabilities, observed)
+    if not 1 <= int(k) <= p.shape[1] or int(k) != k:
+        raise ValueError(f"k must be a whole number of classes from 1 to {p.shape[1]}, not {k}")
     own = p[np.arange(len(y)), y][:, None]
     above = (p > own).sum(axis=1)
     tied = (p == own).sum(axis=1)

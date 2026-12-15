@@ -49,6 +49,8 @@ OPERATION = ScientificOperation(
             "economics",
             "draws",
             "seed",
+            "draw_streams",
+            "grade_dependence",
             "archive_root",
             "provenance",
         }

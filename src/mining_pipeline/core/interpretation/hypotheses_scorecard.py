@@ -136,7 +136,9 @@ LABEL_KINDS = {
         "categorical",
         "the level of one kind of evidence the deposit check reads from a hole's log and core "
         "pXRF (host rock, intrusion proximity, logged magnetite and sulphide, alteration, the "
-        "core suite): an observation, not a deposit type",
+        "core suite): an observation, not a deposit type. It is read over the hole's whole "
+        "length, so a body's prediction is checked against the hole as a whole, not against "
+        "the stretch inside the body, and the bodies one hole crosses share its observations",
         True,
         False,
     ),
@@ -241,7 +243,11 @@ def _cost_at(k: int):
 
 def _log_loss(units):
     p = np.asarray(units["p_observed"], dtype=float)
-    return validation.log_score(p.reshape(-1, 1), np.zeros(len(p), dtype=int)) if len(p) else None
+    if not len(p):
+        return None
+    # A unit with no chance of its own (an abstention without a fallback) leaves the loss
+    # undefined, as it always has; a chance outside [0, 1] is refused.
+    return float("nan") if np.isnan(p).any() else validation.event_log_score(p)
 
 
 def _top_brier(units):
@@ -421,14 +427,16 @@ def refusal(
     return None
 
 
-def pessimistic(units: pd.DataFrame) -> pd.DataFrame:
-    """``units`` with every abstention scored as wrong as it can be: a place reaching the label
-    below every score and one not reaching it above, and a logged level given the probability
-    floor of ``validation.log_score`` (its most likely level given certainty where the hole did
-    not show it, none where it did)."""
+def pessimistic(units: pd.DataFrame, dropped) -> pd.DataFrame:
+    """``units`` with the abstentions ``dropped`` marks scored as wrong as they can be: a place
+    reaching the label below every score and one not reaching it above, and a logged level
+    given the probability floor of ``validation.log_score`` (its most likely level given
+    certainty where the hole did not show it, none where it did). ``dropped`` names only the
+    units a candidate newly abstains on; an abstention the baseline shares keeps its fallback
+    in both, so the paired difference treats it alike on either side."""
 
     found = units.copy()
-    held = found["abstained"].to_numpy(bool)
+    held = found["abstained"].to_numpy(bool) & np.asarray(dropped, dtype=bool)
     if not held.any():
         return found
     if "label" in found:
@@ -585,8 +593,8 @@ def compare(
 
     Refused where the units or their labels differ from the baseline's. The difference is
     judged on the candidate's own fallbacks, except that where the candidate abstains on a unit
-    the baseline predicted, its abstentions are counted as wrong (:func:`pessimistic`), so a
-    candidate cannot gain by dropping a hard place. ``tolerance`` is a
+    the baseline predicted, that abstention is counted as wrong (:func:`pessimistic`), so a
+    candidate cannot gain by dropping a hard place; an abstention both share keeps its fallback. ``tolerance`` is a
     ``value_comparison.Tolerance``: a candidate whose every prediction is within it of the
     baseline's is ``unchanged``."""
 
@@ -603,7 +611,7 @@ def compare(
         return {**found, "difference": None, "interval": None, "verdict": "not measured",
                 "reason": reason}  # fmt: skip
     dropped = candidate["abstained"].to_numpy(bool) & ~base["abstained"].to_numpy(bool)
-    judged = pessimistic(candidate) if dropped.any() else candidate
+    judged = pessimistic(candidate, dropped)
     unchanged = _unchanged(base, candidate, tolerance)
     paired = validation.paired_cluster_bootstrap(
         _statistic(metric, base),
