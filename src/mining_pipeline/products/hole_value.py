@@ -43,6 +43,7 @@ from mining_pipeline.core.datasets.renamed_keys import read_record, read_table
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.drilling.collar_sites import beyond_limits, flagged, marked
+from mining_pipeline.core.drilling.field_ids import FIELD_ID, with_field_ids
 from mining_pipeline.core.economics.information_value import (
     VALUE_OF_INFORMATION_MEANING,
     VALUE_STATUSES,
@@ -88,7 +89,7 @@ RIG_TIME_COLUMNS = (
 #: The columns of ``Hole_Values.csv`` and ``Target_Information.csv`` valued by the targets each
 #: hole tests, which a run of no hole writes empty, so every reader finds its columns.
 HOLE_COLUMNS = (
-    "hole_id", "candidate", "tier", "site_flag", "body_flag", "design_id", "region_id",
+    "hole_id", FIELD_ID, "candidate", "tier", "site_flag", "body_flag", "design_id", "region_id",
     "region_decided",
     "easting", "northing",
     "rl_m", "azimuth_deg", "dip_deg", "planned_depth_m", "hit_fraction", "deviated_hit_fraction",
@@ -856,11 +857,15 @@ def write_hole_values(
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
+    drill_run = str(facts["runs"]["drill_run"])
+    holes = with_field_ids(holes, drill_run, "hole_id")
+    if trenches is not None:
+        trenches = with_field_ids(trenches, drill_run, "trench_id")
     rig_time = facts.get("rig_time")
     tables = [(HOLES, holes), (TARGETS, targets)]
     if rig_time:
         tables += [
-            (HOLE_RIG_TIME, _hole_rig_time(holes)),
+            (HOLE_RIG_TIME, with_field_ids(_hole_rig_time(holes), drill_run, "hole_id")),
             (RIG_RATES, pd.DataFrame(rig_time["holes_measured"])),
         ]
     if trenches is not None:

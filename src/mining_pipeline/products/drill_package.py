@@ -36,6 +36,7 @@ from shapely.geometry import Point
 
 from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, marked, site_words
 from mining_pipeline.core.drilling.contracts import TrajectorySearch
+from mining_pipeline.core.drilling.field_ids import FIELD_ID
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, TARGET
 from mining_pipeline.core.drilling.information import information_words
 from mining_pipeline.core.drilling.package_models import num, text
@@ -278,7 +279,7 @@ def write_package(
         # full label opens the page body. Each hole's design stands on one page (the owner's
         # decision of 3 December 2026).
         design = fitted_text_page(
-            f"{S.title}: {d['name']} - design{S.at}",
+            f"{S.title}: {d['name']}{S.of_run} - design{S.at}",
             [d["label"] + S.at, *drill_model_test.design_lines(tested), "", *design_lines(S, d)],
             size=6.8,
         )
@@ -382,6 +383,7 @@ def design_rows(S: PackageScene):
             status = f"programme hole {rank} ({row.get('stage', '')})"
         record = {
             "drill_hole_id": d["name"] if d["programme"] else "",
+            FIELD_ID: d["field_id"],
             "run_hole_id": d["run_hole_id"],
             "design_id": d["design_id"],
             "stage": design_stage(d),
@@ -460,6 +462,7 @@ def design_rows(S: PackageScene):
             survey.append(
                 {
                     "design": d["name"],
+                    FIELD_ID: d["field_id"],
                     "run_hole_id": d["run_hole_id"],
                     "depth_m": x,
                     "easting": round(float(d["e"][k]), 2),
@@ -483,6 +486,7 @@ def design_rows(S: PackageScene):
             pd.DataFrame(
                 {
                     "design": d["name"],
+                    FIELD_ID: d["field_id"],
                     "run_hole_id": d["run_hole_id"],
                     "along_hole_m": d["md"],
                     "vertical_m": vertical(d["md"], dip),
@@ -1224,6 +1228,7 @@ def write_hole_data(
         summary.append(
             {
                 "Hole": name,
+                "Field id": d["field_id"],
                 "Run": S.run_id,
                 "Hole id in run": d["run_hole_id"] or d["design_id"],
                 "Collar E": round(d["collar"][0], 1),
@@ -1331,6 +1336,7 @@ def package_facts(
         facts["designs"].append(
             {
                 "name": d["name"],
+                FIELD_ID: d["field_id"],
                 "run_hole_id": d["run_hole_id"],
                 "design_id": d["design_id"],
                 "programme": d["programme"],

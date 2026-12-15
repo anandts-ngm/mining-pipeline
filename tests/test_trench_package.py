@@ -493,7 +493,9 @@ def test_a_geology_run_adds_the_structure_around_the_proposed_trenches(tmp_path)
     assert (x0 + x1) / 2 == pytest.approx(600250.0) and (y0 + y1) / 2 == pytest.approx(5400250.0)
     figure = structure_figure(drawing)
     try:
-        assert figure.get_suptitle().endswith("structure around the proposed trenches")
+        assert figure.get_suptitle().endswith(
+            f"structure around the proposed trenches (run {scene.run_id})"
+        )
         labels = [text.get_text() for legend in figure.legends for text in legend.get_texts()]
         assert any(label.startswith("TR-01 (programme trench)") for label in labels)
     finally:

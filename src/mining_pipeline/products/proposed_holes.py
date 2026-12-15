@@ -32,6 +32,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.renamed_keys import read_table
 from mining_pipeline.core.datasets.values import optional_finite
+from mining_pipeline.core.drilling.field_ids import field_id
 from mining_pipeline.core.interpretation.deposit_bands import band_bounds
 from mining_pipeline.products import color_ramps
 
@@ -323,6 +324,7 @@ def _hole(
     programme_rank = optional_finite(row.get("programme_rank")) if programme else None
     proposal: dict[str, Any] = {
         "drill_run": run_id,
+        "field_id": field_id(run_id, name),
         "value_run": value_run,
         "design_id": str(row["design_id"]),
         "region_id": str(row.get("region_id", "")),

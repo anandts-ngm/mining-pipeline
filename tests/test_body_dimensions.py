@@ -369,6 +369,7 @@ def _scene(sizes: dict | None):
         "programme": True,
         "tier": "deposit body",
         "name": "DH-DB01",
+        "field_id": "drill/DH-DB01",
         "design_id": "DB01-0001",
         "region_id": "DB01",
         # Collared 50 m west of the bodies' cells, heading east down through their top 75 m.
@@ -385,13 +386,15 @@ def _scene(sizes: dict | None):
         },
     }  # fmt: skip
     target = {
-        **hole, "tier": "target", "name": "DH-01", "design_id": "TV01-0001",
+        **hole, "tier": "target", "name": "DH-01", "field_id": "drill/DH-01",
+        "design_id": "TV01-0001",
         "row": {"hit_fraction": 0.5},
     }  # fmt: skip
     trench = {
         "programme": True,
         "kind": "deposit body",
         "name": "TR-DB01",
+        "field_id": "drill/TR-DB01",
         "row": {
             "design_id": "DB01-TR01", "body_target": "run B-01", "body_id": "B-01",
             "body_area": "Belt", "body_area_rank": 1, "body_area_ranked": 3,
@@ -404,7 +407,10 @@ def _scene(sizes: dict | None):
         title="Test",
         run_id="drill",
         designs=[target, hole],
-        trench_designs=[trench, {**trench, "kind": "target", "name": "TR-01"}],
+        trench_designs=[
+            trench,
+            {**trench, "kind": "target", "name": "TR-01", "field_id": "drill/TR-01"},
+        ],
         deposit_bodies=sizes,
         deposit_bodies_run="hypotheses" if sizes else None,
     )
@@ -428,6 +434,7 @@ def test_the_drill_package_names_each_body_a_deposit_body_hole_tests_and_where_i
     S = _scene(_sizes())
     table = bodies.hole_bodies(S)
     assert table["drill_hole_id"].tolist() == ["DH-DB01", "DH-DB01"]
+    assert table["field_id"].tolist() == ["drill/DH-DB01", "drill/DH-DB01"]
     assert table["role"].tolist() == ["aimed at", "also crosses"]
     aimed, also = table.to_dict("records")
     assert (aimed["enters_m"], aimed["leaves_m"], aimed["metres_inside"]) == (0.0, 80.0, 80.0)
@@ -466,6 +473,7 @@ def test_the_trench_package_names_each_body_a_deposit_body_trench_crosses():
     S = _scene(_sizes())
     table = bodies.trench_bodies(S)
     assert table["trench"].tolist() == ["TR-DB01"]
+    assert table["field_id"].tolist() == ["drill/TR-DB01"]
     row = table.iloc[0]
     assert (row["metres_across"], row["trench_length_m"], row["also_drilled_by"]) == (
         138.6,

@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.collections import PatchCollection
 
+from mining_pipeline.core.drilling.field_ids import FIELD_ID
 from mining_pipeline.core.drilling.information import information_cell
 from mining_pipeline.core.drilling.package_scene import PackageScene, region_footprint
 from mining_pipeline.core.drilling.package_tiers import expected_target, unsited_note
@@ -580,7 +581,7 @@ def trench_tables(S: PackageScene) -> dict[str, tuple[pd.DataFrame, str]]:
     table = pd.DataFrame(
         [
             {
-                "trench": t["name"], "programme": t["programme"],
+                "trench": t["name"], FIELD_ID: t["field_id"], "programme": t["programme"],
                 **{k: t["row"].get(k) for k in t["row"] if k not in ("trench_id",)},
                 "azimuth_true_deg": round(t["azimuth_true"], 2),
                 "azimuth_magnetic_deg": round(t["azimuth_magnetic"], 2),
@@ -591,7 +592,8 @@ def trench_tables(S: PackageScene) -> dict[str, tuple[pd.DataFrame, str]]:
     ends = pd.DataFrame(
         [
             {
-                "trench": t["name"], "programme": t["programme"], "region_id": t["region_id"],
+                "trench": t["name"], FIELD_ID: t["field_id"], "programme": t["programme"],
+                "region_id": t["region_id"],
                 "end": end["end"], "easting": round(end["e"], 2), "northing": round(end["n"], 2),
                 "rl_m": round(end["z"], 2), "longitude": round(float(end["lon"]), 7),
                 "latitude": round(float(end["lat"]), 7),

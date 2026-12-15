@@ -30,6 +30,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.renamed_keys import read_record, read_table
 from mining_pipeline.core.datasets.values import optional_finite
+from mining_pipeline.core.drilling.field_ids import field_id
 from mining_pipeline.core.interpretation.deposit_bands import band_bounds
 
 __all__ = [
@@ -260,6 +261,7 @@ def _record(row: dict, ground: dict[str, Any], run_id: str, drawn: int, size: di
     return {
         "id": str(row["trench_id"]),
         "run": run_id,
+        "field_id": field_id(run_id, str(row["trench_id"])),
         "drawn": drawn,
         **record,
         **(body or {}),

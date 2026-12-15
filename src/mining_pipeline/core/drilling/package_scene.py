@@ -43,6 +43,7 @@ from mining_pipeline.core.drilling.design_records import (
     run_elements,
     sulphides,
 )
+from mining_pipeline.core.drilling.field_ids import FIELD_ID, drill_run_id, field_id
 from mining_pipeline.core.drilling.hole_expectations import along, mineral_lines, model_intervals
 from mining_pipeline.core.drilling.hole_tiers import TARGET, tier_of
 from mining_pipeline.core.drilling.package_ip import read_ip_models
@@ -181,6 +182,8 @@ class PackageScene:
     spec: dict[str, Any]
     spec_path: Path
     run_id: str
+    #: The drill run named in a drawing's title, " (run <run id>)" (``field_ids``).
+    of_run: str
     title: str
     stem: str
     epsg: int
@@ -412,8 +415,10 @@ def load_scene(
     if not S.epsg:
         raise ValueError("the specification declares no epsg")
     S.title = str(S.spec.get("project", settings.area))
-    parts = S.run.parts
-    S.run_id = parts[parts.index("runs") + 1] if "runs" in parts else S.run.name
+    S.run_id = drill_run_id(S.run)
+    # A design numbers its holes and trenches within itself, so every drawing naming one
+    # carries the run's id in its title (field_ids).
+    S.of_run = f" (run {S.run_id})"
 
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
 
@@ -1109,6 +1114,9 @@ def _build_designs(S: PackageScene) -> None:
         run_id = str(row.get("run_hole_id", name)) if in_programme else ""
         d: dict[str, Any] = {
             "name": name,
+            # By the run's own name, which renumbering never changes, so a hole has the one field
+            # id in this package, its hole-value run and the view.
+            "field_id": field_id(S.run_id, run_id or name),
             # As pages show it, starred where kept without an accessible site; ``name`` names files.
             "shown": marked(name, row),
             "site_note": site_footnote(S.site_record, beyond=beyond_limits(row))
@@ -1351,6 +1359,7 @@ def design_expectations(S: PackageScene, d: dict) -> None:
         intervals.append(
             {
                 "design": d["name"],
+                FIELD_ID: d["field_id"],
                 "run_hole_id": d["run_hole_id"],
                 "from_m": round(float(a), 1),
                 "to_m": round(float(b), 1),

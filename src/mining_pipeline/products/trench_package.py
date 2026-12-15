@@ -29,6 +29,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling import trench_strip
+from mining_pipeline.core.drilling.field_ids import FIELD_ID, with_field_ids
 from mining_pipeline.core.drilling.information import INFORMATION_MEANING, information_words
 from mining_pipeline.core.drilling.package_scene import PackageScene
 from mining_pipeline.core.drilling.package_tiers import expected_target, unsited_note
@@ -230,7 +231,7 @@ def _trench_pages(
     lines = trench_field_pages.sheet_lines(
         S, t, log, field.models[t["name"]], field.points[t["name"]], stem
     )
-    title = f"{S.title}: trench {t['shown']}, sampling and logging sheet"
+    title = f"{S.title}: trench {t['shown']}{S.of_run}, sampling and logging sheet"
     figures = text_pages(title, lines, per_page=56, size=7.4)
     makers += [
         (
@@ -281,10 +282,13 @@ def field_tables(S: PackageScene, field: FieldReading) -> dict[str, tuple[pd.Dat
                  "alteration", "elements", "setting"],
     )  # fmt: skip
     return {
-        f"{S.stem}_Trench_Samples": (samples, "utf-8"),
-        f"{S.stem}_Trench_Chainage": (points, "utf-8"),
-        f"{S.stem}_Trench_Strip_Log": (strips, "utf-8-sig"),
-        f"{S.stem}_Trench_Look_For": (look, "utf-8"),
+        f"{S.stem}_Trench_{name}": (with_field_ids(frame, S.run_id, "trench"), encoding)
+        for name, frame, encoding in (
+            ("Samples", samples, "utf-8"),
+            ("Chainage", points, "utf-8"),
+            ("Strip_Log", strips, "utf-8-sig"),
+            ("Look_For", look, "utf-8"),
+        )
     }
 
 
@@ -352,9 +356,11 @@ def field_layers(S: PackageScene, field: FieldReading) -> list[package_outputs.L
                  "geometry": LineString([(float(a[0]), float(a[1])), (float(b[0]), float(b[1]))])}
             )  # fmt: skip
     samples = gpd.GeoDataFrame(rows, geometry="geometry", crs=crs)  # ty: ignore[no-matching-overload]
+    chainage, samples = (with_field_ids(frame, S.run_id, "trench") for frame in (chainage, samples))
     grounds = field.context.grounds
     squares = [
-        {"trench": t["name"], "ground_id": t["region_id"], "ground_kind": t["kind"],
+        {"trench": t["name"], FIELD_ID: t["field_id"], "ground_id": t["region_id"],
+         "ground_kind": t["kind"],
          "geometry": square}
         for t in S.trench_designs
         if t["programme"]
@@ -1045,6 +1051,7 @@ def package_facts(
         "trenches": [
             {
                 "name": t["name"],
+                FIELD_ID: t["field_id"],
                 "programme": t["programme"],
                 "rank": t["rank"],
                 "region_id": t["region_id"],

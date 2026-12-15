@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.field_ids import with_field_ids
 from mining_pipeline.core.drilling.package_models import num
 from mining_pipeline.core.drilling.package_scene import PackageScene
 
@@ -112,8 +113,14 @@ def _drawn_plans(S: PackageScene) -> list[tuple[str, pd.DataFrame, dict[str, Any
 def plan_tables(S: PackageScene) -> dict[str, tuple[pd.DataFrame, str]]:
     """The tables of the run's contingent plans the package writes, by name."""
 
+    # A plan names each hole by its design id; its field id is the one the package gives it,
+    # by the run's own name of the hole.
+    drawn = {d["design_id"]: d["run_hole_id"] or d["name"] for d in S.designs}
     return {
-        f"{S.stem}_Contingent_Plan{'_Economic' if kind == 'economic' else ''}": (table, "utf-8-sig")
+        f"{S.stem}_Contingent_Plan{'_Economic' if kind == 'economic' else ''}": (
+            with_field_ids(table, S.run_id, "hole", names=drawn),
+            "utf-8-sig",
+        )
         for kind, table, _ in _drawn_plans(S)
     }
 

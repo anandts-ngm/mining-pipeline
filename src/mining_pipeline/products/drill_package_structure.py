@@ -198,7 +198,7 @@ def structure_figure(D: PackageDrawing):
     column.append(frame.text_block("\n".join(_notes(D, bounds)), 6.2))
     frame.stack(fig, frame.COLUMN, column)
     around = "the proposed trenches" if S.trench_designs and not S.designs else "the drawn holes"
-    frame.heading(fig, f"{S.title}: structure around {around}{S.at}")
+    frame.heading(fig, f"{S.title}: structure around {around}{S.at}{S.of_run}")
     return fig
 
 

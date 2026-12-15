@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.field_ids import FIELD_ID
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY
 from mining_pipeline.core.drilling.package_models import num, text
 from mining_pipeline.core.drilling.trajectories import vertical
@@ -151,6 +152,7 @@ def hole_bodies(S) -> pd.DataFrame:
             rows.append(
                 {
                     "drill_hole_id": d["name"],
+                    FIELD_ID: d["field_id"],
                     "design_id": d["design_id"],
                     **{
                         key: stretch.get(key, size.get(key))
@@ -187,6 +189,7 @@ def trench_bodies(S) -> pd.DataFrame:
         rows.append(
             {
                 "trench": t["name"],
+                FIELD_ID: t["field_id"],
                 "design_id": row.get("design_id"),
                 "target": row.get("body_target"),
                 "body": row.get("body_id"),

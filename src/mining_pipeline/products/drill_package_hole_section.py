@@ -267,7 +267,7 @@ def section_figure(D: PackageDrawing, d: dict, sec: Section):
     } | sec.ip_words
     frame.heading(
         fig,
-        f"{S.title}: {d['label']}{S.at} - vertical section along the hole, no vertical "
+        f"{S.title}: {d['label']}{S.at}{S.of_run} - vertical section along the hole, no vertical "
         f"exaggeration; azimuth {d['azimuth_grid']:.0f} grid, dip {d['dip']:.0f}, "
         f"{d['length']:.0f} m",
     )

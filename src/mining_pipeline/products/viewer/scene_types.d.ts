@@ -655,6 +655,9 @@ type OverlayRing = {
 type SceneProposedTrench = {
     id: string;
     run: string;
+    /** Its field identifier, ``<drill run id>/<its name>``, which no other design shares though
+        its name may (core/drilling/field_ids); a page written before 15 December 2026 has none. */
+    field_id?: string;
     /** How many programme trenches its run drew. */
     drawn: number;
     design_id: string;
@@ -1018,6 +1021,9 @@ type ProposedDepositBody = {
 /** What a drill calculation and its hole-value run say of a proposed hole. */
 type SceneProposal = {
     drill_run: string;
+    /** Its field identifier, ``<drill run id>/<its name>``, which no other design shares though
+        its name may (core/drilling/field_ids); a page written before 15 December 2026 has none. */
+    field_id?: string;
     value_run: string | null;
     design_id: string;
     region_id: string;

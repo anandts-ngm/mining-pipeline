@@ -521,8 +521,9 @@ def trench_plan_figure(D: PackageDrawing, t: dict, log: StripLog, context: Field
         fontsize=5.8,
         va="bottom",
     )
-    fig.suptitle(f"{S.title}: trench {t['shown']}, plan", fontsize=11, fontweight="bold",
-                 x=0.04, ha="left", y=0.975)  # fmt: skip
+    title = fig.suptitle(f"{S.title}: trench {t['shown']}{S.of_run}, plan", fontsize=11,
+                         fontweight="bold", x=0.04, ha="left", y=0.975)  # fmt: skip
+    map_sheets.fit_width(fig, title, smallest=8.0)
     return fig
 
 

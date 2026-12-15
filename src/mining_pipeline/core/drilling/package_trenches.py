@@ -27,6 +27,7 @@ import pandas as pd
 from shapely.geometry import LineString
 
 from mining_pipeline.core.datasets.renamed_keys import read_record, read_table
+from mining_pipeline.core.drilling.field_ids import field_id
 from mining_pipeline.core.drilling.package_models import text as _text
 
 if TYPE_CHECKING:
@@ -95,6 +96,7 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
             S.trench_designs.append(
                 {
                     "name": name,
+                    "field_id": field_id(S.run_id, name),
                     # How every page, plan and table shows it, with an asterisk where no vehicle
                     # reaches it, and the footnote the asterisk refers to; ``name`` names its files.
                     "shown": marked(name, row),

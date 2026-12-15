@@ -363,7 +363,7 @@ const SceneI18n = (() => {
         'Rank': 'Эрэмбэ', 'Value of information': 'Мэдээллийн үнэ цэнэ', 'Cost': 'Зардал', 'Net value': 'Цэвэр үнэ цэнэ',
         'Hit fraction': 'Зорилтод тусах хувь', 'Target tested': 'Шалгах зорилт', 'Planned length': 'Төлөвлөсөн урт',
         'Predicted intervals': 'Таамагласан интервалууд', 'Interval': 'Интервал', 'Along the hole': 'Цооногийн дагуу', 'Expected': 'Хүлээгдэж буй',
-        'Model class': 'Загварын ангилал', 'Runs': 'Ажиллагаанууд', 'Drill run': 'Өрөмдлөгийн тооцооны ажиллагаа', 'Design': 'Зураг төсөл',
+        'Model class': 'Загварын ангилал', 'Runs': 'Ажиллагаанууд', 'Drill run': 'Өрөмдлөгийн тооцооны ажиллагаа', 'Field id': 'Хээрийн дугаар', 'Design': 'Зураг төсөл',
         'Target volume': 'Зорилтот эзлэхүүн', 'Candidate': 'Хувилбарын төрөл', 'Programme hole': 'Хөтөлбөрийн цооног',
         'Pareto-optimal option': 'Парето-оновчтой хувилбар', 'Hole-value run': 'Цооногийн үнэ цэнийн ажиллагаа', 'Hole-value rank': 'Үнэ цэнийн эрэмбэ',
         'Target zone': 'Зорилтот бүс', 'Target ground': 'Зорилтот газар', 'Predicted rock': 'Таамагласан чулуулаг', 'Grade': 'Агуулга',

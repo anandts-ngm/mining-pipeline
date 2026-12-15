@@ -794,5 +794,7 @@ def plan_figure(D: PackageDrawing):
         if S.trench_designs
         else "plan of the drilling evidence"
     )
-    frame.heading(fig, f"{S.title}: {what}{S.at.replace(' at ', ', targets and designs at ')}")
+    frame.heading(
+        fig, f"{S.title}: {what}{S.at.replace(' at ', ', targets and designs at ')}{S.of_run}"
+    )
     return fig

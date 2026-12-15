@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.renamed_keys import read_table
+from mining_pipeline.core.drilling.field_ids import drill_run_id, field_id
 from mining_pipeline.core.drilling.package_models import num
 from mining_pipeline.core.drilling.package_scene import PackageScene
 from mining_pipeline.core.drilling.target_volumes import region_ranks
@@ -100,6 +101,11 @@ def compare_runs(S: PackageScene, other: Path) -> pd.DataFrame:
     for d in [d for d in S.designs if d["programme"]]:
         wanted = d["design_id"] if S.settings.declared else d["run_hole_id"]
         before = previous.loc[wanted].to_dict() if wanted in previous.index else {}
+        # The holes are paired by name, which each design numbers within itself, so the same
+        # name may stand for another hole in the other run: each side's field id says which.
+        theirs = str(before.get("drill_hole_id") or wanted)
+        add("holes", d["name"], "field id", d["field_id"],
+            field_id(drill_run_id(other), theirs) if before else None)  # fmt: skip
         for quantity in (
             "hit_fraction",
             "deviated_hit_fraction",

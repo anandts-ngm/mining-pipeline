@@ -31,6 +31,7 @@ import pandas as pd
 from mining_pipeline.core.drilling.body_holes import body_evidence
 from mining_pipeline.core.drilling.collar_sites import flagged
 from mining_pipeline.core.drilling.design_records import body_models
+from mining_pipeline.core.drilling.field_ids import FIELD_ID
 from mining_pipeline.core.drilling.hole_tiers import (
     DEPOSIT_BODY,
     EXPLORATION,
@@ -517,6 +518,7 @@ def tier_details(S: PackageScene, d: dict[str, Any]) -> None:
         0,
         {
             "design": d["name"],
+            FIELD_ID: d["field_id"],
             "run_hole_id": d["run_hole_id"],
             "from_m": round(start, 1),
             "to_m": round(end, 1),

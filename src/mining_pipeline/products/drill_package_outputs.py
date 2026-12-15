@@ -23,6 +23,7 @@ from shapely.ops import substring
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.drilling.collar_sites import SITE_FIELDS, SITE_FLAG, flagged
+from mining_pipeline.core.drilling.field_ids import FIELD_ID
 from mining_pipeline.core.drilling.hole_tiers import TARGET
 from mining_pipeline.core.drilling.package_models import num, text
 from mining_pipeline.core.drilling.package_scene import (
@@ -217,6 +218,7 @@ def _design_frames(S: PackageScene, table: pd.DataFrame, survey: pd.DataFrame) -
     def ids(d):
         return {
             "drill_hole_id": d["name"] if d["programme"] else "",
+            FIELD_ID: d["field_id"],
             "run_hole_id": d["run_hole_id"],
             "design_id": d["design_id"],
             "stage": design_stage(d),
@@ -299,7 +301,7 @@ def _design_frames(S: PackageScene, table: pd.DataFrame, survey: pd.DataFrame) -
     stations = (
         survey.merge(
             pd.DataFrame([{**ids(d), "design": d["name"]} for d in S.designs]),
-            on=["design", "run_hole_id"],
+            on=["design", FIELD_ID, "run_hole_id"],
         )
         if S.designs
         else pd.DataFrame(columns=["easting", "northing", "rl_m"])
@@ -450,6 +452,7 @@ def _trench_frames(S: PackageScene) -> dict[str, Any]:
         row = trench["row"]
         fields = {
             "trench": trench["name"],
+            FIELD_ID: trench["field_id"],
             "design_id": trench["design_id"],
             "programme": trench["programme"],
             "target_id": trench["region_id"],

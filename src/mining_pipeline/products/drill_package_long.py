@@ -265,7 +265,7 @@ def appendix_sheets(
         "Each hole's own section, with the models along its path, stands with the hole sections "
         "ahead of this appendix.",
     ]
-    title = f"{S.title}: appendix, long sections{S.at}"
+    title = f"{S.title}: appendix, long sections{S.at}{S.of_run}"
     return [
         (lambda: fitted_text_page(title, lines, 7.0), f"{stem}_Appendix_Long_Sections.png"),
         *pages,
@@ -407,7 +407,7 @@ def long_section_figure(D: PackageDrawing, ls: LongSection, kind: str):
     frame.heading(
         fig,
         [
-            f"{S.title}: long section {ls.label}, {quantity},",
+            f"{S.title}: long section {ls.label}{S.of_run}, {quantity},",
             f"ground to at least {LONG_DEPTH_M:.0f} m below it, no vertical exaggeration"
             f"{S.at.replace(' at ', '; targets and designs at ')}",
         ],
@@ -556,7 +556,7 @@ def notes_figure(D: PackageDrawing, longs: list[LongSection], *, holes: bool):
 
     S = D.scene
     fig = plt.figure(figsize=frame.PAGE)
-    frame.heading(fig, f"{S.title}: the sections{S.at}, what they draw")
+    frame.heading(fig, f"{S.title}: the sections{S.at}{S.of_run}, what they draw")
 
     def said(title: str, text: str) -> list:
         return [frame.text_block(title, 7.6, weight="bold"), frame.text_block(text, 7.0)]

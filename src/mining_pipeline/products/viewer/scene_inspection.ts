@@ -201,6 +201,9 @@ const SceneInspection = (() => {
     // length of the vehicle route to it where one reaches it; then, where it was kept though no
     // site met the limits, which of them it breaks and the footnote.
     type Site = {site_flag?: string | null; site_note?: string | null; terrain_slope_deg?: number | null; route_length_m?: number | null};
+    // A design's field identifier beside its drill run: a design numbers its holes and trenches
+    // within itself, so its name alone may stand for another design's hole or trench.
+    const fieldRows = (id: string | undefined): DetailRow[] => id ? [["Field id", id]] : [];
     function siteRows(site: Site): DetailRow[] {
         const rows: DetailRow[] = [];
         if (finite(site.terrain_slope_deg)) rows.push(["Collar slope", number(site.terrain_slope_deg, 1, "°")]);
@@ -270,7 +273,7 @@ const SceneInspection = (() => {
             columns: [["kind", "Interval"], ["along", "Along the hole"], ["vertical", "Vertical depth"], ["expected", "Expected"], ["named", "Model class"]],
             records: p.intervals.map(row => ({kind: say(INTERVAL_KINDS[row.kind]), along: `${number(row.from_m)}–${number(row.to_m)} m`,
                 vertical: `${number(row.vertical_from_m)}–${number(row.vertical_to_m)} m`, expected: expected(row), named: row.rock ?? row.region_id ?? row.element ?? ""}))}};
-        const runs: DetailRow[] = [["Drill run", p.drill_run], ["Design", p.design_id], [tier === "target" ? "Target volume" : "Ground tested", p.region_id],
+        const runs: DetailRow[] = [["Drill run", p.drill_run], ...fieldRows(p.field_id), ["Design", p.design_id], [tier === "target" ? "Target volume" : "Ground tested", p.region_id],
             ["Candidate", say(p.candidate === "programme" ? "Programme hole" : "Pareto-optimal option")]];
         if (p.value_run) runs.push(["Hole-value run", p.value_run]);
         if (finite(p.hole_value_rank)) runs.push(["Hole-value rank", format("{0} of {1} candidates", p.hole_value_rank, p.candidates)]);
@@ -362,7 +365,7 @@ const SceneInspection = (() => {
         }
         rows.push(["Expected target", format("{0} m, P10–P90 {1}–{2} m", number(t.expected_target_m), number(t.target_m_p10, 0), number(t.target_m_p90, 0))],
             ["Share crossing target", fraction(t.crossing_fraction)], ["Steepest ground", number(t.slope_max_deg, 0, "°")], ...siteRows(t));
-        const runs: DetailRow[] = [["Drill run", t.run], ["Design", t.design_id]];
+        const runs: DetailRow[] = [["Drill run", t.run], ...fieldRows(t.field_id), ["Design", t.design_id]];
         if (body && t.value_run) runs.push(["Hole-value run", t.value_run]);
         // The channel the view cuts, as its design states it; a page written before 30 November
         // 2026 drew the trench as a line and records none.
@@ -771,7 +774,7 @@ const SceneInspection = (() => {
     // What a row's copy button copies: an identifier as written; a coordinate of a point (a hole's
     // collar) as its bare figures, without the thousands' commas or the unit, so it pastes into a
     // spreadsheet or a GIS as a number. A range (a box's extent) has no button.
-    const IDENTIFIERS = new Set(["Body", "Model", "Drill run", "Design", "Hole-value run", "Deposit-hypotheses run", "Target", "Deposit-hypothesis body", "Deposit-body hole through it"]);
+    const IDENTIFIERS = new Set(["Body", "Model", "Drill run", "Field id", "Design", "Hole-value run", "Deposit-hypotheses run", "Target", "Deposit-hypothesis body", "Deposit-body hole through it"]);
     const COORDINATES = new Set(["Easting", "Northing", "Elevation", "Local X", "Local Y"]);
     function copyText(label: string, text: string): string | null {
         if (text === say("Unknown")) return null;

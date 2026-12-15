@@ -26,6 +26,7 @@ from mining_pipeline.products import color_ramps
 from mining_pipeline.products.drill_package_plan import SOIL_CLASSES, ppm_text
 from mining_pipeline.products.drill_package_sections import A4L, PackageDrawing
 from mining_pipeline.products.drill_package_trenches import GROUND_WORDS
+from mining_pipeline.products.map_sheets import fit_width
 from mining_pipeline.products.trench_field_pages import (
     TRACE_STYLES,
     facts_line,
@@ -405,11 +406,12 @@ def strip_log_figure(D: PackageDrawing, t: dict, log: StripLog, summary: list[st
     fig = plt.figure(figsize=A4L)
     page_h = A4L[1]
     kind = GROUND_WORDS.get(t["kind"], t["kind"])
-    fig.suptitle(
-        f"{S.title}: trench {t['shown']}, across {kind} {t['region_id']}"
+    title = fig.suptitle(
+        f"{S.title}: trench {t['shown']}{S.of_run}, across {kind} {t['region_id']}"
         + (f" ({t['row'].get('body_id')})" if t["kind"] == "deposit body" else ""),
         fontsize=11, fontweight="bold", x=0.04, ha="left", y=0.978,
     )  # fmt: skip
+    fit_width(fig, title, smallest=8.0)
     lines = [
         line
         for text in [facts_line(t), *summary]
