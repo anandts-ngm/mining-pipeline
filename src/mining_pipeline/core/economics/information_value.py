@@ -44,9 +44,15 @@ made once the hole's result is known than now, averaged over the results the hol
   scorer's rule, which keeps members read from the same samples from counting several times).
   No one probability model both draws and scores them, so the updated weights do not average
   back to the weights now, as they would under an exact Bayes update. The largest difference
-  over the types is recorded with every target (``largest_weight_drift``), and the gain is
-  measured so that this drift cannot change it (``decision_gains``). The log of mineralisation
-  is taken and scored by one model, so it adds no drift of its own.
+  over the types is recorded with every target (``largest_weight_drift``). Both payoffs of a
+  result are read at the value it leaves (``decision_gains``), so a result that changes no
+  decision gains exactly nothing whatever the drift; but where a result changes the decision
+  its payoff is read at the family-weighted value, not at the target's expected value given
+  that result under the model that drew it, so there the drift does enter the gain (audit
+  ECO-05, 14 December 2026). The value of information is therefore a score of the rule under
+  the model's own scenarios (:data:`VALUE_OF_INFORMATION_MEANING`), not the expected payoff of
+  following the rule even within the model. The log of mineralisation is taken and scored by
+  one model, so it adds no drift of its own.
 - **The gain.** The go rule's minimum value is read as what pursuing a target costs, so a go
   pays the target's value less that minimum and an undecided or no-go pays nothing. A result
   gains what the rule's decision after it pays less what the rule's decision now pays, both
@@ -107,20 +113,61 @@ __all__ = [
     "CrossingResults",
     "MineralisedLog",
     "TargetEconomics",
+    "VALUE_OF_INFORMATION_MEANING",
+    "VALUE_STATUSES",
     "classify",
     "crossing_results",
     "crossing_value_by_type",
     "decision_gains",
     "hole_readings",
     "information_value",
+    "judged_hole",
     "new_readings",
     "reading_likelihoods",
     "tested_targets",
+    "value_status",
     "worth_drilling",
 ]
 
 #: The classes a candidate hole falls in, in the order they are ranked.
 CLASSES = ("resource", "exploration", "not worth drilling")
+#: Why a hole or a body trench has its class (``value_status``), as the tables, facts and
+#: summary say it. The classes keep the owner's strict rule, that nothing is drilled that is not
+#: shown worth its cost; the status keeps apart what the class puts together (audit ECO-06,
+#: 14 December 2026): a nought by design, where nothing the hole tests is valued and what it
+#: would tell is outside the economic model, from a valuation of a target that came out at
+#: nought or below the cost.
+VALUE_STATUSES = {
+    "go target": "it tests a target the deposit-value run decides as a go",
+    "above cost": "the value of what it would tell about a valued target exceeds its cost",
+    "opens plan": "it is the first hole of a contingent plan whose value exceeds its cost",
+    "below cost": "the value of what it would tell about a valued target is above nought but "
+    "not above its cost, or below nought where the probability floor would turn a go away",
+    "changes no decision": "no result it could log changes the go rule's decision on the valued "
+    "targets it tests, so what it would tell is worth nought to that decision",
+    "no cost": "no cost is declared, so what it would tell is not set against one",
+    "no valued target": "it tests no target the deposit-value run values, so what it would tell "
+    "is not measured: its value of information is nought by design, not by a valuation, and "
+    "says nothing of what it could find outside the economic model",
+    "continuity": "a further trench along a body its first trench already crosses, credited with "
+    "nothing here",
+}
+#: What a value of information is, as the facts and the pages state it (audit ECO-05,
+#: 14 December 2026).
+VALUE_OF_INFORMATION_MEANING = (
+    "Every value of information here is a score of the go rule under the model's own drawn "
+    "results, in scenario dollars, conditional on the catalogue's drafted likelihoods, the "
+    "licence's priors, the deposit-value run's values and the two chances of a mineralised log: "
+    "the mean over the drawn results of what the rule's decision after a result pays less what "
+    "its decision now pays, both read at the target's value as the family-weighted update "
+    "leaves it. That update counts the suites and systems of one family as a share of one "
+    "reading while the results are drawn with each read whole, so where a result changes the "
+    "decision its payoff is not the target's expected value given that result under the model "
+    "that drew it: the score is exactly nought where no decision changes, but it is not the "
+    "expected payoff of following the rule even within the model, and it is not a forecast of "
+    "money the company would gain. It ranks holes against each other and against their cost "
+    "under the stated scenario."
+)
 #: The two logs a crossing hole reads of whether its target is mineralised, in the order of
 #: ``MineralisedLog.ratios``.
 LOGS = ("mineralised", "unmineralised")
@@ -320,11 +367,13 @@ def decision_gains(
     ``now`` and ``after`` are the target's rows (``TargetEconomics.row``) before the results and
     after each of them.
 
-    Both payoffs are taken at the value the result leaves, which under an exact Bayes update
-    averages back to the value now: so the drift of the family-weighted update adds no gain or
-    loss of its own, and a target whose decision no result changes gains exactly nothing. A gain
-    is below zero only where the floor on P(economic) alone turns a go target away, its value
-    after the result still above the minimum."""
+    Both payoffs are taken at the value the result leaves, so a target whose decision no result
+    changes gains exactly nothing, whatever the drift of the family-weighted update. Where a
+    result changes the decision, the payoff after it is that same family-weighted value, which
+    is not the target's expected value given the result under the model that drew it, so the
+    drift does enter those gains (:data:`VALUE_OF_INFORMATION_MEANING`). A gain is below zero
+    only where the floor on P(economic) alone turns a go target away, its value after the result
+    still above the minimum."""
 
     value = np.asarray(after["value_mean_usd"], dtype=float)
     margin = value - rule.minimum_value_usd
@@ -808,6 +857,50 @@ def classify(
     if tests_go:
         return CLASSES[0]
     return CLASSES[1] if value_of_information_usd > cost_usd or opens_plan else CLASSES[2]
+
+
+def value_status(
+    tests_go: bool,
+    value_of_information_usd: float,
+    cost_usd: float,
+    *,
+    valued: bool = True,
+    opens_plan: bool = False,
+) -> str:
+    """Why a hole or a body trench has its class (:data:`VALUE_STATUSES`). ``valued`` is
+    whether it tests a target the deposit-value run values: where it tests none its value of
+    information is nought because nothing was measured, which the class alone does not tell
+    from a valuation that came out below the cost."""
+
+    if tests_go:
+        return "go target"
+    if not valued:
+        return "no valued target"
+    if math.isfinite(cost_usd) and value_of_information_usd > cost_usd:
+        return "above cost"
+    if opens_plan:
+        return "opens plan"
+    if not math.isfinite(cost_usd):
+        return "no cost" if value_of_information_usd > 0 else "changes no decision"
+    return "changes no decision" if value_of_information_usd == 0 else "below cost"
+
+
+def judged_hole(
+    tests_go: bool,
+    value_of_information_usd: float,
+    cost_usd: float,
+    *,
+    valued: bool = True,
+    opens_plan: bool = False,
+) -> dict[str, str]:
+    """A hole's class (:func:`classify`) and why it has it (:func:`value_status`)."""
+
+    return {
+        "hole_class": classify(tests_go, value_of_information_usd, cost_usd, opens_plan=opens_plan),
+        "value_status": value_status(
+            tests_go, value_of_information_usd, cost_usd, valued=valued, opens_plan=opens_plan
+        ),
+    }
 
 
 def worth_drilling(values, run_id: str, holes, options):

@@ -1310,6 +1310,12 @@ def test_holes_take_the_drill_calculation_s_own_values_where_it_recorded_them(tm
         "DECL-1": "not worth drilling",
     }
     assert holes.loc["TV03-0001", "first_hole_of_economic_plan"]
+    assert holes.loc["TV03-0001", "value_status"] == "opens plan"
+    assert holes.loc["TV01-0001", "value_status"] == "above cost"
+    assert {holes.loc[design, "value_status"] for design in ("TV02-0001", "TV02-0002")} <= {
+        "below cost",
+        "changes no decision",
+    }
     assert holes["net_value_of_information_usd"].to_dict()["TV03-0001"] < 0
     assert holes.loc["TV01-0001", "hole_cost_usd"] == pytest.approx(5_000 + 275 * 200)
     # The targets each hole tests stay as context, valued by the deposit-value run.
@@ -1381,6 +1387,72 @@ def test_the_first_hole_of_a_plan_worth_drilling_is_worth_drilling():
     assert iv.classify(False, 0.0, 1e5, opens_plan=True) == "exploration"
     assert iv.classify(False, 2e5, 1e5) == "exploration"
     assert iv.classify(True, -1.0, 1e5) == "resource"
+
+
+def test_a_hole_s_class_carries_why_it_was_given():
+    """Audit ECO-06: a hole testing no valued target and a hole valued below its cost both fall
+    in the class not worth drilling, the owner's strict rule, but for different reasons: the
+    first has a value of information of nought by design, since nothing it tests is valued."""
+
+    nan = float("nan")
+    judged = iv.judged_hole
+    assert judged(False, 0.0, 1e5, valued=False) == {
+        "hole_class": "not worth drilling",
+        "value_status": "no valued target",
+    }
+    # A valued target whose decision no result could change, and one worth less than the hole.
+    assert judged(False, 0.0, 1e5)["value_status"] == "changes no decision"
+    assert judged(False, 5e4, 1e5)["value_status"] == "below cost"
+    assert judged(False, -2e3, 1e5)["value_status"] == "below cost"
+    assert {judged(False, v, 1e5)["hole_class"] for v in (0.0, 5e4)} == {"not worth drilling"}
+    assert judged(False, 2e5, 1e5) == {"hole_class": "exploration", "value_status": "above cost"}
+    # A hole that costs nothing is worth drilling only for something it would learn.
+    assert judged(False, 0.0, 0.0)["value_status"] == "changes no decision"
+    assert judged(False, 10.0, 0.0)["value_status"] == "above cost"
+    assert judged(False, 10.0, nan)["value_status"] == "no cost"
+    assert judged(False, 0.0, 1e5, opens_plan=True) == {
+        "hole_class": "exploration",
+        "value_status": "opens plan",
+    }
+    assert judged(True, -1.0, 1e5) == {"hole_class": "resource", "value_status": "go target"}
+    assert set(iv.VALUE_STATUSES) >= {
+        judged(*args)["value_status"] for args in ((True, 0.0, 1.0), (False, 0.0, 1.0))
+    }
+
+
+def test_the_hole_values_say_why_each_hole_has_its_class(tmp_path):
+    _, holes = _run(tmp_path)
+    status = holes["value_status"].to_dict()
+    # DECL-1 meets no target in any plausible model: nothing it tests is valued.
+    assert status["DECL-1"] == "no valued target"
+    assert status["TH-01"] == "go target"
+    assert status["TH-02"] == status["TV02-0002"] == "above cost"
+    assert status["TH-03"] in {"below cost", "changes no decision"}
+    for rate in ("low", "high"):
+        assert holes.loc["DECL-1", f"value_status_{rate}"] == "no valued target"
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert facts["value_statuses"] == iv.VALUE_STATUSES
+    summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "not worth drilling (no valued target)" in summary
+
+
+def test_a_value_of_information_is_named_a_scenario_score_of_the_model(tmp_path):
+    """Audit ECO-05: the value of information reads both payoffs at the family-weighted value a
+    drawn result leaves, which is not the expected payoff under the model that drew the
+    results where a result changes the decision; the records and pages say what it is."""
+
+    from mining_pipeline.products import hole_value as product
+
+    meaning = iv.VALUE_OF_INFORMATION_MEANING
+    assert "scenario" in meaning and "not a forecast of money" in meaning
+    assert "not the expected payoff" in meaning
+    assert meaning in product.QUALIFICATION
+    assert "scenario" in product.QUALIFICATION_REALISED
+    _, holes = _run(tmp_path)
+    facts = json.loads((tmp_path / "out" / "Hole_Value_Facts.json").read_text(encoding="utf-8"))
+    assert meaning in facts["qualification"]
+    summary = (tmp_path / "out" / "Hole_Value_Summary.md").read_text(encoding="utf-8")
+    assert "scenario dollars" in summary
 
 
 def _no_hole(drill: Path) -> None:

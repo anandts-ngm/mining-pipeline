@@ -374,6 +374,7 @@ HOLE_RATED = (
     "value_of_information_usd",
     "net_value_of_information_usd",
     "hole_class",
+    "value_status",
     *(f"information_{name}" for name in FLIP_FIELDS),
 )
 TARGET_RATED = (
@@ -515,7 +516,7 @@ def _hole_row(
     item, tested, targets, information, results, rule, drilling, decided
 ) -> dict[str, Any]:
     from mining_pipeline.core.drilling.hole_tiers import tier_of
-    from mining_pipeline.core.economics.information_value import classify
+    from mining_pipeline.core.economics.information_value import judged_hole
 
     share = float(item["crossing_share"]) if math.isfinite(item["crossing_share"]) else 0.0
     region_decided = bool(decided.get(str(item.get("region_id")), False))
@@ -588,7 +589,7 @@ def _hole_row(
         else None,
         "hole_cost_usd": cost,
         "net_value_of_information_usd": value - cost,
-        "hole_class": classify(bool(go), value, cost),
+        **judged_hole(bool(go), value, cost, valued=bool(voi)),
     }
 
 
@@ -1243,7 +1244,7 @@ def _realised_row(item, tested, targets, realised, decided) -> dict[str, Any]:
     run, are given as they are by the other basis, for context; they decide nothing here."""
 
     from mining_pipeline.core.drilling.hole_tiers import tier_of
-    from mining_pipeline.core.economics.information_value import classify
+    from mining_pipeline.core.economics.information_value import judged_hole
 
     design = str(item["design_id"])
     value = realised["values"].get(design)
@@ -1267,15 +1268,16 @@ def _realised_row(item, tested, targets, realised, decided) -> dict[str, Any]:
             continue
         # The economic plan is drawn at the base rate of record alone, so only there does
         # opening it make a hole worth drilling.
+        judged = judged_hole(
+            go_now and region_decided and share > 0,
+            float(worth),
+            cost,
+            opens_plan=opens and rate == realised["base_rate"],
+        )
         rated |= {
             f"value_of_information_usd_{rate}": float(worth),
             f"net_value_of_information_usd_{rate}": float(worth) - cost,
-            f"hole_class_{rate}": classify(
-                go_now and region_decided and share > 0,
-                float(worth),
-                cost,
-                opens_plan=opens and rate == realised["base_rate"],
-            ),
+            **{f"{name}_{rate}": text for name, text in judged.items()},
         }
     return {
         "hole_id": item["hole_id"],
@@ -1321,7 +1323,7 @@ def _realised_row(item, tested, targets, realised, decided) -> dict[str, Any]:
         "first_hole_of_economic_plan": opens,
         "hole_cost_usd": cost,
         "net_value_of_information_usd": gain - cost,
-        "hole_class": classify(resource, gain, cost, opens_plan=opens),
+        **judged_hole(resource, gain, cost, opens_plan=opens),
         **rated,
     }
 
