@@ -2877,9 +2877,9 @@ def test_the_geology_can_count_as_the_share_of_the_plan_its_maps_draw():
     for kind in ("host_rock", "intrusion_proximity"):
         assert weighed[kind].levels == plain[kind].levels
         assert plain[kind].support is None
-        assert weighed[kind].support.weight == pytest.approx(0.05)
+        assert weighed[kind].weight == pytest.approx(0.05)
     whole = evidence.geology_levels(box(400, 400, 600, 600), geology, *cuts, by_support=True)
-    assert whole["host_rock"].support.weight == pytest.approx(1.0)
+    assert whole["host_rock"].weight == pytest.approx(1.0)
     weights = evidence_contract.weights(CUTS, {"host_rock": weighed["host_rock"]})
     assert weights["host_rock"] == pytest.approx(0.05)
 
@@ -2898,7 +2898,9 @@ def test_suites_of_the_same_elements_split_one_share_when_counted_by_their_eleme
     compiled = _compiled(priors)
     twin = replace(compiled, suites={**compiled.suites, "porphyry_mo": compiled.suites["greisen"]})
     absent = evidence_contract.Observation(("absent",), "nothing above its fences")
-    three = {f"geochemistry:{key}": absent for key in ("greisen", "porphyry_mo", "cu_au_skarn")}
+    three: dict[str, evidence_contract.Observation] = {
+        f"geochemistry:{key}": absent for key in ("greisen", "porphyry_mo", "cu_au_skarn")
+    }
     two = {name: item for name, item in three.items() if "porphyry_mo" not in name}
     record = evidence_contract.group_shares(twin, three)
     assert record == pytest.approx(dict.fromkeys(three, 1 / 3))
