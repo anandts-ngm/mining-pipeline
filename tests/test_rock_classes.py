@@ -367,3 +367,22 @@ def test_overlapping_or_conflicting_logs_make_no_majority_in_any_order():
         pytest.approx(0.3),
     )
     assert _labelled([(0.0, 1.6, "GD"), (1.5, 2.0, "SK")]) == ("GD", pytest.approx(0.1))
+
+
+def test_the_log_of_each_labelled_hole_is_kept_whole_beside_its_composites():
+    """Audit ML-03: the database keeps each labelled hole's log as the stretches it covers, a
+    repeated sample once, so the deposit check reads logged rock where no composite was made."""
+
+    from mining_pipeline.core.drilling.rock_classes import LOGGED_COLUMNS
+
+    rng = np.random.default_rng(3)
+    geology, sampling = _logs()
+    logged = classify(_series(rng, LAYOUT), geology, sampling, _spec()).logged
+    assert tuple(logged.columns) == LOGGED_COLUMNS
+    h3 = logged[logged.hole_id == "H3"]
+    assert h3[["from_m", "to_m", "code", "logged_class"]].to_numpy().tolist() == [
+        [0.0, 40.0, "GD", "granitoid"],
+        [40.0, 56.0, "SK", "skarn"],
+        [56.0, 70.0, "RHY", ""],
+    ]
+    assert not logged.conflict.any() and set(logged.hole_id) == {"H1", "H2", "H3"}

@@ -80,12 +80,15 @@ class RockClassSpec(_Contract):
 
 @dataclass
 class RockClasses:
-    """The classified composites, the test on each logged hole and what untrained codes became."""
+    """The classified composites, the test on each logged hole and what untrained codes became,
+    with each labelled hole's log as the stretches it covers (``logged``,
+    :func:`logged_intervals`)."""
 
     composites: pd.DataFrame
     validation: pd.DataFrame
     untrained: pd.DataFrame
     summary: dict[str, Any] = field(default_factory=dict)
+    logged: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def _code(value) -> str:
@@ -173,6 +176,29 @@ def logged_codes(
     return pd.concat(parts, ignore_index=True)
 
 
+#: The columns of :func:`logged_intervals`.
+LOGGED_COLUMNS = ("hole_id", "from_m", "to_m", "code", "logged_class", "conflict")
+
+
+def logged_intervals(codes: pd.DataFrame, spec: RockClassSpec) -> pd.DataFrame:
+    """Each labelled hole's log (:func:`logged_codes`) as disjoint stretches with one code each,
+    a code counted once over the union of its intervals and a stretch logged with two codes kept
+    as a ``conflict`` with no code (``drillholes.coded_spans``): the rock a geologist logged,
+    whether or not its chemistry was read, which the deposit check takes before any class read
+    from the chemistry (audit ML-03)."""
+
+    from mining_pipeline.core.drilling.drillholes import CONFLICT, coded_spans
+
+    rows = [
+        (str(hole), start, stop, "" if code == CONFLICT else code, code == CONFLICT)
+        for hole, own in codes.groupby("hole_id", sort=True)
+        for start, stop, code in coded_spans(zip(own.from_m, own.to_m, own.code, strict=True))
+    ]
+    frame = pd.DataFrame(rows, columns=["hole_id", "from_m", "to_m", "code", "conflict"])
+    frame.insert(4, "logged_class", [spec.class_of(code) if code else "" for code in frame.code])
+    return frame[list(LOGGED_COLUMNS)]
+
+
 def _label(composites: pd.DataFrame, codes: pd.DataFrame, spec: RockClassSpec) -> pd.DataFrame:
     """Each composite's logged code: the one whose stretches (``drillholes.coded_spans``) cover
     more than half of it, with the metres of it logged with conflicting codes
@@ -241,9 +267,8 @@ def classify(
     """Classify every composite of every hole and test the classifier on each logged hole."""
 
     classes = tuple(spec.classes)
-    composites = _label(
-        chemistry_composites(series, spec), logged_codes(geology, sampling, spec), spec
-    )
+    codes = logged_codes(geology, sampling, spec)
+    composites = _label(chemistry_composites(series, spec), codes, spec)
     features = _features(composites, spec.elements)
     trained = (composites.logged_class != "").to_numpy()
     labels = composites.logged_class.to_numpy()
@@ -303,6 +328,7 @@ def classify(
         validation=validation,
         untrained=called.reset_index(),
         summary=_summary(composites, tested, spec, classes, every),
+        logged=logged_intervals(codes, spec),
     )
 
 

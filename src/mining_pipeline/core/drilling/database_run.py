@@ -36,7 +36,11 @@ TABLES = (
     "pXRF_Rock_Classes",
     "pXRF_Rock_Class_Test",
     "pXRF_Rock_Class_Untrained_Codes",
+    "Logged_Rock_Intervals",
 )
+#: The table of each labelled hole's logged rock (``rock_classes.logged_intervals``); a run
+#: written before 15 December 2026 has none.
+LOGGED_ROCK = "Logged_Rock_Intervals"
 #: The table of a run's core pXRF readings on its reference instrument's scale.
 REFERENCE_SERIES = "csv/pXRF_Reference_Scale.csv"
 

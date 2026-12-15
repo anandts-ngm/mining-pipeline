@@ -41,6 +41,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field, model_validator
 
+from mining_pipeline.core.drilling.deposit_check import ROCK_COLUMNS
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.geochemistry.units import PPM_PER_UNIT
 from mining_pipeline.core.interpretation.deposit_models import Cut
@@ -111,8 +112,6 @@ COLLAR_COLUMNS = (
     "sd_northing_m",
     "placement",
 )
-#: The columns of :attr:`HistoricalRead.rocks`, as ``deposit_check.classify_rocks`` gives them.
-ROCK_COLUMNS = ("hole_id", "from_m", "to_m", "code", "code_source", "host", "intrusive", "metres")
 #: The columns of :attr:`HistoricalRead.readings`, as ``deposit_check.judge_readings`` reads them.
 READING_COLUMNS = (
     "hole_id",

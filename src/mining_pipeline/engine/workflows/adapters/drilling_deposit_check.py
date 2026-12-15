@@ -54,6 +54,7 @@ OPERATION = ScientificOperation(
             "alteration",
             "geochemistry",
             "verdicts",
+            "logged_rock_only",
             "historical",
             "archive_root",
             "provenance",

@@ -992,3 +992,87 @@ def test_a_table_naming_an_alteration_group_the_library_lacks_is_refused(tmp_pat
     database = deposit_runs.database_run(tmp_path / "database")
     with pytest.raises(ValueError, match="groups the mineral-systems library lacks"):
         execute(spec, tmp_path / "out", database_run=database)
+
+
+def _units():
+    from mining_pipeline.core.interpretation.deposit_sources import RockUnit, RockUnits
+
+    return RockUnits(
+        units=(
+            RockUnit(name="cover", tokens=("SOIL",), host=None),
+            RockUnit(name="granite", tokens=("GD",), host="felsic_intrusive", intrusive=True),
+            RockUnit(name="skarn", tokens=("SK",), host="carbonate"),
+        ),
+        basis="test",
+    )
+
+
+def _composites(stops, rock="GD"):
+    return pd.DataFrame(
+        {
+            "hole_id": "H1",
+            "from_m": [stop - 2.0 for stop in stops],
+            "to_m": list(stops),
+            "rock_class": rock,
+            "logged_code": None,
+        }
+    )
+
+
+def _host_metres(rocks):
+    return rocks.groupby(["code_source", "host"])["metres"].sum().round(6).to_dict()
+
+
+def test_a_logged_holes_rock_is_its_log_whatever_its_chemistry_covers():
+    """Audit ML-03: a hole logged to 200 m, skarn from 60 to 90 m, whose chemistry made
+    composites over its first 40 m only. Its logged host metres are the log's, the same with
+    every composite or with none past 40 m; a composite fills only what no log covers; the
+    hole's end clips a composite's nominal length; a stretch logged with two codes is filled by
+    nothing; and with ``inferred`` off no host is read for unlogged core (ML-02)."""
+
+    from mining_pipeline.core.drilling.deposit_check import classify_rocks
+
+    log = pd.DataFrame(
+        {
+            "hole_id": "H1",
+            "from_m": [0.0, 2.0, 60.0, 90.0, 120.0],
+            "to_m": [2.0, 60.0, 90.0, 110.0, 200.0],
+            "code": ["SOIL", "GD", "SK", "GD", ""],
+            "conflict": [False, False, False, False, True],
+        }
+    )
+    units = _units()
+    whole = classify_rocks(_composites(range(2, 202, 2)), units, logged=log, depths={"H1": 199.0})
+    short = classify_rocks(_composites(range(2, 42, 2)), units, logged=log, depths={"H1": 199.0})
+    logged = {"felsic_intrusive": 58.0 + 20.0, "carbonate": 30.0}
+    for rocks in (whole, short):
+        own = _host_metres(rocks[rocks.code_source == "logged"])
+        assert own == {("logged", host): metres for host, metres in logged.items()}
+    # Only the gap 110-120 m is filled from the chemistry; the conflicting 120-199 m is not.
+    filled = whole[whole.code_source != "logged"]
+    assert filled[["from_m", "to_m"]].to_numpy().tolist() == [
+        [110.0, 112.0], [112.0, 114.0], [114.0, 116.0], [116.0, 118.0], [118.0, 120.0]
+    ]  # fmt: skip
+    assert short[short.code_source != "logged"].empty
+    # A composite past the hole's end is clipped to it, an unlogged hole's last bin too.
+    unlogged = classify_rocks(
+        _composites([2.0, 4.0]).assign(hole_id="H2"), units, logged=log, depths={"H2": 3.5}
+    ).query("hole_id == 'H2'")
+    assert unlogged.to_m.max() == 3.5 and unlogged.metres.sum() == pytest.approx(3.5)
+    # With no inferred host, only the log counts.
+    alone = classify_rocks(_composites(range(2, 202, 2)), units, logged=log, inferred=False)
+    assert set(alone.code_source) == {"logged"}
+    # A code the rock-unit table does not match is refused, not dropped.
+    odd = log.assign(code=["SOIL", "GD", "BAS", "GD", ""])
+    with pytest.raises(ValueError, match="BAS"):
+        classify_rocks(_composites([2.0]), units, logged=odd)
+
+
+def test_a_database_run_without_a_log_table_is_read_by_its_composites_as_before():
+    from mining_pipeline.core.drilling.deposit_check import classify_rocks
+
+    composites = _composites([2.0, 4.0, 6.0]).assign(logged_code=["SK", None, None])
+    rocks = classify_rocks(composites, _units())
+    assert rocks.code.tolist() == ["SK", "GD", "GD"]
+    assert rocks.code_source.tolist() == ["logged", "pXRF rock class", "pXRF rock class"]
+    assert classify_rocks(composites, _units(), inferred=False).code.tolist() == ["SK"]

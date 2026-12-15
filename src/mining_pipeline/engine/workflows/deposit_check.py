@@ -51,6 +51,35 @@ class DepositCheckSpec(CheckSettings):
     provenance: tuple[ProvenanceRegister, ...] = ()
 
 
+def _rocks(database, collars: pd.DataFrame, spec: DepositCheckSpec) -> pd.DataFrame:
+    """Each hole's rock (``deposit_check.classify_rocks``): its log first where the database run
+    wrote one (``Logged_Rock_Intervals``), the classes of its chemistry composites elsewhere,
+    every stretch clipped to its hole's drilled depth."""
+
+    from mining_pipeline.core.drilling import deposit_check as check
+    from mining_pipeline.core.drilling.database_run import LOGGED_ROCK
+
+    classes = database.table("pXRF_Rock_Classes")
+    written = (database.folder / "csv" / f"{LOGGED_ROCK}.csv").is_file()
+    logged = database.table(LOGGED_ROCK) if written else None
+    if not len(classes) and (logged is None or not len(logged)):
+        return pd.DataFrame(columns=list(check.ROCK_COLUMNS))
+    if logged is not None and not len(logged):
+        logged = pd.DataFrame(columns=["hole_id", "from_m", "to_m", "code", "conflict"])
+    depths = {
+        str(hole): float(length)
+        for hole, length in zip(collars.hole_id, collars.length_m, strict=True)
+        if pd.notna(length)
+    }
+    return check.classify_rocks(
+        classes.assign(hole_id=classes.hole_id.astype(str)) if len(classes) else classes,
+        spec.rock_units,
+        logged=logged,
+        depths=depths,
+        inferred=not spec.logged_rock_only,
+    )
+
+
 def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     """The licence's hypotheses, the catalogue and mineral-systems library behind them, the
     historical holes' drill specifications and the files they read, and the governance
@@ -185,12 +214,7 @@ def execute(
             f"finish date and they predate the database run's holes); then {order_basis}"
         )
     holes = list(collars.hole_id)
-    classes = database.table("pXRF_Rock_Classes")
-    rocks = (
-        check.classify_rocks(classes.assign(hole_id=classes.hole_id.astype(str)), spec.rock_units)
-        if len(classes)
-        else pd.DataFrame(columns=["hole_id", "from_m", "to_m", "host", "intrusive", "metres"])
-    )
+    rocks = _rocks(database, collars, spec)
     features = database.table("Log_Features")
     features = (
         features.assign(hole_id=features.hole_id.astype(str))

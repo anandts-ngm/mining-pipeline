@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.values import optional_finite
+from mining_pipeline.core.drilling.database_run import LOGGED_ROCK
 from mining_pipeline.core.drilling.database_run import SUMMARY as DATABASE_SUMMARY
 from mining_pipeline.strict_json import finite_or_none, write_json
 
@@ -182,6 +183,7 @@ def write_database(database, output: Path, *, prefix: str, project: str) -> dict
         tables["pXRF_Rock_Classes"] = rock.composites
         tables["pXRF_Rock_Class_Test"] = rock.validation
         tables["pXRF_Rock_Class_Untrained_Codes"] = rock.untrained
+        tables[LOGGED_ROCK] = rock.logged
     for name, frame in tables.items():
         frame.to_csv(csv / f"{name}.csv", index=False)
     surveys = pd.DataFrame(

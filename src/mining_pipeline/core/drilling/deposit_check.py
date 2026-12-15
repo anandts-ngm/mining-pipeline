@@ -172,7 +172,11 @@ class Verdicts(Contract):
 
 
 class CheckSettings(Contract):
-    """What the check reads from the database run and how it judges it."""
+    """What the check reads from the database run and how it judges it.
+
+    ``logged_rock_only``, off by default (audit ML-02, a change of method awaiting the owner's
+    approval), reads a hole's host rock from its log alone: core nobody logged gives no host,
+    where the method of record reads it from the class its chemistry was read as."""
 
     rock_units: RockUnits
     magnetite: FeatureProxy
@@ -180,6 +184,7 @@ class CheckSettings(Contract):
     alteration: AlterationGroups
     geochemistry: CoreGeochemistry
     verdicts: Verdicts
+    logged_rock_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -198,26 +203,103 @@ def _shares(weights: Mapping[str, float], minimum: float) -> tuple[str, ...]:
     return allowed or (max(shares, key=shares.__getitem__),)
 
 
-def classify_rocks(classes: pd.DataFrame, units: RockUnits) -> pd.DataFrame:
-    """Each composite's code (logged, else read from its chemistry) with its unit's host class
-    and whether it is intrusive; a code no unit matches is refused."""
+#: Where a stretch's code was read: a geologist's log, or the class the chemistry classifier
+#: read from a composite.
+LOGGED, INFERRED = "logged", "pXRF rock class"
+#: The columns of :func:`classify_rocks`.
+ROCK_COLUMNS = ("hole_id", "from_m", "to_m", "code", "code_source", "host", "intrusive", "metres")
 
-    logged = (
-        classes["logged_code"] if "logged_code" in classes else pd.Series(np.nan, classes.index)
-    )
-    code = logged.where(logged.notna(), classes["rock_class"]).astype(str)
+
+def classify_rocks(
+    classes: pd.DataFrame,
+    units: RockUnits,
+    *,
+    logged: pd.DataFrame | None = None,
+    depths: Mapping[str, float] | None = None,
+    inferred: bool = True,
+) -> pd.DataFrame:
+    """Each stretch of core with its code, where the code was read (``code_source``), its unit's
+    host class and whether it is intrusive; a code no unit matches is refused.
+
+    With ``logged`` (``rock_classes.logged_intervals``, the database run's
+    ``Logged_Rock_Intervals``), a hole's rock is its log wherever it was logged, whether or not
+    its chemistry made a composite there, and the class a composite's chemistry was read as
+    fills only what no log covers; a stretch logged with two codes is logged and
+    uninterpretable, and nothing fills it. ``inferred`` false leaves the unlogged stretches out
+    too, so no host is read for core nobody logged (audit ML-02, an alternative off by default).
+    Without ``logged`` (a database run written before 15 December 2026) each composite takes its
+    logged code, else its class, as such runs were read. Every stretch is clipped to its hole's
+    drilled depth (``depths``), so a composite's nominal length never runs past the hole's end
+    (audit ML-03)."""
+
+    from mining_pipeline.core.drilling.drillholes import merged_spans
+
+    holes = classes["hole_id"].astype(str) if len(classes) else pd.Series(dtype=str)
+    if logged is None:
+        code = classes.get("logged_code", pd.Series(np.nan, classes.index))
+        source = np.where(code.notna(), LOGGED, INFERRED)
+        frame = pd.DataFrame(
+            {"hole_id": holes, "from_m": classes.get("from_m"), "to_m": classes.get("to_m"),
+             "code": code.where(code.notna(), classes.get("rock_class")), "code_source": source}
+        )  # fmt: skip
+        if not inferred:
+            frame = frame[frame.code_source == LOGGED]
+    else:
+        log = logged.assign(hole_id=logged["hole_id"].astype(str))
+        conflict = log["conflict"].astype(str).str.lower() == "true"
+        parts = [
+            log.loc[~conflict, ["hole_id", "from_m", "to_m", "code"]].assign(code_source=LOGGED)
+        ]
+        if inferred and len(classes):
+            covered = {
+                hole: merged_spans(zip(own.from_m, own.to_m, strict=True))
+                for hole, own in log.groupby("hole_id")
+            }
+            parts.append(
+                pd.DataFrame(
+                    [
+                        (hole, start, stop, code, INFERRED)
+                        for hole, low, high, code in zip(
+                            holes, classes.from_m, classes.to_m, classes.rock_class, strict=True
+                        )
+                        for start, stop in _outside(float(low), float(high), covered.get(hole, ()))
+                    ],
+                    columns=["hole_id", "from_m", "to_m", "code", "code_source"],
+                )
+            )
+        frame = pd.concat(parts, ignore_index=True)
+    frame = frame.astype({"from_m": float, "to_m": float})
+    if depths:
+        deepest = frame["hole_id"].map(lambda hole: depths.get(hole, np.inf)).astype(float)
+        frame["to_m"] = np.minimum(frame["to_m"].to_numpy(float), deepest.to_numpy(float))
+    frame = frame[frame["to_m"] > frame["from_m"]].reset_index(drop=True)
+    code = frame["code"].astype(str)
     found = [units.classify(value) for value in code]
     unmatched = sorted({value for value, unit in zip(code, found, strict=True) if unit is None})
     if unmatched:
         raise ValueError(f"no rock unit of the table matches the core codes {unmatched}")
     matched = [unit for unit in found if unit is not None]
-    return classes.assign(
+    return frame.assign(
         code=code.to_numpy(),
-        code_source=np.where(logged.notna(), "logged", "pXRF rock class"),
         host=np.array([unit.host for unit in matched], dtype=object),
         intrusive=np.array([unit.intrusive for unit in matched], dtype=bool),
-        metres=(classes["to_m"] - classes["from_m"]).to_numpy(float),
-    )
+        metres=(frame["to_m"] - frame["from_m"]).to_numpy(float),
+    )[list(ROCK_COLUMNS)]
+
+
+def _outside(low: float, high: float, covered) -> list[tuple[float, float]]:
+    """The parts of ``low`` to ``high`` that none of the merged spans ``covered`` holds."""
+
+    parts, start = [], low
+    for begin, end in covered:
+        if end <= start or begin >= high:
+            continue
+        if begin > start:
+            parts.append((start, begin))
+        start = max(start, end)
+    if start < high:
+        parts.append((start, high))
+    return parts
 
 
 def _geology(rocks: pd.DataFrame, compiled: CompiledHypotheses) -> dict[str, Observation]:
