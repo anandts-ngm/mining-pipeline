@@ -198,6 +198,163 @@ def test_draws_reproduce_the_printed_percentiles_and_the_share_reporting_a_by_pr
     assert np.array_equal(pit.tonnage_mt, again.tonnage_mt)
 
 
+def _real_library():
+    from mining_pipeline.core.economics.grade_tonnage import load_grade_tonnage
+
+    return load_grade_tonnage(ROOT / "config" / "methodology" / "grade_tonnage_models.json")
+
+
+def _regraded(model, extra=None):
+    """``model`` with its grades in the reverse of the library's order, and ``extra`` added."""
+
+    import dataclasses
+
+    grades = dict(reversed(list(model.grades.items()))) | dict(extra or {})
+    return dataclasses.replace(model, grades=grades)
+
+
+def test_per_quantity_streams_draw_each_quantity_whatever_the_order_or_number_of_grades():
+    """Audit ECO-04: with one stream for a model, each grade takes the random numbers of its
+    place in the library, so reordering the library's keys or adding a metal moves every draw
+    after it. Per-quantity streams (off by default) give each quantity its own, in a fixed
+    order, so the draws depend on the model, the seed and the quantity alone."""
+
+    model = _real_library().models["porphyry_cu_mo_2008"]
+    shared = value.draw_deposits(model, 5_000, 1)
+    # Off by default: the default options are today's draws.
+    default = value.draw_deposits(model, 5_000, 1, value.DrawOptions())
+    assert all(np.array_equal(shared.grades[c], default.grades[c]) for c in model.grades)
+    moved = value.draw_deposits(_regraded(model), 5_000, 1)
+    assert np.array_equal(shared.tonnage_mt, moved.tonnage_mt)
+    assert not np.array_equal(shared.grades["Cu"], moved.grades["Cu"])
+
+    own = value.DrawOptions(streams="per_quantity")
+    first = value.draw_deposits(model, 5_000, 1, own)
+    unpriced = {"Bi": model.grades["Au"]}
+    for other in (_regraded(model), _regraded(model, unpriced)):
+        again = value.draw_deposits(other, 5_000, 1, own)
+        assert np.array_equal(first.tonnage_mt, again.tonnage_mt)
+        assert all(np.array_equal(first.grades[c], again.grades[c]) for c in model.grades)
+        assert list(again.grades) == sorted(again.grades)
+    assert all("random numbers of its own" in text for text in first.drawn_as.values())
+    assert not any("random numbers of its own" in text for text in shared.drawn_as.values())
+    # The draws are new, from the same distributions.
+    assert not np.array_equal(first.tonnage_mt, shared.tonnage_mt)
+    for name, drawn in (("tonnage", first.tonnage_mt), ("Cu", first.grades["Cu"])):
+        before = shared.tonnage_mt if name == "tonnage" else shared.grades["Cu"]
+        assert np.quantile(drawn, [0.1, 0.5, 0.9]) == pytest.approx(
+            np.quantile(before, [0.1, 0.5, 0.9]), rel=0.08
+        )
+
+    economics = load_economics(REAL_ECONOMICS)
+    valued = [
+        value.value_type("porphyry_cu_mo", [item], economics, count=2_000, seed=1, options=own)
+        for item in (model, _regraded(model))
+    ]
+    for method in valued[0].value_usd:
+        assert np.array_equal(valued[0].value_usd[method], valued[1].value_usd[method])
+
+
+def test_a_declared_grade_dependence_reorders_a_grade_s_own_draws_against_tonnage():
+    """Audit ECO-03: tonnage and grades are drawn independently, though a model's source may
+    record a correlation (porphyry Cu-Mo: Mo grade against tonnage, r = -0.40, n = 51). A declared
+    dependence (off by default) reorders the grade's own draws among the deposits reporting it
+    so that their ranks follow the declared correlation with tonnage's (Iman and Conover 1982):
+    every draw is kept, so each marginal is exactly as before."""
+
+    model = _real_library().models["porphyry_cu_mo_2008"]
+    source = "Singer, Berger and Moring (2008): r = -0.40, n = 51"
+    plain = value.draw_deposits(model, 20_000, 1)
+    declared = value.DrawOptions(
+        dependence=(value.GradeDependence("porphyry_cu_mo_2008", "Mo", -0.4, source),)
+    )
+    joint = value.draw_deposits(model, 20_000, 1, declared)
+    assert np.array_equal(plain.tonnage_mt, joint.tonnage_mt)
+    for commodity in ("Cu", "Au", "Ag"):
+        assert np.array_equal(plain.grades[commodity], joint.grades[commodity])
+    assert np.array_equal(np.sort(plain.grades["Mo"]), np.sort(joint.grades["Mo"]))
+    assert not np.array_equal(plain.grades["Mo"], joint.grades["Mo"])
+
+    def log_correlation(draws, commodity):
+        reported = draws.grades[commodity] > 0
+        logs = np.log10(draws.tonnage_mt[reported]), np.log10(draws.grades[commodity][reported])
+        return float(np.corrcoef(*logs)[0, 1])
+
+    assert log_correlation(plain, "Mo") == pytest.approx(0.0, abs=0.03)
+    assert log_correlation(joint, "Mo") == pytest.approx(-0.4, abs=0.03)
+    assert "-0.4" in joint.drawn_as["Mo"] and source in joint.drawn_as["Mo"]
+    # A by-product only some deposits report keeps its zeros where they were.
+    gold = value.DrawOptions(
+        dependence=(value.GradeDependence("porphyry_cu_mo_2008", "Au", 0.5, "test"),)
+    )
+    paired = value.draw_deposits(model, 20_000, 1, gold)
+    assert np.array_equal(paired.grades["Au"] == 0, plain.grades["Au"] == 0)
+    assert np.array_equal(np.sort(paired.grades["Au"]), np.sort(plain.grades["Au"]))
+    assert log_correlation(paired, "Au") == pytest.approx(0.5, abs=0.04)
+    # Another model's dependence leaves this one as it is.
+    other = value.DrawOptions(dependence=(value.GradeDependence("climax_mo", "Mo", -0.4, "test"),))
+    assert np.array_equal(
+        value.draw_deposits(model, 20_000, 1, other).grades["Mo"], plain.grades["Mo"]
+    )
+    with pytest.raises(ValueError, match="between -1 and 1"):
+        value.GradeDependence("porphyry_cu_mo_2008", "Mo", -1.0, source)
+    with pytest.raises(ValueError, match="source"):
+        value.GradeDependence("porphyry_cu_mo_2008", "Mo", -0.4, " ")
+    with pytest.raises(ValueError, match="draws no grade of Zn"):
+        value.draw_deposits(
+            model,
+            100,
+            1,
+            value.DrawOptions(
+                dependence=(value.GradeDependence("porphyry_cu_mo_2008", "Zn", -0.4, "test"),)
+            ),
+        )
+
+
+def test_the_draw_settings_are_off_by_default_and_recorded_with_the_run(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_value import DepositValueSpec, execute
+
+    spec, run = _value_inputs(tmp_path)
+    document = json.loads(spec.read_text(encoding="utf-8"))
+    assert DepositValueSpec.model_validate(document).draw_options() == value.DrawOptions()
+    execute(spec, tmp_path / "plain", hypotheses_run=run)
+    document |= {
+        "draw_streams": "per_quantity",
+        "grade_dependence": [
+            {
+                "model": "polymetallic_veins",
+                "commodity": "Ag",
+                "log_correlation": -0.3,
+                "source": "test",
+            }
+        ],
+    }
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    execute(spec, tmp_path / "joint", hypotheses_run=run)
+    facts = {
+        name: json.loads(
+            (tmp_path / name / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8")
+        )
+        for name in ("plain", "joint")
+    }
+    assert facts["plain"]["settings"]["draw_streams"] == "shared"
+    assert facts["plain"]["settings"]["grade_dependence"] == []
+    assert facts["joint"]["settings"]["draw_streams"] == "per_quantity"
+    assert facts["joint"]["settings"]["grade_dependence"][0]["log_correlation"] == -0.3
+    summary = (tmp_path / "joint" / "package" / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "polymetallic_veins Ag" in summary and "independently" not in summary
+    plain = (tmp_path / "plain" / "package" / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "independently" in plain
+    document["grade_dependence"][0]["commodity"] = "Zn"
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="draws no grade of Zn"):
+        execute(spec, tmp_path / "wrong", hypotheses_run=run)
+    document["grade_dependence"][0] |= {"commodity": "Ag", "model": "no_such_model"}
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="no_such_model"):
+        execute(spec, tmp_path / "unknown", hypotheses_run=run)
+
+
 def test_no_draw_passes_its_ceiling_and_draws_beyond_it_are_redrawn_not_clipped():
     from statistics import NormalDist
 
@@ -677,6 +834,69 @@ def test_a_target_holds_a_deposit_at_the_base_rate_over_its_ground_moved_by_its_
     assert value.existence_given_type(0.5, 0.0) == 0.0
 
 
+def test_a_base_rate_above_the_type_s_prior_is_flagged_as_capped():
+    """Audit ECO-01: a deposit implies its system, so the chance of a deposit cannot exceed the
+    type's prior on the same ground. Where the base rate does, the chance given the type is
+    capped at one and ground with no evidence holds a deposit at the prior, not at the base
+    rate: the two chances conflict, and the capped rows are flagged, not hidden."""
+
+    import math
+
+    # Below, at and above the prior; with no evidence the weight is the prior.
+    for chance, prior, capped in ((0.02, 0.1, False), (0.1, 0.1, False), (0.5, 0.1, True)):
+        assert value.existence_capped(chance, prior) is capped
+        assert value.existence_ratio(chance, prior) == pytest.approx(chance / prior)
+        held = prior * value.existence_given_type(chance, prior)
+        assert (held == pytest.approx(chance)) is not capped
+    assert value.existence_ratio(0.5, 0.0) == math.inf and value.existence_capped(0.5, 0.0)
+    assert math.isnan(value.existence_ratio(0.0, 0.0)) and not value.existence_capped(0.0, 0.0)
+
+
+def test_the_value_run_flags_every_type_whose_base_rate_exceeds_its_prior(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_value import execute
+
+    spec, run = _value_inputs(tmp_path)
+    economics = tmp_path / "mine_economics.json"
+    economics.write_text(json.dumps(certain(economics_document())), encoding="utf-8")
+    execute(spec, tmp_path / "out", hypotheses_run=run)
+    folder = tmp_path / "out" / "package"
+    kinds = pd.read_csv(folder / "tables" / "target_types.csv")
+    deposits = kinds[kinds.type != "barren_lithology"]
+    for rate in ("low", "high"):
+        ratio = deposits[f"deposit_chance_over_prior_{rate}"]
+        assert ratio.to_numpy() == pytest.approx(
+            (deposits[f"deposit_chance_{rate}"] / deposits["prior"]).to_numpy()
+        )
+        # Every density is a thousand a km2 here, so every type's base rate is near one.
+        assert deposits[f"existence_capped_{rate}"].all()
+        assert (deposits[f"existence_given_type_{rate}"] == 1.0).all()
+    areas = pd.read_csv(folder / "tables" / "area_values.csv").set_index("target")
+    assert set(str(areas.loc["Vein ground", "types_capped_low"]).split("; ")) == {
+        "intrusion_related_gold",
+        "polymetallic_vein",
+        "porphyry_cu_mo",
+    }
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    assert facts["existence"]["capped"]["low"] == {"type_rows": len(deposits), "targets": 3}
+    summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "exceeds the type's prior" in summary
+
+
+def test_the_declared_densities_cap_no_type_in_the_test_fixture(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_value import execute
+
+    spec, run = _value_inputs(tmp_path)
+    execute(spec, tmp_path / "out", hypotheses_run=run)
+    folder = tmp_path / "out" / "package"
+    kinds = pd.read_csv(folder / "tables" / "target_types.csv")
+    deposits = kinds[kinds.type != "barren_lithology"]
+    assert not deposits["existence_capped_low"].any()
+    areas = pd.read_csv(folder / "tables" / "area_values.csv")
+    assert areas["types_capped_low"].isna().all()
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    assert facts["existence"]["capped"]["low"] == {"type_rows": 0, "targets": 0}
+
+
 def test_each_type_weighs_its_weight_times_its_chance_and_the_rule_reads_the_value_with_it():
     library = grade_tonnage_from(deposit_runs.grade_tonnage_document())
     economics = MineEconomics.model_validate(economics_document())
@@ -715,7 +935,7 @@ def test_each_type_weighs_its_weight_times_its_chance_and_the_rule_reads_the_val
     assert rule(conditional) == "go"
     assert rule.judge(judged) == (
         "undecided",
-        "P(economic) at or above the go floor 0.25, mean below the minimum",
+        "P(economic) given a deposit at or above the go floor 0.25, mean below the minimum",
     )
     certainly = value.target_value(weights, types, worthless, method, dict.fromkeys(chances, 1.0))
     assert certainly["value_mean_usd"] == pytest.approx(conditional["value_mean_usd"])
@@ -761,13 +981,58 @@ def test_a_go_needs_the_resource_floor_and_its_margin_and_the_band_below_stays_u
     }
     assert reasons[0.3] == (
         "go",
-        "P(economic) at or above the go floor 0.25, mean at least the minimum",
+        "P(economic) given a deposit at or above the go floor 0.25, mean at least the minimum",
     )
-    assert reasons[0.15] == ("undecided", "P(economic) in the exploration band, 0.1 to below 0.25")
-    assert reasons[0.05] == ("no-go", "P(economic) below the exploration floor 0.1")
+    assert reasons[0.15] == (
+        "undecided",
+        "P(economic) given a deposit in the exploration band, 0.1 to below 0.25",
+    )
+    assert reasons[0.05] == ("no-go", "P(economic) given a deposit below the exploration floor 0.1")
     described = rule.describe()
     assert described["go_floor"] == 0.25 and described["exploration_band"] == [0.1, 0.25]
     assert set(described["states"]) == {"go", "undecided", "no-go"}
+
+
+def test_the_decision_names_its_conditional_event_and_the_chance_of_a_deposit_beside_it(
+    tmp_path,
+):
+    """Audit ECO-02: the go rule's probability floor reads P(economic) given that a deposit of
+    the explaining type is there, over the relative weights; it is not the chance of an
+    economic discovery. That chance, the same share with each type's weight times its chance of
+    holding a deposit, is written beside the decision and read by no rule."""
+
+    from mining_pipeline.engine.workflows.deposit_value import execute
+
+    rule = value.Decision(0.2, 0.05, 0.1, 1e8)
+    described = rule.describe()
+    assert "given a deposit" in described["states"]["go"]
+    assert "not the chance of an economic discovery" in described["probability"]
+    spec, run = _value_inputs(tmp_path)
+    execute(spec, tmp_path / "out", hypotheses_run=run)
+    folder = tmp_path / "out" / "package"
+    areas = pd.read_csv(folder / "tables" / "area_values.csv")
+    # The chance of an economic deposit of record is the one at the base rate decided by, and it
+    # never exceeds the conditional share the floor reads.
+    assert (areas["p_economic_deposit"] == areas["p_economic_deposit_low"]).all()
+    assert (areas["p_economic_deposit"] <= areas["p_economic_low"]).all()
+    # The decision is the rule's on the conditional share and the mean with the chance of a
+    # deposit, whatever the chance of an economic deposit is.
+    for row in areas.to_dict("records"):
+        judged = rule.judge(
+            {
+                "p_economic_low": row["p_economic_low"],
+                "weight_not_valued": row["weight_not_valued"],
+                "value_mean_usd": row["value_mean_usd"],
+            }
+        )
+        assert (row["decision"], row["decision_basis"]) == judged
+        assert row["decision_basis"].startswith("P(economic) given a deposit")
+    summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "P(economic) given a deposit" in summary
+    assert "chance of an economic deposit" in summary
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    assert "not the chance of an economic discovery" in facts["existence"]["decision"]
+    assert all("p_economic_deposit" in area for area in facts["areas"])
 
 
 def _value_inputs(tmp_path: Path, further=()):

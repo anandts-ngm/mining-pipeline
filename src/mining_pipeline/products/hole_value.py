@@ -42,6 +42,10 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.drilling.collar_sites import beyond_limits, flagged, marked
+from mining_pipeline.core.economics.information_value import (
+    VALUE_OF_INFORMATION_MEANING,
+    VALUE_STATUSES,
+)
 
 __all__ = [
     "FACTS",
@@ -96,12 +100,14 @@ HOLE_COLUMNS = (
     "value_of_information_usd",
     "value_of_information_se_usd", "information_basis", "value_of_information_on_miss_usd",
     "types_at_overall_crossing_share", "hole_cost_usd", "net_value_of_information_usd",
-    "hole_class", "rank", "holes_sharing_information_target",
+    "hole_class", "value_status", "rank", "holes_sharing_information_target",
     "target_decision_low", "target_value_mean_usd_low", "value_of_information_usd_low",
-    "net_value_of_information_usd_low", "hole_class_low", "information_p_deposit_now_low",
+    "net_value_of_information_usd_low", "hole_class_low", "value_status_low",
+    "information_p_deposit_now_low",
     "information_flip_p_deposit_now_low", "information_flip_value_mean_now_usd_low",
     "target_decision_high", "target_value_mean_usd_high", "value_of_information_usd_high",
-    "net_value_of_information_usd_high", "hole_class_high", "information_p_deposit_now_high",
+    "net_value_of_information_usd_high", "hole_class_high", "value_status_high",
+    "information_p_deposit_now_high",
     "information_flip_p_deposit_now_high", "information_flip_value_mean_now_usd_high",
 )  # fmt: skip
 TARGET_COLUMNS = (
@@ -145,7 +151,7 @@ QUALIFICATION = (
     "means that following the rule after the hole is expected to pay less than following it "
     "now. A hole's value of information is of one target; the values of holes whose value is "
     "of the same target are alternatives and are never added. Nothing here is a resource or a "
-    "reserve, and no tonnage comes from geophysics."
+    "reserve, and no tonnage comes from geophysics. " + VALUE_OF_INFORMATION_MEANING
 )
 #: The qualification where the values are the drill calculation's own, over its realisations.
 QUALIFICATION_REALISED = (
@@ -166,8 +172,10 @@ QUALIFICATION_REALISED = (
     "value is read as the cost of pursuing a target, and a value of information below zero "
     "means that following the rule after the hole is expected to pay less than following it "
     "now. Every hole's value is of the one linked target; the values of holes are alternatives "
-    "and are never added. Nothing here is a resource or a reserve, and no tonnage comes from "
-    "geophysics."
+    "and are never added. Every value is a score of the go rule over the calculation's own "
+    "realisations, in scenario dollars, conditional on them, the deposit-type link and the "
+    "deposit-value run: not a forecast of money the company would gain. Nothing here is a "
+    "resource or a reserve, and no tonnage comes from geophysics."
 )
 #: What the summary says above its holes where the drill calculation proposed near-miss,
 #: deposit-body or best exploration holes.
@@ -266,6 +274,13 @@ def information_usd(value: Any, *, millions: bool = False) -> str:
     return f"{shown} ({NO_CHOICE_CHANGED})" if nothing else shown
 
 
+def _class_text(label: Any, status: Any) -> str:
+    """A class with why it was given (``value_status``) where the run recorded it; runs made
+    before 15 December 2026 record the class alone."""
+
+    return f"{label} ({status})" if isinstance(status, str) and status else str(label)
+
+
 def _thousands(value: Any) -> str:
     number = as_float(value)
     return f"{number / 1e3:,.0f}" if math.isfinite(number) else "-"
@@ -344,6 +359,10 @@ def _summary(
         "",
         *(f"- **{name}**: {rule}" for name, rule in facts["classes"].items()),
         "",
+        "Beside its class each hole says why it has it (value_status):",
+        "",
+        *(f"- **{name}**: {meaning}." for name, meaning in VALUE_STATUSES.items()),
+        "",
         f"Cost of a hole: USD {drilling['cost_per_m']['value']:,.0f} per metre and USD "
         f"{drilling['mobilisation_per_hole']['value']:,.0f} per hole "
         f"({drilling['cost_per_m']['review']}).",
@@ -380,7 +399,7 @@ def _summary(
         others = row.holes_sharing_information_target
         lines.append(
             f"| {row.rank} | {marked(row.hole_id, own)} | {row.candidate} | {tier} | "
-            f"{row.hole_class} | "
+            f"{_class_text(row.hole_class, own.get('value_status'))} | "
             f"{target} | "
             f"{_millions(row.target_value_mean_usd)} ({_millions(row.target_value_p10_usd)}-"
             f"{_millions(row.target_value_p90_usd)}) | {row.crossing_share:.2f} | "
@@ -467,7 +486,7 @@ def _trench_lines(record: Mapping[str, Any], trenches: pd.DataFrame) -> list[str
             f"| {row.trench_id} | {row.body_id} ({row.body_model_label}, "
             f"{as_float(row.body_bayes_factor):.3g}) | {hole} | {as_float(row.body_m):.0f} | "
             f"{_millions(row.value_of_information_usd)} | {_thousands(row.trench_cost_usd)} | "
-            f"{row.trench_class} |"
+            f"{_class_text(row.trench_class, getattr(row, 'value_status', None))} |"
         )
     return lines
 
@@ -854,6 +873,7 @@ def write_hole_values(
         **({"trenches": trenches.to_dict("records")} if trenches is not None else {}),
         "alternatives": ALTERNATIVES,
         "qualification": qualification(facts),
+        "value_statuses": dict(VALUE_STATUSES),
     }
     write_json(output / FACTS, record)
     atomic_bytes(output / SUMMARY, _summary(facts, holes, targets, trenches).encode("utf-8"))

@@ -46,6 +46,7 @@ import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_folders import run_folder
+from mining_pipeline.core.economics.deposit_value import P_GIVEN_DEPOSIT, P_GIVEN_DEPOSIT_MEANING
 from mining_pipeline.core.economics.information_value import TargetEconomics
 from mining_pipeline.core.economics.mine_economics import BASE_RATES
 from mining_pipeline.products import package_outputs, sheet_package
@@ -53,11 +54,14 @@ from mining_pipeline.products.deposit_hypotheses import factor_text
 
 __all__ = [
     "BARREN_FLOOR",
+    "CAPPED_RULE",
     "CONDITIONAL_COLUMNS",
     "DECISIONS",
     "DECISION_READS",
+    "DRAWS",
     "EXISTENCE_RULE",
     "FOLDER",
+    "MINE_MODEL",
     "MIX_COLUMNS",
     "QUALIFICATION",
     "RATE_COLUMNS",
@@ -67,6 +71,7 @@ __all__ = [
     "decision_colours",
     "decision_style",
     "economic_inputs",
+    "mine_model",
     "read_results",
     "value_columns",
     "write_values",
@@ -117,14 +122,13 @@ EXISTENCE_RULE = (
 )
 #: What each test of the go rule reads, as the facts and the summary state it.
 DECISION_READS = (
-    "The go rule's probability floors read P(economic), the share of the relative weight on "
-    "types whose deposits would pay (the types not valued counted as uneconomic): they judge the "
-    "mix of types that explain the target, which the chance of a deposit does not change. Its "
-    "minimum value reads the mean value with the chance of a deposit: whether pursuing the "
-    "target is worth what that costs. Every decision is shown under the low and the high base "
-    "rate; the decision of record is the one at the base rate the economic inputs decide by "
-    "(existence.decided_by), and the conditional decision, the same rule on the conditional "
-    "value, stands beside them."
+    P_GIVEN_DEPOSIT_MEANING
+    + " The floors judge the mix of types that explain the target, which the chance of a "
+    "deposit does not change. The rule's minimum value reads the mean value with the chance of "
+    "a deposit: whether pursuing the target is worth what that costs. Every decision is shown "
+    "under the low and the high base rate; the decision of record is the one at the base rate "
+    "the economic inputs decide by (existence.decided_by), and the conditional decision, the "
+    "same rule on the conditional value, stands beside them."
 )
 #: Why barren ground's floor in the licences' priors no longer sets a value.
 BARREN_FLOOR = (
@@ -135,6 +139,13 @@ BARREN_FLOOR = (
     "weight), so barren ground's prior enters only through that sum and changes nothing where "
     "the evidence says nothing. It still sets how the relative weights rank the explanations, "
     "and with them the conditional value."
+)
+#: How the deposits are drawn by default, as the facts and the summary state it.
+DRAWS = (
+    "Draws: tonnage and each grade from the model's fitted distribution, independently, each "
+    "truncated at its ceiling (the largest recorded deposit, else the declared percentile): a "
+    "draw beyond it is drawn again between the highest printed percentile below the ceiling and "
+    "the ceiling, so every printed percentile below the ceiling is reproduced."
 )
 #: The mine each draw is valued as (``core.economics.cash_flow``), as the facts and the summary
 #: state it.
@@ -153,14 +164,49 @@ MINE_MODEL = (
     "the initial capital is spent evenly over the construction years, then constant production "
     "for the life, and the closure cost (a share of the initial capital) at its end; real terms, "
     "each cash flow at the end of its year, discounted at the real rate to the decision.",
-    "Draws: tonnage and each grade from the model's fitted distribution, independently, each "
-    "truncated at its ceiling (the largest recorded deposit, else the declared percentile): a "
-    "draw beyond it is drawn again between the highest printed percentile below the ceiling and "
-    "the ceiling, so every printed percentile below the ceiling is reproduced.",
+    DRAWS,
     "Value of a draw: its after-tax net present value where positive, zero where the deposit "
     "would not be built; economic where the after-tax net present value is positive.",
 )
 DECISIONS = ("go", "undecided", "no-go")
+
+
+def mine_model(settings: Mapping[str, Any]) -> list[str]:
+    """:data:`MINE_MODEL` with its account of the draws as the run's ``settings`` took them:
+    the default's words, or those of its own random streams and declared grade dependences
+    (``deposit_value.DrawOptions``)."""
+
+    streams = settings.get("draw_streams", "shared")
+    dependence = settings.get("grade_dependence") or []
+    if streams == "shared" and not dependence:
+        return list(MINE_MODEL)
+    paired = "; ".join(
+        f"{item['model']} {item['commodity']} at a log correlation of "
+        f"{item['log_correlation']:g} ({item['source']})"
+        for item in dependence
+    )
+    words = (
+        "Draws: tonnage and each grade from the model's fitted distribution, each truncated at "
+        "its ceiling (the largest recorded deposit, else the declared percentile): a draw beyond "
+        "it is drawn again between the highest printed percentile below the ceiling and the "
+        "ceiling, so every printed percentile below the ceiling is reproduced."
+    )
+    if streams == "per_quantity":
+        words += (
+            " Each quantity takes its random numbers from a generator of its own, seeded from "
+            "the seed, the model and the quantity, so they do not depend on the order or number "
+            "of a model's grades."
+        )
+    words += (
+        f" A declared grade is drawn against tonnage: its own draws, every one kept, reordered "
+        f"among the deposits reporting it to the declared correlation of the logs by rank "
+        f"(Iman and Conover 1982): {paired}. Every other grade is drawn on its own."
+        if dependence
+        else " Tonnage and the grades are drawn on their own, as the USGS simulators draw them."
+    )
+    return [words if line == DRAWS else line for line in MINE_MODEL]
+
+
 #: The value of record: the columns of the base rate the go rule decides by, unsuffixed.
 RECORD_COLUMNS = (
     "decision",
@@ -212,12 +258,37 @@ def value_columns(item: Mapping[str, Any]) -> dict[str, Any]:
     conditional, rates = item["conditional"], item["existence"]
     decided = rates[item["base_rate"]]
     row: dict[str, Any] = {name: decided[name] for name in RECORD_COLUMNS}
+    # The chance of an economic deposit at the base rate of record, beside the decision it does
+    # not decide (``deposit_value.P_GIVEN_DEPOSIT_MEANING``).
+    row["p_economic_deposit"] = decided["p_economic_low"]
     row["base_rate"] = item["base_rate"]
     for rate in BASE_RATES:
         row |= {f"{name}_{rate}": rates[rate][key] for name, key in RATE_COLUMNS.items()}
+        row[f"types_capped_{rate}"] = "; ".join(_capped(rates[rate]["types"]))
     row |= {f"conditional_{name}": conditional[name] for name in CONDITIONAL_COLUMNS}
     row |= {name: conditional[name] for name in MIX_COLUMNS}
     return row
+
+
+def _capped(chances: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """The types whose base rate over the target's ground exceeds their prior, so their chance
+    of a deposit given the type is capped at one (``deposit_value.existence_capped``)."""
+
+    return sorted(key for key, item in chances.items() if item.get("capped"))
+
+
+def _capped_count(targets: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """At each base rate, how many of the targets' type rows are capped and on how many
+    targets."""
+
+    found = {}
+    for rate in BASE_RATES:
+        per_target = [len(_capped(item["existence"][rate]["types"])) for item in targets]
+        found[rate] = {
+            "type_rows": sum(per_target),
+            "targets": sum(1 for count in per_target if count),
+        }
+    return found
 
 
 def _millions(value: float) -> str:
@@ -306,6 +377,8 @@ def _existence_columns(item, key: str, weight: float, worth: float | None) -> di
         found[f"density_per_km2_{rate}"] = chances["density_per_km2"]
         found[f"deposit_chance_{rate}"] = chances["deposit_chance"]
         found[f"existence_given_type_{rate}"] = chances["given_type"]
+        found[f"deposit_chance_over_prior_{rate}"] = chances["ratio_to_prior"]
+        found[f"existence_capped_{rate}"] = chances["capped"]
         found[f"p_deposit_{rate}"] = weight * chances["given_type"]
         if worth is not None:
             found[f"contribution_usd_{rate}"] = weight * chances["given_type"] * worth
@@ -439,7 +512,29 @@ def _chance(value: float) -> str:
     return f"{value:.2f}" if value >= 0.01 or value == 0 else f"{value:.1e}"
 
 
-def _summary(project, status, rule, areas, bodies, type_values, existence) -> str:
+#: What a capped chance of a deposit means, as the facts and the summary state it.
+CAPPED_RULE = (
+    "Where a type's base rate over a target's ground exceeds the type's prior, the chance of a "
+    "deposit given the type is capped at one (existence_capped_<rate> in target_types.csv, "
+    "types_capped_<rate> in the value tables). Every deposit lies in a system of its type, so on "
+    "the same ground the chance of a deposit cannot exceed the chance of a system: there the "
+    "declared density and the licence's prior conflict, ground with no evidence holds a deposit "
+    "of the type at the prior rather than at the base rate, and the value no longer moves with "
+    "the density. Such a value is a scenario, not a probability; the conflict is between the "
+    "event, the ground and the counting unit the density was published for and those it is read "
+    "over here, which the cap does not resolve."
+)
+
+
+def _capped_words(capped: Mapping[str, Mapping[str, int]]) -> str:
+    counts = "; ".join(
+        f"at the {rate} base rate {item['type_rows']} type rows of {item['targets']} targets"
+        for rate, item in capped.items()
+    )
+    return f"{CAPPED_RULE} Capped: {counts}."
+
+
+def _summary(project, status, rule, areas, bodies, type_values, existence, capped, mine) -> str:
     decided = existence["decided_by"]["value"]
     lines = [f"# {project}: value before drilling", "", status, "", QUALIFICATION, ""]
     lines += [
@@ -458,6 +553,8 @@ def _summary(project, status, rule, areas, bodies, type_values, existence) -> st
             for key, item in existence["densities"].items()
         ),
         "",
+        _capped_words(capped),
+        "",
         "## The go rule",
         "",
         DECISION_READS,
@@ -475,9 +572,10 @@ def _summary(project, status, rule, areas, bodies, type_values, existence) -> st
         "",
         "| Rank | Area | Decision, low | Decision, high | Decision, conditional | Mean, low "
         "(USD M) | Mean, high (USD M) | Mean, conditional (USD M) | P(deposit), low-high | "
-        "P(economic) over the weights | Area (km2) | Top type (relative weight, Bayes factor "
-        "against barren ground) |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        f"{P_GIVEN_DEPOSIT} (the rule's floors), over the weights | chance of an economic "
+        "deposit, low-high (read by no rule) | Area (km2) | Top type (relative weight, Bayes "
+        "factor against barren ground) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in areas.itertuples():
         lines.append(
@@ -485,7 +583,9 @@ def _summary(project, status, rule, areas, bodies, type_values, existence) -> st
             f"{row.conditional_decision} | {_millions(row.value_mean_usd_low)} | "
             f"{_millions(row.value_mean_usd_high)} | {_millions(row.conditional_value_mean_usd)} "
             f"| {_chance(row.p_deposit_low)}-{_chance(row.p_deposit_high)} | "
-            f"{row.p_economic_low:.2f}-{row.p_economic_high:.2f} | {row.area_km2:.2f} | "
+            f"{row.p_economic_low:.2f}-{row.p_economic_high:.2f} | "
+            f"{_chance(row.p_economic_deposit_low)}-{_chance(row.p_economic_deposit_high)} | "
+            f"{row.area_km2:.2f} | "
             f"{row.top_label} ({row.top_weight:.2f}, {factor_text(row.top_bayes_factor)}) |"
         )
     lines += [
@@ -494,7 +594,7 @@ def _summary(project, status, rule, areas, bodies, type_values, existence) -> st
         "",
         *(f"- {row.target}: {row.decision} ({row.decision_basis})." for row in areas.itertuples()),
     ]
-    lines += ["", "## Mine model", "", *(f"- {line}" for line in MINE_MODEL)]
+    lines += ["", "## Mine model", "", *(f"- {line}" for line in mine)]
     lines += ["", "## Deposit types", ""]
     valued = type_values[type_values["valued"] == "valued"]
     for row in valued.itertuples():
@@ -582,6 +682,7 @@ def write_values(
     areas = _ranked(targets, "area", labels, {})
     bodies = _ranked(targets, "body", labels, body_areas)
     type_values = _type_values(types, mapped, worthless, labels)
+    capped = _capped_count(targets)
     tables = {
         "area_values": areas,
         "body_values": bodies,
@@ -627,6 +728,8 @@ def write_values(
             bodies,
             type_values,
             settings["existence"],
+            capped,
+            mine_model(settings),
         ).encode("utf-8"),
     )
     summary_columns = (
@@ -634,6 +737,7 @@ def write_values(
         "conditional_rank",
         "base_rate",
         *RECORD_COLUMNS,
+        "p_economic_deposit",
         *(f"{name}_{rate}" for rate in BASE_RATES for name in RATE_COLUMNS),
         *(f"conditional_{name}" for name in CONDITIONAL_COLUMNS),
         *MIX_COLUMNS,
@@ -659,6 +763,8 @@ def write_values(
             "decision": DECISION_READS,
             "barren_floor": BARREN_FLOOR,
             "decided_by": decided,
+            "capped_rule": CAPPED_RULE,
+            "capped": capped,
         },
         "catalogue": {"version": compiled.catalogue.version, "status": compiled.catalogue.status},
         "grade_tonnage": {
@@ -667,7 +773,7 @@ def write_values(
             "truncation": library.document.get("truncation"),
         },
         "economics": review,
-        "mine_model": list(MINE_MODEL),
+        "mine_model": mine_model(settings),
         "settings": dict(settings),
         "types": {
             key: {

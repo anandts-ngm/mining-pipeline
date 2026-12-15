@@ -47,6 +47,7 @@ __all__ = [
     "TRENCH_CLASS_RULES",
     "bodies_run",
     "body_trenches",
+    "trench_status",
     "value_body_trenches",
 ]
 
@@ -166,6 +167,15 @@ def trench_class(value: float, cost: float, *, further: bool = False) -> str:
     return TRENCH_CLASSES[0] if value > cost else TRENCH_CLASSES[1]
 
 
+def trench_status(value: float, cost: float, *, further: bool = False) -> str:
+    """Why a body trench has its class (``information_value.VALUE_STATUSES``): every body
+    trench tests a valued body, since a body the value run does not value is refused."""
+
+    from mining_pipeline.core.economics.information_value import value_status
+
+    return "continuity" if further else value_status(False, value, cost)
+
+
 def bodies_run(drill: Path, drill_id: str) -> str | None:
     """The deposit-hypotheses run whose bodies the drill calculation in ``drill`` drilled and
     trenched (``hole_tiers.deposit_bodies.hypotheses_run`` of its ``Designs_Summary.json``, from
@@ -261,6 +271,7 @@ def value_body_trenches(
                     * float(information["value_of_information_se_usd"]),
                     "net_value_of_information_usd": value - cost if math.isfinite(cost) else np.nan,
                     "trench_class": trench_class(value, cost, further=further),
+                    "value_status": trench_status(value, cost, further=further),
                 }
             )
     table = pd.concat(
