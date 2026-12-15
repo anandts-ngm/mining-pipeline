@@ -710,6 +710,7 @@ def target_model(
     from mining_pipeline.core.interpretation.target_model import (
         VOLUME_ARRAYS,
         build_realisations,
+        decided_cells,
         persistence_rule,
         target_regions,
         undecided_regions,
@@ -723,7 +724,7 @@ def target_model(
     # The target volumes the designs are searched in are drawn with enough realisations to
     # decide a cell near the bar (the processing standard's rule); a hold-out fold asks for its
     # own count, since it scores the persistence along a withheld hole and outlines no volume.
-    count = (
+    count = rule.whole(
         int(realisations)
         if realisations
         else max(int(spec["realisations"]), rule.realisations(bar))
@@ -815,6 +816,7 @@ def target_model(
         rng=rng,
         dependent=spec.get("dependent_sources") or (),
         deposit_types=None if link is None else link.types,
+        replicates=rule.designs,
     )
     regions, table = target_regions(
         model, persistence_threshold=bar, minimum_cells=int(spec["minimum_cells"]), rule=rule
@@ -858,7 +860,7 @@ def target_model(
         model, persistence_threshold=bar, minimum_cells=int(spec["minimum_cells"]), rule=rule
     )
     undecided.to_csv(out / "Undecided_Regions.csv", index=False)
-    lower, upper = rule.bounds(model.persistence, model.count)
+    lower, upper, _ = decided_cells(model, bar, rule)
     # Each cell's volume numbers as this run decided them, so a reader takes them as they are
     # rather than outlining them again from the single-precision interval.
     target_volume, undecided_volume = volume_labels(

@@ -282,3 +282,103 @@ def test_a_link_the_source_cannot_follow_is_refused():
             rng=np.random.default_rng(0),
             deposit_types=DepositTypes(TYPES, PRIOR, {"magnetics": ROWS}),
         )
+
+
+def _replicated(count, replicates, seed=9, *, linked=False):
+    rng = np.random.default_rng(2)
+    geology, (ip, magnetics) = _sources(rng)
+    types = None
+    if linked:
+        magnetics = _grouped(rng, _mixture())
+        types = DepositTypes(TYPES, PRIOR, {"magnetics": ROWS})
+    return build_realisations(
+        GRID,
+        below_ground=np.ones(GRID.count, bool),
+        geology=geology,
+        classes=np.zeros((2, GRID.count), dtype=np.int8),
+        class_names=["rock"],
+        sources=[ip, magnetics],
+        count=count,
+        belief_threshold=0.45,
+        rng=np.random.default_rng(seed),
+        deposit_types=types,
+        replicates=replicates,
+    )
+
+
+def test_one_design_is_the_method_of_record_bit_for_bit_and_replicates_are_whole_designs():
+    """DRL-03: the replicate sampler is off by default; one design draws what the method of
+    record drew, and replicate designs are each stratified on their own."""
+
+    from mining_pipeline.core.interpretation.target_model import PersistenceRule, persistence_rule
+
+    model, _ = _build(np.ones(GRID.count, bool), count=48)
+    again = _replicated(48, 1)
+    assert np.array_equal(np.asarray(model.target), np.asarray(again.target))
+    assert all(np.array_equal(model.draws[k], again.draws[k]) for k in model.draws)
+    assert again.replicates == 1 and again.replicate_error is None
+    rule = persistence_rule()
+    assert rule.sampler == "systematic" and rule.designs == 1
+    assert rule.whole(2101) == 2101 and rule.realisations(0.3) == 2100
+    # Each design meets every option of a source as often as its weights give, within one draw.
+    replicated = _replicated(60, 5)
+    for design in range(5):
+        rows = slice(12 * design, 12 * design + 12)
+        counts = np.bincount(replicated.draws["magnetics"][rows], minlength=4)
+        assert np.abs(counts - 3).max() == 0
+    rule = PersistenceRule(0.01, 0.95, sampler="replicates", replicates=5)
+    assert rule.whole(2101) == 2105 and rule.realisations(0.3) == 2100
+    with pytest.raises(ValueError, match="designs of equal size"):
+        _replicated(61, 5)
+    with pytest.raises(ValueError, match="sampler is one of"):
+        PersistenceRule(0.01, 0.95, sampler="halton")
+    with pytest.raises(ValueError, match="at least two replicate designs"):
+        PersistenceRule(0.01, 0.95, sampler="replicates", replicates=1)
+
+
+def test_the_replicate_interval_is_the_t_interval_of_the_designs_persistences():
+    from scipy.stats import t
+
+    from mining_pipeline.core.interpretation.target_model import (
+        PersistenceRule,
+        decided_cells,
+        persistence_errors,
+    )
+
+    model = _replicated(200, 10)
+    dense = np.asarray(model.target, dtype=float)
+    own = dense.reshape(10, 20, GRID.count).mean(axis=1)
+    assert own.mean(axis=0) == pytest.approx(model.persistence)
+    error = own.std(axis=0, ddof=1) / np.sqrt(10)
+    assert model.replicate_error == pytest.approx(error)
+    rule = PersistenceRule(0.01, 0.95, sampler="replicates", replicates=10)
+    lower, upper, decided = decided_cells(model, 0.3, rule)
+    half = t.ppf(0.975, 9) * error
+    assert lower == pytest.approx(np.clip(model.persistence - half, 0, 1))
+    assert upper == pytest.approx(np.clip(model.persistence + half, 0, 1))
+    assert np.array_equal(decided, lower >= 0.3)
+    assert persistence_errors(model, rule) == pytest.approx(error)
+    # A cell every design agrees on has no spread: decided exactly where it lies.
+    assert (error[(model.persistence == 0) | (model.persistence == 1)] == 0).all()
+    # The rule and the draws must agree on how the realisations were drawn.
+    with pytest.raises(ValueError, match="drawn as 10 design"):
+        decided_cells(model, 0.3, PersistenceRule(0.01, 0.95))
+    with pytest.raises(ValueError, match="drawn as 1 design"):
+        decided_cells(_replicated(200, 1), 0.3, rule)
+    # Linked to deposit types, each design draws its types stratified on its own.
+    linked = _replicated(300, 5, linked=True)
+    assert linked.deposit_type is not None
+    for design in range(5):
+        kinds = linked.deposit_type[60 * design : 60 * design + 60]
+        assert np.abs(np.bincount(kinds, minlength=3) - 60 * PRIOR).max() <= 1
+    assert linked.replicate_error is not None and linked.replicate_error.shape == (GRID.count,)
+
+
+def test_the_persistence_record_names_the_band_a_heuristic_guard_and_the_replicates_not():
+    from mining_pipeline.core.interpretation.target_model import PersistenceRule
+
+    record = PersistenceRule(0.01, 0.95).record(0.3, 2100)
+    assert "heuristic guard" in record["interval"] and record["designs"] == 1
+    record = PersistenceRule(0.01, 0.95, sampler="replicates").record(0.3, 2100)
+    assert record["sampler"] == "replicates" and record["designs"] == 20
+    assert "20 independent replicate designs" in record["interval"]

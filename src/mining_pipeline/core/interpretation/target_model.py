@@ -18,9 +18,13 @@ the probability that the ground is mineralised.
 A persistence drawn from a finite number of realisations carries a Monte Carlo error, and a
 cell near the bar can fall on either side of it with another draw. With a
 :class:`PersistenceRule` a cell counts towards a target volume only where its persistence is
-decided: the lower end of its Wilson score interval reaches the bar. Cells that could reach it
-but are not decided make *undecided* volumes, reported beside the target volumes and never
-searched for holes.
+decided: the lower end of its interval reaches the bar. Cells that could reach it but are not
+decided make *undecided* volumes, reported beside the target volumes and never searched for
+holes. Drawn as one stratified design (``systematic``, the method of record), the interval is a
+Wilson score interval that treats the realisations as independent draws, which they are not:
+a heuristic guard against deciding on too few realisations, not a calibrated confidence. Drawn
+as independent replicate designs (``replicates``), it is a Student t interval on the
+replicates' persistences, the error estimate of a replicated randomised design.
 
 With :class:`DepositTypes` every realisation also carries a deposit type, drawn first by the
 types' prior, and the sources linked to the types draw their options given it: a type that
@@ -50,6 +54,7 @@ __all__ = [
     "ActiveCells",
     "DepositTypes",
     "PackedTargets",
+    "PERSISTENCE_SAMPLERS",
     "PersistenceRule",
     "READING_ENDS",
     "VOLUME_ARRAYS",
@@ -62,6 +67,7 @@ __all__ = [
     "ground_of_cells",
     "grid_cell_index",
     "model_volume_labels",
+    "persistence_errors",
     "persistence_rule",
     "realisation_family",
     "stored_volume_labels",
@@ -72,36 +78,92 @@ __all__ = [
 ]
 
 
+#: How a run draws its realisations (``targets.persistence_decision.sampler``): ``systematic``,
+#: one stratified design whose persistence interval is a Wilson interval, the method of record;
+#: or ``replicates``, independent stratified designs whose persistences give a t interval
+#: (audit DRL-03).
+PERSISTENCE_SAMPLERS = ("systematic", "replicates")
+
+
 @dataclass(frozen=True)
 class PersistenceRule:
     """When a cell's persistence decides whether it reaches the bar.
 
-    Persistence is the share of n realisations, so its Monte Carlo standard error is that of a
-    binomial share, sqrt(p(1-p)/n); the stratified draws (:func:`draw_options`) scatter no more
-    than independent ones. A cell is decided above the bar where the lower end of its
-    two-sided ``confidence`` Wilson score interval reaches it, and below where the upper end
-    does not. The run draws at least :meth:`realisations` so the standard error at the bar is
-    within ``maximum_standard_error``.
+    A cell is decided above the bar where the lower end of its two-sided ``confidence``
+    interval reaches it, and below where the upper end does not; the run draws at least
+    :meth:`realisations` so the standard error at the bar is within ``maximum_standard_error``.
+
+    With ``sampler`` ``systematic`` the realisations are one stratified design
+    (:func:`draw_options`) and the interval is the Wilson score interval of a binomial share of
+    n draws, sqrt(p(1-p)/n) its standard error. The design's draws are not independent: the
+    interval is a heuristic guard against deciding on too few realisations, not a calibrated
+    confidence (audit DRL-03). With ``replicates`` they are ``replicates`` independent stratified
+    designs of equal size, and the interval is the Student t interval (``replicates`` - 1
+    degrees of freedom) about their mean persistence, from the spread of the replicates'
+    persistences (:attr:`RealisationSet.replicate_error`): the error estimate of a replicated
+    randomised design, which needs no assumption of independence within a design.
     """
 
     maximum_standard_error: float
     confidence: float
     basis: str = ""
+    sampler: str = "systematic"
+    replicates: int = 20
 
     def __post_init__(self) -> None:
         if not 0.0 < self.maximum_standard_error < 0.5:
             raise ValueError("the maximum standard error must lie between 0 and 0.5")
         if not 0.0 < self.confidence < 1.0:
             raise ValueError("the confidence must lie strictly between 0 and 1")
+        if self.sampler not in PERSISTENCE_SAMPLERS:
+            raise ValueError(
+                f"the persistence sampler is one of {PERSISTENCE_SAMPLERS}, not {self.sampler!r}"
+            )
+        if isinstance(self.replicates, bool) or not isinstance(self.replicates, int):
+            raise ValueError("the number of replicate designs must be a whole number")
+        if self.replicates < 2:
+            raise ValueError("a spread needs at least two replicate designs")
 
     @property
     def z(self) -> float:
         return NormalDist().inv_cdf(0.5 + self.confidence / 2.0)
 
-    def realisations(self, bar: float) -> int:
-        """The fewest realisations whose standard error at ``bar`` is within the maximum."""
+    @property
+    def designs(self) -> int:
+        """How many independent designs the realisations are drawn as: one for ``systematic``."""
 
-        return math.ceil(bar * (1.0 - bar) / self.maximum_standard_error**2)
+        return self.replicates if self.sampler == "replicates" else 1
+
+    def whole(self, count: int) -> int:
+        """``count`` realisations rounded up to whole designs, each of equal size."""
+
+        return -(-int(count) // self.designs) * self.designs
+
+    def realisations(self, bar: float) -> int:
+        """The fewest realisations whose standard error at ``bar`` is within the maximum, in
+        whole designs."""
+
+        return self.whole(math.ceil(bar * (1.0 - bar) / self.maximum_standard_error**2))
+
+    def interval(self, model: RealisationSet) -> tuple[np.ndarray, np.ndarray]:
+        """Each cell's persistence interval in ``model``, by the rule's sampler."""
+
+        drawn = int(getattr(model, "replicates", 1))
+        if drawn != self.designs:
+            raise ValueError(
+                f"the realisations were drawn as {drawn} design(s) and the {self.sampler} rule "
+                f"reads {self.designs}"
+            )
+        if self.sampler == "systematic":
+            return self.bounds(model.persistence, model.count)
+        assert model.replicate_error is not None
+        from scipy.stats import t
+
+        half = float(t.ppf(0.5 + self.confidence / 2.0, self.designs - 1)) * np.asarray(
+            model.replicate_error, dtype=float
+        )
+        p = np.asarray(model.persistence, dtype=float)
+        return np.clip(p - half, 0.0, 1.0), np.clip(p + half, 0.0, 1.0)
 
     def bounds(self, persistence, count: int) -> tuple[np.ndarray, np.ndarray]:
         """The Wilson score interval of each persistence drawn from ``count`` realisations."""
@@ -127,8 +189,26 @@ class PersistenceRule:
             "realisations_required": self.realisations(bar),
             "realisations": count,
             "standard_error_at_bar": float(math.sqrt(bar * (1.0 - bar) / count)),
+            "sampler": self.sampler,
+            "designs": self.designs,
+            "interval": (
+                "Wilson score interval over the realisations as if independent: a heuristic "
+                "guard, not a calibrated confidence"
+                if self.sampler == "systematic"
+                else f"Student t interval over {self.designs} independent replicate designs"
+            ),
             "basis": self.basis,
         }
+
+
+def persistence_errors(model: RealisationSet, rule: PersistenceRule | None) -> np.ndarray:
+    """Each cell's Monte Carlo standard error of its persistence: the replicates' where the
+    realisations were drawn as replicate designs, else that of a binomial share."""
+
+    if rule is not None and rule.sampler == "replicates":
+        assert model.replicate_error is not None
+        return np.asarray(model.replicate_error, dtype=float)
+    return PersistenceRule.standard_error(model.persistence, model.count)
 
 
 def persistence_rule(targets=None) -> PersistenceRule:
@@ -144,11 +224,15 @@ def persistence_rule(targets=None) -> PersistenceRule:
     reasons = processing_standard()["operations"]["drilling.calculate"]["basis"]
     basis = " ".join(
         str(reasons[f"targets.persistence_decision.{key}"])
-        for key in ("maximum_standard_error", "confidence")
+        for key in ("maximum_standard_error", "confidence", "sampler", "replicates")
         if f"targets.persistence_decision.{key}" in reasons
     )
     return PersistenceRule(
-        float(block["maximum_standard_error"]), float(block["confidence"]), basis
+        float(block["maximum_standard_error"]),
+        float(block["confidence"]),
+        basis,
+        sampler=str(block.get("sampler", "systematic")),
+        replicates=block.get("replicates", 20),
     )
 
 
@@ -565,6 +649,11 @@ class RealisationSet:
     #: (cells,): each cell's largest combined belief over the realisations, nought above the
     #: ground; ``None`` for a set built before it was kept.
     largest_belief: np.ndarray | None = None
+    #: How many independent stratified designs of equal size the realisations were drawn as,
+    #: one after another (:class:`PersistenceRule`), and with more than one, (cells,) the
+    #: standard error of each cell's persistence from the spread of the designs' persistences.
+    replicates: int = 1
+    replicate_error: np.ndarray | None = None
 
     @property
     def count(self) -> int:
@@ -649,6 +738,7 @@ def build_realisations(
     progress: Callable[[int, int], None] | None = None,
     dependent: Sequence[Sequence[str]] = (),
     deposit_types: DepositTypes | None = None,
+    replicates: int = 1,
 ) -> RealisationSet:
     """Sample realisations, combine their sources, and summarise every cell.
 
@@ -662,9 +752,17 @@ def build_realisations(
     With ``deposit_types`` each realisation draws a deposit type first and the linked sources
     their options given it (:meth:`DepositTypes.draw`); the type then leads the realisation's
     interpretation group, so an information gain is about the type as well as the readings.
+
+    With ``replicates`` above one the ``count`` realisations are that many independent designs
+    of equal size, each stratified on its own, one after another, and the set keeps each cell's
+    standard error from their spread (:attr:`RealisationSet.replicate_error`); with one, the
+    single design the method of record draws, bit for bit.
     """
 
     cells = grid.count
+    if replicates < 1 or count % replicates:
+        raise ValueError(f"{count} realisations are not {replicates} designs of equal size")
+    size = count // replicates
     below = np.asarray(below_ground, bool).reshape(cells)
     if classes.shape != (len(geology.options), cells):
         raise ValueError("classes must hold one row per geological model, one value per cell")
@@ -680,13 +778,16 @@ def build_realisations(
     kinds = None
     type_names: tuple[str, ...] = ()
     if deposit_types is None:
-        draws = draw_options({s.name: s.option_weights for s in every}, count, rng)
+        by_source = {s.name: s.option_weights for s in every}
+        drawn = [(None, draw_options(by_source, size, rng)) for _ in range(replicates)]
     else:
         unlinked = sorted(set(deposit_types.linked) - set(names))
         if unlinked:
             raise ValueError(f"deposit types are linked to no declared source: {unlinked}")
         type_names = tuple(deposit_types.names)
-        kinds, draws = deposit_types.draw(every, count, rng)
+        drawn = [deposit_types.draw(every, size, rng) for _ in range(replicates)]
+        kinds = np.concatenate([found for found, _ in drawn])
+    draws = {name: np.concatenate([d[name] for _, d in drawn]) for name in names}
     _follow(every, draws)
     group_labels = []
     for r in range(count):
@@ -741,6 +842,12 @@ def build_realisations(
     weights = np.full(count, 1.0 / count)
     most = np.zeros(cells)
     most[active.index] = sums.largest_belief
+    spread = None
+    if replicates > 1:
+        spread = np.zeros(cells)
+        spread[active.index] = _replicate_error(
+            target, active.index, replicates, sums.reached / count
+        )
     return RealisationSet(
         grid=grid,
         target=target,
@@ -776,7 +883,26 @@ def build_realisations(
         deposit_types=type_names,
         deposit_type=kinds,
         largest_belief=most,
+        replicates=replicates,
+        replicate_error=spread,
     )
+
+
+def _replicate_error(
+    target: PackedTargets, cells: np.ndarray, replicates: int, persistence: np.ndarray
+) -> np.ndarray:
+    """The standard error of each of ``cells``' persistence (``persistence``, the mean of the
+    designs') from the spread of the ``replicates`` equal designs' own, read design by design
+    from the target table so that no more than one design is ever unpacked."""
+
+    size = target.shape[0] // replicates
+    squares = np.zeros(len(cells))
+    for design in range(replicates):
+        rows = slice(design * size, (design + 1) * size)
+        dense = np.unpackbits(target.bits[rows], axis=1, count=target.cells, bitorder="little")
+        own = dense[:, cells].sum(axis=0, dtype=np.int64) / size
+        squares += np.square(own - persistence)
+    return np.sqrt(squares / (replicates - 1) / replicates)
 
 
 def decided_cells(
@@ -788,7 +914,7 @@ def decided_cells(
     if rule is None:
         p = np.asarray(model.persistence, dtype=float)
         return p, p, p >= persistence_threshold
-    lower, upper = rule.bounds(model.persistence, model.count)
+    lower, upper = rule.interval(model)
     return lower, upper, lower >= persistence_threshold
 
 
@@ -933,7 +1059,7 @@ def target_regions(
     import pandas as pd
 
     lower, _upper, _decided = decided_cells(model, persistence_threshold, rule)
-    errors = PersistenceRule.standard_error(model.persistence, model.count)
+    errors = persistence_errors(model, rule)
     number = target_labels(
         lower,
         model.grid.shape,
@@ -1045,7 +1171,7 @@ def undecided_regions(
     import pandas as pd
 
     lower, upper, decided = decided_cells(model, persistence_threshold, rule)
-    errors = PersistenceRule.standard_error(model.persistence, model.count)
+    errors = persistence_errors(model, rule)
     _, number = volume_labels(
         lower,
         upper,
