@@ -126,7 +126,11 @@ def test_a_corrupt_checkpoint_is_recomputed(tmp_path):
 
 def test_a_posterior_is_read_back_only_for_its_variant_and_cells(tmp_path):
     settings = SimpleNamespace(**dict.fromkeys(POSTERIOR_SETTINGS, 1))
-    spread = SpreadEstimate(np.ones((3, 1, 1)), 2 * np.ones((3, 1, 1)), {"method": "test"})
+    # The record of an estimate made under these settings at its full rank, which is the only
+    # estimate a checkpoint is read back as (``checkpoints._spread_matches``).
+    made = {"max_rank": 1, "period_cells": 1, "check_cells": 1}
+    record = {"settings": made, "data_directions": {"rank_cap": {"settings": 1, "used": 1}}}
+    spread = SpreadEstimate(np.ones((3, 1, 1)), 2 * np.ones((3, 1, 1)), record)
     cached_spread(tmp_path, "key", "dc", settings, lambda: spread, cells=3)
     kept = cached_spread(tmp_path, "key", "dc", settings, _never, cells=3)
     np.testing.assert_array_equal(kept.blocks, spread.blocks)
