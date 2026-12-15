@@ -53,7 +53,9 @@ import pandas as pd
 
 from mining_pipeline.core.geochemistry import geochem
 from mining_pipeline.core.geostatistics import (
+    DECLUSTERING_PLACEMENTS,
     CovarianceModel,
+    DeclusteringPlacement,
     Kind,
     censored_indicator,
     cross_validate,
@@ -161,6 +163,7 @@ class SurfaceSettings:
     minimum_pairs: int = 30
     minimum_measured: int = 30
     declustering_cell_m: float | None = None
+    declustering_placement: DeclusteringPlacement = "origin"
     vector_step_cells: int = 4
 
     def __post_init__(self) -> None:
@@ -172,6 +175,8 @@ class SurfaceSettings:
             raise ValueError("the longest variogram lag must exceed one lag")
         if self.minimum_measured < 3 or self.minimum_pairs < 1 or self.vector_step_cells < 1:
             raise ValueError("minimum counts and the vector step must be positive")
+        if self.declustering_placement not in DECLUSTERING_PLACEMENTS:
+            raise ValueError(f"unknown declustering placement {self.declustering_placement!r}")
 
 
 @dataclass
@@ -496,7 +501,13 @@ def _normal_score_surface(
             limit_weights=weights[below_limit[counted]],
         )
 
-    transform = transform_of(declustering_weights(points[counted], settings.declustering_cell_m))
+    transform = transform_of(
+        declustering_weights(
+            points[counted],
+            settings.declustering_cell_m,
+            placement=settings.declustering_placement,
+        )
+    )
     usable = located & (np.isfinite(lower) | np.isfinite(upper))
     low = np.where(np.isfinite(lower), lower, 0.0)
     scores, censor_variance = transform.interval(low[usable], upper[usable])
@@ -514,7 +525,11 @@ def _normal_score_surface(
         "maximum": float(lower[measured].max()),
         "declustered_median": float(transform.back(np.asarray(0.0))),
         "declustering_phase": declustering_phase_record(
-            points[counted], settings.declustering_cell_m, transform_of, lower[measured]
+            points[counted],
+            settings.declustering_cell_m,
+            transform_of,
+            lower[measured],
+            placement=settings.declustering_placement,
         ),
     }
     if model is None:

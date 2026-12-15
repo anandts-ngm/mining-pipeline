@@ -191,6 +191,59 @@ def test_the_declustering_lattice_of_record_is_unchanged_and_its_phase_is_report
     assert declustering_phase_record(points, None, _transform_of(values), values) is None
 
 
+def test_averaged_declustering_weights_do_not_depend_on_where_the_coordinates_start():
+    """STAT-02's averaged placement: each sample's weight is the mean over the four quarter-cell
+    phases of its phase weights scaled to a mean of one (DECLUS's origin offsets), so a quarter
+    cell's move along every axis, which changes the lattice of record's grouping, leaves the
+    weights and the transform as they were; a whole cell's move too."""
+
+    points, values = _clustered()
+    phases = [declustering_weights(points, 100.0, phase=p) for p in (0.0, 0.25, 0.5, 0.75)]
+    averaged = declustering_weights(points, 100.0, placement="averaged")
+    assert np.allclose(averaged, np.mean([w / w.mean() for w in phases], axis=0), atol=1e-15)
+    assert averaged.mean() == pytest.approx(1.0)
+    # The counterexample of record: a quarter cell's move regroups the origin lattice.
+    moved_origin = declustering_weights(points + 25.0, 100.0)
+    assert not np.allclose(moved_origin / moved_origin.mean(), phases[0] / phases[0].mean())
+    for shift in (25.0, 50.0, 300.0, -75.0):
+        moved = declustering_weights(points + shift, 100.0, placement="averaged")
+        assert np.allclose(moved, averaged, rtol=1e-12, atol=0.0)
+    median = _transform_of(values)(averaged).back(np.asarray(0.0))
+    assert float(
+        _transform_of(values)(
+            declustering_weights(points + 25.0, 100.0, placement="averaged")
+        ).back(np.asarray(0.0))
+    ) == pytest.approx(float(median), abs=1e-12)
+    # Clustered samples still weigh less than spread ones, as a declustering must.
+    assert averaged[60:].mean() < averaged[:60].mean()
+    assert np.array_equal(declustering_weights(points, None, placement="averaged"), np.ones(100))
+    with pytest.raises(ValueError, match="placement"):
+        declustering_weights(points, 100.0, placement="anchored")  # ty: ignore[invalid-argument-type]
+
+
+def test_the_phase_record_of_an_averaged_placement_measures_each_phase_from_the_average():
+    points, values = _clustered()
+    origin = declustering_phase_record(points, 100.0, _transform_of(values), values)
+    found = declustering_phase_record(
+        points, 100.0, _transform_of(values), values, placement="averaged"
+    )
+    assert origin is not None and found is not None
+    assert "placement" not in origin and "averaged_median" not in origin
+    assert found["placement"] == "averaged"
+    assert found["declustered_medians"] == origin["declustered_medians"]
+    averaged = _transform_of(values)(declustering_weights(points, 100.0, placement="averaged"))
+    assert found["averaged_median"] == float(averaged.back(np.asarray(0.0)))
+    shifts = [
+        np.max(np.abs(_transform_of(values)(declustering_weights(points, 100.0, phase=p))
+                      .forward(values) - averaged.forward(values)))
+        for p in (0.0, 0.25, 0.5, 0.75)
+    ]  # fmt: skip
+    assert found["largest_score_shift"] == pytest.approx(max(shifts), abs=0.0)
+    # The average lies inside the phases' spread, so it is no further from any phase than the
+    # phases are from each other.
+    assert found["largest_score_shift"] <= origin["largest_score_shift"] + 1e-12
+
+
 def test_weighted_fit_recovers_a_known_structure_and_respects_the_nugget_floor():
     rng = np.random.default_rng(11)
     points = rng.uniform(0, 1000, size=(500, 2))

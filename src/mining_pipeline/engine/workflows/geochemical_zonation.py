@@ -112,6 +112,7 @@ class GridSpec(_Contract):
     max_lag_extent_fraction: float = Field(default=0.5, gt=0, le=1)
     #: None leaves the samples undeclustered.
     declustering_spacing_factor: float | None = Field(default=2.0, gt=0)
+    declustering_placement: Literal["origin", "averaged"] = "origin"
     informed_relative_variance: float = Field(default=0.75, gt=0, lt=1)
     variogram: Literal["spherical", "exponential", "gaussian"] = "spherical"
     minimum_pairs: int = Field(default=30, ge=1)
@@ -152,6 +153,7 @@ class GridSpec(_Contract):
             declustering_cell_m=None
             if self.declustering_spacing_factor is None
             else self.declustering_spacing_factor * spacing_m,
+            declustering_placement=self.declustering_placement,
             vector_step_cells=self.vector_step_cells,
         )
 

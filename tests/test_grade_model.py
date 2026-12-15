@@ -331,6 +331,29 @@ def test_without_results_below_detection_the_transform_is_the_detected_sample():
     assert phase["declustered_medians"][0] == summary["Ag"]["transform"]["declustered_median"]
 
 
+def test_an_averaged_declustering_placement_weights_the_transform_by_the_phase_average():
+    from mining_pipeline.core.geostatistics import NormalScore, declustering_weights
+
+    evidence, _, _ = _lognormal_evidence(0.0)
+    settings = {**_settings(), "declustering_cell_m": 50.0, "declustering_placement": "averaged"}
+    models, summary = fit_grade_models(settings, evidence, terrain=_terrain)
+    model = models["Ag"]
+    data = grade_data(evidence, settings, terrain=_terrain)
+    sample = NormalScore.fit(
+        data.lower, declustering_weights(model.xyz, 50.0, placement="averaged")
+    )
+    for name in ("values", "scores", "lower_slope", "upper_slope"):
+        assert np.array_equal(getattr(model.transform, name), getattr(sample, name))
+    transform = summary["Ag"]["transform"]
+    phase = transform["declustering_phase"]
+    assert phase["placement"] == "averaged"
+    assert phase["averaged_median"] == transform["declustered_median"]
+    with pytest.raises(ValueError, match="placement"):
+        fit_grade_models(
+            {**settings, "declustering_placement": "anchored"}, evidence, terrain=_terrain
+        )
+
+
 def test_too_few_pairs_fall_back_to_the_declared_model_and_say_so():
     _, summary = fit_grade_models(
         _settings(fit=True, minimum_pairs=10_000), _evidence(), terrain=_terrain

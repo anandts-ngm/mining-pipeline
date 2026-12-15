@@ -23,8 +23,11 @@ from typing import Any, Literal
 import numpy as np
 
 __all__ = [
+    "DECLUSTERING_PHASES",
+    "DECLUSTERING_PLACEMENTS",
     "Anisotropy",
     "CovarianceModel",
+    "DeclusteringPlacement",
     "KrigingResult",
     "KrigingSystem",
     "NormalScore",
@@ -44,38 +47,63 @@ Kind = Literal["spherical", "exponential", "gaussian", "wendland"]
 
 
 #: The phases, as shares of a declustering cell along every axis at once, at which
-#: :func:`declustering_phase_record` re-reads a declustered distribution. The lattice of record
-#: has its corners at whole multiples of the cell from coordinate zero, a phase no more right
-#: than another, and moving the samples by part of a cell regroups them (audit finding STAT-02).
-#: Quarters are prespecified, not tuned; a quarter cell's move along every axis takes each phase
-#: to the next, so their spread does not depend on where the coordinates start.
+#: :func:`declustering_phase_record` re-reads a declustered distribution and over which the
+#: ``averaged`` placement averages the weights. The lattice of record has its corners at whole
+#: multiples of the cell from coordinate zero, a phase no more right than another, and moving the
+#: samples by part of a cell regroups them (audit finding STAT-02). Quarters are prespecified, not
+#: tuned; a quarter cell's move along every axis takes each phase to the next, so their spread,
+#: and their average, do not depend on where the coordinates start.
 DECLUSTERING_PHASES = (0.0, 0.25, 0.5, 0.75)
+#: Where a declustering lattice lies. ``origin``, the placement of record: its corners at whole
+#: multiples of the cell from coordinate zero. ``averaged``: each sample's weight the mean of its
+#: weights on the lattices of every phase of :data:`DECLUSTERING_PHASES`, each phase's weights
+#: first scaled to a mean of one, as GSLIB's DECLUS averages over origin offsets moved along the
+#: cell's diagonal (Deutsch 1989; Deutsch and Journel 1998).
+DECLUSTERING_PLACEMENTS = ("origin", "averaged")
+DeclusteringPlacement = Literal["origin", "averaged"]
 
 
 def declustering_weights(
-    points: np.ndarray, cell_m: float | None, *, phase: float = 0.0
+    points: np.ndarray,
+    cell_m: float | None,
+    *,
+    phase: float = 0.0,
+    placement: DeclusteringPlacement = "origin",
 ) -> np.ndarray:
     """Each point's weight: one over the count of points sharing its cell of a lattice
     ``cell_m`` on a side (in the plane or in three dimensions, as ``points`` has columns); one
     each without a cell. The grade model weights its composites and the geochemical zonation its
     samples by it. ``phase`` moves the lattice by that share of a cell along every axis; at 0,
-    the lattice of record, its corners lie at whole multiples of the cell."""
+    the lattice of record, its corners lie at whole multiples of the cell. The ``averaged``
+    placement (:data:`DECLUSTERING_PLACEMENTS`) ignores ``phase`` and averages the weights of
+    every phase of :data:`DECLUSTERING_PHASES`, so a quarter cell's move of the samples along
+    every axis leaves them as they were. Only the weights' proportions matter to a transform."""
 
     if not cell_m:
         return np.ones(len(points))
+    if placement == "averaged":
+        found = [declustering_weights(points, cell_m, phase=shift) for shift in DECLUSTERING_PHASES]
+        return np.mean([weights / weights.mean() for weights in found], axis=0)
+    if placement != "origin":
+        raise ValueError(f"unknown declustering placement {placement!r}")
     keys = np.floor(points / float(cell_m) - phase).astype(np.int64)
     _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
     return 1.0 / counts[inverse.reshape(-1)]
 
 
 def declustering_phase_record(
-    points: np.ndarray, cell_m: float | None, transform_of, values
+    points: np.ndarray,
+    cell_m: float | None,
+    transform_of,
+    values,
+    *,
+    placement: DeclusteringPlacement = "origin",
 ) -> dict[str, Any] | None:
     """How much of a declustered normal-score transform the declustering lattice's phase sets:
     the transform ``transform_of`` makes from each phase's weights (:data:`DECLUSTERING_PHASES`),
     its declustered median at each, and the largest move of the scores of ``values`` from the
-    lattice of record's. ``None`` without a declustering cell. A diagnostic: the transform of
-    record is the phase-0 one."""
+    transform of record's, the one ``placement`` gives. ``None`` without a declustering cell. A
+    diagnostic: at the ``origin`` placement the transform of record is the phase-0 one."""
 
     if not cell_m:
         return None
@@ -85,14 +113,27 @@ def declustering_phase_record(
     ]
     values = np.asarray(values, dtype=float)
     scores = [transform.forward(values) for transform in found]
-    return {
+    record: dict[str, Any] = {
         "basis": "the transform re-read with the declustering lattice moved by these shares of "
         "a cell along every axis; the lattice of record is phase 0, its corners at whole "
         "multiples of the cell from coordinate zero",
         "phases": list(DECLUSTERING_PHASES),
         "declustered_medians": [float(t.back(np.asarray(0.0))) for t in found],
-        "largest_score_shift": float(max(np.max(np.abs(s - scores[0])) for s in scores)),
     }
+    if placement == "origin":
+        record["largest_score_shift"] = float(max(np.max(np.abs(s - scores[0])) for s in scores))
+        return record
+    averaged = transform_of(declustering_weights(points, cell_m, placement=placement))
+    of_record = averaged.forward(values)
+    record.update(
+        basis="the transform re-read with the declustering lattice moved by these shares of a "
+        "cell along every axis; the transform of record averages each sample's weights over "
+        "them (DECLUS's origin offsets, Deutsch 1989)",
+        placement=placement,
+        averaged_median=float(averaged.back(np.asarray(0.0))),
+        largest_score_shift=float(max(np.max(np.abs(s - of_record)) for s in scores)),
+    )
+    return record
 
 
 def wendland(distance, radius: float) -> np.ndarray:

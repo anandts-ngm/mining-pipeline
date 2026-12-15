@@ -672,6 +672,7 @@ def _fit_element(
         return None, summary
     xyz = data[["easting", "northing", "elevation"]].to_numpy(float)
     cell = merged.get("declustering_cell_m")
+    placement = merged.get("declustering_placement", "origin")
     upper = data.upper.to_numpy(float)
     # A composite partly or wholly below detection, every limit of it recorded, lies at or
     # below its upper bound, and the population's distribution counts it there. One with a
@@ -688,7 +689,7 @@ def _fit_element(
             limit_weights=weights[below_limit[counted]],
         )
 
-    transform = transform_of(declustering_weights(xyz[counted], cell))
+    transform = transform_of(declustering_weights(xyz[counted], cell, placement=placement))
     bottom = transform.forward(lower)
     top = np.maximum(bottom, transform.forward(np.where(np.isnan(upper), np.inf, upper)))
     interval = top - bottom > 1e-12
@@ -793,7 +794,7 @@ def _fit_element(
             "upper_tail_log_slope": transform.upper_slope,
             "declustered_median": float(transform.back(np.asarray(0.0))),
             "declustering_phase": declustering_phase_record(
-                xyz[counted], cell, transform_of, lower[detected]
+                xyz[counted], cell, transform_of, lower[detected], placement=placement
             ),
             "prior_share_above": {
                 f"{c:g}": float(transform.exceedance(c, 0.0, 1.0)) for c in cutoffs

@@ -408,6 +408,9 @@
               ]
             }
           }
+        },
+        "grade_model?": {
+          "declustering_placement": "origin"
         }
       },
       "basis": {
@@ -459,7 +462,8 @@
         "geology?.magnetic_likelihood?.susceptibility_si.gabbro_diorite": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): gabbro, 1-90, average 70, and diorite, 0.6-120, average 85, in even shares.",
         "geology?.magnetic_likelihood?.susceptibility_si.minor_intrusive": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): diorite, 0.6-120, average 85, gabbro, 1-90, average 70, and diabase, 1-160, average 55, in even shares: the rocks the class's logs name (diorite, gabbro, diabase).",
         "geology?.magnetic_likelihood?.susceptibility_si.volcanic": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): the averages of acidic igneous rocks, 0-80, average 8, and of basic igneous rocks, 0.5-97, average 25, in even shares. Judgement: the class runs from basalt and andesite to dacite and rhyolite and their tuffs, so neither end alone stands for it.",
-        "geology?.magnetic_likelihood?.susceptibility_si.jurassic_intrusive": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): porphyry, 0.3-200, average 60, and the average of acidic igneous rocks, 0-80, average 8, in even shares. Judgement: the class holds porphyries, syenite and granosyenite; the table's augite-syenite row gives no average."
+        "geology?.magnetic_likelihood?.susceptibility_si.jurassic_intrusive": "Telford, Geldart and Sheriff 1990, Applied Geophysics, 2nd edition, Cambridge University Press, Table 3.3 (magnetic susceptibilities of rocks, 10^-3 SI): porphyry, 0.3-200, average 60, and the average of acidic igneous rocks, 0-80, average 8, in even shares. Judgement: the class holds porphyries, syenite and granosyenite; the table's augite-syenite row gives no average.",
+        "grade_model?.declustering_placement": "Where the grade model's declustering lattice lies, wherever a specification declares a grade model: origin, the lattice of record, its corners at whole multiples of the cell from coordinate zero; or averaged, each composite's weight the mean of its weights on the lattices moved by 0, 1/4, 1/2 and 3/4 of a cell along every axis, each scaled to a mean of one, as GSLIB's DECLUS averages over origin offsets (Deutsch 1989; Deutsch and Journel 1998). Moving the composites by part of a cell moves the declustered distribution at the origin (audit finding STAT-02: Zuun Cu scores by up to 0.131 standard normal units); the average does not depend on where the coordinates start. A numerical-method change: the owner's decision of 15 December 2026 approved building it off by default, and switching it on is a later decision on its measured before/after."
       }
     },
     "drilling.hole-value": {
@@ -538,7 +542,8 @@
           "lag_spacing_factor": 1.0,
           "max_lag_spacing_factor": 15.0,
           "max_lag_extent_fraction": 0.5,
-          "declustering_spacing_factor": 2.0
+          "declustering_spacing_factor": 2.0,
+          "declustering_placement": "origin"
         }
       },
       "basis": {
@@ -555,7 +560,8 @@
         "grid.lag_spacing_factor": "The variogram's lag is one station spacing.",
         "grid.max_lag_spacing_factor": "The variogram reaches fifteen station spacings, the range both licences declared (1,500 m at 100 m, 750 m at 50 m), or stops earlier at max_lag_extent_fraction of the population's extent.",
         "grid.max_lag_extent_fraction": "Judgement: a variogram is read no further than half the longest distance between two of the population's samples, in whole lags, where that is shorter than the spacing rule. At a longer lag every pair joins opposite edges of the sampled ground and the samples in its middle have no partner that far away, so the lag describes the edges and not the population. The run records which of the two limits set each population's longest lag, and a range fitted to the normal scores reaches no further than the longest lag used, because with the sill fixed at one a longer range would state where the scores reach it from distances no pair was measured at.",
-        "grid.declustering_spacing_factor": "Declustering at two station spacings evens out infill stations without touching the regular grid, as both licences declared (200 m at 100 m, 100 m at 50 m)."
+        "grid.declustering_spacing_factor": "Declustering at two station spacings evens out infill stations without touching the regular grid, as both licences declared (200 m at 100 m, 100 m at 50 m).",
+        "grid.declustering_placement": "Where the declustering lattice lies: origin, the lattice of record, its corners at whole multiples of the cell from coordinate zero; or averaged, each sample's weight the mean of its weights on the lattices moved by 0, 1/4, 1/2 and 3/4 of a cell along every axis, each scaled to a mean of one, as GSLIB's DECLUS averages over origin offsets (Deutsch 1989, Computers & Geosciences 15, 325-332; Deutsch and Journel 1998). The origin is a phase no more right than another, and moving the samples by part of a cell moves the declustered distribution (audit finding STAT-02: Sant GeoMining Zn/Pb scores by up to 0.414 standard normal units); the average does not depend on where the coordinates start. A numerical-method change: the owner's decision of 15 December 2026 approved building the average off by default, and switching it on is a later decision on its measured before/after."
       }
     },
     "geochemistry.package": {
