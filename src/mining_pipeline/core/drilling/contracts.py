@@ -109,6 +109,11 @@ class TrajectorySearch:
     minimum_separation_m: float = 50.0
     screen_paths: int = 1500
     minimum_target_m: float = 10.0
+    # The audit of 13 December 2026 (DRL-01), a numerical-method alternative off by default: a
+    # design's metres through a body's cells, which the minimum above is compared with, are
+    # counted by 2 m samples whose centres lie in a cell, so a 9.4 m graze reads 10 m. On, they
+    # are measured exactly along the planned straight path (crossings.path_in_cells).
+    exact_crossings: bool = False
     # Judgement: a default no measurement stands behind. How often a log names the wrong class
     # in a bin has not been measured (it would take core logged twice, independently). One bin
     # in ten keeps a single bin from settling between two interpretations on its own while the

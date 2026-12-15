@@ -409,10 +409,11 @@ def _samples(rows: pd.DataFrame, step_m: float) -> tuple[pd.DataFrame, dict[str,
 
 
 def path_crossings(
-    rows: pd.DataFrame, bodies: Sequence[DepositBody], step_m: float
+    rows: pd.DataFrame, bodies: Sequence[DepositBody], step_m: float, *, exact: bool = False
 ) -> pd.DataFrame:
     """Every stretch of each design's planned path (``rows``) inside one of ``bodies``, keyed by
-    ``design_id`` in ``hole_id`` (``crossings.CROSSING_COLUMNS``)."""
+    ``design_id`` in ``hole_id`` (``crossings.CROSSING_COLUMNS``), sampled every ``step_m`` or
+    measured exactly through the bodies' cells (``exact``, ``TrajectorySearch.exact_crossings``)."""
 
     from mining_pipeline.core.drilling.crossings import CROSSING_COLUMNS, body_crossings
 
@@ -420,21 +421,25 @@ def path_crossings(
         return pd.DataFrame(columns=list(CROSSING_COLUMNS))
     samples, ground = _samples(rows, step_m)
     frame, cells = crossing_frames(bodies)
-    return body_crossings(samples, ground, frame, cells)
+    return body_crossings(samples, ground, frame, cells, exact=exact)
 
 
-def body_metres(rows: pd.DataFrame, body: DepositBody, step_m: float) -> pd.DataFrame:
+def body_metres(
+    rows: pd.DataFrame, body: DepositBody, step_m: float, *, exact: bool = False
+) -> pd.DataFrame:
     """For each design of ``rows``: how far its planned path runs through ``body``'s own cells
-    (``body_m``), from where to where along the hole (``body_from_m``, ``body_to_m``, the top of
-    its first stretch inside and the base of its last), and how near it passes the body's centre
-    (``body_core_distance_m``: in plan alone for a body read as a prism), sampled every
-    ``step_m``."""
+    in all (``body_m``, the sum of its stretches inside) and in its longest unbroken stretch
+    (``body_longest_m``), from where to where along the hole (``body_from_m``, ``body_to_m``,
+    the top of its first stretch inside and the base of its last), and how near it passes the
+    body's centre (``body_core_distance_m``: in plan alone for a body read as a prism), sampled
+    every ``step_m``, the stretches measured exactly through the cells where ``exact``
+    (``crossings.body_crossings``)."""
 
     from mining_pipeline.core.drilling.crossings import body_crossings
 
     samples, ground = _samples(rows, step_m)
     frame, cells = crossing_frames([body])
-    stretches = body_crossings(samples, ground, frame, cells)
+    stretches = body_crossings(samples, ground, frame, cells, exact=exact)
     centre = body.centre()
     points = samples[["easting", "northing", "elevation_m"]].to_numpy(float)
     reach = (
@@ -450,6 +455,7 @@ def body_metres(rows: pd.DataFrame, body: DepositBody, step_m: float) -> pd.Data
         {
             "design_id": designs.to_numpy(),
             "body_m": designs.map(metres).fillna(0.0).to_numpy(float),
+            "body_longest_m": designs.map(found["metres"].max()).fillna(0.0).to_numpy(float),
             "body_from_m": designs.map(found["from_m"].min()).to_numpy(float),
             "body_to_m": designs.map(found["to_m"].max()).to_numpy(float),
             "body_core_distance_m": designs.map(nearest).to_numpy(float),
@@ -526,7 +532,7 @@ def ground_cells(
 
 
 def tested_by(
-    holes: pd.DataFrame, body: DepositBody, step_m: float, minimum_m: float
+    holes: pd.DataFrame, body: DepositBody, step_m: float, minimum_m: float, *, exact: bool = False
 ) -> dict[str, Any] | None:
     """The first of ``holes`` (proposed before the body is searched, in programme order, with
     ``drill_hole_id`` and their planned paths) whose planned path runs at least ``minimum_m``
@@ -534,7 +540,9 @@ def tested_by(
 
     if not len(holes):
         return None
-    found = body_metres(holes.assign(design_id=holes["drill_hole_id"].astype(str)), body, step_m)
+    found = body_metres(
+        holes.assign(design_id=holes["drill_hole_id"].astype(str)), body, step_m, exact=exact
+    )
     for row in found.to_dict("records"):
         if row["body_m"] >= minimum_m:
             return {

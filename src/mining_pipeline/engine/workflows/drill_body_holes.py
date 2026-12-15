@@ -337,6 +337,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
     depth, eligible = designs["depth"], designs["eligible"]
     minimum = float(search.minimum_target_m)
     step = _trace_step()
+    exact = bool(search.exact_crossings)
     seen = model_support(model)
     per_region = int(ctx.spec["designs"]["designs_per_region"])
     held = before.copy() if len(before) else pd.DataFrame()
@@ -362,7 +363,7 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
             # its trench's ground (body_trenches), so the second group's codes start after those.
             second = True
             count += sum(1 for other in rows[:-1] if other["aimed_at"] and not other["region_id"])
-        tested = rules.tested_by(held, body, step, minimum)
+        tested = rules.tested_by(held, body, step, minimum, exact=exact)
         if tested is not None:
             row.update(
                 status=rules.TESTED,
@@ -411,10 +412,10 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
         ends = (HoleEnd(own, float(search.tail_m)), *((HoleEnd(seen, 0.0),) if seen.any() else ()))
 
         def through(table, body=body, planar=planar):
-            return _through(table, body, step, minimum, planar=planar)
+            return _through(table, body, step, minimum, planar=planar, exact=exact)
 
         def measure(table, body=body, planar=planar):
-            return _body_measure(table, body, step, planar=planar)
+            return _body_measure(table, body, step, planar=planar, exact=exact)
 
         found, scored = search_ground(
             ctx, model, ground, designs, existing, screen, tier=DEPOSIT_BODY, usable=through,
@@ -499,16 +500,24 @@ def _trace_step() -> float:
 
 
 def _through(
-    found: pd.DataFrame, body, step: float, minimum: float, *, planar: bool = False
+    found: pd.DataFrame,
+    body,
+    step: float,
+    minimum: float,
+    *,
+    planar: bool = False,
+    exact: bool = False,
 ) -> pd.DataFrame:
     """The designs of ``found`` that run at least ``minimum`` metres through the body's own cells,
     with those metres: the designs a deposit-body hole is chosen from."""
 
-    crossing = _body_measure(found, body, step, planar=planar)
+    crossing = _body_measure(found, body, step, planar=planar, exact=exact)
     return crossing[crossing["body_m"] >= minimum] if len(crossing) else crossing
 
 
-def _body_measure(found: pd.DataFrame, body, step: float, *, planar: bool = False) -> pd.DataFrame:
+def _body_measure(
+    found: pd.DataFrame, body, step: float, *, planar: bool = False, exact: bool = False
+) -> pd.DataFrame:
     """``found`` with how far each design runs through the body's own cells, from where to where
     along the hole and how near it passes the body's centre (``body_holes.body_metres``), and,
     where the body's ground crosses a declared plane of the mineralisation (``planar``), the true
@@ -519,7 +528,7 @@ def _body_measure(found: pd.DataFrame, body, step: float, *, planar: bool = Fals
 
     if found.empty:
         return found
-    measured = found.merge(rules.body_metres(found, body, step), on="design_id")
+    measured = found.merge(rules.body_metres(found, body, step, exact=exact), on="design_id")
     measured["body_true_m"] = (
         measured["body_m"] * measured["true_thickness_factor"] if planar else np.nan
     )
@@ -611,7 +620,9 @@ def _forecast_crossings(ctx: Context, designs, proposed: pd.DataFrame, hypothese
     search = designs["search"]
     by_target = {body.target: body for body in bodies}
     every = {body.target: body for body in every_body(hypotheses)}
-    crossings = path_crossings(proposed, list(every.values()), _trace_step())
+    crossings = path_crossings(
+        proposed, list(every.values()), _trace_step(), exact=bool(search.exact_crossings)
+    )
     extra, crossed = [], []
     for k, row in enumerate(proposed.to_dict("records")):
         body = by_target[str(row["body_target"])]

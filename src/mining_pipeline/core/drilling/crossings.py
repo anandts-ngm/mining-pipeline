@@ -38,6 +38,11 @@ CROSSING_COLUMNS = ("hole_id", "target", "from_m", "to_m", "read_by")
 #: the 3-D view that colours a hole where it passes through one, so the two find the same
 #: stretches.
 TRACE_STEP_M = 2.0
+#: How far a sample may stand off the line through a hole's first and last samples for the
+#: hole to be measured exactly as a straight path (:func:`body_crossings`' ``exact``): a
+#: millimetre, far above the rounding of a straight trace's points and far below any bend a
+#: surveyed trace records.
+STRAIGHT_TOLERANCE_M = 1e-3
 
 
 def in_cells(points: np.ndarray, centres: np.ndarray, cell_m: float) -> np.ndarray:
@@ -56,6 +61,60 @@ def in_cells(points: np.ndarray, centres: np.ndarray, cell_m: float) -> np.ndarr
     steps = np.floor((points[near] - origin) / cell_m + 0.5).astype(np.int64)
     inside[near] = [tuple(row) in held for row in steps.tolist()]
     return inside
+
+
+def path_in_cells(
+    origin: np.ndarray,
+    step: np.ndarray,
+    span: tuple[float, float],
+    centres: np.ndarray,
+    cell_m: float,
+) -> list[tuple[float, float]]:
+    """The depths of a straight path ``origin + step * depth`` (``step`` its change per metre),
+    between the depths ``span``, inside the cubes ``cell_m`` on a side centred at ``centres``:
+    each cube's entry and exit by the slab method, the stretches of all of them joined
+    (``drillholes.merged_spans``), so a path grazing a cell counts the metres it runs in it,
+    not a whole sample (audit DRL-01)."""
+
+    from mining_pipeline.core.drilling.drillholes import merged_spans
+
+    if not len(centres) or not cell_m > 0:
+        return []
+    low, high = centres - cell_m / 2, centres + cell_m / 2
+    start, stop = float(span[0]), float(span[1])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        a = (low - origin) / step
+        b = (high - origin) / step
+    flat = step == 0
+    inside = (origin >= low) & (origin <= high)
+    enter = np.where(flat, np.where(inside, -np.inf, np.inf), np.minimum(a, b)).max(axis=1)
+    leave = np.where(flat, np.where(inside, np.inf, -np.inf), np.maximum(a, b)).min(axis=1)
+    enter, leave = np.maximum(enter, start), np.minimum(leave, stop)
+    keep = leave > enter
+    return merged_spans(zip(enter[keep], leave[keep], strict=True))
+
+
+def _exact_stretches(
+    hole: str, target: str, samples: pd.DataFrame, inside, centres, cell_m: float
+) -> list[dict]:
+    """The stretches of one hole's path inside a body's cells, measured exactly
+    (:func:`path_in_cells`) along the line its samples lie on. A path whose samples do not lie
+    on one line (a surveyed, curving trace) or too few to fix one is read sample by sample as
+    before, from ``inside``."""
+
+    depth = ((samples["from_m"] + samples["to_m"]) / 2).to_numpy(float)
+    xyz = samples[["easting", "northing", "elevation_m"]].to_numpy(float)
+    if len(depth) >= 2 and depth[-1] > depth[0]:
+        step = (xyz[-1] - xyz[0]) / (depth[-1] - depth[0])
+        origin = xyz[0] - step * depth[0]
+        off = np.abs(origin + np.outer(depth, step) - xyz).max()
+        if off <= STRAIGHT_TOLERANCE_M:
+            span = (float(samples["from_m"].min()), float(samples["to_m"].max()))
+            return [
+                dict(zip(CROSSING_COLUMNS, (hole, target, a, b, READ_BY_CELLS), strict=True))
+                for a, b in path_in_cells(origin, step, span, centres, cell_m)
+            ]
+    return _stretches(hole, target, samples, inside, READ_BY_CELLS)
 
 
 def _stretches(hole: str, target: str, samples: pd.DataFrame, inside, read_by: str) -> list[dict]:
@@ -87,6 +146,8 @@ def body_crossings(
     collar_elevation: Mapping[str, float],
     bodies,
     cells: pd.DataFrame | None = None,
+    *,
+    exact: bool = False,
 ) -> pd.DataFrame:
     """Every stretch of a hole's ``samples`` (``hole_id``, ``from_m``, ``to_m``, ``easting``,
     ``northing``, ``elevation_m``, down each hole) inside a body, with how it was read
@@ -100,6 +161,11 @@ def body_crossings(
     and between its top and base (``depth_from_m``, ``depth_to_m``) below the hole's collar, the
     prism around it, which holds far more ground than a dipping or bent body; one without a
     finite top and base is crossed by none.
+
+    A sample counts whole where its centre lies in a cell, so a path grazing a body for 9.4 m
+    reads 10 m in 2 m samples. ``exact`` (an alternative off by default, audit DRL-01) measures
+    a body's cells along each straight path instead (:func:`path_in_cells`); samples still say
+    which holes pass near it.
     """
 
     import shapely
@@ -125,11 +191,22 @@ def body_crossings(
         own = owned.get(name)
         if own is not None and len(own):
             centres = own[["easting", "northing", "elevation_m"]].to_numpy(float)
-            inside, read_by = in_cells(xyz, centres, float(own["cell_m"].iloc[0])), READ_BY_CELLS
+            cell_m = float(own["cell_m"].iloc[0])
+            inside, read_by = in_cells(xyz, centres, cell_m), READ_BY_CELLS
         elif math.isfinite(top) and math.isfinite(base):
             inside = shapely.contains(shape, points) & (depth >= top) & (depth <= base)
             read_by = READ_BY_PRISM
         else:
+            continue
+        if exact and read_by == READ_BY_CELLS:
+            # Every point of a path lies within half a sample of a sample's centre, so a path
+            # entering the body's box has a sample within one sample's length of the box.
+            reach = cell_m / 2 + float(np.nanmax(samples["to_m"] - samples["from_m"]))
+            low, high = centres.min(axis=0) - reach, centres.max(axis=0) + reach
+            near = np.all((xyz >= low) & (xyz <= high), axis=1)
+            for hole in sorted(set(holes[near])):
+                mine = (holes == hole).to_numpy()
+                rows += _exact_stretches(hole, name, samples[mine], inside[mine], centres, cell_m)
             continue
         for hole in sorted(set(holes[inside])):
             mine = (holes == hole).to_numpy()
