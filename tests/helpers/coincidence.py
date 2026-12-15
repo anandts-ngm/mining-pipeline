@@ -41,12 +41,15 @@ def magnetic_run(
     block: Block,
     *,
     members: Callable[[np.ndarray, np.ndarray], list[np.ndarray]] | None = None,
+    mvi: tuple[list[Block], Block | None] | None = None,
 ) -> Path:
     """A models-only magnetic run of one ground-magnetic scope: 0.06 SI in ``block``, 0.001 SI
     around it, resolved everywhere, with its body levels at 0.01 and 0.05 SI. ``members`` gives
     the sensitivity ensemble's members from the cells' indices and the base model's values; the
     run then also keeps their cell-wise least and greatest value, as a run whose every member
-    was accepted does."""
+    was accepted does. ``mvi`` adds the scope's MVI model of the same readings on the same mesh:
+    an amplitude of 0.06 SI in each of its blocks and 0.001 SI around them, resolved everywhere
+    but in its second item's block, which lies outside its depth of investigation."""
 
     scope = "block_GROUND_B01"
     folder = root / "inversion" / scope
@@ -74,6 +77,21 @@ def magnetic_run(
         "depth_of_investigation": {"status": "ESTIMATED", "basis": "sensitivity", "threshold": 0.2},
         "model_quality": {"scalar": {"status": "FIT_TARGET_REACHED"}},
     }
+    if mvi is not None:
+        blocks, unread = mvi
+        vector, _centres, _index = _grid(origin)
+        held = np.logical_or.reduce([inside(index, item) for item in blocks])
+        vector.cell_data["magnetization_amplitude_si"] = np.where(held, 0.06, 0.001)
+        vector.cell_data["depth_below_surface_m"] = top - centres[:, 2]
+        vector.cell_data["sensitivity_doi_index"] = np.where(
+            inside(index, unread) if unread is not None else False, 0.9, 0.1
+        )
+        vector.cell_data["in_core"] = np.ones(len(centres))
+        vector.cast_to_unstructured_grid().save(
+            str(folder / f"{scope}_MVI_Sparse_Spherical_Model_v01.vtu")
+        )
+        record["mvi_depth_of_investigation"] = record["depth_of_investigation"]
+        record["model_quality"]["mvi"] = {"status": "FIT_TARGET_REACHED"}
     (folder / f"{scope}_Inversion_Metadata_v01.json").write_text(
         json.dumps(record), encoding="utf-8"
     )

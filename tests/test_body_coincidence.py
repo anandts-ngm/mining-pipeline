@@ -445,3 +445,90 @@ for(const sentence of {json.dumps(sentences)}){{const said=SceneI18n.t(sentence)
         tmp_path,
         viewer_scripts() + checks,
     )
+
+
+def test_each_magnetic_body_records_how_far_the_other_representation_holds_it(tmp_path):
+    """MAG-03: a scalar block of 100 cells and an MVI block of 100 cells on the same mesh,
+    overlapping by two columns (40 cells), with a fifth of the scalar block outside the MVI's
+    depth of investigation and a second MVI block far from any scalar body. Each body records
+    the share of its cells the other model's bodies hold, the share where the other reaches its
+    own level and the share the other does not interpret; unread ground is kept apart from
+    ground the other reads below its level."""
+
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
+    from mining_pipeline.core.interpretation.body_coincidence import (
+        REPRESENTATION_OVERLAP,
+        representation_overlap,
+    )
+    from mining_pipeline.core.interpretation.target_table import block_models
+
+    run = magnetic_run(
+        tmp_path / "mag",
+        ORIGIN,
+        MAGNETIC,
+        mvi=([((7, 11), (4, 8), (6, 9)), ((12, 14), (12, 14), (2, 4))], ((0, 4), (0, 15), (0, 11))),
+    )
+    ((scope, paths, record),) = block_models(run)
+    models = inventory_volumes.magnetic_models(scope, paths, record)
+    assert [model.tag for model in models] == ["SCALAR", "MVI"]
+    drawn = [(model, inventory.volume_inventory(model, variants=False)) for model in models]
+    found = representation_overlap(drawn)
+    (scalar,) = drawn[0][1].bodies
+    first, second = drawn[1][1].bodies
+    assert (scalar.record["cell_count"], first.record["cell_count"]) == (100, 100)
+    assert second.record["cell_count"] == 27
+    assert found[scalar.body_id] == {
+        "other_model": f"{scope}:MVI",
+        "cells": 100,
+        "share_in_other_bodies": pytest.approx(0.4),
+        "other_bodies": [first.body_id],
+        "other_level": pytest.approx(0.01),
+        "share_above_other_level": pytest.approx(0.4),
+        # The scalar block's westmost column of cells, x = 4, is outside the MVI's DOI.
+        "share_outside_other_support": pytest.approx(0.2),
+    }
+    assert found[first.body_id]["share_in_other_bodies"] == pytest.approx(0.4)
+    assert found[first.body_id]["other_bodies"] == [scalar.body_id]
+    assert found[first.body_id]["share_outside_other_support"] == 0.0
+    # Read by the scalar model below its level: held by no body, and not unobserved.
+    assert found[second.body_id]["other_bodies"] == []
+    assert found[second.body_id]["share_in_other_bodies"] == 0.0
+    assert found[second.body_id]["share_above_other_level"] == 0.0
+    assert found[second.body_id]["share_outside_other_support"] == 0.0
+    assert "not independent corroboration" in REPRESENTATION_OVERLAP
+    # A scope with one model has no other representation, and no body gains a record.
+    assert representation_overlap(drawn[:1]) == {}
+
+
+def test_the_inventory_row_carries_the_other_representation_and_changes_nothing_else(tmp_path):
+    """The overlap is reporting only: the body inventory's row gains its columns, every other
+    column stays as it was, and a body without the record has them empty."""
+
+    from mining_pipeline.core.interpretation import body_inventory as inventory
+    from mining_pipeline.core.interpretation import inventory_volumes
+    from mining_pipeline.core.interpretation.body_coincidence import representation_overlap
+    from mining_pipeline.core.interpretation.target_table import block_models
+    from mining_pipeline.products.body_inventory import inventory_row
+
+    run = magnetic_run(tmp_path / "mag", ORIGIN, MAGNETIC, mvi=([((7, 11), (4, 8), (6, 9))], None))
+    ((scope, paths, record),) = block_models(run)
+    drawn = [
+        (model, inventory.volume_inventory(model, variants=False))
+        for model in inventory_volumes.magnetic_models(scope, paths, record)
+    ]
+    found = representation_overlap(drawn)
+    (body,) = drawn[0][1].bodies
+    item = {"body": body, "relation": {}, "rock_classes": {}, "hypotheses": {"probabilities": {}}}
+    plain = inventory_row(item, ())
+    row = inventory_row({**item, "representation": found[body.body_id]}, ())
+    assert row.keys() == plain.keys()
+    assert {key: value for key, value in row.items() if not key.startswith("representation_")} == {
+        key: value for key, value in plain.items() if not key.startswith("representation_")
+    }
+    assert row["representation_other"] == f"{scope}:MVI"
+    assert row["representation_body_share"] == pytest.approx(0.4)
+    assert row["representation_bodies"] == "G01-MVI-01"
+    assert row["representation_level_share"] == pytest.approx(0.4)
+    assert row["representation_unread_share"] == 0.0
+    assert plain["representation_other"] is None and plain["representation_bodies"] == ""

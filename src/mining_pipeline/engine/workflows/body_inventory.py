@@ -4,7 +4,8 @@ The operation reads models already inverted and re-inverts nothing. It draws eve
 body and every chargeable zone with its geometry as a range over the cutoffs, the ensemble
 members and both depth-of-investigation measures (``core/interpretation/body_inventory.py``),
 relates the two methods (``body_relations.py``), classes the IP sections by their joint
-magnetic and IP properties (``rock_classes.py``), reads which elements the drilled composites
+magnetic and IP properties (``rock_classes.py``), records how far each magnetic body's other
+representation of the same readings (scalar or MVI) holds it (``body_coincidence.py``), reads which elements the drilled composites
 near each body carry above their fences (``body_geochemistry.py``) and scores the declared
 deposit-model hypotheses (``body_assessment.py``, ``deposit_hypotheses.py``). The product is
 written by ``products/body_inventory.py``. This module only resolves the specification and runs
@@ -130,6 +131,10 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
 
     from mining_pipeline.core.interpretation import deposit_hypotheses, rock_classes
     from mining_pipeline.core.interpretation.body_assessment import SheetRule, assess_bodies
+    from mining_pipeline.core.interpretation.body_coincidence import (
+        REPRESENTATION_OVERLAP,
+        representation_overlap,
+    )
     from mining_pipeline.core.interpretation.body_relations import RelationRule, relate_bodies
     from mining_pipeline.products import body_inventory as product
 
@@ -171,6 +176,9 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
         model=hypotheses,
         sheets=sheets,
     )
+    overlap = representation_overlap(magnetic)
+    for item in assessed:
+        item["representation"] = overlap.get(item["body"].body_id)
     document = {
         "project": spec.get("project", ""),
         "epsg": int(spec["epsg"]),
@@ -190,6 +198,7 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
             ],
         },
         "relation_rule": rule.statement(),
+        "representation_overlap": REPRESENTATION_OVERLAP,
         "rock_classes": {
             "classes": [
                 {"key": key, "label": label, "meaning": meaning}

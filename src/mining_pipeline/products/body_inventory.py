@@ -5,8 +5,9 @@ the lowest and highest value over the variants that test something (a 3-D body's
 them, with its cells and their size: the geophysical anomaly's on the model's cells, as
 ``core.interpretation.body_dimensions`` measures it), how many variants detect it and how far its
 geometry holds across them (``body_stability.stability``), the plane of a tabular body, the
-relation to the other method, the rock-class shares, the deposit-model posterior and the
-elements crossing their fences nearby. ``Body_Inventory.gpkg`` carries the same rows on the 3-D bodies' plan
+relation to the other method, how far the other representation of the same magnetic readings
+holds a magnetic body (``representation_*``, ``body_coincidence.representation_overlap``), the
+rock-class shares, the deposit-model posterior and the elements crossing their fences nearby. ``Body_Inventory.gpkg`` carries the same rows on the 3-D bodies' plan
 footprints (``volume_bodies``) and the 2.5-D zones' plan traces (``section_zones``), with every
 variant (``body_variants``), every overlapping or adjacent pair (``body_relations``) and every
 classed IP section cell (``rock_class_cells``). ``Body_Inventory_Cells.parquet`` holds each
@@ -80,6 +81,7 @@ def inventory_row(item: Mapping[str, Any], hypothesis_keys: Sequence[str]) -> di
     record = body.record
     attitude = body.attitude
     relation = item["relation"]
+    representation = item.get("representation") or {}
     shares = item["rock_classes"]
     scored = item["hypotheses"]
     row: dict[str, Any] = {
@@ -167,6 +169,11 @@ def inventory_row(item: Mapping[str, Any], hypothesis_keys: Sequence[str]) -> di
         relation_adjacent="; ".join(relation.get("adjacent_partners", [])),
         relation_gap_m=_number(relation.get("gap_m")),
         relation_covering="; ".join(relation.get("covering_models", [])),
+        representation_other=representation.get("other_model"),
+        representation_body_share=_number(representation.get("share_in_other_bodies")),
+        representation_bodies="; ".join(representation.get("other_bodies", [])),
+        representation_level_share=_number(representation.get("share_above_other_level")),
+        representation_unread_share=_number(representation.get("share_outside_other_support")),
         rock_class_dominant=shares.get("dominant"),
         rock_classed_cells=shares.get("classed_cells", 0),
         rock_class_lines="; ".join(shares.get("lines", [])),
@@ -369,6 +376,7 @@ def write_inventory(
                 "variants": item["body"].variants,
                 "stability": stability(item["body"]),
                 "relation": item["relation"],
+                "representation": item.get("representation"),
                 "rock_classes": item["rock_classes"],
                 "elements": item["elements"],
                 "element_association": item["element_association"],

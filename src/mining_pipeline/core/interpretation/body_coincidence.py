@@ -23,6 +23,14 @@ magnetic cell's centre.
 A coincidence is the cells one magnetic body and one chargeable body share, kept in face-connected
 pieces of at least ``MIN_BODY_CELLS`` cells: a smaller piece is a couple of cells, as it is for a
 body.
+
+The two representations of one magnetic scope, the scalar susceptibility and the MVI amplitude,
+are compared the same way, cell by cell on each body's own lattice
+(:func:`representation_overlap`): for each base body, the share of its cells the other model's
+base bodies hold, the share where the other model reaches its own body level, and the share the
+other does not interpret. Both models fit the same readings, so agreement between them is not
+independent corroboration and disagreement is no veto (audit finding MAG-03); the shares are a
+record beside each body and nothing selects or weighs by them.
 """
 
 from __future__ import annotations
@@ -42,10 +50,13 @@ __all__ = [
     "Coincidence",
     "LatticeBody",
     "PaintedModel",
+    "REPRESENTATION_OVERLAP",
     "chargeable_bodies",
     "coincidences",
     "inventory_bodies",
     "reframed",
+    "representation_overlap",
+    "representation_shares",
 ]
 
 
@@ -345,8 +356,9 @@ class Coincidence:
         return _field(self.index, self.cell, joint, margin, self.anchor)
 
 
-def _shared(left: np.ndarray, right: np.ndarray) -> np.ndarray:
-    """The cells (rows of whole-cell indices) both ``left`` and ``right`` hold."""
+def _cell_keys(left: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np.ndarray, Any, Any]:
+    """One integer per cell of ``left`` and of ``right`` (rows of whole-cell indices), the same
+    for the same cell, with the lower corner and span of the box holding both."""
 
     low = np.minimum(left.min(axis=0), right.min(axis=0))
     span = np.maximum(left.max(axis=0), right.max(axis=0)) - low + 1
@@ -355,7 +367,23 @@ def _shared(left: np.ndarray, right: np.ndarray) -> np.ndarray:
         shifted = index - low
         return (shifted[:, 0] * span[1] + shifted[:, 1]) * span[2] + shifted[:, 2]
 
-    keys = np.intersect1d(key(left), key(right))
+    return key(left), key(right), low, span
+
+
+def _within(index: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """Whether each cell of ``index`` is one of ``other``'s."""
+
+    if not (len(index) and len(other)):
+        return np.zeros(len(index), dtype=bool)
+    mine, theirs, _low, _span = _cell_keys(index, other)
+    return np.isin(mine, theirs)
+
+
+def _shared(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """The cells (rows of whole-cell indices) both ``left`` and ``right`` hold."""
+
+    mine, theirs, low, span = _cell_keys(left, right)
+    keys = np.intersect1d(mine, theirs)
     z = keys % span[2]
     y = (keys // span[2]) % span[1]
     x = keys // (span[2] * span[1])
@@ -409,4 +437,76 @@ def coincidences(
             if pieces:
                 found.append(Coincidence(left, right, np.vstack(pieces), len(pieces)))
     found.sort(key=lambda item: -len(item.index))
+    return found
+
+
+#: What every body's ``representation`` record says it is.
+REPRESENTATION_OVERLAP = (
+    "the scalar and MVI models of one scope fit the same readings under different assumptions "
+    "(induced magnetisation along the inducing field, or a vector free in direction), so "
+    "neither is the truth, their agreement is not independent corroboration and their "
+    "disagreement is no veto. For each base body: the share of its cells the other model's base "
+    "bodies, drawn at its own nominal level, hold (share_in_other_bodies, with their ids); the "
+    "share where the other model reaches that level (share_above_other_level); and the share "
+    "the other does not interpret (share_outside_other_support), which is unobserved there, not "
+    "negative. Counted on the body's own 25 m lattice, the other model read at each cell's "
+    "centre. A record only: nothing selects or weighs bodies by it."
+)
+
+
+def representation_shares(left: PaintedModel, right: PaintedModel) -> dict[str, dict[str, Any]]:
+    """For each base body of ``left``, how far ``right``, the other representation of the same
+    readings, holds its cells: the share of its cells inside ``right``'s base bodies and which
+    bodies those are, the share where ``right`` reaches its own body level, and the share
+    ``right`` does not interpret. Each body's cells are counted on its own lattice and ``right``
+    is read at their centres (:func:`reframed`, :meth:`PaintedModel.values`)."""
+
+    if not math.isclose(left.cell, right.cell):
+        raise ValueError(
+            f"{left.label} and {right.label} are painted on different cells, so their cells "
+            "cannot be compared"
+        )
+    others = inventory_bodies(right)
+    level = right.result.level
+    placed = [(other.body_id, reframed(other, left.anchor)) for other in others]
+    found: dict[str, dict[str, Any]] = {}
+    for body in inventory_bodies(left):
+        held = np.zeros(body.cells, dtype=bool)
+        holders = []
+        for other_id, index in placed:
+            inside = _within(body.index, index)
+            if inside.any():
+                holders.append(other_id)
+                held |= inside
+        values = right.values(body.index, left.anchor)
+        read = np.isfinite(values)
+        found[body.body_id] = {
+            "other_model": right.label,
+            "cells": body.cells,
+            "share_in_other_bodies": float(held.mean()),
+            "other_bodies": holders,
+            "other_level": None if level is None else float(level),
+            "share_above_other_level": None
+            if level is None
+            else float(np.count_nonzero(read & (values >= level)) / body.cells),
+            "share_outside_other_support": float(np.count_nonzero(~read) / body.cells),
+        }
+    return found
+
+
+def representation_overlap(
+    magnetic: Sequence[tuple[VolumeModel, ModelBodies]],
+) -> dict[str, dict[str, Any]]:
+    """:func:`representation_shares` both ways for every scope whose scalar and MVI models were
+    both drawn, keyed by body id; a body of a scope with one model has no record."""
+
+    by_scope: dict[str, dict[str, PaintedModel]] = {}
+    for model, result in magnetic:
+        if result.lattice is not None:
+            by_scope.setdefault(model.scope, {})[model.tag] = PaintedModel(model.key, model, result)
+    found: dict[str, dict[str, Any]] = {}
+    for painted in by_scope.values():
+        if {"SCALAR", "MVI"} <= painted.keys():
+            found.update(representation_shares(painted["SCALAR"], painted["MVI"]))
+            found.update(representation_shares(painted["MVI"], painted["SCALAR"]))
     return found
