@@ -1,9 +1,11 @@
 """Prune superseded runs under work roots: keep what is wanted and all it reads, delete the rest.
 
 The runs to keep start from those named (by run id or folder), the latest successful run of each
-step of the given chains and of each chain still running, the runs a running chain has made, the
-runs the scanned configurations, invocations, deliverables registers and run graphs name, and any
-run whose lock is held by a running process. Every run a kept run read is kept in turn, followed
+step of the given chains and of each chain still running, the runs a chain has made while its
+chain file exists (the owner's decision of 15 December 2026: a finished chain's runs stay, recorded
+or not, until its chain file is removed, which releases them), the runs the scanned
+configurations, invocations, deliverables registers and run graphs name, and any run whose lock is
+held by a running process. Every run a kept run read is kept in turn, followed
 through its manifest (the predecessors it recorded, the run folders its operation recorded and the
 files its input snapshot bound) and the ``Operation_*.json`` records of its sealed phases, to any
 depth and across work roots: a path inside a run folder of any work root leads to that run, and
@@ -14,8 +16,9 @@ read, under the roots or not) or a consumer that is not to be deleted left a not
 Pruning fails closed. The files it reads to decide what to keep, its protection records, must
 each be readable, valid JSON and of a size a record can have; every deliverables register and run
 graph must be well formed and name only run folders that exist; at least one deliverables register
-must be read, and each licence a run graph is of must have its register among them; and a running
-chain's state and chain file must be readable. Otherwise the plan lists what blocks it and nothing
+must be read, and each licence a run graph is of must have its register among them; every chain
+state must be readable and name its chain file; and a running chain's chain file, and a finished
+chain's where it exists, must be readable. Otherwise the plan lists what blocks it and nothing
 may be deleted. A plan is bound to the SHA-256 of every record it read. Deleting first makes the
 plan again from the same request and refuses everything unless the records, the blockers and the
 runs to delete are unchanged; before each deletion it checks the records, the running chains and
@@ -87,6 +90,7 @@ _LARGEST_RECORD = 64 * 1024**2
 _REGISTERS = "deliverables"
 _REGISTER, _GRAPH, _SPECIFICATION = "deliverables register", "run graph", "specification"
 _CHAIN, _CHAIN_STATE = "chain file", "chain state"
+_STATE_SUFFIX = ".state.json"
 
 
 class PruneRefused(ValueError):
@@ -175,6 +179,18 @@ class _Records:
             return None
         self._documents[key] = document
         return document
+
+    def present(self, path: Path, kind: str) -> bool:
+        """Whether ``path`` exists, read as :meth:`document` reads it where it does. A missing file
+        is bound to the plan as missing (no SHA-256) without blocking, so that its return after the
+        plan stops the deletions."""
+
+        path = Path(os.path.abspath(path))
+        key = _key(path)
+        if key not in self.read and not paths.accessible_path(path, resolve=False).exists():
+            self.read[key] = ProtectionRecord(path, kind, "")
+            return False
+        return self.document(path, kind) is not None
 
     def name(self, path: Path, kind: str) -> None:
         key = _key(path)
@@ -565,7 +581,7 @@ def _running_chains(
         if not record.running:
             warnings.append(f"stale chain lock {lock}: {record.describe()}")
             continue
-        state_path = Path(logs) / f"{lock.stem}.state.json"
+        state_path = Path(logs) / f"{lock.stem}{_STATE_SUFFIX}"
         state = records.document(state_path, _CHAIN_STATE)
         if state is None:
             continue
@@ -582,6 +598,63 @@ def _running_chains(
             records.block(f"the {_CHAIN} {chain_file} is malformed: {exc.errors()[0]['msg']}")
             continue
         yield chain, state_path, cast(dict[str, Any], state)
+
+
+def _finished_chains(
+    logs: Path, records: _Records, running: set[str], warnings: list[str]
+) -> Iterator[tuple[str, Path, dict[str, Any]]]:
+    """Each chain state in ``logs`` that no running chain holds and whose chain file exists: the
+    chain's name, its state file and state.
+
+    A finished chain's runs stay while its chain file exists, whether or not the chain was
+    recorded, since superseded is not disposable; removing the chain file releases them (the
+    owner's decision of 15 December 2026, audit REP-08). The state is a protection record and
+    blocks when it cannot be read; the chain file is one too, bound as missing where it is gone.
+    """
+
+    try:
+        states = sorted(paths.accessible_path(logs, resolve=False).glob(f"*{_STATE_SUFFIX}"))
+    except OSError:
+        return
+    for access in states:
+        state_path = Path(logs) / access.name
+        if _key(state_path) in running:
+            continue
+        state = records.document(state_path, _CHAIN_STATE)
+        if state is None:
+            continue
+        data = cast(dict[str, Any], state) if isinstance(state, dict) else {}
+        chain_file = data.get("chain_file")
+        if not isinstance(chain_file, str):
+            records.block(f"the {_CHAIN_STATE} {state_path} names no chain file")
+            continue
+        if not records.present(Path(chain_file), _CHAIN):
+            warnings.append(
+                f"the {_CHAIN} {chain_file} of {state_path} is gone, so the runs its chain made "
+                "are released"
+            )
+            continue
+        name = data.get("chain")
+        if not isinstance(name, str):
+            name = access.name.removesuffix(_STATE_SUFFIX)
+        yield name, state_path, data
+
+
+def _made_runs(
+    state: dict[str, Any], state_path: Path, known: _Runs, why: str, warnings: list[str]
+) -> Iterator[tuple[RunFolder, str]]:
+    """Each run a chain's state says its steps made, with the reason ``made by step <name> <why>``;
+    a run that is gone is a warning."""
+
+    for name, step in (state.get("steps") or {}).items():
+        data = cast(dict[str, Any], step) if isinstance(step, dict) else {}
+        if not isinstance(data.get("run_id"), str) or not data.get("runs_root"):
+            continue
+        made = known.run(Path(str(data["runs_root"])), data["run_id"])
+        if made is not None:
+            yield made, f"made by step {name} {why}"
+        else:
+            warnings.append(f"{state_path}: step {name}'s run {data['run_id']} is missing")
 
 
 def _observe(
@@ -718,18 +791,15 @@ def plan_prune(
                 f"the recording {recording} was interrupted, so a licence's deliverables register "
                 "and run graph may disagree: record its chain again to finish it"
             )
+        running: set[str] = set()
         for chain, state_path, state in _running_chains(logs, records, warnings):
+            running.add(_key(state_path))
             take_chain(chain)
-            for name, step in (state.get("steps") or {}).items():
-                data = cast(dict[str, Any], step) if isinstance(step, dict) else {}
-                if not isinstance(data.get("run_id"), str) or not data.get("runs_root"):
-                    continue
-                made = known.run(Path(str(data["runs_root"])), data["run_id"])
-                reason = f"made by step {name} of chain {chain.name}, which is running"
-                if made is not None:
-                    seeds.append((made, reason))
-                else:
-                    warnings.append(f"{state_path}: step {name}'s run {data['run_id']} is missing")
+            why = f"of chain {chain.name}, which is running"
+            seeds.extend(_made_runs(state, state_path, known, why, warnings))
+        for name, state_path, state in _finished_chains(logs, records, running, warnings):
+            why = f"of chain {name}, whose chain file {state['chain_file']} is present"
+            seeds.extend(_made_runs(state, state_path, known, why, warnings))
     registers = {record.path.stem for record in records.of_kind(_REGISTER)}
     if not registers:
         records.block(

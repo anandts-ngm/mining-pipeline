@@ -465,6 +465,77 @@ def test_a_running_chain_keeps_the_runs_it_made_and_its_state_must_be_readable(r
     assert made["old"].exists()
 
 
+def _finished_chain(runs: Runs, run_id: str = "old-r1") -> tuple[Path, Path]:
+    """A chain that finished without being recorded: its state in a chains folder under the roots
+    names the run its step made, and no lock is held. Returns the chain file and the state."""
+
+    logs = runs.root("a") / "chains" / "logs"
+    logs.mkdir(parents=True)
+    chain = logs.parent / "x.json"
+    chain.write_text(json.dumps({"steps": []}), encoding="utf-8")
+    state = logs / "x.state.json"
+    state.write_text(
+        json.dumps(
+            {
+                "chain_file": str(chain),
+                "chain": "x",
+                "steps": {"package": {"run_id": run_id, "runs_root": str(runs.roots["a"])}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return chain, state
+
+
+def test_a_finished_chains_runs_stay_while_its_chain_file_exists_recorded_or_not(runs):
+    """REP-08, the owner's decision of 15 December 2026: superseded is not disposable, so a run a
+    finished chain made stays, though no register, graph or specification names it, for as long
+    as the chain file exists."""
+
+    made = _build(runs)
+    chain, state = _finished_chain(runs)
+
+    plan = _plan(runs)
+
+    assert plan.blockers == []
+    assert _decisions(plan)["old-r1"] == (
+        "keep",
+        [f"made by step package of chain x, whose chain file {chain} is present"],
+    )
+    kinds = {Path(item["path"]).name: item["kind"] for item in plan.as_dict()["protection_records"]}
+    assert kinds["x.state.json"] == "chain state" and kinds["x.json"] == "chain file"
+    spy = Spy()
+    execute_prune(plan, runs.work / "p.log", remove=spy)
+    assert made["old"] not in spy.calls
+
+    state.write_text("{", encoding="utf-8")
+    unreadable = _plan(runs)
+    assert any("chain state" in reason for reason in unreadable.blockers)
+    with pytest.raises(PruneRefused):
+        execute_prune(unreadable, runs.work / "p.log", remove=spy)
+
+
+def test_removing_a_finished_chains_file_releases_its_runs_and_its_return_stops_the_deletion(runs):
+    made = _build(runs)
+    chain, _state = _finished_chain(runs)
+    held = chain.read_bytes()
+    chain.unlink()
+
+    plan = _plan(runs)
+
+    assert plan.blockers == []
+    assert _decisions(plan)["old-r1"][0] == "delete"
+    assert any("is gone, so the runs its chain made are released" in w for w in plan.warnings)
+    # The chain file returns after the plan was made: the plan no longer holds, so nothing is
+    # deleted.
+    chain.write_bytes(held)
+    spy = Spy()
+    with pytest.raises(PruneRefused, match="chain file"):
+        execute_prune(plan, runs.work / "p.log", remove=spy)
+    assert spy.calls == []
+    assert made["old"].exists()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows folder link")
 def test_a_junction_inside_a_deleted_run_is_removed_without_entering_it(runs):
     import _winapi
