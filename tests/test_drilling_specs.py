@@ -513,12 +513,14 @@ def test_a_nudengiin_khar_target_needs_independent_evidence_to_coincide(stem):
     # The satellite evidence is not read in the base calculation: the mineral-systems mapping
     # qualifies it only as a source whose reliability is fitted on drilled holes, and none has
     # been drilled here, so it enters as the with_satellite variant (16 November 2026).
+    # Altan Jim's variant listed an assemblage no mapped system holds and was dropped (the owner's
+    # decision of 15 December 2026 on audit finding SAT-01).
     assert spec["targets"]["sources"]["satellite"] is None
-    (with_satellite,) = [
-        v for v in spec["sensitivity"]["variants"] if v["name"] == "with_satellite"
-    ]
-    satellite = with_satellite["overrides"]["targets.sources.satellite"]
-    assert re.search(r"/runs/nkh-mineral-systems-\d{8}-r\d+/", satellite["folder"])
+    satellites = [v for v in spec["sensitivity"]["variants"] if v["name"] == "with_satellite"]
+    assert len(satellites) == (0 if area == "altan-jim" else 1)
+    for with_satellite in satellites:
+        satellite = with_satellite["overrides"]["targets.sources.satellite"]
+        assert re.search(r"/runs/nkh-mineral-systems-\d{8}-r\d+/", satellite["folder"])
     # The realisations are linked to the deposit models at the area (17 November 2026), and a
     # variant that changes the linked magnetic prior unlinks them, as the link requires.
     link = spec["targets"]["deposit_types"]
