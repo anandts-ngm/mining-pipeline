@@ -26,9 +26,11 @@ from mining_pipeline.core.drilling.body_holes import (
     PROPOSED,
     TESTED,
     TOO_SHALLOW,
+    VARIANT_COLUMNS,
     DepositBody,
     brightest_first,
     rank_body_designs,
+    variant_metres,
 )
 from mining_pipeline.core.drilling.collar_sites import BEYOND_LIMITS
 from mining_pipeline.core.drilling.hole_tiers import (
@@ -82,9 +84,10 @@ BODIES = {
 }
 
 
-def _hypotheses(tmp_path, priors=PRIORS):
+def _hypotheses(tmp_path, priors=PRIORS, variant_cells=()):
     """A deposit-hypotheses run of the areas North and South and the bodies above, each with its
-    own cells, as the operation writes it under ``priors``."""
+    own cells and ``variant_cells`` its cells in its variants, as the operation writes it under
+    ``priors``."""
 
     licence = deposit_runs.licence(tmp_path, priors)
     targets = [
@@ -96,7 +99,9 @@ def _hypotheses(tmp_path, priors=PRIORS):
         name = f"run1 {body}"
         targets.append(("body", name, area, box(x0, y0, x1, y1), 500.0 - z1, 500.0 - z0, levels))
         cells[name] = (_cells(x0, x1, y0, y1, z0, z1), 25.0)
-    run = deposit_runs.hypotheses_run(tmp_path / "hypotheses", licence, targets, cells=cells)
+    run = deposit_runs.hypotheses_run(
+        tmp_path / "hypotheses", licence, targets, cells=cells, variant_cells=variant_cells
+    )
     return licence, run
 
 
@@ -204,6 +209,125 @@ def test_the_glowing_bodies_of_the_area_get_holes_brightest_first(explored):
     assert record["tiers"] == [DEPOSIT_BODY]
     assert record["holes_by_tier"] == {DEPOSIT_BODY: ["TT-DB01", "TT-DB02", "TT-DB03"]}
     assert not (pd.read_csv(folder / "Hole_Tier_Grounds.csv").tier == EXPLORATION).any()
+
+
+def _variant(target, name, family, block, *, present=True, tests=True, topology="separate"):
+    """A body's cells in one variant as the deposit-hypotheses package records them: the block
+    ``(x0, x1, y0, y1, z0, z1)``'s cells, or one row with no cell where it is absent."""
+
+    centres = _cells(*block) if present else np.full((1, 3), np.nan)
+    return pd.DataFrame(
+        {
+            "target": target,
+            "variant": name,
+            "family": family,
+            "present": present,
+            "tests": tests,
+            "topology": topology if present else None,
+            "easting": centres[:, 0],
+            "northing": centres[:, 1],
+            "elevation_m": centres[:, 2],
+            "cell_m": 25.0,
+        }
+    )
+
+
+def test_a_body_hole_is_measured_through_each_variant_of_its_body_and_nothing_else_moves(
+    tmp_path, explored
+):
+    """IP3D-01's hole is measured against its body in each of its variants (audit finding
+    GEO-04): through a variant drawing the body's own cells it runs what it runs through the
+    body; further where a variant reaches deeper; nothing through a variant whose region lies
+    far off, nor where the body is absent. The holes, their order and every other table are
+    those of the run that recorded no variants; a body drawn without variants is said to be."""
+
+    body = (400, 500, 400, 500, 300, 400)
+    target = "run1 IP3D-01"
+    variants = [
+        _variant(target, "cutoff p70", "cutoff", body, tests=False),
+        _variant(target, "cutoff p80", "cutoff", body),
+        _variant(target, "cutoff p95", "cutoff", (400, 500, 400, 500, 200, 400), topology="merged"),
+        _variant(target, "doi", "doi", body, present=False),
+        _variant(target, "member 01", "member", (900, 975, 100, 175, 300, 375)),
+    ]
+    licence, run = _hypotheses(tmp_path, variant_cells=variants)
+    _, record, folder = _run(tmp_path, _model(host=0.3, reliability=0.15), _spec(licence, run))
+    plain_record, plain = explored
+    for name in ("Drill_Programme.csv", "Deposit_Body_Holes.csv", "Hole_Tier_Grounds.csv"):
+        pd.testing.assert_frame_equal(pd.read_csv(folder / name), pd.read_csv(plain / name))
+    measured = pd.read_csv(folder / "Deposit_Body_Hole_Variants.csv")
+    assert tuple(measured.columns) == VARIANT_COLUMNS
+    assert set(measured.hole) == {"TT-DB01"} and set(measured.body_target) == {target}
+    by_name = measured.set_index("variant")
+    own = pd.read_csv(folder / "Drill_Programme.csv").set_index("drill_hole_id").loc["TT-DB01"]
+    for name in ("cutoff p70", "cutoff p80"):
+        assert by_name.loc[name, "body_m"] == pytest.approx(own["body_m"])
+        assert by_name.loc[name, "body_from_m"] == pytest.approx(own["body_from_m"])
+    assert by_name.loc["cutoff p95", "body_m"] > own["body_m"]
+    assert by_name.loc["cutoff p95", "body_to_m"] > own["body_to_m"]
+    assert by_name.loc["member 01", "present"] and by_name.loc["member 01", "body_m"] == 0.0
+    assert not by_name.loc["doi", "present"] and by_name.loc["doi", "variant_cells"] == 0
+    assert by_name.loc["doi", "body_m"] == 0.0
+    crossings = record["deposit_bodies"]["variant_crossings"]
+    assert crossings["TT-DB01"] == {
+        "body": target,
+        "variants_tested": 4,
+        "variants_present": 3,
+        "variants_crossed": 2,
+        "crossed_share": 0.5,
+        "absent_in": ["doi"],
+        "split_or_merged_in": ["cutoff p95"],
+    }
+    assert crossings["TT-DB02"]["why"] == "its body was drawn without variants"
+    assert record["deposit_bodies"]["variant_file"] == "Deposit_Body_Hole_Variants.csv"
+    # The run that recorded no variants writes the file with no row and says so of each hole.
+    assert pd.read_csv(plain / "Deposit_Body_Hole_Variants.csv").empty
+    assert set(plain_record["deposit_bodies"]["variant_crossings"]) == {
+        "TT-DB01",
+        "TT-DB02",
+        "TT-DB03",
+    }
+
+
+def test_a_design_through_a_variant_runs_through_its_cells_alone():
+    body = DepositBody(
+        target="run B1", body="B1", area="A", rank=1, ranked=1, model="m", label="m",
+        factor=10.0, band="strong", depth_from_m=0.0, depth_to_m=50.0,
+        footprint=box(0, 0, 25, 25), centres=_cells(0, 25, 0, 25, -50, 0), cell_m=25.0,
+    )  # fmt: skip
+    rows = pd.DataFrame(
+        [
+            {"design_id": "H1", "easting": 12.5, "northing": 12.5, "rl_m": 0.0,
+             "azimuth_deg": 0.0, "dip_deg": -90.0, "planned_depth_m": 200.0},
+        ]
+    )  # fmt: skip
+    variants = pd.concat(
+        [
+            _variant("run B1", "deeper", "cutoff", (0, 25, 0, 25, -150, 0)),
+            _variant("run B1", "gone", "doi", (0, 25, 0, 25, -50, 0), present=False),
+        ]
+    )
+    found = variant_metres(rows, body, variants, 2.0, exact=True).set_index("variant")
+    assert found.loc["deeper", "body_m"] == pytest.approx(150.0)
+    assert found.loc["deeper", "body_from_m"] == pytest.approx(0.0)
+    assert found.loc["deeper", "body_to_m"] == pytest.approx(150.0)
+    assert found.loc["deeper", "topology"] == "separate" and found.loc["deeper", "tests"]
+    assert found.loc["gone", "body_m"] == 0.0 and not found.loc["gone", "present"]
+
+
+def test_a_hole_whose_run_recorded_no_variant_cells_says_so():
+    from mining_pipeline.engine.workflows.drill_body_holes import _variant_crossings
+
+    proposed = pd.DataFrame([{"drill_hole_id": "TT-DB01", "body_target": "old B1"}])
+    older = SimpleNamespace(body_variant_cells=None, run_id="old")
+    rows, found = _variant_crossings({"search": None}, proposed, older, [])
+    assert rows == []
+    assert found == {
+        "TT-DB01": {
+            "body": "old B1",
+            "why": "old recorded no variant cells (a run written before 15 December 2026)",
+        }
+    }
 
 
 def test_a_body_hole_stops_past_its_body_where_the_geophysics_sees_no_deeper(tmp_path):

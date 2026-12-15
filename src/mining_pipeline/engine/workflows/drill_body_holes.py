@@ -43,6 +43,7 @@ __all__ = [
     "GRADE_STREAM",
     "HYPOTHESES_FILES",
     "STREAM",
+    "VARIANTS_FILE",
     "body_source",
     "check_body_source",
     "deposit_body_holes",
@@ -52,6 +53,9 @@ __all__ = [
 
 #: Every body of the linked area with what became of it, beside the holes in ``06_designs``.
 BODIES_FILE = "Deposit_Body_Holes.csv"
+#: Each proposed deposit-body hole measured against its body in each of the body's variants
+#: (``body_holes.VARIANT_COLUMNS``), beside it.
+VARIANTS_FILE = "Deposit_Body_Hole_Variants.csv"
 #: The purpose numbers the deposit-body holes' deviated paths and grades are drawn with beside
 #: the run's seed, which no other stream of the run uses, so proposing them changes no other draw.
 STREAM, GRADE_STREAM = 77, 78
@@ -78,6 +82,7 @@ HYPOTHESES_FILES = (
     "tables/area_rankings.csv",
     "tables/body_rankings.csv",
     "*_Body_Cells.parquet",
+    "*_Body_Variant_Cells.parquet",
 )
 LINKED, DECLARED = "targets.deposit_types", "designs.tiers.deposit_bodies"
 
@@ -241,6 +246,7 @@ def _none(why: str, **record) -> dict[str, Any]:
         "drill_regions": {},
         "grounds": [],
         "bodies": [],
+        "variants": [],
         "read": [],
         "record": {**record, "holes": [], "why": why},
     }
@@ -293,7 +299,10 @@ def deposit_body_holes(
     }
     found = _search_bodies(ctx, targets, designs, bodies, before, existing, first_rank)
     proposed = _forecast_crossings(ctx, designs, found["proposed"], hypotheses, bodies)
+    variants, crossings = _variant_crossings(designs, proposed, hypotheses, bodies)
     record |= {
+        "variant_file": VARIANTS_FILE,
+        "variant_crossings": crossings,
         "holes": proposed["drill_hole_id"].astype(str).tolist() if len(proposed) else [],
         "barren_first_holes": [
             row["hole"] for row in found["rows"] if row[BODY_FLAG] and row["hole"]
@@ -316,9 +325,67 @@ def deposit_body_holes(
         "drill_regions": found["drill_regions"],
         "grounds": found["grounds"],
         "bodies": found["rows"],
+        "variants": variants,
         "read": list(zip(bodies, found["rows"], strict=True)),
         "record": record,
     }
+
+
+def _variant_crossings(designs, proposed: pd.DataFrame, hypotheses, bodies):
+    """Each proposed hole measured against its body in each of the body's inventory variants
+    (``body_holes.variant_metres``, from the run's variant cells), as the rows of
+    :data:`VARIANTS_FILE`, and per hole the variants that test something, those the body is
+    present in, those its planned path runs through and their share, and those where the body
+    split or merged (audit finding GEO-04). A record beside the ranking, which it changes
+    nowhere; where a hole's body has no variant cells, the record says why."""
+
+    from mining_pipeline.core.drilling.body_holes import variant_metres
+
+    if proposed.empty:
+        return [], {}
+    table = hypotheses.body_variant_cells
+    unrecorded = (
+        f"{hypotheses.run_id} recorded no variant cells (a run written before 15 December 2026)"
+        if table is None
+        else "its body was drawn without variants"
+    )
+    search = designs["search"]
+    by_target = {body.target: body for body in bodies}
+    owned = (
+        {}
+        if table is None
+        else {str(key): part for key, part in table.groupby(table["target"].astype(str))}
+    )
+    rows: list[dict] = []
+    found: dict[str, Any] = {}
+    for k in range(len(proposed)):
+        hole = proposed.iloc[[k]]
+        name, target = str(hole["drill_hole_id"].iloc[0]), str(hole["body_target"].iloc[0])
+        own = owned.get(target)
+        if own is None:
+            found[name] = {"body": target, "why": unrecorded}
+            continue
+        measured = variant_metres(
+            hole, by_target[target], own, _trace_step(), exact=bool(search.exact_crossings)
+        )
+        rows.extend(
+            measured.drop(columns="design_id")
+            .assign(hole=name, body_target=target)
+            .to_dict("records")
+        )
+        tested = measured[measured["tests"]]
+        crossed = tested[tested["body_m"] > 0]
+        moved = tested[tested["topology"].isin(("split", "merged", "split and merged"))]
+        found[name] = {
+            "body": target,
+            "variants_tested": int(len(tested)),
+            "variants_present": int(tested["present"].sum()),
+            "variants_crossed": int(len(crossed)),
+            "crossed_share": float(len(crossed) / len(tested)) if len(tested) else None,
+            "absent_in": tested.loc[~tested["present"], "variant"].astype(str).tolist(),
+            "split_or_merged_in": moved["variant"].astype(str).tolist(),
+        }
+    return rows, found
 
 
 def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, first_rank):

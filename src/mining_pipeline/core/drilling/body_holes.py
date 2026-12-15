@@ -72,6 +72,7 @@ __all__ = [
     "PROPOSED",
     "TESTED",
     "TOO_SHALLOW",
+    "VARIANT_COLUMNS",
     "DeclaredBodies",
     "DepositBody",
     "body_evidence",
@@ -85,6 +86,7 @@ __all__ = [
     "path_crossings",
     "rank_body_designs",
     "tested_by",
+    "variant_metres",
 ]
 
 #: What became of a body of the linked area, as ``Deposit_Body_Holes.csv`` records it.
@@ -462,6 +464,87 @@ def body_metres(
             "body_to_m": designs.map(found["to_m"].max()).to_numpy(float),
             "body_core_distance_m": designs.map(nearest).to_numpy(float),
         }
+    )
+
+
+_KEYS = ("hole", "body_target")
+_VARIANT_MEASURES = ("body_m", "body_longest_m", "body_from_m", "body_to_m")
+#: The columns of ``Deposit_Body_Hole_Variants.csv``: each proposed deposit-body hole measured
+#: against its body in each of the body's inventory variants (:func:`variant_metres`).
+VARIANT_COLUMNS = (
+    "hole",
+    "body_target",
+    "variant",
+    "family",
+    "tests",
+    "present",
+    "topology",
+    "variant_cells",
+    *_VARIANT_MEASURES,
+)
+
+
+def variant_metres(
+    rows: pd.DataFrame,
+    body: DepositBody,
+    variants: pd.DataFrame,
+    step_m: float,
+    *,
+    exact: bool = False,
+) -> pd.DataFrame:
+    """Each design of ``rows`` measured against ``body`` in each of its inventory variants
+    (``variants``: the body's rows of the deposit-hypotheses run's variant cells,
+    ``body_inventory.VARIANT_CELL_COLUMNS``) by :func:`body_metres`, as its own cells are: how
+    far its planned path runs through the region the variant matches to the body, and from where
+    to where along the hole; nothing where the body is absent from the variant. ``tests`` is
+    false for a variant that tests nothing (a cutoff coinciding with another level). A record
+    beside the ranking: no design is chosen or ranked by it (audit finding GEO-04)."""
+
+    from dataclasses import replace
+
+    found = []
+    designs = rows["design_id"].astype(str).tolist()
+    for (name, family), part in variants.groupby(["variant", "family"], sort=False):
+        located = part[["easting", "northing", "elevation_m"]].dropna()
+        present = bool(part["present"].iloc[0]) and len(located) > 0
+        topology = part["topology"].iloc[0] if "topology" in part else None
+        common = {
+            "variant": name,
+            "family": family,
+            "tests": bool(part["tests"].iloc[0]),
+            "present": present,
+            "topology": topology if isinstance(topology, str) else None,
+            "variant_cells": int(len(located)),
+        }
+        if not present:
+            found += [
+                {
+                    "design_id": design,
+                    **common,
+                    "body_m": 0.0,
+                    "body_longest_m": 0.0,
+                    "body_from_m": np.nan,
+                    "body_to_m": np.nan,
+                }
+                for design in designs
+            ]
+            continue
+        cells = replace(
+            body,
+            centres=located.to_numpy(float),
+            cell_m=float(part["cell_m"].iloc[0]),
+        )
+        measured = body_metres(rows, cells, step_m, exact=exact)
+        found += [
+            {
+                "design_id": str(item["design_id"]),
+                **common,
+                **{column: item[column] for column in _VARIANT_MEASURES},
+            }
+            for item in measured.to_dict("records")
+        ]
+    return pd.DataFrame(
+        found, columns=["design_id", *(name for name in VARIANT_COLUMNS if name not in _KEYS)]
     )
 
 

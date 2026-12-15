@@ -509,6 +509,78 @@ def test_barren_ground_scores_the_maps_by_their_own_shares_and_the_run_keeps_the
     )
 
 
+def test_each_bodys_cells_in_its_variants_are_recorded_and_change_no_evidence(
+    scored, tmp_path, monkeypatch
+):
+    """The package records each 3-D body's cells in each of its variants beside its own cells,
+    and read back the run holds them; drawn without them, the run scores, ranks and writes every
+    table and body cell exactly as it does with them (audit finding GEO-04: a record only)."""
+
+    from mining_pipeline.core.interpretation.body_inventory import VARIANT_CELL_COLUMNS
+    from mining_pipeline.engine.workflows import deposit_hypotheses as operation
+    from mining_pipeline.products.deposit_hypotheses import read_results
+
+    def read(package: Path):
+        (package.parent / "Operation_Facts.json").write_text(
+            json.dumps({"operation": "interpretation.deposit-hypotheses"}), encoding="utf-8"
+        )
+        return read_results(package.parent)
+
+    _result, folder = scored
+    run = read(folder)
+    table, own = run.body_variant_cells, run.body_cells
+    assert table is not None and own is not None
+    assert tuple(table.columns) == VARIANT_CELL_COLUMNS
+    assert set(table["target"]) == set(own["target"]) and len(set(table["target"])) >= 2
+    for _target, part in table.groupby("target"):
+        assert "cutoff" in set(part["family"])
+        absent = part[~part["present"]]
+        assert absent.groupby("variant").size().eq(1).all()
+        assert absent["easting"].isna().all() and part[part["present"]]["easting"].notna().all()
+        assert part["cell_m"].eq(25.0).all()
+
+    assembled = operation.assemble_evidence
+
+    def without(spec, base, **kwargs: Any):
+        kwargs["variants"] = False
+        return assembled(spec, base, **kwargs)
+
+    monkeypatch.setattr(operation, "assemble_evidence", without)
+    again = tmp_path / "again"
+    again.mkdir()
+    runs = _runs(again)
+    out = again / "out"
+    operation.execute(
+        _specification(again),
+        out,
+        assay_runs=[Path(p) for p in runs["assay_runs"]],
+        pxrf_runs=[Path(p) for p in runs["pxrf_runs"]],
+        mineral_systems_run=Path(runs["mineral_systems_run"]),
+        magnetic_runs=[Path(p) for p in runs["magnetic_runs"]],
+        ip_volume_runs=[Path(p) for p in runs["ip_volume_runs"]],
+        ip_runs=[Path(p) for p in runs["ip_runs"]],
+    )
+    plain = out / "package"
+    recorded = read(plain).body_variant_cells
+    assert recorded is not None and recorded.empty
+    tables = sorted(path.name for path in (folder / "tables").glob("*.csv"))
+    assert tables == sorted(path.name for path in (plain / "tables").glob("*.csv"))
+
+    def text(path: Path, root: Path) -> str:
+        # The tables name the runs they read by path, and the two runs read copies in two
+        # folders.
+        found = path.read_text(encoding="utf-8")
+        return found.replace(str(root), "<root>").replace(root.as_posix(), "<root>")
+
+    for name in tables:
+        assert text(folder / "tables" / name, tmp_path) == text(plain / "tables" / name, again)
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(folder / f"{STEM}_Body_Cells.parquet"),
+        pd.read_parquet(plain / f"{STEM}_Body_Cells.parquet"),
+        check_exact=True,
+    )
+
+
 def test_the_licence_project_files_the_package_under_targeting(scored):
     from mining_pipeline.products import licence_project
 

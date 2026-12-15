@@ -94,7 +94,7 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
     in reach and existing paths (the drilled and context holes a design keeps clear of) the tier
     holes are searched with."""
 
-    from mining_pipeline.core.drilling.body_holes import BODY_COLUMNS
+    from mining_pipeline.core.drilling.body_holes import BODY_COLUMNS, VARIANT_COLUMNS
     from mining_pipeline.core.drilling.hole_tiers import TARGET, TIER_BASES, HoleTiers
 
     out = ctx.stage("06_designs")
@@ -108,10 +108,13 @@ def hole_tiers(ctx: Context, targets: dict[str, Any], designs: dict[str, Any]) -
     programme = designs["programme"]
     targeted = programme["drill_hole_id"].astype(str).tolist() if len(programme) else []
     blocks, rows, aim, near, named, bodies, grounds = _tier_holes(ctx, targets, designs, settings)
-    files = [GROUNDS_FILE, drill_body_holes.BODIES_FILE]
+    files = [GROUNDS_FILE, drill_body_holes.BODIES_FILE, drill_body_holes.VARIANTS_FILE]
     pd.DataFrame(rows, columns=_ground_columns()).to_csv(out / GROUNDS_FILE, index=False)
     pd.DataFrame(bodies["bodies"], columns=list(BODY_COLUMNS)).to_csv(
         out / drill_body_holes.BODIES_FILE, index=False
+    )
+    pd.DataFrame(bodies["variants"], columns=list(VARIANT_COLUMNS)).to_csv(
+        out / drill_body_holes.VARIANTS_FILE, index=False
     )
     by_tier: dict[str, list[str]] = {TARGET: targeted} if targeted else {}
     for tier, proposed, options, outcomes, regions, streams in blocks:

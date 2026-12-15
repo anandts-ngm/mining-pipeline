@@ -102,6 +102,7 @@ from mining_pipeline.core.model_support import doi_supported_fraction
 __all__ = [
     "NO_RESOURCE_STATEMENT",
     "SUPPORTS",
+    "VARIANT_CELL_COLUMNS",
     "InventoryBody",
     "Lattice",
     "ModelBodies",
@@ -112,6 +113,7 @@ __all__ = [
     "plane_stands",
     "plan_trace",
     "section_inventory",
+    "variant_cell_frame",
     "volume_inventory",
 ]
 
@@ -189,6 +191,18 @@ class Lattice:
             )
         )
 
+    def centres_at(self, flat: np.ndarray) -> np.ndarray:
+        """(n, 3) easting, northing, elevation of the cells at the flat indices ``flat``."""
+
+        iz, iy, ix = np.unravel_index(np.asarray(flat, dtype=np.int64), self.shape)
+        return np.column_stack(
+            (
+                self.origin[0] + (ix + 0.5) * self.cell,
+                self.origin[1] + (iy + 0.5) * self.cell,
+                self.origin[2] + (iz + 0.5) * self.cell,
+            )
+        )
+
     def locate(self, points: np.ndarray) -> np.ndarray:
         """Flat index of the cell holding each point, -1 outside the lattice.
 
@@ -245,7 +259,11 @@ class InventoryBody:
     ground the record describes. ``depths`` (3-D bodies only) are the depth of each point below
     the ground of the model cell that owns it, the ground the body's depths are measured on.
     ``rows`` (sections only) are the indices of the line's model cells the zone covers and
-    ``along`` the chainage of each point, one per painted cell.
+    ``along`` the chainage of each point, one per painted cell. ``variant_cells`` (3-D bodies
+    drawn with their variants) gives, by variant name, the flat indices on ``lattice`` of the
+    region the body is matched to in that variant (``body_stability.matched_region``), empty
+    where it is absent: the cells a hole is measured against in each variant
+    (:func:`variant_cell_frame`).
     """
 
     body_id: str
@@ -264,6 +282,8 @@ class InventoryBody:
     along: np.ndarray | None = None
     facts: dict[str, Any] = field(default_factory=dict)
     depths: np.ndarray | None = None
+    variant_cells: dict[str, np.ndarray] = field(default_factory=dict)
+    lattice: Lattice | None = None
 
 
 # --------------------------------------------------------------------------- variants
@@ -572,12 +592,13 @@ def _variant_records(
     level: float,
     facts: dict[str, Any],
     volume_of,
-) -> list[list[dict[str, Any]]]:
+) -> tuple[list[list[dict[str, Any]]], list[dict[str, np.ndarray]]]:
     """Every variant of ``model`` (:func:`_volume_variants`) drawn on its lattice, each base
     body's record in each: present with its region's geometry and how it compares with the body,
-    or absent. Each variant's level and the bracket it came from are added to ``facts``.
-    ``volume_of`` measures a region's volume where it is not its cells' count times a cell's
-    (``cell_fraction``)."""
+    or absent; and each body's cells in each (``InventoryBody.variant_cells``, one array per
+    region, shared by the bodies it holds). Each variant's level and the bracket it came from are
+    added to ``facts``. ``volume_of`` measures a region's volume where it is not its cells' count
+    times a cell's (``cell_fraction``)."""
 
     lattice, floor = painting.lattice, model.level_floor
     masks, peaks, ids, base_shapes = base.masks, base.peaks, base.ids, base.shapes
@@ -586,6 +607,7 @@ def _variant_records(
         return lattice.centres(mask).mean(axis=0)
 
     measured_variants: list[list[dict[str, Any]]] = [[] for _ in masks]
+    cells: list[dict[str, np.ndarray]] = [{} for _ in masks]
     for variant in _volume_variants(model):
         values = np.asarray(model.arrays[variant.field], dtype=float)
         bracketed: Mapping[str, Any] = {}
@@ -628,12 +650,17 @@ def _variant_records(
         regions = [
             matched_region(labels, peak, mask) for peak, mask in zip(peaks, masks, strict=True)
         ]
+        held: dict[int, np.ndarray] = {}
         for index, mask in enumerate(masks):
             region = regions[index]
             if not region:
                 measured_variants[index].append(marked_absent(entry))
+                cells[index][variant.name] = np.empty(0, dtype=np.int64)
                 continue
             region_mask = labels == region
+            if region not in held:
+                held[region] = np.flatnonzero(region_mask)
+            cells[index][variant.name] = held[region]
             measured = tg.measure_body(
                 region_mask,
                 grid,
@@ -680,7 +707,7 @@ def _variant_records(
                     "normal": shape["normal"],
                 }
             )
-    return measured_variants
+    return measured_variants, cells
 
 
 def volume_inventory(
@@ -823,7 +850,7 @@ def volume_inventory(
         for target, mask in zip(targets, masks, strict=True)
     ]
 
-    measured_variants = (
+    measured_variants, variant_cells = (
         _variant_records(
             model,
             painting,
@@ -835,7 +862,7 @@ def volume_inventory(
             volume_of if fraction else None,
         )
         if variants
-        else [[] for _ in masks]
+        else ([[] for _ in masks], [{} for _ in masks])
     )
     for index, (target, mask) in enumerate(zip(targets, masks, strict=True)):
         variants_here = measured_variants[index]
@@ -914,6 +941,8 @@ def volume_inventory(
                 # Boolean indexing walks the mask in the order np.nonzero does, the order of
                 # ``points`` (``Lattice.centres``).
                 depths=depth_cube[mask],
+                variant_cells=variant_cells[index],
+                lattice=lattice,
             )
         )
     return result
@@ -967,6 +996,65 @@ def _peak_and_median(values: np.ndarray, depths: np.ndarray) -> dict[str, float 
 def _fraction(cube: np.ndarray, mask: np.ndarray, threshold: float) -> float | None:
     value = doi_supported_fraction(cube[mask], threshold)
     return value if math.isfinite(value) else None
+
+
+#: The columns of a body's variant cells as :func:`variant_cell_frame` gives them: per variant, its
+#: family, whether the body is present there, whether the variant tests anything (a cutoff whose
+#: level coincides with the base level or another cutoff's tests nothing,
+#: ``body_stability.tested_variants``) and whether the body stayed one region of its own there
+#: (``topology``: separate, split, merged, or split and merged; ``body_stability.topology``), and
+#: each cell of the region matched to the body, by its centre and size; an absent variant has one
+#: row with no cell.
+VARIANT_CELL_COLUMNS = (
+    "target",
+    "variant",
+    "family",
+    "present",
+    "tests",
+    "topology",
+    "easting",
+    "northing",
+    "elevation_m",
+    "cell_m",
+)
+
+
+def variant_cell_frame(body: InventoryBody, target: str):
+    """``body``'s variant cells as a table (:data:`VARIANT_CELL_COLUMNS`), keyed by ``target``,
+    one row per cell of each variant's region and one for each variant it is absent from;
+    ``None`` for a body drawn without its variants or on no lattice (a 2.5-D zone). A record
+    only: no selection, weight or score reads it (audit finding GEO-04)."""
+
+    import pandas as pd
+
+    if body.lattice is None or not body.variant_cells:
+        return None
+    parts = []
+    for item in body.variants:
+        name = str(item["name"])
+        flat = body.variant_cells.get(name)
+        points = (
+            body.lattice.centres_at(flat)
+            if flat is not None and len(flat)
+            else np.full((1, 3), np.nan)
+        )
+        parts.append(
+            pd.DataFrame(
+                {
+                    "target": target,
+                    "variant": name,
+                    "family": str(item["family"]),
+                    "present": bool(item.get("present")),
+                    "tests": not item.get("coincides_with"),
+                    "topology": item.get("topology"),
+                    "easting": points[:, 0],
+                    "northing": points[:, 1],
+                    "elevation_m": points[:, 2],
+                    "cell_m": float(body.cell),
+                }
+            )
+        )
+    return pd.concat(parts, ignore_index=True) if parts else None
 
 
 # --------------------------------------------------------------------------- 2.5-D sections

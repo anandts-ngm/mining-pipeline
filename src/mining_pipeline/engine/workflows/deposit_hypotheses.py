@@ -289,9 +289,12 @@ def read_magnetics(
     notes: list[str],
     *,
     settings: EvidenceSettings | None = None,
+    variants: bool = False,
 ):
     """The declared magnetic models of ``runs`` (``tags``: SCALAR, MVI) on the body inventory's
-    lattice, their base bodies and a record of each model read or withheld.
+    lattice, their base bodies and a record of each model read or withheld. With ``variants``
+    each body is drawn with its variants too, whose cells the deposit-hypotheses package records
+    (``body_inventory.variant_cell_frame``); the evidence reads the base bodies alone either way.
 
     Each model names the survey files its scope was inverted from, as its run's campaign
     manifest records them (``deposit_sources.magnetic_readings``), and where two models of one
@@ -331,7 +334,7 @@ def read_magnetics(
                     None
                     if withheld
                     else inventory.volume_inventory(
-                        model, variants=False, support=settings.body_support
+                        model, variants=variants, support=settings.body_support
                     )
                 )
                 if result is not None:
@@ -402,10 +405,12 @@ def read_ip(
     notes: list[str],
     *,
     settings: EvidenceSettings | None = None,
+    variants: bool = False,
 ):
     """Each chargeability fit of the joint 3-D runs on the inventory's lattice and each 2.5-D
     line's cells, each joint model's resistivity as a layer of its own, the 3-D models' bodies
-    and a record of each model read or withheld.
+    and a record of each model read or withheld; with ``variants`` each body drawn with its
+    variants too (:func:`read_magnetics`).
 
     The resistivity is read once per joint model, whatever its chargeability fits. It is read
     with a chargeability fit of its model, or, with ``settings.resistivity_without_chargeability``,
@@ -450,12 +455,12 @@ def read_ip(
         for model, view in zip(models, chargeability_views(metadata), strict=True):
             label = f"{run_id}:{model.key}"
             withheld = _withheld(label, model.support, notes)
-            # As for the magnetic models: the base bodies and the interpretable mask, no variant.
+            # As for the magnetic models: the evidence reads the base bodies and the mask alone.
             result = (
                 None
                 if withheld
                 else inventory.volume_inventory(
-                    model, variants=False, support=settings.body_support
+                    model, variants=variants, support=settings.body_support
                 )
             )
             if result is not None:
@@ -757,11 +762,13 @@ def assemble_evidence(
     magnetic_runs: Sequence[Path] = (),
     ip_volume_runs: Sequence[Path] = (),
     ip_runs: Sequence[Path] = (),
+    variants: bool = False,
 ) -> AssembledEvidence:
     """Read the evidence a specification names (its files relative to ``base``) from its runs,
     once for the deposit hypotheses and the deposit maps alike: the boundary, the detail areas,
     the magnetic and IP models, the surface samples, the mineral-systems rasters and the classed
-    maps, and the hypotheses compiled under the specification's settings."""
+    maps, and the hypotheses compiled under the specification's settings. With ``variants`` the
+    3-D bodies are drawn with their variants, for the record of their cells alone."""
 
     from shapely import force_2d
 
@@ -791,10 +798,10 @@ def assemble_evidence(
     ]
     tags = spec.magnetics.models if spec.magnetics is not None else ("SCALAR",)
     magnetic, magnetic_bodies, magnetic_facts = read_magnetics(
-        magnetic_runs, tags, notes, settings=spec
+        magnetic_runs, tags, notes, settings=spec, variants=variants
     )
     ip, resistivity, ip_bodies, ip_facts = read_ip(
-        ip_volume_runs, ip_runs, spec.epsg, notes, settings=spec
+        ip_volume_runs, ip_runs, spec.epsg, notes, settings=spec, variants=variants
     )
     surface = read_samples(
         assay_runs,
@@ -866,6 +873,7 @@ def execute(
 
     from mining_pipeline.core.interpretation import deposit_evidence as evidence
     from mining_pipeline.core.interpretation import evidence_contract
+    from mining_pipeline.core.interpretation.body_inventory import variant_cell_frame
     from mining_pipeline.core.interpretation.deposit_sources import body_target
     from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products import deposit_hypotheses as product
@@ -888,12 +896,15 @@ def execute(
         magnetic_runs=magnetic_runs,
         ip_volume_runs=ip_volume_runs,
         ip_runs=ip_runs,
+        # The variant cells are a record (audit finding GEO-04): the evidence is the same.
+        variants=True,
     )
     compiled, inputs, areas, notes = found.compiled, found.inputs, found.areas, found.notes
     targets = [
         Target(f"area:{name}", AREA, name, name, geometry, 0.0, math.inf)
         for name, geometry in areas
     ]
+    variant_cells = []
     for label, run_id, body in found.bodies:
         target = body_target(body, f"body:{label}/{body.body_id}", None)
         targets.append(
@@ -903,6 +914,7 @@ def execute(
                 area=_area_of(target.footprint, areas),
             )
         )
+        variant_cells.append(variant_cell_frame(body, f"{run_id} {body.body_id}"))
     results = []
     for target in targets:
         observations = evidence.assemble(target, inputs, compiled)
@@ -927,6 +939,7 @@ def execute(
         results=results,
         provenance=package_lineage(spec, base, runs, own),
         levels=found.surface.levels,
+        variant_cells=[frame for frame in variant_cells if frame is not None],
         record={
             "specification": str(spec_path),
             "magnetic_models": found.magnetic_facts,

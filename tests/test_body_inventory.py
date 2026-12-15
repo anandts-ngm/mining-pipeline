@@ -651,6 +651,65 @@ def test_a_variant_that_joins_two_bodies_or_splits_one_says_so(tmp_path):
     assert body_stability.stability(cut_body)["variants_split"] == 1
 
 
+def test_each_body_keeps_the_cells_of_the_region_it_is_matched_to_in_each_variant(tmp_path):
+    """The two cubes again, one member merging them and another cutting the west one, and a DOI
+    variant that removes both: each body keeps, by variant, the cells of the region it is
+    matched to there, which agree with the shares the variant records; merged bodies hold one
+    region; an absent variant holds none and is one row with no cell in the record (audit
+    finding GEO-04). Drawn without variants, a body keeps no variant cells."""
+
+    west, east = CENTRE - np.array([100.0, 0.0, 0.0]), CENTRE + np.array([100.0, 0.0, 0.0])
+    cubes = _either(_box(west), _box(east))
+    bridge = _box(CENTRE, half_m=50.0)
+
+    def cut(centres: np.ndarray) -> np.ndarray:
+        gap = np.abs(centres[:, 0] - (west[0] - 12.5)) < 1.0
+        return np.where(gap, 0.001, cubes(centres))
+
+    paths = _write_scope(
+        tmp_path,
+        values=cubes,
+        constrained_m=10_000.0,
+        record=FLOOR,
+        members={"member_01": _either(cubes, bridge), "member_02": cut},
+        kept_pair=lambda centres: np.full(len(centres), 0.9),
+    )
+    (model,) = _models(paths)
+    result = inventory.volume_inventory(model)
+    first, second = result.bodies
+    assert result.lattice is not None
+    for body in result.bodies:
+        assert body.lattice == result.lattice
+        assert set(body.variant_cells) == {item["name"] for item in body.variants}
+        own = result.lattice.locate(body.points)
+        frame = inventory.variant_cell_frame(body, f"run {body.body_id}")
+        assert frame is not None and tuple(frame.columns) == inventory.VARIANT_CELL_COLUMNS
+        for item in body.variants:
+            cells = body.variant_cells[item["name"]]
+            rows = frame[frame["variant"] == item["name"]]
+            assert rows["tests"].eq(not item.get("coincides_with")).all()
+            if not item["present"]:
+                assert len(cells) == 0 and len(rows) == 1
+                assert rows[["easting", "northing", "elevation_m"]].isna().all(axis=None)
+                continue
+            shared = np.isin(own, cells).sum()
+            assert item["base_cells_kept_share"] == pytest.approx(shared / len(own))
+            assert item["size_ratio"] == pytest.approx(len(cells) / len(own))
+            assert rows["present"].all() and rows["topology"].eq(item["topology"]).all()
+            assert np.array_equal(
+                rows[["easting", "northing", "elevation_m"]].to_numpy(),
+                result.lattice.centres_at(cells),
+            )
+    (doi,) = [item for item in first.variants if item["family"] == "doi"]
+    assert not doi["present"]
+    # Merged, the two bodies are one region: the same cells, holding both bodies' own.
+    joined = first.variant_cells["member 01"]
+    assert joined is second.variant_cells["member 01"]
+    assert np.isin(result.lattice.locate(np.vstack([first.points, second.points])), joined).all()
+    alone = inventory.volume_inventory(model, variants=False).bodies[0]
+    assert alone.variant_cells == {} and inventory.variant_cell_frame(alone, "run") is None
+
+
 def test_a_variants_turn_of_its_long_axis_is_that_of_a_line():
     """Rods plunging 30 degrees east and west are 60 degrees apart; a level axis read at 0 or
     180 degrees has not turned at all."""

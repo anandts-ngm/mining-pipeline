@@ -131,6 +131,7 @@ def hypotheses_run(
     project: str = "Test licence",
     models=None,
     epsg: int = EPSG,
+    variant_cells=(),
 ) -> Path:
     """A deposit-hypotheses run of ``targets`` (``(kind, name, area, polygon, top, base,
     {evidence: levels})``), written by the operation's own product writer, with the operation
@@ -139,8 +140,10 @@ def hypotheses_run(
     the operation scores it. ``cells`` gives a body its own cells, by name: the cell centres
     (easting, northing, elevation), their size and, optionally, each centre's depth below
     ground; a body it does not name has none. ``project`` names the licence the run records and
-    ``epsg`` its coordinate system. ``models`` gives a body, by name, the method and model key the operation records for the
-    model it drew the body from; a body it does not name has the method ``test`` and none."""
+    ``epsg`` its coordinate system. ``models`` gives a body, by name, the method and model key
+    the operation records for the model it drew the body from; a body it does not name has the
+    method ``test`` and none. ``variant_cells`` are the bodies' cells in their variants
+    (``body_inventory.VARIANT_CELL_COLUMNS``), as the package records them."""
 
     from mining_pipeline.core.interpretation.evidence_inputs import Target
 
@@ -173,6 +176,7 @@ def hypotheses_run(
         ],
         project,
         epsg,
+        variant_cells,
     )
 
 
@@ -219,7 +223,12 @@ def body_hypotheses_run(
 
 
 def _scored_run(
-    folder: Path, licence_path: Path, targets, project: str = "Test licence", epsg: int = EPSG
+    folder: Path,
+    licence_path: Path,
+    targets,
+    project: str = "Test licence",
+    epsg: int = EPSG,
+    variant_cells=(),
 ) -> Path:
     """A deposit-hypotheses run of ``targets`` (each a ``Target`` with ``{evidence: levels}``),
     what a body shows of the kind of evidence it was drawn for scored given its selection, as the
@@ -253,6 +262,7 @@ def _scored_run(
         results=results,
         provenance=([], []),
         record={},
+        variant_cells=variant_cells,
     )
     (folder / "Operation_Facts.json").write_text(
         json.dumps({"operation": "interpretation.deposit-hypotheses"}), encoding="utf-8"

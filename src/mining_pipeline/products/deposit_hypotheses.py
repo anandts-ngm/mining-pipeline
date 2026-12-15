@@ -20,6 +20,12 @@ Written to ``package/`` beside the operation's records, the way every package wr
 - ``<stem>_Body_Cells.parquet``: each body's own cells (``target``, cell centre ``easting``,
   ``northing``, ``elevation_m``, ``cell_m`` and ``depth_m`` below the model's ground), the body
   inventory's cells the run scored, which ``drilling.deposit-check`` reads a hole against;
+- ``<stem>_Body_Variant_Cells.parquet``: each 3-D body's cells in each of its inventory variants
+  (``body_inventory.VARIANT_CELL_COLUMNS``: the variant, its family, whether the body is present
+  there and whether the variant tests anything, and the cells of the region matched to the body,
+  one row with no cell where it is absent), which the drill calculation's deposit-body holes are
+  measured against (audit finding GEO-04); a record that nothing scored reads. A run written
+  before 15 December 2026 has none;
 - ``<stem>_Summary.md``: a short reading of each area, and the dimensions of the glowing bodies;
 - ``<stem>_Facts.json``, ``<stem>_Sources.csv``, ``<stem>.qgz`` and ``<stem>_Index.json``.
 
@@ -95,6 +101,8 @@ SUPPORT_RATIO = "support_ratio_vs_barren"
 #: written before 2 December 2026 has no ``depth_m``, and one before 20 November 2026 no file.
 BODY_CELLS = "_Body_Cells.parquet"
 BODY_CELL_COLUMNS = ("target", "easting", "northing", "elevation_m", "cell_m", "depth_m")
+#: The file of each body's cells in each of its variants, after the package's stem.
+BODY_VARIANT_CELLS = "_Body_Variant_Cells.parquet"
 #: The dimensions of a body (``body_dimensions.BodyDimensions``) its ``bodies`` layer carries.
 LAYER_DIMENSIONS = (
     "measured_on",
@@ -650,7 +658,8 @@ class HypothesesRun:
     ``areas`` and ``bodies`` layers (empty, with their fields, where the run drew none), and its
     facts. ``body_cells`` holds each body's own cells
     (:data:`BODY_CELL_COLUMNS`); a run written before 20 November 2026 wrote none, and is read
-    with ``None``."""
+    with ``None``. ``body_variant_cells`` holds each body's cells in each of its variants
+    (:data:`BODY_VARIANT_CELLS`), ``None`` for a run written before 15 December 2026."""
 
     folder: Path
     run_id: str
@@ -659,6 +668,7 @@ class HypothesesRun:
     areas: Any
     bodies: Any
     body_cells: pd.DataFrame | None = None
+    body_variant_cells: pd.DataFrame | None = None
 
     def posteriors(self, target: str, kind: str | None = None) -> dict[str, float]:
         """Each model's posterior at ``target`` (of ``kind``, ``area`` or ``body``, where one is
@@ -960,6 +970,7 @@ def read_results(folder: Path) -> HypothesesRun:
         for name, kind in (("areas", "area"), ("bodies", "body"))
     }
     cells = package / f"{stem}{BODY_CELLS}"
+    variant_cells = package / f"{stem}{BODY_VARIANT_CELLS}"
     return HypothesesRun(
         folder=folder,
         run_id=run_id,
@@ -968,6 +979,7 @@ def read_results(folder: Path) -> HypothesesRun:
         areas=layers["areas"],
         bodies=layers["bodies"],
         body_cells=pd.read_parquet(cells) if cells.is_file() else None,
+        body_variant_cells=pd.read_parquet(variant_cells) if variant_cells.is_file() else None,
     )
 
 
@@ -1002,6 +1014,17 @@ def _body_cells(results) -> pd.DataFrame:
         pd.concat(frames, ignore_index=True)
         if frames
         else pd.DataFrame(columns=list(BODY_CELL_COLUMNS))
+    )
+
+
+def _variant_table(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
+    from mining_pipeline.core.interpretation.body_inventory import VARIANT_CELL_COLUMNS
+
+    found = [frame for frame in frames if len(frame)]
+    return (
+        pd.concat(found, ignore_index=True)
+        if found
+        else pd.DataFrame(columns=list(VARIANT_CELL_COLUMNS))
     )
 
 
@@ -1148,11 +1171,13 @@ def write_results(
     provenance: tuple[Sequence[Any], Sequence[Any]],
     record: Mapping[str, Any],
     levels: pd.DataFrame | None = None,
+    variant_cells: Sequence[pd.DataFrame] = (),
 ) -> dict[str, Any]:
     """Write every output of the scored ``results`` (``(target, observations, scored)``) to
     ``output/package`` and return the facts. ``levels`` are the levels each surface population's
     elements were judged at (``deposit_sources.judged_levels``), written as
-    ``geochemistry_levels``."""
+    ``geochemistry_levels``; ``variant_cells`` each body's cells in its variants
+    (``body_inventory.variant_cell_frame``), written beside the bodies' own cells."""
 
     from mining_pipeline.products.workbooks import write_workbook
     from mining_pipeline.strict_json import write_json
@@ -1207,6 +1232,7 @@ def write_results(
     notes = pd.DataFrame(DIMENSION_NOTES, columns=["column", "meaning"])
     write_workbook(folder / f"{stem}.xlsx", {**tables, "dimension_notes": notes})
     cells.to_parquet(folder / f"{stem}{BODY_CELLS}", index=False)
+    _variant_table(variant_cells).to_parquet(folder / f"{stem}{BODY_VARIANT_CELLS}", index=False)
     summary = "\n".join([_summary(project, compiled, results), *_dimension_lines(dimensions)])
     atomic_bytes(folder / f"{stem}_Summary.md", summary.encode("utf-8"))
     measured = {str(row["target"]): row for row in dimensions.to_dict("records")}
