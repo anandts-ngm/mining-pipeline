@@ -2857,3 +2857,28 @@ def test_the_exact_coverage_is_a_setting_off_by_default():
     assert EvidenceSettings().exact_coverage is False
     assert EvidenceSettings(exact_coverage=True).reading_rule().exact_coverage
     assert not evidence_inputs.ReadingRule().exact_coverage
+
+
+def test_the_geology_can_count_as_the_share_of_the_plan_its_maps_draw():
+    """Audit HYP-06's alternative, off by default: with ``geology_support_weight`` a footprint
+    one twentieth on the map counts its host rock and intrusion proximity at 0.05 of an
+    observation, a wholly mapped one at 1; the levels are those of the method of record."""
+
+    from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
+
+    assert EvidenceSettings().geology_support_weight is False
+    assert EvidenceSettings(geology_support_weight=True).reading_rule().geology_support_weight
+    geology = _geology(with_area_map=False)
+    cuts = (CUTS.kind_cuts("intrusion_proximity"), CUTS.kind_cuts("host_rock"))
+    edge = geology.units.geometry.union_all().bounds
+    sliver = box(edge[2] - 10, 400, edge[2] + 190, 600)
+    plain = evidence.geology_levels(sliver, geology, *cuts)
+    weighed = evidence.geology_levels(sliver, geology, *cuts, by_support=True)
+    for kind in ("host_rock", "intrusion_proximity"):
+        assert weighed[kind].levels == plain[kind].levels
+        assert plain[kind].support is None
+        assert weighed[kind].support.weight == pytest.approx(0.05)
+    whole = evidence.geology_levels(box(400, 400, 600, 600), geology, *cuts, by_support=True)
+    assert whole["host_rock"].support.weight == pytest.approx(1.0)
+    weights = evidence_contract.weights(CUTS, {"host_rock": weighed["host_rock"]})
+    assert weights["host_rock"] == pytest.approx(0.05)

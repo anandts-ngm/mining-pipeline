@@ -527,6 +527,8 @@ def geology_levels(
     geology: Geology,
     proximity: Mapping[str, float],
     host: Mapping[str, float],
+    *,
+    by_support: bool = False,
 ) -> dict[str, Observation]:
     """``intrusion_proximity`` and ``host_rock`` of ``footprint`` from the governing map
     (``Geology.governing``: each detail area's maps where they cover, the licence maps
@@ -536,7 +538,10 @@ def geology_levels(
     Each observation records how much of the footprint the maps draw (``mapped_share``), draw
     as classed rock (``classified_share``) and draw as cover (``cover_share``): the shares are
     of what is drawn, so a sliver of mapped rock reads as the whole footprint's host, and these
-    say how much of it that is (audit HYP-06; they change no level or weight).
+    say how much of it that is (audit HYP-06; they change no level or weight). ``by_support``
+    (an alternative off by default, ``ReadingRule.geology_support_weight``) counts the host rock
+    as the share of the footprint drawn as classed rock and the intrusion proximity as the share
+    drawn at all, each the weight of a power prior as the geophysical support is.
     """
 
     found: dict[str, Observation] = {}
@@ -570,6 +575,9 @@ def geology_levels(
             ", ".join(f"{name} {100 * share:.0f} %" for name, share in sorted(shares.items())),
             {"shares": shares, "maps": maps, **drawn},
             source=tuple(maps),
+            support=_drawn_support(drawn["classified_share"], "classed rock")
+            if by_support
+            else None,
         )
     if covered.area <= 0:
         found["intrusion_proximity"] = unobserved("no declared map covers it")
@@ -582,8 +590,25 @@ def geology_levels(
         allowed,
         ", ".join(f"{level} {100 * share:.0f} %" for level, share in bands.items() if share > 0),
         {"shares": bands, **drawn},
+        support=_drawn_support(drawn["mapped_share"], "mapped ground") if by_support else None,
     )
     return found
+
+
+def _drawn_support(share: float, what: str) -> Support:
+    """A geological observation counted as the share of the footprint its maps draw as
+    ``what`` (``geology_levels``' ``by_support``)."""
+
+    return Support(
+        count=share,
+        unit="share of the plan",
+        weight=min(1.0, share),
+        covered_share=share,
+        basis=(
+            f"the governing map draws {100 * share:.0f} % of its plan as {what}, and it counts as "
+            "that share of one observation"
+        ),
+    )
 
 
 def mapped_shares(
@@ -799,6 +824,7 @@ def assemble(
                 inputs.geology,
                 compiled.kind_cuts("intrusion_proximity"),
                 compiled.kind_cuts("host_rock"),
+                by_support=rule.geology_support_weight,
             )
         )
     else:

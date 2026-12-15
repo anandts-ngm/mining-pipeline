@@ -127,6 +127,10 @@ class EvidenceSettings(BaseModel):
     - ``exact_coverage`` (HYP-11): the share of a target's plan the model cells see is measured
       as an area (``geophysical_levels.exact_coverage``), not sampled on a lattice of half the
       coverage distance that a thin target can fall between.
+    - ``geology_support_weight`` (HYP-06): the host rock counts as the share of a target's plan
+      the governing map draws as classed rock, and the intrusion proximity as the share it
+      draws at all (``deposit_evidence.geology_levels``), rather than as one observation however
+      little of the plan is drawn.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -142,6 +146,7 @@ class EvidenceSettings(BaseModel):
     pxrf_explained_weight: bool = False
     accepted_failures_set_aside: bool = False
     exact_coverage: bool = False
+    geology_support_weight: bool = False
 
     def reading_rule(self) -> ReadingRule:
         """How the readers count cells and rock chips under these settings."""
@@ -151,6 +156,7 @@ class EvidenceSettings(BaseModel):
             ip_partial_coverage=self.ip_partial_coverage,
             resistivity_sensitivity_floor=self.resistivity_sensitivity_floor,
             rock_identified_tails=self.rock_identified_tails,
+            geology_support_weight=self.geology_support_weight,
             exact_coverage=self.exact_coverage,
         )
 

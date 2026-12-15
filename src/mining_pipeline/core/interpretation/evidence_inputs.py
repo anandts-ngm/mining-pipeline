@@ -341,13 +341,19 @@ class ReadingRule:
 
     ``exact_coverage`` (the audit's HYP-11): the share of a target's plan a model's cells see is
     measured as an area (``geophysical_levels.exact_coverage``); off, it is sampled on a lattice
-    of half the coverage distance, which a thin target can fall between."""
+    of half the coverage distance, which a thin target can fall between.
+
+    ``geology_support_weight`` (the audit's HYP-06): the host rock counts as the share of a
+    target's plan the governing map draws as classed rock, and the intrusion proximity as the
+    share it draws at all (``deposit_evidence.geology_levels``); off, each counts as one
+    observation however little of the plan is drawn."""
 
     ground_weighting: bool = False
     ip_partial_coverage: bool = False
     resistivity_sensitivity_floor: bool = False
     rock_identified_tails: bool = False
     exact_coverage: bool = False
+    geology_support_weight: bool = False
 
     def weights(self, cells: Cells, keep: np.ndarray) -> np.ndarray:
         """Each cell's weight in its model's shares: its physical support, or 1, and 0 outside
