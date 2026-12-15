@@ -26,6 +26,10 @@ from typing import Any, cast
 
 import pytest
 
+# Imported before any test module, several of which import matplotlib ahead of the package, so that
+# the package's non-interactive drawing backend holds for every test.
+import mining_pipeline  # noqa: F401
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 #: The Buduunkhad area is the synthetic suite's reference project. Its config and register are
 #: test data, laid out as a repository's ``config/`` directory so relative paths resolve the same.

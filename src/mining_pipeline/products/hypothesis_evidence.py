@@ -449,16 +449,12 @@ def write_package(
     ``sources`` the inversion runs' scientific folders, for their code identity."""
 
     import geopandas as gpd
-    import matplotlib
 
     from mining_pipeline.core.datasets.atomic import atomic_bytes
     from mining_pipeline.products import package_outputs
     from mining_pipeline.products.deposit_hypotheses import FOLDER, model_style
     from mining_pipeline.products.sheet_package import write_document
 
-    # The text and table pages are drawn through pyplot (``package_pages``) and only saved,
-    # never shown; an interactive backend would fail in a worker or a process without a display.
-    matplotlib.use("Agg")
     folder = Path(output) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{spec.project.replace(' ', '_')}_{STEM}"

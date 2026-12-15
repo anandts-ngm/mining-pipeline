@@ -24,7 +24,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-import matplotlib
 import numpy as np
 import pandas as pd
 
@@ -119,9 +118,6 @@ def write_trench_package(
     plans.
     """
 
-    # The pages are only saved, never shown; an interactive backend would also fail in a worker
-    # thread or a process without a display.
-    matplotlib.use("Agg")
     folder = Path(out) / package_outputs.FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     holes = [d["name"] for d in S.designs if d["programme"]]

@@ -218,9 +218,6 @@ def write_package(
     faded under the plans.
     """
 
-    # The pages are only saved, never shown; an interactive backend would also fail in a worker
-    # thread or a process without a display.
-    matplotlib.use("Agg")
     folder = Path(out) / package_outputs.FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     trench_line = drill_package_trenches.trench_package_line(S, _wrap)
