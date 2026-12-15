@@ -75,9 +75,9 @@ SHARE_DECIMALS = 3
 
 @dataclass(frozen=True)
 class Combination:
-    """How a group is built from its readings (:meth:`GroupMap.of`). The defaults are the method
-    of record; the two alternatives answer the audit of 13 December 2026 and are not approved
-    (``MineralSystemsSpec``, off unless a specification turns them on).
+    """How a group is built from its readings (:meth:`GroupMap.of`). The defaults are the
+    processing standard's (``MineralSystemsSpec.combination`` under the standard gives this
+    combination); both settings answer the audit of 13 December 2026.
 
     ``site_radius_cells`` (audit SAT-05): where set, a reading answers the cells within this many
     grid cells of one it calls anomalous, and leaves the rest of what it observes to the group's
@@ -85,14 +85,14 @@ class Combination:
     anomalous. A detection far away then no longer decides a cell, so a change at one place
     leaves the answer elsewhere unchanged.
 
-    ``cell_lineage`` (audit SAT-06): where set, a reading's response at a cell names only the
-    acquisitions of the dates that see that cell, and its pixel is the coarsest of those dates'
-    (:meth:`Reading.parts`), instead of every date's acquisition and the coarsest pixel of all
-    of them wherever any date sees the cell.
+    ``cell_lineage`` (audit SAT-06, on since the owner's decision of 15 December 2026): where
+    set, a reading's response at a cell names only the acquisitions of the dates that see that
+    cell, and its pixel is the coarsest of those dates' (:meth:`Reading.parts`), instead of every
+    date's acquisition and the coarsest pixel of all of them wherever any date sees the cell.
     """
 
     site_radius_cells: float | None = None
-    cell_lineage: bool = False
+    cell_lineage: bool = True
 
     def capable(self, observed: np.ndarray, cells: np.ndarray) -> np.ndarray:
         """Where a reading that observes ``observed`` and calls ``cells`` anomalous (at least
@@ -617,19 +617,19 @@ def elongate_parts(
     minimum_elongation: float,
     weights: np.ndarray | None = None,
     *,
-    moments: str = "cell_centres",
+    moments: str = "cell_areas",
 ) -> tuple[np.ndarray, list[ElongatePart]]:
     """The connected parts of ``anomalous`` (cells touching by a side or a corner) that reach
     ``limits`` (``weights`` the cells' native weights, one each where none are given) and whose
     principal-axis length reaches ``minimum_length`` cells and is at least
     ``minimum_elongation`` times their width; with the label of every cell.
 
-    ``moments`` says how a part's length and width are measured. ``cell_centres``, the method
-    of record, takes the sample covariance of the cells' centres and adds one cell to each
-    length, so a 300 x 90 m bar is 333.6 m long on 30 m cells and 315.9 m on 15 m cells.
-    ``cell_areas``, an alternative off by default (audit SAT-04), takes the second moments of
+    ``moments`` says how a part's length and width are measured. ``cell_areas``, the method
+    since the owner's decision of 15 December 2026 (audit SAT-04), takes the second moments of
     the cells' areas, the population covariance of their centres plus each unit cell's own
-    1/12, so a filled L x W rectangle is L x W at any sampling.
+    1/12, so a filled L x W rectangle is L x W at any sampling. ``cell_centres``, the method
+    before, takes the sample covariance of the cells' centres and adds one cell to each length,
+    so a 300 x 90 m bar is 333.6 m long on 30 m cells and 315.9 m on 15 m cells.
 
     Every part's second moments are summed at once, so the count is cheap enough to repeat on
     the surrogate maps of the chance test.

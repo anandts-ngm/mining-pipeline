@@ -41,9 +41,10 @@ class SilicaTrend(Contract):
     minimum_length_m: float = Field(default=300.0, gt=0)
     minimum_elongation: float = Field(default=3.0, gt=1)
     #: How a part's length and width are measured (:func:`mineral_features.elongate_parts`):
-    #: ``cell_centres``, the method of record, or ``cell_areas``, an alternative the owner has
-    #: not approved, which gives a filled rectangle its own length at any grid spacing.
-    moments: Literal["cell_centres", "cell_areas"] = "cell_centres"
+    #: ``cell_areas``, which gives a filled rectangle its own length at any grid spacing (on
+    #: since the owner's decision of 15 December 2026, audit SAT-04), or ``cell_centres``, the
+    #: method before.
+    moments: Literal["cell_centres", "cell_areas"] = "cell_areas"
 
 
 def trend_limits(grid: Grid, trend: SilicaTrend, limits: Limits) -> tuple[Limits, float, float]:

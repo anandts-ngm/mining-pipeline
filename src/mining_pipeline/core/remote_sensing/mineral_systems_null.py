@@ -383,7 +383,7 @@ def trend_null(
     draws: int,
     seed: int,
     *,
-    moments: str = "cell_centres",
+    moments: str = "cell_areas",
 ) -> dict[str, Any]:
     """The number of elongate silica trends against the numbers drawn by surrogates of the
     silica map that keep how its anomalies cluster and lose their direction; ``moments`` is how

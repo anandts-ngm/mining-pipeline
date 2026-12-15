@@ -45,6 +45,7 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
+from mining_pipeline.core.processing_standard import operation_standard
 from mining_pipeline.core.remote_sensing.indicator_floor import (
     Floor,
     Noise,
@@ -295,20 +296,21 @@ class MineralSystemsSpec(Contract):
     minimum_valid_pixels: int = Field(default=100, ge=1)
     structures: list[Structure] = Field(default_factory=list)
     silica_trend: SilicaTrend = Field(default_factory=SilicaTrend)
-    #: The independent pixel the size gate counts (audit SAT-03): ``warp_spacing``, the method of
-    #: record, or ``local_footprint``, an alternative the owner has not approved
-    #: (:func:`mineral_inputs.footprint_support_m`).
-    pixel_support: Literal["warp_spacing", "local_footprint"] = "warp_spacing"
+    #: The independent pixel the size gate counts (audit SAT-03): ``local_footprint``
+    #: (:func:`mineral_inputs.footprint_support_m`; on since the owner's decision of
+    #: 15 December 2026) or ``warp_spacing``, the method before.
+    pixel_support: Literal["warp_spacing", "local_footprint"] = "local_footprint"
     #: Where an indicator that detects its group answers before the group's next indicator
     #: (audit SAT-05): ``area``, the method of record, wherever it observes once it detects
-    #: anything in the area, or ``site``, an alternative the owner has not approved, only within
-    #: ``site_radius_m`` of a cell it calls anomalous (``mineral_features.Combination``).
+    #: anything in the area, or ``site``, kept off by the owner's decision of 15 December 2026,
+    #: only within ``site_radius_m`` of a cell it calls anomalous
+    #: (``mineral_features.Combination``).
     indicator_priority: Literal["area", "site"] = "area"
     site_radius_m: float = Field(default=500.0, gt=0)
-    #: Which acquisitions a reading's response names at a cell (audit SAT-06): ``reading``, the
-    #: method of record, all of its dates', or ``cell``, an alternative the owner has not
-    #: approved, only those of the dates that see the cell (``mineral_features.Combination``).
-    acquisition_lineage: Literal["reading", "cell"] = "reading"
+    #: Which acquisitions a reading's response names at a cell (audit SAT-06): ``cell``, only
+    #: those of the dates that see the cell (on since the owner's decision of 15 December 2026),
+    #: or ``reading``, the method before, all of its dates' (``mineral_features.Combination``).
+    acquisition_lineage: Literal["reading", "cell"] = "cell"
     #: The cells a system's map, its chance test and the deposit evidence count as covered
     #: (audit SAT-02): ``any_group``, the method of record, wherever any of its groups is
     #: observed, or ``testable``, an alternative the owner has not approved, only where at least
@@ -327,19 +329,27 @@ class MineralSystemsSpec(Contract):
         )
 
     def alternatives(self) -> dict[str, Any]:
-        """The settings that differ from the method of record, which the summary records; empty
-        under the method of record."""
+        """The method settings that differ from the processing standard's, which the summary
+        records; empty under the standard's method. The radius is recorded with the site rule,
+        the only rule that reads it."""
 
-        found: dict[str, Any] = {}
-        if self.pixel_support != "warp_spacing":
-            found["pixel_support"] = self.pixel_support
-        if self.indicator_priority != "area":
-            found["indicator_priority"] = self.indicator_priority
+        standard = operation_standard("interpretation.mineral-systems")
+        found: dict[str, Any] = {
+            name: getattr(self, name)
+            for name in (
+                "pixel_support",
+                "indicator_priority",
+                "acquisition_lineage",
+                "system_coverage",
+            )
+            if getattr(self, name) != standard[name]
+        }
+        if self.indicator_priority == "site" and (
+            "indicator_priority" in found or self.site_radius_m != standard["site_radius_m"]
+        ):
             found["site_radius_m"] = self.site_radius_m
-        if self.acquisition_lineage != "reading":
-            found["acquisition_lineage"] = self.acquisition_lineage
-        if self.system_coverage != "any_group":
-            found["system_coverage"] = self.system_coverage
+        if self.silica_trend.moments != standard["silica_trend"]["moments"]:
+            found["silica_trend.moments"] = self.silica_trend.moments
         return found
 
 
@@ -1447,9 +1457,9 @@ def map_mineral_systems(
             "of zones tested together (Benjamini-Hochberg). "
             + ("" if trend_chance is None else f"{trend_chance['reading']} ")
             + (
-                "This mapping is a comparison: it reads settings the owner has not approved "
-                f"({', '.join(f'{k} {v}' for k, v in spec.alternatives().items())}), not the "
-                "method of record. "
+                "This mapping is a comparison: it reads settings other than the processing "
+                f"standard's ({', '.join(f'{k} {v}' for k, v in spec.alternatives().items())}), "
+                "not the method of record. "
                 if spec.alternatives()
                 else ""
             )

@@ -1,6 +1,7 @@
-"""The mineral-system mapping's alternatives to its method of record (audit SAT-02, SAT-03,
-SAT-05 and SAT-06), each off unless a specification turns it on: what each changes, and that the
-method of record is what runs by default."""
+"""The mineral-system mapping's settings of the audit of 13 December 2026 (SAT-02 to SAT-06):
+what each changes, and that the processing standard's method, as the owner's decision of
+15 December 2026 set it, is what runs by default; SAT-02's alternative, not yet decided, runs only
+where a specification turns it on."""
 
 from __future__ import annotations
 
@@ -21,30 +22,56 @@ from mining_pipeline.core.remote_sensing.mineral_features import (
     capacity_support,
     feature_support,
 )
+from mining_pipeline.core.remote_sensing.silica_trends import SilicaTrend
 from tests.helpers.rasters import write_raster
 from tests.test_mineral_systems import CELL, LIBRARY, SIZE, _area, _raster, _spec
 
 A, B = ACQUISITION + "A", ACQUISITION + "B"
 
 
-def test_the_method_of_record_runs_unless_a_specification_turns_an_alternative_on():
-    from mining_pipeline.core.processing_standard import operation_standard
+def test_the_standards_method_runs_unless_a_specification_says_otherwise():
+    """The owner's decision of 15 December 2026: the local footprint (SAT-03), the cells' areas
+    (SAT-04) and the cell lineage (SAT-06) on, the site rule (SAT-05) off. The code's defaults
+    are the standard's, so a mapping built without the standard reads the same method, and a
+    mapping that reads another records it as a comparison."""
+
+    from mining_pipeline.core.processing_standard import operation_standard, processing_standard
 
     spec = _spec()
     grid = mineral_inputs.area_grid(_area(), spec.epsg, spec.resolution_m)
-    assert spec.combination(grid) == Combination() and spec.alternatives() == {}
+    assert spec.combination(grid) == Combination() == Combination(None, True)
+    assert spec.alternatives() == {}
     standard = operation_standard("interpretation.mineral-systems")
-    for key in (
-        "pixel_support", "indicator_priority", "site_radius_m", "acquisition_lineage",
-        "system_coverage",
-    ):  # fmt: skip
+    decided = {
+        "pixel_support": "local_footprint",
+        "indicator_priority": "area",
+        "site_radius_m": 500.0,
+        "acquisition_lineage": "cell",
+    }
+    assert {key: standard[key] for key in decided} == decided
+    for key in (*decided, "system_coverage"):
         assert standard[key] == ms.MineralSystemsSpec.model_fields[key].default, key
-    site = _spec(indicator_priority="site", site_radius_m=150.0, acquisition_lineage="cell")
-    assert site.combination(grid) == Combination(150.0 / CELL, True)
+    assert standard["silica_trend"]["moments"] == SilicaTrend().moments == "cell_areas"
+    basis = processing_standard()["operations"]["interpretation.mineral-systems"]["basis"]
+    for key in (
+        "pixel_support",
+        "indicator_priority",
+        "acquisition_lineage",
+        "silica_trend.moments",
+    ):
+        assert "15 December 2026" in basis[key], key
+    site = _spec(indicator_priority="site", site_radius_m=150.0, acquisition_lineage="reading")
+    assert site.combination(grid) == Combination(150.0 / CELL, False)
     assert site.alternatives() == {
         "indicator_priority": "site",
         "site_radius_m": 150.0,
-        "acquisition_lineage": "cell",
+        "acquisition_lineage": "reading",
+    }
+    assert _spec(system_coverage="testable").alternatives() == {"system_coverage": "testable"}
+    before = _spec(pixel_support="warp_spacing", silica_trend={"moments": "cell_centres"})
+    assert before.alternatives() == {
+        "pixel_support": "warp_spacing",
+        "silica_trend.moments": "cell_centres",
     }
 
 
@@ -131,21 +158,21 @@ def test_the_size_gate_counts_the_coarsest_declared_support_only_when_asked(tmp_
             tmp_path / folder, read_vector=None,
         )  # fmt: skip
 
-    record = mapped("record")
-    assert record["systems"]["epithermal"]["candidates"] == 1
-    assert "method_alternatives" not in record
-    assert all("footprint_support_m" not in item for item in record["indicators"])
+    before = mapped("before", pixel_support="warp_spacing")
+    assert before["systems"]["epithermal"]["candidates"] == 1
+    assert before["method_alternatives"] == {"pixel_support": "warp_spacing"}
+    assert all("footprint_support_m" not in item for item in before["indicators"])
+    assert "not the method of record" in before["qualification"]
     monkeypatch.setattr(ms, "footprint_support_m", lambda path, contract, grid: 100.0)
-    footprint = mapped("footprint", pixel_support="local_footprint")
+    footprint = mapped("footprint")
     assert footprint["systems"]["epithermal"]["candidates"] == 0
-    assert footprint["method_alternatives"] == {"pixel_support": "local_footprint"}
+    assert "method_alternatives" not in footprint
     assert {item["footprint_support_m"] for item in footprint["indicators"]} == {100.0}
-    assert "not the method of record" in footprint["qualification"]
-    # The floors keep the method of record: the alternative changes the size gate alone.
-    for before, after in zip(record["indicators"], footprint["indicators"], strict=True):
-        assert (before["floor"], before["anomalous_cells"]) == (
-            after["floor"],
-            after["anomalous_cells"],
+    # The floors are the same under either pixel: the setting changes the size gate alone.
+    for warped, local in zip(before["indicators"], footprint["indicators"], strict=True):
+        assert (warped["floor"], warped["anomalous_cells"]) == (
+            local["floor"],
+            local["anomalous_cells"],
         )
 
 
@@ -292,7 +319,7 @@ def test_a_cell_two_dates_see_names_both_and_takes_the_coarser_pixel_only_there(
     by_cell = GroupMap.of(shape, [reading], Combination(cell_lineage=True))
     assert by_cell.pixel is not None and by_cell.pixel.ravel().tolist() == [30.0, 90.0, 90.0]
     assert by_cell.responses[("f1", A, B)].ravel().tolist() == [False, True, False]
-    whole = GroupMap.of(shape, [reading])
+    whole = GroupMap.of(shape, [reading], Combination(cell_lineage=False))
     assert whole.pixel is not None and whole.pixel.ravel().tolist() == [90.0, 90.0, 90.0]
     # A clipped scene: a date that sees no cell of the area is named nowhere.
     clipped = Reading(
