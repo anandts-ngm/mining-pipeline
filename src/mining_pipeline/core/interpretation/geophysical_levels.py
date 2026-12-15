@@ -34,7 +34,7 @@ from mining_pipeline.core.interpretation.proximity import (
     halo,
     high_ground,
     low_ground,
-    within,
+    within_cubes,
 )
 
 __all__ = [
@@ -84,20 +84,24 @@ def _under(cells: Cells, target: Target, mask: np.ndarray) -> np.ndarray:
 
 def _near(cells: Cells, target: Target, mask: np.ndarray, distance: float) -> np.ndarray:
     """The cells of ``mask`` within ``distance`` of the target. For a body, a model cell's centre
-    counts where it lies within ``distance`` plus half a cell of the centre of one of the body's
-    own cells, in three dimensions: a sphere about each centre, which is the distance to the
-    cell's cube along a face's normal and falls short of it off the cube's edges and corners
-    (by up to 0.37 of a cell). The distance to the cubes themselves is
-    ``proximity.within_cubes``, a method change not in use (audit finding GEO-06). An area's
-    cells are those within ``distance`` of its footprint in plan and of its depths below ground,
-    since an area is itself a slab that follows the ground."""
+    counts where it lies within ``distance`` of one of the body's own cubes, in three dimensions,
+    the distance measured to the cube itself (``proximity.within_cubes``), so a centre off a
+    cube's edge or corner counts as one off its face does. Until the owner's decision of
+    15 December 2026 a sphere of ``distance`` plus half a cell about each cube's centre stood for
+    it, which falls short of the cube off its edges and corners by up to 0.37 of a cell (audit
+    finding GEO-06). An area's cells are those within ``distance`` of its footprint in plan and
+    of its depths below ground, since an area is itself a slab that follows the ground."""
 
     if target.points is not None and cells.z is not None:
-        reach = distance + target.cell_m / 2.0
+        half = target.cell_m / 2.0
         selected = mask.copy()
-        selected[selected] = _within(target.footprint, cells.x[selected], cells.y[selected], reach)
-        selected[selected] = within(
-            cell_xyz(cells, selected), np.asarray(target.points, float), reach
+        # A centre within the distance of a cube lies within the distance plus the cube's
+        # half-diagonal of its centre in plan, so this cheap plan test drops none of them.
+        selected[selected] = _within(
+            target.footprint, cells.x[selected], cells.y[selected], distance + half * math.sqrt(3)
+        )
+        selected[selected] = within_cubes(
+            cell_xyz(cells, selected), np.asarray(target.points, float), half, distance
         )
         return selected
     in_depth = (cells.depth >= target.depth_from_m - distance) & (

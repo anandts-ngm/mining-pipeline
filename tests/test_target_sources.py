@@ -405,9 +405,10 @@ def test_the_magnetic_source_reads_its_halo_by_the_specifications_halo_ground():
     ],
 )
 def test_nearness_to_a_body_cell_by_its_centre_or_by_its_cube(point, box_distance):
-    """GEO-06: the rule of record counts a centre within ``distance`` plus half a cell of a body
-    cell's centre, a sphere exact along a face's normal and short of the cube's neighbourhood
-    off its edges and corners; ``within_cubes``, off by default, measures to the cube itself."""
+    """GEO-06: nearness to a body is measured to its cubes (``within_cubes``, the rule since the
+    owner's decision of 15 December 2026); the counterexample, a sphere of the distance plus
+    half a cell about a body cell's centre, is exact along a face's normal and short of the
+    cube's neighbourhood off its edges and corners."""
 
     from mining_pipeline.core.interpretation.proximity import within, within_cubes
 
@@ -431,6 +432,68 @@ def test_nearness_to_a_body_cell_by_its_centre_or_by_its_cube(point, box_distanc
         within_cubes(target, lattice, 12.5, box_distance),
         within_cubes(target + moved, lattice + moved, 12.5, box_distance),
     )
+
+
+def test_the_adjacent_levels_read_a_model_cell_near_a_body_by_the_distance_to_its_cubes():
+    """GEO-06: the deposit evidence's magnetic and IP adjacency (``geophysical_levels._near``)
+    counts a model cell whose centre lies within the distance of one of a body's cubes, so a
+    centre 95.5 m from a 25 m cube's edge is within 100 m, which the sphere about the cube's
+    centre missed, and one just beyond the distance is not."""
+
+    from shapely.geometry import box
+
+    from mining_pipeline.core.interpretation.evidence_inputs import Cells, Target
+    from mining_pipeline.core.interpretation.geophysical_levels import _near
+
+    centres = np.array([(80.0, 80.0, 0.0), (112.5, 0.0, 0.0), (112.6, 0.0, 0.0)])
+    cells = Cells(
+        "model",
+        "magnetic",
+        centres[:, 0],
+        centres[:, 1],
+        np.full(3, 50.0),
+        np.ones(3),
+        np.ones(3, bool),
+        z=centres[:, 2],
+        cell_m=25.0,
+    )
+    body = Target(
+        "body:B",
+        "body",
+        "B",
+        None,
+        box(-12.5, -12.5, 12.5, 12.5),
+        37.5,
+        62.5,
+        points=np.zeros((1, 3)),
+        cell_m=25.0,
+    )
+    near = _near(cells, body, np.ones(3, bool), 100.0)
+    assert near.tolist() == [True, True, False]
+    # The rule does not depend on where the lattice lies.
+    moved = Cells(
+        "model",
+        "magnetic",
+        centres[:, 0] + 1e5,
+        centres[:, 1] + 2e5,
+        np.full(3, 50.0),
+        np.ones(3),
+        np.ones(3, bool),
+        z=centres[:, 2] + 1e3,
+        cell_m=25.0,
+    )
+    shifted = Target(
+        "body:B",
+        "body",
+        "B",
+        None,
+        box(1e5 - 12.5, 2e5 - 12.5, 1e5 + 12.5, 2e5 + 12.5),
+        37.5,
+        62.5,
+        points=np.array([[1e5, 2e5, 1e3]]),
+        cell_m=25.0,
+    )
+    assert _near(moved, shifted, np.ones(3, bool), 100.0).tolist() == near.tolist()
 
 
 MAGNETIC_SPEC = {

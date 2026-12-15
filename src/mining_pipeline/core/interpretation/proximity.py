@@ -12,6 +12,8 @@ the drill calculation's low is at or below its level unless its ``targets.halo_g
 ``below``, the deposit evidence's. Distances are taken in elevation, never in depth below
 ground: under sloping ground two cells at one depth can lie far apart, and two cells at
 different depths side by side.
+A model cell near a body is one whose centre lies within the distance of one of the body's
+cubes, measured to the cube itself (:func:`within_cubes`).
 """
 
 from __future__ import annotations
@@ -47,14 +49,14 @@ def within_cubes(
     axes with half side ``half_side``, centred at ``centres`` (m, 3), the distance included and
     measured to the cube itself (``|max(|p - c| - h, 0)|``).
 
-    The rule of record for nearness to a body (``geophysical_levels._near``) instead counts a
-    point within ``distance_m`` plus half a cell of a cell's centre, a sphere about each centre:
-    exact along a face's normal, it falls short of the cube's neighbourhood off its edges and
-    corners by up to ``(sqrt(3) - 1)`` half sides (audit finding GEO-06). This is the exact
-    alternative, a method change off until the owner approves it. A cube holds the ball of
-    radius ``h`` about its centre and lies inside the ball of radius ``h * sqrt(3)``, so a point
-    whose nearest centre lies within ``distance_m + h`` is within, one farther than
-    ``distance_m + h * sqrt(3)`` from every centre is not, and only those between are measured.
+    It is the rule of nearness to a body (``geophysical_levels._near``) since the owner's
+    decision of 15 December 2026. A sphere of ``distance_m`` plus half a cell about each centre,
+    the rule before it, is exact along a face's normal but falls short of the cube's
+    neighbourhood off its edges and corners by up to ``(sqrt(3) - 1)`` half sides (audit finding
+    GEO-06). A cube holds the ball of radius ``h`` about its centre and lies inside the ball of
+    radius ``h * sqrt(3)``, so a point whose nearest centre lies within ``distance_m + h`` is
+    within, one farther than ``distance_m + h * sqrt(3)`` from every centre is not, and only
+    those between are measured.
     """
 
     points = np.asarray(points, dtype=float).reshape(-1, 3)
