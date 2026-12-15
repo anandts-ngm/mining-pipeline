@@ -39,7 +39,7 @@ from mining_pipeline.core.interpretation.target_model import (
 from mining_pipeline.core.interpretation.volume_stack import BeliefLayer, VoxelGrid
 
 if TYPE_CHECKING:
-    from mining_pipeline.core.interpretation.target_sources import GridMember
+    from mining_pipeline.core.interpretation.target_sources import GridMember, HaloGround
 
 __all__ = [
     "ABSENCE_BASIS",
@@ -642,7 +642,9 @@ def _silent(name: str, label: str, count: int) -> SourceModel:
     )
 
 
-def _ip_source(spec: dict[str, Any], ip: dict[str, Any], grid: VoxelGrid) -> SourceModel:
+def _ip_source(
+    spec: dict[str, Any], ip: dict[str, Any], grid: VoxelGrid, halo: HaloGround
+) -> SourceModel:
     """The IP source from its members (``ip``: ``members`` and, where both inversions are read,
     ``member_weights``) under ``targets.sources.ip`` (``spec``).
 
@@ -653,8 +655,9 @@ def _ip_source(spec: dict[str, Any], ip: dict[str, Any], grid: VoxelGrid) -> Sou
     reading's (where its share is above zero) mark each member's cells at or below
     ``adjacent.low_percentile`` within ``adjacent.distance_m`` of a cell at or above
     ``adjacent.high_percentile``, read as the direct reading reads a rank, and its members weigh
-    as the direct reading's do; and the not-chargeable reading (where its share is above zero)
-    commits nothing anywhere.
+    as the direct reading's do, high and low ground taken by ``halo`` (``targets.halo_ground``,
+    :class:`~target_sources.HaloGround`); and the not-chargeable reading (where its share is
+    above zero) commits nothing anywhere.
     """
 
     from mining_pipeline.core.interpretation.target_sources import (
@@ -699,6 +702,7 @@ def _ip_source(spec: dict[str, Any], ip: dict[str, Any], grid: VoxelGrid) -> Sou
                 distance_m=float(adjacent["distance_m"]),
                 ranked=True,
                 label="adjacent",
+                rule=halo,
             )
             for member in members
         ]
@@ -729,11 +733,12 @@ def _ip_source(spec: dict[str, Any], ip: dict[str, Any], grid: VoxelGrid) -> Sou
 
 
 def _magnetic_source(
-    spec: dict[str, Any], members: list[GridMember], grid: VoxelGrid
+    spec: dict[str, Any], members: list[GridMember], grid: VoxelGrid, halo: HaloGround
 ) -> SourceModel:
     """The magnetic source from its scalar and vector members under ``targets.sources.
     magnetics`` (``spec``): the readings of :data:`MAGNETIC_HYPOTHESES`, each a group of
-    options with its share of ``hypothesis_prior``."""
+    options with its share of ``hypothesis_prior``, the halo's high and low ground taken by
+    ``halo`` (``targets.halo_ground``)."""
 
     from mining_pipeline.core.interpretation.target_sources import (
         geophysical_source,
@@ -758,11 +763,12 @@ def _magnetic_source(
             high_percentile=float(halo_spec["high_percentile"]),
             low_percentile=float(halo_spec["low_percentile"]),
             distance_m=float(halo_spec["distance_m"]),
+            rule=halo,
         )
         for member in members
     ]
     # A halo option reads the magnetic model its halo was drawn from, where low is favourable.
-    halo = indicator_source(
+    beside = indicator_source(
         "magnetics",
         halos,
         reliability=float(spec["reliability"]),
@@ -771,7 +777,7 @@ def _magnetic_source(
     prior = magnetic_hypothesis_prior(spec["hypothesis_prior"])
     parts = [
         (direct, prior["direct"], MAGNETIC_GROUPS["direct"]),
-        (halo, prior["halo"], MAGNETIC_GROUPS["halo"]),
+        (beside, prior["halo"], MAGNETIC_GROUPS["halo"]),
     ]
     # Left out at a zero prior, so a specification that declares no such reading builds
     # exactly the source it built before the reading existed.
@@ -794,9 +800,12 @@ def fixed_sources(
     geophysics: dict[str, Any],
     surface: dict[str, Any],
     satellite: dict[str, Any] | None = None,
+    halo: HaloGround | None = None,
 ) -> list[SourceModel]:
     """IP, magnetics, surface screening and satellite mineral systems: the sources no hold-out
-    fold changes.
+    fold changes. ``halo`` is the specification's ``targets.halo_ground``, by which the magnetic
+    halo and the IP's adjacent reading take their high and low ground (the method of record
+    where none is given).
 
     ``satellite`` holds the per-column ``support`` read for a ``targets.sources.satellite``
     block (``engine.workflows.drill_targeting.satellite_evidence``); without the block there is
@@ -804,19 +813,21 @@ def fixed_sources(
     """
 
     from mining_pipeline.core.interpretation.target_sources import (
+        HaloGround,
         satellite_source,
         surface_source,
     )
 
+    halo = HaloGround() if halo is None else halo
     sources = []
     if geophysics["ip"]["members"]:
         # An area no IP line crosses has no member, and declares no IP source to read here.
-        sources.append(_ip_source(sources_spec["ip"], geophysics["ip"], grid))
+        sources.append(_ip_source(sources_spec["ip"], geophysics["ip"], grid, halo))
     magnetic_members = [
         m for kind in ("scalar", "mvi") for m in geophysics["magnetics"]["members"][kind]
     ]
     if magnetic_members:
-        sources.append(_magnetic_source(sources_spec["magnetics"], magnetic_members, grid))
+        sources.append(_magnetic_source(sources_spec["magnetics"], magnetic_members, grid, halo))
     estimated = surface["results"]
     if estimated:
         surface_spec = sources_spec["surface"]

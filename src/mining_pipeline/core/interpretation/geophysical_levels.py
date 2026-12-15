@@ -30,7 +30,12 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     inside_footprint,
     unobserved,
 )
-from mining_pipeline.core.interpretation.proximity import halo, within
+from mining_pipeline.core.interpretation.proximity import (
+    halo,
+    high_ground,
+    low_ground,
+    within,
+)
 
 __all__ = [
     "MagneticBackground",
@@ -689,9 +694,9 @@ def magnetic_background(
     direct_from = level(cuts["direct_from_percentile"])
     halo_high = level(cuts["halo_high_percentile"])
     halo_below = level(cuts["halo_below_percentile"])
-    high = keep & (cells.value >= direct_from) & (cells.value > halo_below)
-    beside = keep & (cells.value >= halo_high) & (cells.value > halo_below)
-    low = keep & (cells.value < halo_below)
+    high = high_ground(cells.value, keep, direct_from, halo_below)
+    beside = high_ground(cells.value, keep, halo_high, halo_below)
+    low = low_ground(cells.value, keep, halo_below)
     found = halo(cell_xyz(cells), beside, low, cuts["halo_within_m"])
     return MagneticBackground(
         direct_from, halo_high, halo_below, high, found, int(keep.sum()), weight

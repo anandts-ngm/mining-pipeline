@@ -254,6 +254,147 @@ def test_a_distant_high_at_another_elevation_makes_no_halo_and_high_and_low_neve
             ).any()
 
 
+def test_the_halo_low_is_the_deposit_evidences_strict_low_only_with_halo_ground_below():
+    """DRL-04: the drill calculation's low is at or below its level, the method of record, and
+    with ``targets.halo_ground.low`` ``below`` the deposit evidence's own, strictly below; the
+    two differ only at cells lying exactly at the level."""
+
+    from mining_pipeline.core.interpretation.geophysical_levels import magnetic_background
+    from mining_pipeline.core.interpretation.proximity import low_ground
+    from mining_pipeline.core.interpretation.target_sources import HaloGround
+
+    # A quarter of the ground at -1, half at 0 (the median, the low level), a high block at 5.
+    values = np.where(np.indices(GRID.shape)[0] < 3, -1.0, 0.0)
+    values[4:6, 4:6, 4:6] = 5.0
+    member = GridMember("mag", values.ravel(), np.ones(GRID.count, bool))
+
+    def found(rule):
+        return halo_values(
+            member, GRID, high_percentile=99.0, low_percentile=50.0, distance_m=25.0, rule=rule
+        ).values.reshape(GRID.shape)
+
+    inclusive, strict = found(HaloGround()), found(HaloGround(low="below"))
+    assert np.percentile(values, 50) == 0.0
+    # Cells at the level, beside the high, leave the halo; cells below it stay.
+    assert inclusive[3, 4, 4] == 1.0 and strict[3, 4, 4] == 0.0
+    assert inclusive[2, 4, 4] == strict[2, 4, 4] == 1.0
+    assert (strict <= inclusive).all() and strict.sum() < inclusive.sum()
+    # One definition for one purpose: the deposit evidence's low is the strict one.
+    keep = np.ones(GRID.count, bool)
+    assert np.array_equal(low_ground(values.ravel(), keep, 0.0), values.ravel() < 0.0)
+    assert np.array_equal(
+        low_ground(values.ravel(), keep, 0.0, inclusive=True), values.ravel() <= 0.0
+    )
+    # The deposit evidence, at the same levels and distance, marks the strict halo cell for cell.
+    from mining_pipeline.core.interpretation.evidence_inputs import Cells
+    from mining_pipeline.core.interpretation.target_model import cell_centres
+
+    x, y, z = cell_centres(GRID).T
+    cells = Cells("mag", "magnetic", x, y, 100.0 - z, values.ravel(), keep, z=z, cell_m=10.0)
+    cuts = {
+        "direct_from_percentile": 99.0,
+        "halo_high_percentile": 99.0,
+        "halo_below_percentile": 50.0,
+        "halo_within_m": 25.0,
+    }
+    deposit = magnetic_background(cells, cuts).halo
+    assert np.array_equal(deposit, strict.ravel().astype(bool))
+    assert not np.array_equal(deposit, inclusive.ravel().astype(bool))
+    # Continuous values hold no cell at the level, and the two lows agree.
+    smooth = np.random.default_rng(3).random(GRID.shape)
+    smooth[4:6, 4:6, 4:6] = 2.0
+    member = GridMember("mag", smooth.ravel(), np.ones(GRID.count, bool))
+    assert np.array_equal(found(HaloGround()), found(HaloGround(low="below")))
+    with pytest.raises(ValueError, match="halo_ground.low is one of"):
+        HaloGround(low="under")
+
+
+def test_a_floored_high_seeds_a_halo_only_where_its_member_reads_it():
+    """DRL-04: with ``targets.halo_ground.floored_high`` a high must be a cell its member reads
+    (``GridMember.positive``: at or above its physical floor and standing out), as a direct
+    target must; a high under the floor seeds no halo, and the setting needs members held to
+    their floors."""
+
+    from mining_pipeline.core.interpretation.target_sources import HaloGround
+
+    values = np.zeros(GRID.shape)
+    values[1:3, 1:3, 1:3] = 0.002  # a weak high, under the member's floor of 0.005 SI
+    values[6:8, 6:8, 6:8] = 0.02  # a strong high, above it
+    floor = np.full(GRID.count, 0.005)
+    member = GridMember(
+        "mag",
+        values.ravel(),
+        np.ones(GRID.count, bool),
+        least=floor,
+        positive=values.ravel() >= floor,
+    )
+
+    def found(rule):
+        return halo_values(
+            member, GRID, high_percentile=97.0, low_percentile=50.0, distance_m=15.0, rule=rule
+        ).values.reshape(GRID.shape)
+
+    plain, floored = found(HaloGround()), found(HaloGround(floored_high=True))
+    assert plain[0, 1, 1] == 1.0 and floored[0, 1, 1] == 0.0
+    assert plain[5, 6, 6] == floored[5, 6, 6] == 1.0
+    assert (floored <= plain).all()
+    unheld = GridMember("mag", values.ravel(), np.ones(GRID.count, bool))
+    with pytest.raises(ValueError, match="not held to a physical floor"):
+        halo_values(
+            unheld,
+            GRID,
+            high_percentile=97.0,
+            low_percentile=50.0,
+            distance_m=15.0,
+            rule=HaloGround(floored_high=True),
+        )
+    with pytest.raises(ValueError, match="geophysics.physical_floor is off"):
+        HaloGround.read({"floored_high": True}, floored=False)
+    # The calculation refuses it before the hours of geology, not at the targets.
+    from mining_pipeline.engine.workflows.drill_calculation import check_halo_ground
+
+    with pytest.raises(ValueError, match="geophysics.physical_floor is off"):
+        check_halo_ground({"targets": {"halo_ground": {"floored_high": True}}, "geophysics": {}})
+    check_halo_ground(
+        {
+            "targets": {"halo_ground": {"floored_high": True}},
+            "geophysics": {"physical_floor": True},
+        }
+    )
+    assert HaloGround.read(None, floored=False) == HaloGround()
+    assert HaloGround.read({"low": "below", "floored_high": True}, floored=True) == HaloGround(
+        low="below", floored_high=True
+    )
+
+
+def test_the_magnetic_source_reads_its_halo_by_the_specifications_halo_ground():
+    from mining_pipeline.core.interpretation.evidence_sources import fixed_sources
+    from mining_pipeline.core.interpretation.target_sources import HaloGround
+
+    values = np.where(np.indices(GRID.shape)[0] < 3, -1.0, 0.0)
+    values[4:6, 4:6, 4:6] = 5.0
+    member = GridMember("scalar", values.ravel(), np.ones(GRID.count, bool))
+    prior = {"direct": 0.0, "halo": 1.0, "non_magnetic": 0.0}
+
+    def halo_cells(halo):
+        (source,) = fixed_sources(
+            {"ip": {}, "magnetics": {**MAGNETIC_SPEC, "hypothesis_prior": prior}},
+            GRID,
+            depth=np.ones(GRID.count),
+            geophysics={
+                "ip": {"members": []},
+                "magnetics": {"members": {"scalar": [member], "mvi": []}},
+            },
+            surface={"results": {}},
+            halo=halo,
+        )
+        groups = np.asarray(source.option_groups)
+        (option,) = np.flatnonzero(groups == "magnetite-destructive halo")
+        return int((source.layer(int(option)).target > 0).sum())
+
+    assert halo_cells(None) == halo_cells(HaloGround()) > halo_cells(HaloGround(low="below"))
+
+
 @pytest.mark.parametrize(
     ("point", "box_distance"),
     [

@@ -7,8 +7,9 @@ methodology, never chosen here, so a ranking can always be traced back to stated
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 
@@ -25,8 +26,10 @@ from mining_pipeline.core.interpretation.volume_stack import (
 )
 
 __all__ = [
+    "HALO_LOWS",
     "CrushZone",
     "GridMember",
+    "HaloGround",
     "depth_below_ground",
     "downhole_source",
     "geophysical_source",
@@ -359,6 +362,45 @@ def indicator_source(
     )
 
 
+#: The drill calculation's low ground beside a high (``targets.halo_ground.low``): at or below
+#: its level, the method of record, or strictly below it, the deposit evidence's
+#: (``proximity.low_ground``).
+HALO_LOWS = ("at_or_below", "below")
+
+
+@dataclass(frozen=True)
+class HaloGround:
+    """How the drill calculation takes the high and the low ground of a halo or adjacent reading
+    (``targets.halo_ground``, audit DRL-04; both off in the processing standard until the owner
+    approves them): ``low`` one of :data:`HALO_LOWS`, and ``floored_high`` whether a high must
+    also be a cell its member reads (``GridMember.positive``: at or above the member's physical
+    floor and standing out of its background), which needs the members held to their floors
+    (``geophysics.physical_floor``)."""
+
+    low: str = "at_or_below"
+    floored_high: bool = False
+
+    def __post_init__(self) -> None:
+        if self.low not in HALO_LOWS:
+            raise ValueError(f"targets.halo_ground.low is one of {HALO_LOWS}, not {self.low!r}")
+        if not isinstance(self.floored_high, bool):
+            raise ValueError("targets.halo_ground.floored_high must be true or false")
+
+    @classmethod
+    def read(cls, block: Mapping[str, Any] | None, *, floored: bool) -> HaloGround:
+        """The specification's ``targets.halo_ground`` (``block``), the method of record where it
+        sets none; ``floored`` is its ``geophysics.physical_floor``, without which no member has
+        a floor for a high to reach."""
+
+        found = cls(**dict(block or {}))
+        if found.floored_high and not floored:
+            raise ValueError(
+                "targets.halo_ground.floored_high holds a halo's high to its member's physical "
+                "floor, but geophysics.physical_floor is off, so no member carries one"
+            )
+        return found
+
+
 def halo_values(
     member: GridMember,
     grid: VoxelGrid,
@@ -368,6 +410,7 @@ def halo_values(
     distance_m: float,
     ranked: bool = False,
     label: str = "halo",
+    rule: HaloGround = HaloGround(),
 ) -> GridMember:
     """A competing reading of the same model: low values lying close to high ones.
 
@@ -376,7 +419,7 @@ def halo_values(
     hypothesis for such a low, not what the model shows); for the IP's reading beside the
     target, ground that is not chargeable within ``distance_m`` of
     chargeable ground. High is at or above the member's ``high_percentile``-th percentile and
-    low at or below its ``low_percentile``-th, each taken as :func:`geophysical_source` takes a
+    low at or below its ``low_percentile``-th (strictly below it with ``rule.low`` ``below``), each taken as :func:`geophysical_source` takes a
     threshold: the rank q/100 itself for a ``ranked`` member, so every line is judged by its own
     percentile. The result, labelled ``<member>:<label>``, is an indicator (1 favourable, 0 not)
     on the member's own support, read by :func:`indicator_source`, with the member's own
@@ -385,23 +428,29 @@ def halo_values(
     the deposit evidence's own rule (``proximity.halo``), in three dimensions.
 
     A high cell stands above the low level as well as at or above its own, as the deposit
-    evidence's high does (``geophysical_levels.magnetic_background``), so high and low ground
-    never share a cell. A model without contrast, whose two percentiles coincide on a plateau,
-    has no high and no halo; without this every cell of it was a high lying at no distance from
-    itself (audit DRL-04).
+    evidence's high does (``proximity.high_ground``), so high and low ground never share a cell.
+    A model without contrast, whose two percentiles coincide on a plateau, has no high and no
+    halo; without this every cell of it was a high lying at no distance from itself (audit
+    DRL-04). ``rule`` (:class:`HaloGround`) says whether the low is strictly below its level,
+    as the deposit evidence's is, and whether a high must be a cell the member reads.
     """
 
-    from mining_pipeline.core.interpretation.proximity import halo
+    from mining_pipeline.core.interpretation.proximity import halo, high_ground, low_ground
 
     values = np.asarray(member.values, float)
     supported = np.asarray(member.supported, bool) & np.isfinite(values)
     low_level = _level(values, supported, low_percentile, ranked=ranked)
-    high = (
-        supported
-        & (values >= _level(values, supported, high_percentile, ranked=ranked))
-        & (values > low_level)
+    high = high_ground(
+        values, supported, _level(values, supported, high_percentile, ranked=ranked), low_level
     )
-    low = supported & (values <= low_level)
+    if rule.floored_high:
+        if member.positive is None:
+            raise ValueError(
+                f"{member.label} is not held to a physical floor, so a high cannot be required "
+                "to reach it"
+            )
+        high &= np.asarray(member.positive, bool)
+    low = low_ground(values, supported, low_level, inclusive=rule.low == "at_or_below")
     indicator = halo(cell_centres(grid), high, low, distance_m).astype(float)
     return GridMember(f"{member.label}:{label}", indicator, supported, weight=member.weight)
 

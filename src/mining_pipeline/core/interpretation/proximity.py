@@ -7,15 +7,18 @@ mapped alteration, assays) can show; a magnetite-destructive shell is one hypoth
 deposit evidence (``geophysical_levels.magnetic_background``) and the drill calculation
 (``target_sources.halo_values``) both mark it, by this one rule (:func:`halo`): a low cell is
 halo ground where the centre of a high cell lies within the distance of its own centre, the
-distance included. Distances are taken in elevation, never in depth below ground: under sloping
-ground two cells at one depth can lie far apart, and two cells at different depths side by side.
+distance included. Both take high and low ground by :func:`high_ground` and :func:`low_ground`;
+the drill calculation's low is at or below its level unless its ``targets.halo_ground.low`` is
+``below``, the deposit evidence's. Distances are taken in elevation, never in depth below
+ground: under sloping ground two cells at one depth can lie far apart, and two cells at
+different depths side by side.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["halo", "within", "within_cubes"]
+__all__ = ["halo", "high_ground", "low_ground", "within", "within_cubes"]
 
 #: How far past a distance a centre may lie and still count as within it: a lattice puts centres
 #: at exact multiples of its cell, which floating point need not reproduce exactly.
@@ -75,6 +78,28 @@ def within_cubes(
         gap = np.maximum(np.abs(centres[near] - points[index]) - half, 0.0)
         found[index] = bool((np.einsum("ij,ij->i", gap, gap) <= reach * reach).any())
     return found
+
+
+def high_ground(values: np.ndarray, keep: np.ndarray, level: float, low_level: float) -> np.ndarray:
+    """The cells of ``keep`` that are high ground beside which a halo may lie: at or above
+    ``level`` and above ``low_level``, so high and low ground never share a cell and a model
+    without contrast, whose two levels coincide on a plateau, has no high ground (audit DRL-04).
+    """
+
+    values = np.asarray(values, dtype=float)
+    return np.asarray(keep, dtype=bool) & (values >= level) & (values > low_level)
+
+
+def low_ground(
+    values: np.ndarray, keep: np.ndarray, level: float, *, inclusive: bool = False
+) -> np.ndarray:
+    """The cells of ``keep`` that are low ground: strictly below ``level``, the deposit
+    evidence's definition (``geophysical_levels.magnetic_background``), or at or below it with
+    ``inclusive``, the drill calculation's method of record (``target_sources.HaloGround``)."""
+
+    values = np.asarray(values, dtype=float)
+    low = values <= level if inclusive else values < level
+    return np.asarray(keep, dtype=bool) & low
 
 
 def halo(points: np.ndarray, high: np.ndarray, low: np.ndarray, distance_m: float) -> np.ndarray:

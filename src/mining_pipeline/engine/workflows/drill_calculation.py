@@ -61,6 +61,19 @@ from mining_pipeline.strict_json import write_json
 __all__ = ["execute"]
 
 
+def check_halo_ground(spec: dict[str, Any]) -> None:
+    """Refuse a ``targets.halo_ground`` the calculation could not apply, before the hours of
+    geology rather than at the targets (``target_sources.HaloGround.read``)."""
+
+    from mining_pipeline.core.interpretation.geophysical_members import physical_floor_reading
+    from mining_pipeline.core.interpretation.target_sources import HaloGround
+
+    HaloGround.read(
+        spec.get("targets", {}).get("halo_ground"),
+        floored=physical_floor_reading(spec.get("geophysics")),
+    )
+
+
 def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from=None):
     """Run the asked ``stages`` of the specification at ``spec_path`` into ``output``.
 
@@ -90,6 +103,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from
     # The deposit-type link reads two finished runs; one it cannot resolve is refused here,
     # before the hours of geology rather than after them.
     deposit_type_link(ctx)
+    check_halo_ground(spec)
     check_body_source(ctx)
     check_backtest(spec)
     if "designs" in wanted:

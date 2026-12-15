@@ -502,7 +502,7 @@ def shared_evidence(
         measured_masses,
         outcome_intervals,
     )
-    from mining_pipeline.core.interpretation.target_sources import depth_below_ground
+    from mining_pipeline.core.interpretation.target_sources import HaloGround, depth_below_ground
 
     assert ctx.grid is not None and ctx.ground is not None
     spec = ctx.spec["targets"]
@@ -528,6 +528,9 @@ def shared_evidence(
         geophysics=geophysics,
         surface=surface,
         satellite=satellite,
+        halo=HaloGround.read(
+            spec.get("halo_ground"), floored=bool(geophysics.get("physical_floor", False))
+        ),
     )
     if sources_spec.get("modelled_structure") is not None:
         fixed += modelled_structure(ctx, holes, geology)
