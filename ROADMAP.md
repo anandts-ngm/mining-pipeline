@@ -76,4 +76,4 @@ One source, in English and Mongolian, covers the terms the 3-D view and the pack
 
 Finished weeks move here, one line per item, with the commit or run that closed it.
 
-- The incomplete sealed run `nu-scene-fixes-20261212-r1`: left marked incomplete (the owner, 15 December 2026).
+- The incomplete sealed run `nu-scene-fixes-20261212-r1`: deleted as superseded by `nu-scene-views-20261214-r1` with `runs prune` (the owner's instruction of 15 December 2026 to delete what is superseded).
