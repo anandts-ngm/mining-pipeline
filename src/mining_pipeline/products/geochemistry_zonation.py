@@ -712,9 +712,16 @@ def _summary_sheet(run: ZonationRun, project: str):
         "as the range, left out (Roberts et al. 2017). Both are diagnostics given the surface's "
         "own fit, its transform and variogram fitted on every sample, the withheld ones "
         "included, so neither validates the map on new ground. A range marked ≥ reaches the longest lag read, so it is a lower limit. "
-        "A population's proximity index averages its signed quantities whose skill reaches the "
-        "run's declared minimum, the best mapped first and no two sharing an element, where it "
-        "has enough of them.",
+        "A population's proximity index averages its signed quantities whose "
+        + (
+            "held-out skill (the surfaces table's held_out_skill: each block as wide as the "
+            "range held out, the transform and variogram fitted on the other blocks alone, "
+            "scored where that map would draw) "
+            if _held_out_gate(run)
+            else "skill "
+        )
+        + "reaches the run's declared minimum, the best mapped first and no two sharing an "
+        "element, where it has enough of them.",
     ]
     if len(holes):
         notes.append(
@@ -723,6 +730,16 @@ def _summary_sheet(run: ZonationRun, project: str):
         )
     map_sheets.wrapped(figure, notes, x=0.04, y=bottom - 0.03, width=210, bottom=0.06, size=7.0)
     return figure
+
+
+def _held_out_gate(run: ZonationRun) -> bool:
+    """Whether the run admitted surfaces to its proximity indices by their held-out skill
+    (``zonation.SKILL_GATES``); a run that names no gate used the leave-one-out skill."""
+
+    return any(
+        (population.summary.get("proximity_index") or {}).get("gate") == "spatial_folds"
+        for population in run.populations
+    )
 
 
 def _number(value, digits: int) -> str:
@@ -758,6 +775,11 @@ def _surface_rows(run: ZonationRun) -> pd.DataFrame:
                 "range_open": bool(facts.get("variogram", {}).get("range_reaches_longest_lag")),
                 "skill": facts.get("cross_validation", {}).get("skill"),
                 "blocked_skill": (facts.get("blocked_cross_validation") or {}).get("skill"),
+                **(
+                    {"held_out_skill": facts["spatial_fold_validation"].get("skill")}
+                    if "spatial_fold_validation" in facts
+                    else {}
+                ),
                 "in_index": population.id in indexed
                 and surface.quantity.name in population.index_quantities,
                 "informed_cells": facts.get("informed_cells"),

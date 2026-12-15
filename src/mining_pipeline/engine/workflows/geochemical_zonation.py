@@ -120,6 +120,8 @@ class GridSpec(_Contract):
     vector_step_cells: int = Field(default=4, ge=1)
     minimum_index_quantities: int = Field(default=2, ge=1)
     minimum_index_skill: float = Field(default=0.1, ge=0, lt=1)
+    index_skill_gate: Literal["conditional", "spatial_folds"] = "conditional"
+    minimum_fold_samples: int = Field(default=30, ge=1)
     basis: str = ""
 
     def longest_lag(self, spacing_m: float, extent_m: float) -> tuple[float, str]:
@@ -155,6 +157,8 @@ class GridSpec(_Contract):
             else self.declustering_spacing_factor * spacing_m,
             declustering_placement=self.declustering_placement,
             vector_step_cells=self.vector_step_cells,
+            skill_gate=self.index_skill_gate,
+            minimum_fold_samples=self.minimum_fold_samples,
         )
 
 
@@ -455,6 +459,7 @@ def _surface_population(
         surfaces,
         minimum_quantities=spec.grid.minimum_index_quantities,
         minimum_skill=spec.grid.minimum_index_skill,
+        gate=spec.grid.index_skill_gate,
     )
     index, count, contributors = found.index, found.count, found.quantities
     vectors = {
@@ -505,6 +510,13 @@ def _surface_population(
                 "quantities": list(contributors),
                 "minimum_quantities": spec.grid.minimum_index_quantities,
                 "minimum_skill": spec.grid.minimum_index_skill,
+                # The gate of record, the leave-one-out skill, goes unnamed, as runs made
+                # before the held-out gate was built record it.
+                **(
+                    {"gate": spec.grid.index_skill_gate}
+                    if spec.grid.index_skill_gate != "conditional"
+                    else {}
+                ),
                 "mapped_cells": int(np.isfinite(index).sum()) if contributors else 0,
                 "left_out": found.left_out,
                 "basis": "mean of the mapped quantities' kriged normal scores, each signed so "

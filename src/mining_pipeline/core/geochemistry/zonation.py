@@ -44,7 +44,7 @@ display summary of declared readings, not a probability or a measured distance t
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -57,6 +57,7 @@ from mining_pipeline.core.geostatistics import (
     CovarianceModel,
     DeclusteringPlacement,
     Kind,
+    NormalScore,
     censored_indicator,
     cross_validate,
     declustering_phase_record,
@@ -82,12 +83,23 @@ __all__ = [
     "proximal_vector",
     "proximity_index",
     "quantity_bounds",
+    "spatial_fold_validation",
     "state_counts",
     "vector_lattice",
 ]
 
 #: States a quantity's value can be in at a sample, as :func:`quantity_bounds` reports them.
 STATES = ("measured", "lower", "upper", "indeterminate", "absent")
+#: Which skill admits a surface to the proximity index (:func:`proximity_index`).
+#: ``conditional``, the gate of record: the leave-one-out skill, a diagnostic given the surface's
+#: own fit (:data:`CONDITIONAL_SKILL`). ``spatial_folds``: the skill on samples held out a block
+#: at a time with the transform and variogram fitted on the other blocks alone, predicted by the
+#: map's own simple kriging and scored only where the training samples' map would draw
+#: (:func:`spatial_fold_validation`).
+SKILL_GATES = ("conditional", "spatial_folds")
+SkillGate = Literal["conditional", "spatial_folds"]
+#: The standard normal quantile of the P90, the half-width of the map's P10-P90 band in scores.
+_P90_SCORE = 1.2815515655446004
 
 
 @dataclass(frozen=True)
@@ -165,6 +177,8 @@ class SurfaceSettings:
     declustering_cell_m: float | None = None
     declustering_placement: DeclusteringPlacement = "origin"
     vector_step_cells: int = 4
+    skill_gate: SkillGate = "conditional"
+    minimum_fold_samples: int = 30
 
     def __post_init__(self) -> None:
         if not (self.cell_m > 0 and self.reach_m > 0 and self.lag_m > 0):
@@ -177,6 +191,8 @@ class SurfaceSettings:
             raise ValueError("minimum counts and the vector step must be positive")
         if self.declustering_placement not in DECLUSTERING_PLACEMENTS:
             raise ValueError(f"unknown declustering placement {self.declustering_placement!r}")
+        if self.skill_gate not in SKILL_GATES or self.minimum_fold_samples < 1:
+            raise ValueError("the skill gate is conditional or spatial_folds, on held-out samples")
 
 
 @dataclass
@@ -484,9 +500,26 @@ def _blocked_record(xy, values, model: CovarianceModel, variogram: dict) -> dict
     return record
 
 
-def _normal_score_surface(
-    points, located, lower, upper, measured, quantity, settings, xs, ys, summary
-) -> Surface:
+@dataclass(frozen=True)
+class _ScoreFit:
+    """A population's normal-score transform and its samples' scores, as the map fits them:
+    ``usable`` marks the samples that enter the kriging, ``scores`` and ``censor_variance`` are
+    theirs, in that order."""
+
+    transform: NormalScore
+    below_limit: np.ndarray
+    counted: np.ndarray
+    usable: np.ndarray
+    scores: np.ndarray
+    censor_variance: np.ndarray
+    transform_of: Callable[[np.ndarray], NormalScore]
+
+
+def _score_fit(points, located, lower, upper, measured, settings: SurfaceSettings) -> _ScoreFit:
+    """The transform of the samples ``located`` marks, the ones ``measured`` marks being their
+    measured values, and every usable sample's score on it: one fit for the map and for each
+    training fold of :func:`spatial_fold_validation`, so a fold is fitted as the map is."""
+
     # A result bounded above alone lies below a limit (an element below detection, or a ratio
     # whose numerator is). One bounded below alone is open upwards, which the reverse
     # Kaplan-Meier estimate cannot place, so it enters as its interval on the others' transform.
@@ -511,6 +544,15 @@ def _normal_score_surface(
     usable = located & (np.isfinite(lower) | np.isfinite(upper))
     low = np.where(np.isfinite(lower), lower, 0.0)
     scores, censor_variance = transform.interval(low[usable], upper[usable])
+    return _ScoreFit(transform, below_limit, counted, usable, scores, censor_variance, transform_of)
+
+
+def _normal_score_surface(
+    points, located, lower, upper, measured, quantity, settings, xs, ys, summary
+) -> Surface:
+    fit = _score_fit(points, located, lower, upper, measured, settings)
+    transform, below_limit, usable = fit.transform, fit.below_limit, fit.usable
+    scores, censor_variance = fit.scores, fit.censor_variance
     xy = points[usable]
     is_measured = measured[usable]
     experimental, model, failure = _fit(xy[is_measured], scores[is_measured], settings, total=1.0)
@@ -525,9 +567,9 @@ def _normal_score_surface(
         "maximum": float(lower[measured].max()),
         "declustered_median": float(transform.back(np.asarray(0.0))),
         "declustering_phase": declustering_phase_record(
-            points[counted],
+            points[fit.counted],
             settings.declustering_cell_m,
-            transform_of,
+            fit.transform_of,
             lower[measured],
             placement=settings.declustering_placement,
         ),
@@ -570,6 +612,16 @@ def _normal_score_surface(
     blocked.pop("cross_validation", None)
     if "mean_squared_error" in blocked:
         blocked["skill"] = 1.0 - blocked["mean_squared_error"] / variance
+    if settings.skill_gate == "spatial_folds":
+        folds, _ = spatial_fold_validation(
+            points, located, lower, upper, measured, settings, block_m=variogram["range_m"]
+        )
+        if variogram.get("range_reaches_longest_lag"):
+            folds["basis"] += (
+                "; the range reaches the longest lag read and is a lower limit, so the "
+                "autocorrelation may reach past a block"
+            )
+        summary["spatial_fold_validation"] = folds
     summary.update(
         status="mapped",
         method="normal-score simple kriging",
@@ -689,41 +741,58 @@ class ProximityIndex:
 
 
 def proximity_index(
-    surfaces: Sequence[Surface], *, minimum_quantities: int = 2, minimum_skill: float = 0.0
+    surfaces: Sequence[Surface],
+    *,
+    minimum_quantities: int = 2,
+    minimum_skill: float = 0.0,
+    gate: SkillGate = "conditional",
 ) -> ProximityIndex:
     """Mean signed score of independent mapped quantities that declare a proximal side, per cell.
 
     Each normal-score surface's kriged score is multiplied by its quantity's sign, so positive
     reads proximal by every declared reading alike, and averaged over the quantities mapped at a
-    cell. A surface whose leave-one-out skill (the share of a withheld sample's score variance
-    the kriging explains, a diagnostic given the surface's own fit, :data:`CONDITIONAL_SKILL`)
-    is below ``minimum_skill`` is left out: it is mostly nugget, and its
-    highs and lows would steer the index with noise. Of the rest, the best mapped is taken
-    first and each further one only where it shares no element with those taken: two ratios
-    with an element in common (Cu/Zn and Zn/Pb) are correlated through it whatever the ground
-    holds, Pearson's spurious correlation of ratios (1897; Chayes 1971; Aitchison 1986), so
-    their mean counts that element twice and follows the ratio of the other two (Nudengiin
-    Khar's index of Cu/Zn and Zn/Pb followed log(Cu/Pb) at a Spearman correlation of 0.96).
-    Cells where fewer than ``minimum_quantities`` contribute are blank.
+    cell. A surface whose skill is below ``minimum_skill`` is left out: it is mostly nugget, and
+    its highs and lows would steer the index with noise. The ``gate`` (:data:`SKILL_GATES`) says
+    which skill: the leave-one-out skill (the share of a withheld sample's score variance the
+    kriging explains, a diagnostic given the surface's own fit, :data:`CONDITIONAL_SKILL`), or
+    the skill on held-out blocks of :func:`spatial_fold_validation`, which leaves out, untested,
+    a surface with too few held-out samples where its training maps draw. Of the rest, the best
+    mapped is taken first and each further one only where it shares no element with those
+    taken: two ratios with an element in common (Cu/Zn and Zn/Pb) are correlated through it
+    whatever the ground holds, Pearson's spurious correlation of ratios (1897; Chayes 1971;
+    Aitchison 1986), so their mean counts that element twice and follows the ratio of the
+    other two (Nudengiin Khar's index of Cu/Zn and Zn/Pb followed log(Cu/Pb) at a Spearman
+    correlation of 0.96). Cells where fewer than ``minimum_quantities`` contribute are blank.
     """
 
+    if gate not in SKILL_GATES:
+        raise ValueError(f"unknown skill gate {gate!r}")
     left_out: dict[str, str] = {}
+    skills: dict[str, float] = {}
     candidates = []
     for surface in surfaces:
         if not (surface.method == "normal_score" and surface.mapped and surface.quantity.sign):
             continue
-        skill = surface.summary.get("cross_validation", {}).get("skill", 0.0)
+        name = surface.quantity.name
+        if gate == "spatial_folds":
+            folds = surface.summary.get("spatial_fold_validation") or {}
+            skill = folds.get("skill")
+            if skill is None:
+                left_out[name] = (
+                    f"held-out skill untested: {folds.get('reason', 'no spatial folds recorded')}"
+                )
+                continue
+            words = f"held-out skill {skill:.2f} (training-only fits, held-out blocks)"
+        else:
+            skill = surface.summary.get("cross_validation", {}).get("skill", 0.0)
+            words = f"leave-one-out skill {skill:.2f} (given its own fit)"
+        skills[name] = float(skill)
         if skill >= minimum_skill:
             candidates.append(surface)
         else:
-            left_out[surface.quantity.name] = (
-                f"leave-one-out skill {skill:.2f} (given its own fit), below the index's "
-                f"{minimum_skill:g}"
-            )
+            left_out[name] = f"{words}, below the index's {minimum_skill:g}"
     chosen: list[Surface] = []
-    for surface in sorted(
-        candidates, key=lambda s: -s.summary.get("cross_validation", {}).get("skill", 0.0)
-    ):
+    for surface in sorted(candidates, key=lambda s: -skills[s.quantity.name]):
         shared = [
             taken.quantity
             for taken in chosen
@@ -760,18 +829,150 @@ def blocked_cross_validation(
     :func:`~mining_pipeline.core.geostatistics.cross_validate`)."""
 
     points = np.asarray(xy, dtype=float)
-    cells = np.floor((points - points.min(axis=0)) / block_m).astype(int)
-    _, groups = np.unique(cells, axis=0, return_inverse=True)
+    groups = _blocks(points, block_m)
     blocks = int(groups.max()) + 1 if len(groups) else 0
     if blocks < 2:
         return None
-    cv = cross_validate(points, np.asarray(values, dtype=float), model, groups=groups.ravel())
+    cv = cross_validate(points, np.asarray(values, dtype=float), model, groups=groups)
     return {
         "block_m": float(block_m),
         "blocks": blocks,
         "mean_squared_error": float(np.mean(cv.error**2)),
         "cross_validation": cv,
     }
+
+
+def _blocks(points: np.ndarray, block_m: float) -> np.ndarray:
+    """Each point's square block of side ``block_m``, the blocks anchored at the points' least
+    easting and northing."""
+
+    cells = np.floor((points - points.min(axis=0)) / block_m).astype(int)
+    _, groups = np.unique(cells, axis=0, return_inverse=True)
+    return groups.ravel()
+
+
+#: What :func:`spatial_fold_validation` measures, as its record says it.
+FOLD_SKILL = (
+    "each block of samples, as wide as the variogram's range fitted on every sample (Roberts "
+    "et al. 2017), held out in turn; the transform, its declustering and the variogram fitted "
+    "on the other blocks alone, and each held-out measured sample predicted by the map's simple "
+    "kriging of zero mean and scored only where that training map would draw it (within the "
+    "reach of a training sample and at most the informed relative variance); skill is one less "
+    "the squared errors over the squared held-out scores, the share the map explains beyond the "
+    "training distribution's centre it returns where it knows nothing. Only the fold geometry "
+    "reads every sample. The skill that admits a surface is not then an unbiased measure of "
+    "the admitted index: data that chose a surface cannot validate it"
+)
+
+
+def spatial_fold_validation(
+    points, located, lower, upper, measured, settings: SurfaceSettings, *, block_m: float
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """The map's skill on ground its samples did not fit (audit finding STAT-01), and each
+    held-out sample's prediction.
+
+    The located samples are cut into square blocks of side ``block_m`` (:func:`_blocks`), and
+    each block is held out in turn: the transform, its declustering and the variogram are
+    fitted on the samples of the other blocks alone (:func:`_score_fit`, as the map fits them),
+    and every measured sample of the block is predicted by the map's estimator, simple kriging
+    of zero mean with each bound's interval variance. A held-out sample counts only where the
+    training map would draw it, within ``reach_m`` of a training sample and at most the
+    ``informed_relative_variance``; the rest are uncovered, as are those of a block whose
+    training samples support no transform or variogram. With fewer than
+    ``minimum_fold_samples`` covered the skill is not tested. Calibration: the standardised
+    errors (the error over the predicted spread of a new sample, kriging and nugget variance
+    together) and the share of covered samples inside the map's P10-P90 band, 0.8 where the
+    spread is right. Returns the record and the per-sample table (``sample``, ``block``,
+    ``covered``, ``observed``, ``predicted``, ``spread``), observed and predicted in each fold's
+    own scores."""
+
+    points = np.asarray(points, dtype=float)
+    groups = np.full(len(points), -1)
+    groups[located] = _blocks(points[located], block_m)
+    blocks = int(groups.max()) + 1
+    rows: list[dict[str, Any]] = []
+    fitted = 0
+    for block in range(blocks):
+        held = measured & (groups == block)
+        train = located & (groups != block)
+        trained = measured & train
+        if not held.any():
+            continue
+        prediction = None
+        if trained.sum() >= settings.minimum_measured and len(np.unique(lower[trained])) >= 2:
+            fit = _score_fit(points, train, lower, upper, trained, settings)
+            xy = points[fit.usable]
+            is_measured = trained[fit.usable]
+            _, model, _ = _fit(xy[is_measured], fit.scores[is_measured], settings, total=1.0)
+            if model is not None:
+                fitted += 1
+                targets = points[held]
+                result = krige(
+                    xy,
+                    fit.scores,
+                    targets,
+                    model,
+                    ordinary=False,
+                    mean=0.0,
+                    error_variance=fit.censor_variance,
+                    batch=4000,
+                )
+                covered = _reach(xy, targets, settings.reach_m) & (
+                    result.relative_variance <= settings.informed_relative_variance
+                )
+                prediction = (
+                    covered,
+                    fit.transform.forward(lower[held]),
+                    result.estimate,
+                    np.sqrt(result.variance + model.nugget),
+                )
+        for position, sample in enumerate(np.flatnonzero(held)):
+            row = {"sample": int(sample), "block": block, "covered": False}
+            if prediction is not None:
+                covered, observed, predicted, spread = prediction
+                row.update(
+                    covered=bool(covered[position]),
+                    observed=float(observed[position]),
+                    predicted=float(predicted[position]),
+                    spread=float(spread[position]),
+                )
+            rows.append(row)
+    table = pd.DataFrame(
+        rows, columns=["sample", "block", "covered", "observed", "predicted", "spread"]
+    )
+    scored = table[table.covered]
+    record: dict[str, Any] = {
+        "basis": FOLD_SKILL,
+        "block_m": float(block_m),
+        "blocks": blocks,
+        "folds_fitted": fitted,
+        "held_out": len(table),
+        "covered": len(scored),
+        "coverage": len(scored) / len(table) if len(table) else None,
+        "blocks_scored": int(scored.block.nunique()),
+        "minimum_held_out": settings.minimum_fold_samples,
+    }
+    if len(scored) < settings.minimum_fold_samples:
+        record.update(
+            status="untested",
+            skill=None,
+            reason=f"{len(scored)} held-out samples lie where their training map draws, fewer "
+            f"than {settings.minimum_fold_samples}",
+        )
+        return record, table
+    observed = scored.observed.to_numpy(float)
+    error = observed - scored.predicted.to_numpy(float)
+    standardised = error / scored.spread.to_numpy(float)
+    square = float(np.sum(observed**2))
+    record.update(
+        status="tested",
+        skill=1.0 - float(np.sum(error**2)) / square if square > 0 else None,
+        mean_squared_error=float(np.mean(error**2)),
+        standardised_error_mean=float(np.mean(standardised)),
+        standardised_error_mean_square=float(np.mean(standardised**2)),
+        p10_p90_coverage=float(np.mean(np.abs(standardised) <= _P90_SCORE)),
+    )
+    return record, table
 
 
 def _gradients(field_values: np.ndarray, xs: np.ndarray, ys: np.ndarray):

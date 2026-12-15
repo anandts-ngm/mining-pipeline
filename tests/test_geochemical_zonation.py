@@ -27,6 +27,7 @@ from mining_pipeline.products import color_ramps
 from tests.helpers.zonation import soil_campaign, vanta_export, zonation_spec
 
 CU_ZN = zonation.Quantity("Cu_Zn", numerator="Cu", denominator="Zn", proximal="high")
+CU = zonation.Quantity("Cu", element="Cu", proximal="high")
 
 
 def _wide(values: dict[str, list[float]], censored: dict[str, list[bool]] | None = None):
@@ -258,6 +259,154 @@ def test_the_proximity_index_takes_no_two_ratios_sharing_an_element():
         minimum_quantities=2,
     )
     assert alone.quantities == ("Zn_Pb",) and np.isnan(alone.index).all()
+
+
+def _smooth_samples(seed=2, size=16, spacing=50.0):
+    rng = np.random.default_rng(seed)
+    xs, ys = np.meshgrid(np.arange(size) * spacing, np.arange(size) * spacing)
+    xy = np.column_stack([xs.ravel(), ys.ravel()])
+    field = np.sin(xy[:, 0] / 160.0) + np.cos(xy[:, 1] / 210.0)
+    cu = 40.0 * np.exp(0.8 * field + 0.1 * rng.standard_normal(len(xy)))
+    return xy, cu
+
+
+def _fold_arrays(xy, cu):
+    bounds = zonation.quantity_bounds(_wide({"Cu": list(cu)}), CU)
+    lower = bounds["lower"].to_numpy(float)
+    upper = bounds["upper"].to_numpy(float)
+    located = np.isfinite(xy).all(axis=1)
+    measured = located & bounds["state"].eq("measured").to_numpy()
+    return located, lower, upper, measured
+
+
+FOLD_SETTINGS = zonation.SurfaceSettings(
+    cell_m=25.0, reach_m=75.0, lag_m=50.0, max_lag_m=600.0, skill_gate="spatial_folds"
+)
+
+
+def test_a_held_out_block_is_predicted_from_fits_of_the_other_blocks_alone():
+    """STAT-01's gate: each block's samples are predicted with the transform and variogram
+    fitted on the other blocks alone, by the map's simple kriging, so changing every value of a
+    block leaves its predictions as they were and changes only what they are scored against."""
+
+    xy, cu = _smooth_samples()
+    located, lower, upper, measured = _fold_arrays(xy, cu)
+    record, table = zonation.spatial_fold_validation(
+        xy, located, lower, upper, measured, FOLD_SETTINGS, block_m=200.0
+    )
+    assert record["status"] == "tested" and record["blocks"] == 16
+    assert record["held_out"] == len(xy) and 0 < record["covered"] < len(xy)
+    # A smooth field mapped where its training samples reach explains most of what it holds.
+    assert record["skill"] > 0.5
+    assert 0.5 < record["p10_p90_coverage"] <= 1.0
+    assert record["basis"] == zonation.FOLD_SKILL
+
+    block = int(table.block.iloc[0])
+    inside = table.loc[table.block == block, "sample"].to_numpy()
+    changed = cu.copy()
+    changed[inside] *= 10.0
+    located2, lower2, upper2, measured2 = _fold_arrays(xy, changed)
+    _, again = zonation.spatial_fold_validation(
+        xy, located2, lower2, upper2, measured2, FOLD_SETTINGS, block_m=200.0
+    )
+    before, after = table[table.block == block], again[again.block == block]
+    assert np.array_equal(before.predicted.to_numpy(), after.predicted.to_numpy())
+    assert np.array_equal(before.covered.to_numpy(), after.covered.to_numpy())
+    assert (after.observed.to_numpy() > before.observed.to_numpy()).all()
+
+    # The prediction is the map's estimator: simple kriging of zero mean on the training fit.
+    from mining_pipeline.core.geostatistics import krige
+
+    train = located & ~np.isin(np.arange(len(xy)), inside)
+    fit = zonation._score_fit(xy, train, lower, upper, measured & train, FOLD_SETTINGS)
+    is_measured = (measured & train)[fit.usable]
+    _, model, _ = zonation._fit(
+        xy[fit.usable][is_measured], fit.scores[is_measured], FOLD_SETTINGS, total=1.0
+    )
+    assert model is not None
+    simple = krige(xy[fit.usable], fit.scores, xy[inside], model, ordinary=False, mean=0.0)
+    assert np.allclose(before.predicted.to_numpy(), simple.estimate, rtol=0.0, atol=1e-12)
+    ordinary = krige(xy[fit.usable], fit.scores, xy[inside], model)
+    assert not np.allclose(before.predicted.to_numpy(), ordinary.estimate, atol=1e-6)
+
+
+def test_a_held_out_skill_is_untested_where_no_training_map_reaches_its_samples():
+    xy, cu = _smooth_samples()
+    located, lower, upper, measured = _fold_arrays(xy, cu)
+    # Uniform readings support no transform in any fold: nothing is covered.
+    flat_located, flat_lower, flat_upper, flat_measured = _fold_arrays(xy, np.full(len(xy), 40.0))
+    record, table = zonation.spatial_fold_validation(
+        xy, flat_located, flat_lower, flat_upper, flat_measured, FOLD_SETTINGS, block_m=200.0
+    )
+    assert record["status"] == "untested" and record["skill"] is None
+    assert record["folds_fitted"] == 0 and record["covered"] == 0 and not table.covered.any()
+    # A reach shorter than the station spacing leaves every held-out sample beyond its
+    # training map, however good the fit.
+    short = replace(FOLD_SETTINGS, reach_m=10.0)
+    record, _ = zonation.spatial_fold_validation(
+        xy, located, lower, upper, measured, short, block_m=200.0
+    )
+    assert record["folds_fitted"] == record["blocks"] and record["covered"] == 0
+    assert record["status"] == "untested" and "0 held-out samples" in record["reason"]
+
+
+def test_the_held_out_gate_admits_and_ranks_surfaces_by_their_held_out_skill():
+    scores = np.array([[1.0, 2.0]])
+
+    def gated(name, conditional, held_out):
+        surface = _surface(name, 1, scores, conditional)
+        surface.summary["spatial_fold_validation"] = (
+            {"skill": held_out, "status": "tested"}
+            if held_out is not None
+            else {"skill": None, "status": "untested", "reason": "12 held-out samples lie "
+                  "where their training map draws, fewer than 30"}
+        )  # fmt: skip
+        return surface
+
+    surfaces = [
+        gated("Cu_Zn", 0.40, 0.05),
+        gated("Zn_Pb", 0.20, 0.30),
+        gated("Mo_Ag", 0.30, None),
+        gated("Au_As", 0.15, 0.12),
+    ]
+    conditional = zonation.proximity_index(surfaces, minimum_skill=0.1)
+    assert conditional.quantities == ("Cu_Zn", "Mo_Ag", "Au_As")
+    folds = zonation.proximity_index(surfaces, minimum_skill=0.1, gate="spatial_folds")
+    assert folds.quantities == ("Zn_Pb", "Au_As")
+    assert folds.left_out["Cu_Zn"].startswith("held-out skill 0.05")
+    assert folds.left_out["Mo_Ag"].startswith("held-out skill untested: 12 held-out")
+    # A run made before the gate was built records no held-out skill: under the new gate its
+    # surfaces are untested, never admitted on their leave-one-out skill.
+    old = zonation.proximity_index(
+        [_surface("Cu_Zn", 1, scores, 0.4)], minimum_skill=0.1, gate="spatial_folds"
+    )
+    assert old.quantities == () and "no spatial folds recorded" in old.left_out["Cu_Zn"]
+    with pytest.raises(ValueError, match="skill gate"):
+        zonation.proximity_index(surfaces, gate="blocked")  # ty: ignore[invalid-argument-type]
+
+
+def test_the_held_out_gate_changes_no_map_and_is_off_by_default():
+    xy, cu = _smooth_samples()
+    bounds = zonation.quantity_bounds(_wide({"Cu": list(cu)}), CU)
+    off = replace(FOLD_SETTINGS, skill_gate="conditional")
+    xs, ys = zonation.grid_axes(xy, off)
+    plain = zonation.map_quantity(xy, bounds, CU, off, xs, ys)
+    gated = zonation.map_quantity(xy, bounds, CU, FOLD_SETTINGS, xs, ys)
+    assert "spatial_fold_validation" not in plain.summary
+    assert gated.summary["spatial_fold_validation"]["status"] == "tested"
+    for name, layer in plain.layers.items():
+        assert np.array_equal(layer, gated.layers[name], equal_nan=True)
+    assert {k: v for k, v in gated.summary.items() if k != "spatial_fold_validation"} == (
+        plain.summary
+    )
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    grid = operation_standard("interpretation.geochemical-zonation")["grid"]
+    assert grid["index_skill_gate"] == "conditional"
+    assert grid["declustering_placement"] == "origin"
+    assert workflow.GridSpec().settings(100.0, 3000.0).skill_gate == "conditional"
+    with pytest.raises(ValueError, match="skill gate"):
+        replace(FOLD_SETTINGS, skill_gate="blocked")
 
 
 def test_a_blocked_cross_validation_leaves_out_every_neighbour_within_the_range():
@@ -924,6 +1073,35 @@ def test_the_affinity_of_each_screened_hole_is_counted_on_its_own():
     from mining_pipeline.products.zonation_sheets import affinity_by_hole
 
     assert affinity_by_hole({"by_hole": holes}) == ["A Cu-Mo 2 of 3 (1)", "B Sn-W 1 of 1 (1)"]
+
+
+def test_a_run_under_the_held_out_gate_records_it_and_its_package_says_so(tmp_path):
+    from mining_pipeline.products import geochemistry_zonation as section
+    from tests.helpers.zonation import zonation_run, zonation_spec
+
+    spec = zonation_spec()
+    folder = zonation_run(
+        tmp_path,
+        grid={**spec["grid"], "index_skill_gate": "spatial_folds", "minimum_fold_samples": 5},
+        standard_exceptions={
+            **spec["standard_exceptions"],
+            "grid.index_skill_gate": "the held-out gate under test",
+            "grid.minimum_fold_samples": "the test grid holds few samples",
+        },
+    )
+    summary = json.loads((folder / "T_Geochemical_Zonation_Summary.json").read_text("utf-8"))
+    (population,) = summary["surface"]
+    assert population["proximity_index"]["gate"] == "spatial_folds"
+    for record in population["quantities"].values():
+        assert record["spatial_fold_validation"]["basis"].startswith(zonation.FOLD_SKILL)
+    run = section.read_zonation_run(folder)
+    assert section._held_out_gate(run)
+    rows = section._surface_rows(run)
+    assert "held_out_skill" in rows.columns
+    # A run of record names no gate, and its tables gain no column.
+    plain = section.read_zonation_run(zonation_run(tmp_path / "plain"))
+    assert not section._held_out_gate(plain)
+    assert "held_out_skill" not in section._surface_rows(plain).columns
 
 
 def test_a_zonation_run_reads_back_as_it_mapped_its_surfaces(tmp_path):
