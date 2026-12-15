@@ -16,7 +16,7 @@ catalogue row summed over the group's levels (:class:`target_model.DepositTypes`
 source's own group shares are the types' mixture of these rows, the options are drawn as often
 over all realisations as without the link; what changes is that they now go with a type.
 
-Where the link's economics is on (``economics``, the processing standard's default), a
+Where the link's economics is on (``economics``, whose default the processing standard lays), a
 realisation of a deposit type also holds a deposit of its type with the type's chance of
 holding one at the linked target, at the value run's base rate of record (the deposit-value
 run's ``existence_given_type_<rate>``), drawn from the draws of the
@@ -137,8 +137,8 @@ class DepositTypeLink(Contract):
     run that valued it, ``target`` the area or body whose relative weights are the prior over
     types, ``include_barren`` whether the barren model is one of the types (left out, every
     realisation is a deposit type and the prior is the weights over the deposit models), and
-    ``sources`` the linked sources by name. ``economics`` (``on``, the processing standard's
-    default, or ``off``) says whether the realisations also hold the value run's deposits, from
+    ``sources`` the linked sources by name. ``economics`` (``on`` or ``off``, the processing
+    standard laying the default) says whether the realisations also hold the value run's deposits, from
     which the drill calculation values its holes and draws an economic contingent plan; with
     ``off`` the value run is named but not read, and the calculation is geological alone.
     ``rejuvenation`` says when the types are renewed after the holes falsify the leading ones;

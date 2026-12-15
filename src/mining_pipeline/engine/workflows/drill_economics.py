@@ -74,14 +74,13 @@ def economic_layer(ctx: Context, link, model, targets: dict[str, Any]) -> Econom
     if link is None:
         return None
     mode = str(link.block.economics)
+    # Either value can be the standard's default; a specification that differs from it names
+    # its reason under standard_exceptions, so the record says where the value came from.
+    reason = (ctx.spec.get("standard_exceptions") or {}).get(SWITCH)
+    why = reason or "the processing standard's default where a deposit-type link is declared"
     if mode == "off":
-        reason = (ctx.spec.get("standard_exceptions") or {}).get(SWITCH)
-        why = reason or f"the specification declares {SWITCH} off"
         return EconomicLayer(None, {"mode": "off", "why": why})
-    record: dict[str, Any] = {
-        "mode": "on",
-        "why": "the processing standard's default where a deposit-type link is declared",
-    }
+    record: dict[str, Any] = {"mode": "on", "why": why}
     if model.deposit_type is None:
         return EconomicLayer(None, {**record, "values": None, "why_no_values": "no deposit type"})
     from mining_pipeline.products.deposit_value import read_results

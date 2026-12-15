@@ -586,22 +586,19 @@ def test_the_processing_standard_turns_economics_on_where_a_link_is_declared():
         return standard_specification("drilling.calculate", {"targets": targets, **document})
 
     link = {"hypotheses": "licence.json"}
-    assert laid({"deposit_types": link})["targets"]["deposit_types"]["economics"] == "on"
+    # Off by the owner's decision of 15 December 2026 ("turn off economics for now").
+    assert laid({"deposit_types": link})["targets"]["deposit_types"]["economics"] == "off"
     assert laid({"deposit_types": None})["targets"]["deposit_types"] is None
     assert "deposit_types" not in laid({})["targets"]
     with pytest.raises(ValueError, match="restates"):
-        laid({"deposit_types": {**link, "economics": "on"}})
-    with pytest.raises(ValueError, match="standard_exceptions"):
         laid({"deposit_types": {**link, "economics": "off"}})
-    reason = "test: the owner reviews the geology alone first"
-    spec = laid(
-        {"deposit_types": {**link, "economics": "off"}},
-        standard_exceptions={"targets.deposit_types.economics": reason},
-    )
+    with pytest.raises(ValueError, match="standard_exceptions"):
+        laid({"deposit_types": {**link, "economics": "on"}})
+    spec = laid({"deposit_types": link})
     off = SimpleNamespace(block=SimpleNamespace(economics="off"))
     layer = economic_layer(SimpleNamespace(spec=spec), off, None, {})  # ty: ignore[invalid-argument-type]
     assert layer is not None and layer.reward is None
-    assert layer.record == {"mode": "off", "why": reason}
+    assert layer.record["mode"] == "off" and "processing standard" in layer.record["why"]
     assert economic_layer(SimpleNamespace(spec=spec), None, None, {}) is None  # ty: ignore[invalid-argument-type]
 
 
