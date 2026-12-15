@@ -392,8 +392,10 @@ class CampaignSettings:
     #: wherever the survey lies; ``main_field`` keeps those within
     #: ``walking_field_range_half_width_nt`` of the IGRF-14 main field at the survey's middle,
     #: inside the GSM-19's operating range, so a survey where the main field is below 40,000 nT
-    #: keeps its readings. ``main_field`` changes which readings a survey keeps and awaits the
-    #: owner's approval (audit of 13cc647d, MAG-05), so it is off by default.
+    #: keeps its readings. ``main_field`` changes which readings a survey keeps (audit of
+    #: 13cc647d, MAG-05); the owner's decision of 15 December 2026 kept it off, because it
+    #: changes no current survey's readings (Mongolia lies mid-window) and its half-width has no
+    #: better basis than the fixed window's.
     walking_field_range: str = "fixed"
     #: Judgement: the method of record's window reaches 20,000 nT either side of its middle.
     walking_field_range_half_width_nt: float = 20_000.0

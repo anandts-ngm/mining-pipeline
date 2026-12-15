@@ -178,7 +178,9 @@ class RadiometricSettings(BaseModel):
     #: percent of the readings' mean. None, the method of record, fails a block only where the
     #: terrain fit is shown worse, so an unresolved difference passes. A margin passes a block
     #: only where the 90% interval's upper end lies below it; it is a scientific setting that
-    #: needs its basis and the owner's approval before a specification names one.
+    #: needs its basis and the owner's approval before a specification names one. The owner's
+    #: decision of 15 December 2026 kept it unset (audit RAD-03): no margin has a basis, and each
+    #: block already records an unresolved difference as ``unresolved``.
     inversion_non_inferiority_margin_pct: float | None = Field(default=None, gt=0)
     #: Posterior probing: cells of one probe lie this many cells apart in both directions, and
     #: this many cells are also solved exactly to measure the probing error. On a synthetic
