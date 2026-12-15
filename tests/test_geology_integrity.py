@@ -13,6 +13,7 @@ from shapely.geometry import Point, box
 
 from mining_pipeline.core.geology import chronostratigraphy as chrono
 from mining_pipeline.core.geology import geological_model as gm
+from mining_pipeline.core.geology.cover_thickness import CoverModel, cover_model
 from mining_pipeline.engine.workflows import geological_mapping
 
 
@@ -34,7 +35,7 @@ def _cover(logs):
             for i, (x, y, depth) in enumerate(logs)
         ]
     )
-    return gm.cover_model([unit], polygons, summary)
+    return cover_model([unit], polygons, summary, gm.ModelSettings())
 
 
 def test_conflicting_colocated_cover_logs_remain_explicit_without_a_false_exact_fit():
@@ -72,7 +73,7 @@ def test_ill_conditioned_cover_keeps_observations_and_abstains_from_its_influenc
 
 
 def test_single_log_covariance_has_an_independent_analytical_oracle():
-    cover = gm.CoverModel((), np.array([[0.0, 0.0, 20.0]]), gm.ModelSettings())
+    cover = CoverModel((), np.array([[0.0, 0.0, 20.0]]), gm.ModelSettings())
     # Wendland C2 at half the radius is (1/2)^4 * (4/2 + 1) = 3/16.
     np.testing.assert_allclose(cover.thickness_at([0.0, 150.0, 300.0], [0.0] * 3), [20, 3.75, 0])
 

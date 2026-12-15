@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.geology import geological_model as gm
+from mining_pipeline.core.geology.cover_thickness import bracket_states, cover_model
 
 EPSG = 32649
 BLOCK = (600_000.0, 5_000_000.0, 601_200.0, 5_001_200.0)
@@ -240,7 +241,7 @@ def test_one_hole_pulls_the_cover_continuously_back_to_the_baseline():
 
     settings = gm.ModelSettings()
     units, polygons, summary, xx, yy, centre = _cover_case([(0.0, 0.0, 5.0)])
-    cover = gm.cover_model(units, polygons, summary, settings)
+    cover = cover_model(units, polygons, summary, settings)
     thickness = cover.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
     row = thickness[xx.shape[0] // 2]
     radius = np.abs(xx[xx.shape[0] // 2] - centre[0])
@@ -257,7 +258,7 @@ def test_several_holes_are_each_honoured_without_going_negative():
     settings = gm.ModelSettings()
     pins = [(0.0, 0.0, 2.0), (120.0, 0.0, 20.0), (0.0, 150.0, 0.0), (-90.0, -60.0, 8.0)]
     units, polygons, summary, xx, yy, centre = _cover_case(pins)
-    cover = gm.cover_model(units, polygons, summary, settings)
+    cover = cover_model(units, polygons, summary, settings)
     thickness = cover.thickness_at(xx.ravel(), yy.ravel()).reshape(xx.shape)
     for dx, dy, logged in pins:
         iy = int(np.argmin(np.abs(yy[:, 0] - (centre[1] + dy))))
@@ -273,7 +274,7 @@ def test_the_held_out_cover_at_a_hole_does_not_use_that_hole():
 
     settings = gm.ModelSettings()
     units, polygons, summary, xx, yy, _centre = _cover_case([(0.0, 0.0, 4.0), (900.0, 0.0, 30.0)])
-    cover = gm.cover_model(units, polygons, summary, settings)
+    cover = cover_model(units, polygons, summary, settings)
     with_holes = cover.thickness_at(summary["easting"], summary["northing"])
     held_out = cover.held_out_at_pins()
     np.testing.assert_allclose(with_holes, [4.0, 30.0])
@@ -939,7 +940,9 @@ def test_only_a_log_continuous_to_its_first_rock_pins_the_cover():
     polygons = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
         {"code": ["Q"]}, geometry=[box(598_000, 4_998_000, 605_000, 5_002_000)], crs=f"EPSG:{EPSG}"
     )
-    cover = gm.cover_model((_cover_unit(),), polygons, summaries.assign(ground_m=900.0))
+    cover = cover_model(
+        (_cover_unit(),), polygons, summaries.assign(ground_m=900.0), gm.ModelSettings()
+    )
     states = {row["hole_id"]: row["state"] for row in cover.observations}
     assert states["EXPOSED"] == states["COVERED"] == "accepted"
     assert {states[h] for h in ("UNLOGGED", "UNREAD", "GAP")} == {"withheld_bracketed_contact"}
@@ -1002,6 +1005,119 @@ def test_an_inclined_hole_pins_the_cover_where_it_meets_the_contact():
     )
     assert summaries.loc[0, "cover_thickness_m"] == pytest.approx(20.0)
     assert "vertical assumed" in summaries.loc[0, "trajectory_basis"]
+
+
+def _known_cover(brackets: str, logs):
+    """A flat cover 30 m thick under ground at 900 m, mapped as a cover unit whose assumed
+    thickness is 15 m, and its model from ``logs`` (hole, east offset, intervals) of vertical
+    holes 0.5 km apart along one line, read under ``brackets``."""
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    holes = [
+        {"hole_id": h, "label": h, "easting": 600_000.0 + dx, "northing": 5_000_000.0}
+        | {"azimuth_deg": 0.0, "dip_deg": 90.0}
+        for h, dx, _ in logs
+    ]
+    intervals = [(h, *interval) for h, _, rows in logs for interval in rows]
+    settings = gm.ModelSettings(cover_brackets=brackets)
+    _rows, summary = gm.drill_constraints(
+        [_cover_unit()], _Logs(holes, intervals), lambda e, n: np.full(len(np.asarray(e)), 900.0),
+        brackets=brackets,
+    )  # fmt: skip
+    polygons = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"code": ["Q"]}, geometry=[box(598_000, 4_998_000, 605_000, 5_002_000)], crs=f"EPSG:{EPSG}"
+    )
+    model = cover_model((_cover_unit(),), polygons, summary, settings)
+    return model, {h: 600_000.0 + dx for h, dx, _ in logs}
+
+
+#: Two holes that place the 30 m base, one beside a hole whose log ends in cover at 25 m (a
+#: least thickness 150 m from a pin), and apart from them a log ending in cover at 25 m, one
+#: reaching its rock through 22-38 m it could not read, and one starting at 35 m in rock.
+_TRUE_COVER_M = 30.0
+_LOGS = (
+    ("PIN-A", 0.0, [(0.0, 30.0, _COVER), (30.0, 60.0, _GRANITE)]),
+    ("PIN-B", 1_000.0, [(0.0, 30.0, _COVER), (30.0, 60.0, _GRANITE)]),
+    ("NEAR-PIN", 150.0, [(0.0, 25.0, _COVER)]),
+    ("ENDS-IN-COVER", 2_000.0, [(0.0, 25.0, _COVER)]),
+    ("UNREAD", 2_500.0, [(0.0, 22.0, _COVER), (22.0, 38.0, _UNREAD), (38.0, 60.0, _GRANITE)]),
+    ("STARTS-IN-ROCK", 3_000.0, [(35.0, 60.0, _GRANITE)]),
+)
+
+
+def test_a_censored_cover_honours_every_bracket_and_keeps_every_pin():
+    """STR-11, on a cover of known thickness: read as censored constraints, the brackets hold
+    the cover at least as thick as the cover a log reached and no thicker than its first rock;
+    each pin is still honoured exactly; and where the method of record breaks a bracket, the
+    censored cover lies nearer the true 30 m."""
+
+    before, east = _known_cover("withheld", _LOGS)
+    after, _ = _known_cover("censored", _LOGS)
+    assert before.constraints is before.pins and not len(before.bounds)
+    at = {h: (float(before.thickness_at([x], [5e6])[0]), float(after.thickness_at([x], [5e6])[0])) for h, x in east.items()}  # fmt: skip
+    for pin in ("PIN-A", "PIN-B"):
+        assert at[pin] == pytest.approx((_TRUE_COVER_M, _TRUE_COVER_M), abs=1e-6)
+    brackets = {"NEAR-PIN": (25.0, None), "ENDS-IN-COVER": (25.0, None), "UNREAD": (22.0, 38.0)}
+    brackets["STARTS-IN-ROCK"] = (None, 35.0)
+    tolerance = 1e-5
+    for hole, (least, greatest) in brackets.items():
+        old, new = at[hole]
+        assert least is None or new >= least - tolerance, hole
+        assert greatest is None or new <= greatest + tolerance, hole
+        broken = (least is not None and old < least) or (greatest is not None and old > greatest)
+        if broken:
+            assert abs(new - _TRUE_COVER_M) < abs(old - _TRUE_COVER_M), hole
+    # The method of record breaks the least thicknesses (15 m of assumed cover, and 17.8 m
+    # beside the pin), not the 35 m bound of the log starting in rock.
+    assert at["ENDS-IN-COVER"][0] == pytest.approx(15.0) and at["NEAR-PIN"][0] < 25.0
+    assert at["STARTS-IN-ROCK"] == pytest.approx((15.0, 15.0))
+    states = {row["hole_id"]: row for row in after.observations}
+    assert states["UNREAD"]["state"] == "censored_bracket"
+    assert states["UNREAD"]["cover_bracket_m"] == [22.0, 38.0]
+    assert {row["hole_id"]: row["state"] for row in before.observations}["UNREAD"] == (
+        "withheld_bracketed_contact"
+    )
+    assert all(row["honoured"] for row in bracket_states(after))
+
+
+def test_a_censored_cover_is_the_method_of_record_where_no_bracket_is_broken():
+    """Brackets the method of record already keeps change nothing: the same constraints, so
+    the same cover everywhere."""
+
+    logs = (_LOGS[0], _LOGS[1], _LOGS[5])
+    before, _ = _known_cover("withheld", logs)
+    after, _ = _known_cover("censored", logs)
+    assert len(after.bounds) == 1
+    np.testing.assert_array_equal(after.constraints, before.pins)
+    x = np.linspace(599_000.0, 604_000.0, 501)
+    y = np.full(x.shape, 5_000_000.0)
+    np.testing.assert_array_equal(after.thickness_at(x, y), before.thickness_at(x, y))
+    np.testing.assert_array_equal(after.qualified_at(x, y), before.qualified_at(x, y))
+
+
+def test_an_inclined_log_brackets_the_cover_where_it_was_logged():
+    """A log 60 degrees below horizontal reaching cover to 20 m along the hole and rock from 30
+    m bounds the vertical cover at 17.3 m, 10 m from the collar, and at 26.0 m, 15 m from it."""
+
+    holes = [{"hole_id": "I", "label": "I", "easting": 600_000.0, "northing": 5_000_000.0, "azimuth_deg": 90.0, "dip_deg": 60.0}]  # fmt: skip
+    intervals = [("I", 0.0, 20.0, _COVER), ("I", 20.0, 30.0, _UNREAD), ("I", 30.0, 60.0, _GRANITE)]
+    _rows, summary = gm.drill_constraints(
+        [_cover_unit()], _Logs(holes, intervals), lambda e, n: np.full(len(np.asarray(e)), 900.0),
+        brackets="censored",
+    )  # fmt: skip
+    row = summary.iloc[0]
+    assert row["cover_floor_m"] == pytest.approx(20.0 * math.sin(math.radians(60)))
+    assert row["cover_floor_easting"] == pytest.approx(600_010.0)
+    assert row["cover_ceiling_m"] == pytest.approx(30.0 * math.sin(math.radians(60)))
+    assert row["easting"] == pytest.approx(600_015.0)
+    _rows, plain = gm.drill_constraints(
+        [_cover_unit()], _Logs(holes, intervals), lambda e, n: np.full(len(np.asarray(e)), 900.0)
+    )
+    assert "cover_floor_m" not in plain
+    with pytest.raises(ValueError, match="cover_brackets"):
+        gm.ModelSettings(cover_brackets="soft")
 
 
 def test_the_order_of_a_codes_polygons_never_chooses_its_geology():

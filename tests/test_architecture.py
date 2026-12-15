@@ -147,7 +147,7 @@ def test_finished_runs_are_read_through_core_never_through_a_product_module():
 #: entry here.
 LARGE_MODULES = {
     "core/drilling/package_scene.py": 1625,
-    "core/geology/geological_model.py": 2575,
+    "core/geology/geological_model.py": 2400,
     "engine/workflows/magnetics.py": 1650,
     "products/inversion_figures.py": 2150,
     "products/magnetics.py": 1850,

@@ -29,13 +29,13 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from mining_pipeline.core.geology import chronostratigraphy
+from mining_pipeline.core.geology.cover_thickness import bracket_states, cover_model
 from mining_pipeline.core.geology.gempy_solve import compute as _compute
 from mining_pipeline.core.geology.gempy_solve import hex_colour as _hex
 from mining_pipeline.core.geology.measured_orientations import (
@@ -48,7 +48,6 @@ from mining_pipeline.core.geology.model_scenarios import (
     assumption_scenarios,
     joint_scenarios,
 )
-from mining_pipeline.core.geostatistics import wendland
 
 GEOMODEL_SUFFIX = "_Phase11_Geological_Model_v01"
 BEDROCK_SUFFIX = "_Phase11_Geological_Model_Bedrock_v01"
@@ -172,6 +171,10 @@ class ModelSettings:
     cover_thickness_m: float = 15.0
     cover_taper: float = 5.0
     log_influence_m: float = 300.0
+    #: What a log that brackets the cover's base without placing it does: ``withheld`` (the
+    #: method of record) nothing; ``censored`` (audit STR-11, an alternative the owner has not
+    #: approved) bounds the thickness where it was logged (``cover_thickness``).
+    cover_brackets: str = "withheld"
     #: Numerical qualification budgets, not observational uncertainty or physical cover bounds.
     log_condition_limit: float = 1e8
     log_amplification_limit: float = 10.0
@@ -222,6 +225,8 @@ class ModelSettings:
     measured_intrusive_types: tuple[str, ...] = ("contact",)
 
     def __post_init__(self):
+        if self.cover_brackets not in ("withheld", "censored"):
+            raise ValueError("cover_brackets is withheld or censored")
         if not math.isfinite(self.log_influence_m) or self.log_influence_m <= 0:
             raise ValueError("cover influence radius must be positive and finite")
         if not math.isfinite(self.log_condition_limit) or self.log_condition_limit < 1:
@@ -731,251 +736,6 @@ def _lines(geometry):
     return []
 
 
-@dataclass(frozen=True)
-class CoverModel:
-    """Cover thickness: an assumed taper under the mapped cover, corrected towards the logs.
-
-    Cover is a layer under the ground rather than its own implicit surface. A thin surficial
-    unit modelled as a surface, pinned at zero on high and low edges alike, comes out as a
-    smoothed terrain that puts cover on the hills and none in the valleys.
-
-    The baseline is zero at the mapped cover edge and grows one metre per ``cover_taper`` metres
-    inward up to ``cover_thickness_m``. Each logged hole contributes its residual (logged minus
-    baseline at the hole); the residuals are simple-kriged with a compact Wendland kernel of
-    radius ``log_influence_m``. A qualified solve honours each accepted location, blends holes
-    and fades continuously to the baseline at the radius. Contradictory colocated records are
-    retained but withheld from constraints. Independent neighbouring observations are preserved;
-    excessive covariance conditioning or interpolation-weight amplification makes their estimate
-    unqualified. This is a numerical assessment, not a measured log uncertainty. Solver-only
-    fallback to the mapped baseline remains explicitly unsupported within the affected influence.
-    """
-
-    bodies: tuple
-    pins: np.ndarray  # (n, 3): easting, northing, residual in metres
-    settings: ModelSettings
-    observations: tuple[dict, ...] = ()
-    withheld_pins: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
-    issues: tuple[dict, ...] = ()
-
-    def baseline_at(self, eastings, northings) -> np.ndarray:
-        import shapely
-
-        x = np.asarray(eastings, dtype=float).ravel()
-        y = np.asarray(northings, dtype=float).ravel()
-        thickness = np.zeros(x.shape)
-        for body in self.bodies:
-            inside = shapely.contains_xy(body, x, y)
-            if not inside.any():
-                continue
-            edge = shapely.distance(body.boundary, shapely.points(x[inside], y[inside]))
-            thickness[inside] = np.maximum(
-                thickness[inside],
-                np.minimum(self.settings.cover_thickness_m, edge / self.settings.cover_taper),
-            )
-        return thickness
-
-    def _kernel(self, x, y, pins) -> np.ndarray:
-        distance = np.hypot(x[:, None] - pins[None, :, 0], y[:, None] - pins[None, :, 1])
-        return wendland(distance, self.settings.log_influence_m)
-
-    def _system(self, pins) -> np.ndarray:
-        return self._kernel(pins[:, 0], pins[:, 1], pins)
-
-    @cached_property
-    def condition_number(self) -> float:
-        return float(np.linalg.cond(self._system(self.pins))) if len(self.pins) else 1.0
-
-    @cached_property
-    def _inverse(self) -> np.ndarray | None:
-        if (
-            not math.isfinite(self.condition_number)
-            or self.condition_number > self.settings.log_condition_limit
-        ):
-            return None
-        return (
-            np.linalg.solve(self._system(self.pins), np.eye(len(self.pins)))
-            if len(self.pins)
-            else np.zeros((0, 0))
-        )
-
-    def _correction(self, x, y, pins) -> np.ndarray:
-        if not len(pins):
-            return np.zeros(x.shape)
-        if pins is self.pins:
-            if self._inverse is None:
-                return np.zeros(x.shape)
-            weights = self._inverse @ pins[:, 2]
-        else:
-            system = self._system(pins)
-            condition = float(np.linalg.cond(system))
-            if not math.isfinite(condition) or condition > self.settings.log_condition_limit:
-                return np.zeros(x.shape)
-            weights = np.linalg.solve(system, pins[:, 2])
-        return self._kernel(x, y, pins) @ weights
-
-    def thickness_at(self, eastings, northings) -> np.ndarray:
-        x = np.asarray(eastings, dtype=float).ravel()
-        y = np.asarray(northings, dtype=float).ravel()
-        return np.maximum(self.baseline_at(x, y) + self._correction(x, y, self.pins), 0.0)
-
-    def support_at(self, eastings, northings) -> np.ndarray:
-        """Qualified normalized covariance support, not physical measurement confidence."""
-
-        x = np.asarray(eastings, dtype=float).ravel()
-        y = np.asarray(northings, dtype=float).ravel()
-        if not len(self.pins) or self._inverse is None:
-            return np.zeros(x.shape)
-        k = self._kernel(x, y, self.pins)
-        solved = self._inverse @ k.T
-        return np.clip(np.sum(k.T * solved, axis=0), 0.0, 1.0) * self.qualified_at(x, y)
-
-    def qualified_at(self, eastings, northings) -> np.ndarray:
-        """No decision support where a constraint conflict or unstable interpolation reaches."""
-
-        x = np.asarray(eastings, dtype=float).ravel()
-        y = np.asarray(northings, dtype=float).ravel()
-        qualified = np.isfinite(x) & np.isfinite(y)
-        if len(self.withheld_pins):
-            qualified &= ~np.any(self._kernel(x, y, self.withheld_pins) > 0, axis=1)
-        if len(self.pins):
-            k = self._kernel(x, y, self.pins)
-            if self._inverse is None:
-                qualified &= ~np.any(k > 0, axis=1)
-            else:
-                # L1 interpolation weights bound amplification of an error in any input log.
-                # This limit withholds support; it never clips a predicted physical thickness.
-                weights = k @ self._inverse
-                qualified &= (
-                    np.sum(np.abs(weights), axis=1) <= self.settings.log_amplification_limit
-                )
-                raw = self.baseline_at(x, y) + weights @ self.pins[:, 2]
-                qualified &= raw >= -1e-7
-        return qualified
-
-    def held_out_at_pins(self) -> np.ndarray:
-        """Each hole's cover predicted from the baseline and every other hole, never itself."""
-
-        out = np.zeros(len(self.pins))
-        for index in range(len(self.pins)):
-            others = np.delete(self.pins, index, axis=0)
-            x, y = self.pins[index : index + 1, 0], self.pins[index : index + 1, 1]
-            without = dataclasses.replace(self, pins=others)
-            out[index] = (
-                float(without.thickness_at(x, y)[0])
-                if without.qualified_at(x, y)[0]
-                else float("nan")
-            )
-        return out
-
-    def held_out_by_hole(self) -> dict[str, float]:
-        held_out = self.held_out_at_pins()
-        lookup = {
-            (float(pin[0]), float(pin[1])): value
-            for pin, value in zip(self.pins, held_out, strict=True)
-        }
-        return {
-            str(row["hole_id"]): float(lookup.get((row["easting"], row["northing"]), float("nan")))
-            for row in self.observations
-        }
-
-
-def _pinning(drill_summary):
-    """The holes whose logs constrain the cover: a ground elevation and a recognised bedrock."""
-
-    if drill_summary is None or not len(drill_summary):
-        return drill_summary.iloc[0:0] if drill_summary is not None else None
-    return drill_summary[
-        np.isfinite(drill_summary["ground_m"].astype(float))
-        & (drill_summary["bedrock_class"] != "unknown")
-    ]
-
-
-def cover_model(cover_units, polygons, drill_summary, settings: ModelSettings = ModelSettings()):
-    """The :class:`CoverModel` of the mapped cover units and the holes that log them."""
-
-    bodies = tuple(
-        polygons.loc[polygons["code"] == unit.code, "geometry"].iloc[0]
-        for unit in cover_units
-        if (polygons["code"] == unit.code).any()
-    )
-    model = CoverModel(bodies=bodies, pins=np.zeros((0, 3)), settings=settings)
-    pinned = _pinning(drill_summary)
-    if pinned is None or not len(pinned):
-        return model
-    groups: dict[tuple[float, float], list[dict]] = {}
-    observations = []
-    issues = []
-    invalid_positions = []
-    for index, row in enumerate(pinned.to_dict("records")):
-        x, y, depth = float(row["easting"]), float(row["northing"]), float(row["cover_thickness_m"])
-        record = {
-            "hole_id": str(row.get("hole_id", index)),
-            "easting": x if math.isfinite(x) else None,
-            "northing": y if math.isfinite(y) else None,
-            "logged_cover_m": depth if math.isfinite(depth) else None,
-            "state": "accepted",
-        }
-        observations.append(record)
-        if row.get("cover_contact", "logged") != "logged":
-            # The log brackets the cover's base without placing it: a censored constraint, which
-            # this model cannot honour, so it pins nothing (and forces no thickness at all).
-            record["state"] = "withheld_bracketed_contact"
-            record["logged_cover_m"] = None
-            record["cover_bracket_along_hole_m"] = [
-                float(row["cover_min_m"]),
-                float(row["cover_max_m"]),
-            ]
-            continue
-        if not all(math.isfinite(v) for v in (x, y, depth)) or depth < 0:
-            record["state"] = "withheld_invalid_values"
-            issues.append({"kind": "invalid_log_values", "hole_ids": [record["hole_id"]]})
-            if math.isfinite(x) and math.isfinite(y):
-                invalid_positions.append((x, y, 0.0))
-            continue
-        groups.setdefault((x, y), []).append(record)
-    accepted, withheld = [], list(invalid_positions)
-    for (x, y), records in groups.items():
-        values = [record["logged_cover_m"] for record in records]
-        tolerance = np.finfo(float).eps * max(1.0, *map(abs, values)) * 8
-        residual = values[0] - float(model.baseline_at([x], [y])[0])
-        if max(values) - min(values) > tolerance:
-            withheld.append((x, y, residual))
-            for record in records:
-                record["state"] = "withheld_conflict"
-            issues.append(
-                {
-                    "kind": "conflicting_colocated_logs",
-                    "easting": x,
-                    "northing": y,
-                    "hole_ids": [record["hole_id"] for record in records],
-                    "logged_cover_m": values,
-                }
-            )
-        else:
-            accepted.append((x, y, residual))
-    result = dataclasses.replace(
-        model,
-        pins=np.asarray(accepted, dtype=float).reshape(-1, 3),
-        withheld_pins=np.asarray(withheld, dtype=float).reshape(-1, 3),
-        observations=tuple(observations),
-        issues=tuple(issues),
-    )
-    if result._inverse is None:
-        for record in observations:
-            if record["state"] == "accepted":
-                record["state"] = "withheld_unstable_covariance"
-        issue = {
-            "kind": "ill_conditioned_covariance",
-            "condition_number": result.condition_number
-            if math.isfinite(result.condition_number)
-            else None,
-            "limit": settings.log_condition_limit,
-            "basis": "mapped baseline used for numerical processing; correction influence is unqualified",
-        }
-        result = dataclasses.replace(result, issues=(*result.issues, issue))
-    return result
-
-
 def thin_points(
     frame, per_unit: int, keep_sources=("historical log", LOGGED_CONTACT_SOURCE, MEASURED)
 ):
@@ -1121,8 +881,10 @@ def derive_orientations(
     return replace_assumed(pd.DataFrame(rows), measured, by_code, settings)
 
 
-def drill_constraints(units, historical, terrain_of, extent_xy=None):
-    """Cover pins from the logs and the per-hole summary for the model check, inside the extent."""
+def drill_constraints(units, historical, terrain_of, extent_xy=None, *, brackets="withheld"):
+    """Cover pins from the logs and the per-hole summary for the model check, inside the extent;
+    under ``brackets`` censored each summary also gives the bracket its log puts on the cover
+    (:func:`cover_bracket`)."""
 
     import pandas as pd
 
@@ -1168,6 +930,11 @@ def drill_constraints(units, historical, terrain_of, extent_xy=None):
                 **summary,
                 "logged_cover_along_hole_m": along,
                 **contact,
+                **(
+                    cover_bracket(collar, ground, summary, terrain_of)
+                    if brackets == "censored"
+                    else {}
+                ),
             }
         )
         if (
@@ -1235,6 +1002,39 @@ def _cover_contact(collar, collar_ground: float, summary: dict, terrain_of) -> d
         "cover_thickness_m": located["ground_m"] - elevation if logged else float("nan"),
         "trajectory_basis": basis,
     }
+
+
+def cover_bracket(collar, collar_ground: float, summary: dict, terrain_of) -> dict[str, Any]:
+    """The vertical cover a log brackets without placing its base: at least the depth below the
+    ground of the path point where its unbroken cover ends (``cover_floor_m``, at
+    ``cover_floor_easting``/``northing``) and at most that of its first rock
+    (``cover_ceiling_m``, at the contact's place, :func:`_cover_contact`), each NaN where the log
+    does not give it. A log that places the base gives neither."""
+
+    from mining_pipeline.core.drilling import trajectories
+
+    x, y = float(collar["easting"]), float(collar["northing"])
+    azimuth, dip, _ = _direction(collar)
+    found = {"cover_floor_easting": x, "cover_floor_northing": y}
+    found |= {"cover_floor_m": float("nan"), "cover_ceiling_m": float("nan")}
+    if summary["cover_contact"] == "logged" or not math.isfinite(collar_ground):
+        return found
+    for name, depth in (("floor", summary["cover_min_m"]), ("ceiling", summary["cover_max_m"])):
+        if not math.isfinite(float(depth)) or float(depth) <= 0:
+            continue
+        point = trajectories.trace_points((x, y, collar_ground), azimuth, dip, [float(depth)])[0]
+        ground = (
+            collar_ground
+            if dip == 90.0
+            else float(np.asarray(terrain_of([point[0]], [point[1]]), dtype=float)[0])
+        )
+        found[f"cover_{name}_m"] = ground - float(point[2])
+        if name == "floor":
+            found |= {
+                "cover_floor_easting": float(point[0]),
+                "cover_floor_northing": float(point[1]),
+            }
+    return found
 
 
 def grow_by_one_cell(mask: np.ndarray) -> np.ndarray:
@@ -1451,7 +1251,9 @@ def build_geological_model(
         return None
     if len(units) < 2:
         return None
-    drill_points, drill_summary = drill_constraints(units, historical, terrain_of, extent_xy)
+    drill_points, drill_summary = drill_constraints(
+        units, historical, terrain_of, extent_xy, brackets=settings.cover_brackets
+    )
     cover_units = tuple(u for u in units if u.kind == "cover")
     all_bedrock = tuple(u for u in units if u.kind != "cover")
     bedrock_units, contacts, orientations, counts = _bedrock_inputs(
@@ -1932,6 +1734,12 @@ def build_geological_model(
             "holes_pinning": int(len(cover.pins)) if cover._inverse is not None else 0,
             "distinct_candidate_locations": int(len(cover.pins)),
             "observations": cover.observations,
+            # Only under the alternative, so the method of record's manifest is as it was.
+            **(
+                {"cover_brackets": "censored", "brackets": bracket_states(cover)}
+                if settings.cover_brackets == "censored"
+                else {}
+            ),
             "qualification_issues": cover.issues,
             "covariance_condition_number": cover.condition_number
             if math.isfinite(cover.condition_number)
