@@ -24,13 +24,9 @@ from mining_pipeline.core.interpretation.geophysical_members import (
     magnetic_least,
 )
 from mining_pipeline.core.interpretation.posterior_weight import (
-    IGNORED,
-    NO_FIELD,
-    cell_information,
     estimate_check,
-    information_record,
-    not_read,
     posterior_reading,
+    read_posterior,
 )
 from mining_pipeline.core.interpretation.target_model import cell_centres, ground_of_cells
 from mining_pipeline.core.interpretation.target_sources import GridMember
@@ -78,8 +74,9 @@ def magnetic_members(
 
     With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a model
     holding its base fit's posterior ratio (the susceptibility's, or the MVI amplitude's) gives
-    every member of it the information of each cell; each scope's record says whether it was
-    read. ``cache`` (the drill calculation's :class:`BodyTestCache`) keeps the blocks' body tests
+    every member of it the information of each cell, and with ``verified_information`` only
+    where its estimate's check verified it (``posterior_weight.read_posterior``); each scope's
+    record says whether it was read. ``cache`` (the drill calculation's :class:`BodyTestCache`) keeps the blocks' body tests
     for its sensitivity variants.
     """
 
@@ -225,22 +222,15 @@ def magnetic_members(
                         )
                     )
             ratio_field = ratio_fields.get(item["kind"], "")
-            information = None
-            if posterior == "ignore":
-                posterior_record = not_read(IGNORED)
-            elif ratio_field in mesh.cell_data:
+            ratio = estimate = None
+            if posterior != "ignore" and ratio_field in mesh.cell_data:
                 ratio = np.where(
                     inside, np.asarray(mesh.cell_data[ratio_field], dtype=float)[safe], np.nan
                 )
-                information = cell_information(ratio)
-                posterior_record = information_record(
-                    ratio_field,
-                    ratio,
-                    support,
-                    estimate_check(scope_metadata(Path(path).parent), item["kind"]),
-                )
-            else:
-                posterior_record = not_read(NO_FIELD.format(field=ratio_field))
+                estimate = estimate_check(scope_metadata(Path(path).parent), item["kind"])
+            information, posterior_record = read_posterior(
+                posterior, ratio_field, ratio, support, estimate
+            )
             states = []
             for name in fields:
                 values = read[name]

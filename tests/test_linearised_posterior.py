@@ -18,60 +18,11 @@ from mining_pipeline.core.linearised_posterior import (
     probe_colours,
     verification,
 )
-
-
-def _grid(nx, ny, nz, cell=10.0):
-    x, y, z = np.meshgrid(
-        (np.arange(nx) + 0.5) * cell,
-        (np.arange(ny) + 0.5) * cell,
-        -(np.arange(nz) + 0.5) * cell,
-        indexing="ij",
-    )
-    return np.column_stack((x.ravel(), y.ravel(), z.ravel()))
-
-
-def _smoothing(shape, weight):
-    """A smallness term plus first differences between neighbours, one cell long."""
-
-    count = int(np.prod(shape))
-    index = np.arange(count).reshape(shape)
-    first, second = [], []
-    for axis in range(len(shape)):
-        first.append(np.take(index, np.arange(shape[axis] - 1), axis=axis).ravel())
-        second.append(np.take(index, np.arange(1, shape[axis]), axis=axis).ravel())
-    a, b = np.concatenate(first), np.concatenate(second)
-    pairs = np.arange(len(a))
-    difference = sp.csr_matrix(
-        (np.r_[np.ones(len(a)), -np.ones(len(a))], (np.r_[pairs, pairs], np.r_[a, b])),
-        shape=(len(a), count),
-    )
-    return sp.csr_matrix(weight * (sp.identity(count) + difference.T @ difference))
-
-
-def _linear_problem(nx=10, ny=10, nz=8, readings=60, prior_weight=0.05, seed=3):
-    """A regularised linear problem on a grid of 10 m cells: readings 2 m above the grid whose
-    sensitivity decays with distance as a potential field's does, and a smoothing prior.
-    Returns the cell centres, the operator and the dense Hessian over two."""
-
-    rng = np.random.default_rng(seed)
-    centres = _grid(nx, ny, nz)
-    sensors = np.column_stack(
-        (
-            rng.uniform(0, nx * 10.0, readings),
-            rng.uniform(0, ny * 10.0, readings),
-            np.full(readings, 2.0),
-        )
-    )
-    distance = np.linalg.norm(sensors[:, None, :] - centres[None, :, :], axis=2)
-    jacobian = 1e4 / distance**3 / 2.0
-    data = jacobian.T @ jacobian
-    prior = _smoothing((nx, ny, nz), prior_weight)
-    operator = NormalOperator(lambda block: data @ block, np.diag(data).copy(), prior)
-    return centres, operator, data + prior.toarray()
+from tests.helpers.posterior import grid, linear_problem, smoothing
 
 
 def test_the_estimate_matches_the_exact_inverse_within_its_measured_error():
-    centres, operator, hessian = _linear_problem()
+    centres, operator, hessian = linear_problem()
     exact = np.sqrt(np.diag(np.linalg.inv(hessian)))
     prior_exact = np.sqrt(np.diag(np.linalg.inv(operator.prior.toarray())))
     spread = posterior_spread(operator, centres, 10.0, settings=PosteriorSettings(check_cells=24))
@@ -92,7 +43,7 @@ def test_the_estimate_matches_the_exact_inverse_within_its_measured_error():
 
 
 def test_cells_under_the_readings_are_better_resolved_than_deep_ones():
-    centres, operator, _hessian = _linear_problem()
+    centres, operator, _hessian = linear_problem()
     spread = posterior_spread(operator, centres, 10.0, settings=PosteriorSettings(check_cells=0))
     depth = -centres[:, 2]
     shallow, deep = depth < 10.0, depth > 60.0
@@ -107,7 +58,7 @@ def test_cells_under_the_readings_are_better_resolved_than_deep_ones():
 def test_a_weak_prior_beside_strong_readings_is_still_estimated_exactly():
     # The trade-off of a chargeability fit can sit ten orders of magnitude under the readings'
     # weight, where conjugate gradients on the full Hessian do not converge.
-    centres, operator, hessian = _linear_problem(nx=6, ny=6, nz=5, readings=20, prior_weight=1e-7)
+    centres, operator, hessian = linear_problem(nx=6, ny=6, nz=5, readings=20, prior_weight=1e-7)
     exact = np.sqrt(np.diag(np.linalg.inv(hessian)))
     spread = posterior_spread(
         operator, centres, 10.0, settings=PosteriorSettings(period_cells=6, check_cells=8)
@@ -118,7 +69,7 @@ def test_a_weak_prior_beside_strong_readings_is_still_estimated_exactly():
 
 
 def test_cells_held_at_a_bound_are_conditioned_on_and_left_blank():
-    centres, operator, hessian = _linear_problem(nx=6, ny=6, nz=5, readings=20)
+    centres, operator, hessian = linear_problem(nx=6, ny=6, nz=5, readings=20)
     held = np.zeros(len(centres), bool)
     held[[3, 40, 77, 120]] = True
     free = ~held
@@ -137,11 +88,11 @@ def test_cells_held_at_a_bound_are_conditioned_on_and_left_blank():
 
 def test_a_vector_models_component_covariance_is_estimated_per_cell():
     rng = np.random.default_rng(5)
-    centres = _grid(4, 4, 3)
+    centres = grid(4, 4, 3)
     cells = len(centres)
     jacobian = rng.normal(size=(12, 3 * cells))
     data = jacobian.T @ jacobian
-    prior = sp.block_diag([_smoothing((4, 4, 3), 0.3)] * 3, format="csr")
+    prior = sp.block_diag([smoothing((4, 4, 3), 0.3)] * 3, format="csr")
     operator = NormalOperator(lambda block: data @ block, np.diag(data).copy(), prior)
     exact = np.linalg.inv(data + prior.toarray())
     spread = posterior_spread(
@@ -160,7 +111,7 @@ def test_a_vector_models_component_covariance_is_estimated_per_cell():
 
 
 def test_the_rank_cap_is_recorded_and_bounds_the_error():
-    centres, operator, hessian = _linear_problem(nx=6, ny=6, nz=5, readings=40)
+    centres, operator, hessian = linear_problem(nx=6, ny=6, nz=5, readings=40)
     exact = np.sqrt(np.diag(np.linalg.inv(hessian)))
     capped = posterior_spread(
         operator,
@@ -211,7 +162,7 @@ def test_the_memory_free_when_an_estimate_starts_never_changes_it():
 
 
 def test_a_budget_the_estimate_fits_in_leaves_a_dense_problem_bit_for_bit_unchanged():
-    centres, operator, _hessian = _linear_problem(nx=6, ny=6, nz=5, readings=40)
+    centres, operator, _hessian = linear_problem(nx=6, ny=6, nz=5, readings=40)
     count = len(centres)
     settings = PosteriorSettings(period_cells=6, block=4, check_cells=4)
     free = posterior_spread(operator, centres, 10.0, settings=settings)
@@ -228,7 +179,7 @@ def test_a_check_whose_reference_solves_did_not_converge_verifies_nothing():
     """NUM-03: the check's reference is itself a conjugate-gradient solve; where it stops short
     its error measures are not the estimate's, and the record must not call it exact."""
 
-    centres, operator, _hessian = _linear_problem(nx=6, ny=6, nz=5, readings=20, prior_weight=1e-7)
+    centres, operator, _hessian = linear_problem(nx=6, ny=6, nz=5, readings=20, prior_weight=1e-7)
     short = posterior_spread(
         operator,
         centres,

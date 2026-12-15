@@ -97,7 +97,8 @@ def ip_section_members(
 
     With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a section
     whose run estimated the base fit's posterior gives every member the information of each
-    cell (``geophysical_members._line_posterior``); each line's record says whether it was read.
+    cell, and with ``verified_information`` only where its estimate's check verified it
+    (``geophysical_members._line_posterior``); each line's record says whether it was read.
 
     ``cache`` is the drill calculation's :class:`BodyTestCache`, which keeps the body tests for
     its sensitivity variants; without one they are computed for this reading alone.

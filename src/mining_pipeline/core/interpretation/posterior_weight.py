@@ -68,6 +68,17 @@ Judgements, recorded with every run:
   specification sets ``geophysics.posterior`` to ``ignore``, the sensitivity variant that shows
   what the posterior changed.
 
+``verified_information`` is the alternative to the method of record that the audit of 13
+December 2026 described (finding NUM-03) and the owner's decision of 15 December 2026 had built
+off by default: a model whose estimate's check verified it is read as under ``information``,
+and one whose check did not (its reference solves stopped short, or it recorded none) is read
+on its depth of investigation alone, as a model without a posterior is, its record keeping the
+verification that set it aside. Judgement: a variance whose own error could not be measured
+gives no numerical assurance, so it weighs nothing until it is verified or the owner accepts it
+unverified. A verified check of 16 sampled cells shows the error's typical size, not its
+largest (``tests/test_posterior_acceptance.py`` compares the ratio on the cells near a body's
+level with a dense reference); it is no acceptance test of the ratio itself.
+
 What it leaves out: the ratio still depends on the trade-off (a stronger prior is narrowed
 less), and the linearisation ignores the forward operator's curvature. A reliability fitted on
 drilled intervals is fitted to the weighed source, but a declared one (every source of an area
@@ -87,6 +98,7 @@ __all__ = [
     "IGNORED",
     "NO_FIELD",
     "POSTERIOR_READINGS",
+    "UNVERIFIED",
     "WEIGHT",
     "cell_information",
     "estimate_check",
@@ -96,11 +108,13 @@ __all__ = [
     "posterior_note",
     "posterior_reading",
     "posterior_summary",
+    "read_posterior",
 ]
 
 #: How a drill calculation reads a model's linearised posterior (``geophysics.posterior``):
-#: as the information that weighs each supported cell's evidence, or not at all.
-POSTERIOR_READINGS = ("information", "ignore")
+#: as the information that weighs each supported cell's evidence, as that information only where
+#: the estimate's own check verified it, or not at all.
+POSTERIOR_READINGS = ("information", "verified_information", "ignore")
 
 #: What every record says the weight is.
 WEIGHT = (
@@ -113,6 +127,10 @@ WEIGHT = (
 #: Why a model's posterior was not read.
 IGNORED = "the specification sets geophysics.posterior to ignore"
 NO_FIELD = "the model has no {field}: its run did not estimate the linearised posterior"
+UNVERIFIED = (
+    "the specification sets geophysics.posterior to verified_information and the estimate's "
+    "own check did not verify it, so the model is read on its depth of investigation alone"
+)
 
 
 def posterior_reading(geophysics: Mapping[str, Any] | None) -> str:
@@ -150,6 +168,33 @@ def cell_information(ratio) -> np.ndarray:
 
 def not_read(reason: str) -> dict[str, Any]:
     return {"read": False, "reason": reason}
+
+
+def read_posterior(
+    reading: str,
+    field: str,
+    ratio,
+    supported,
+    estimate: Mapping[str, Any] | None = None,
+) -> tuple[np.ndarray | None, dict[str, Any]]:
+    """A model's information per cell under the specification's ``reading`` and its record:
+    no information where the posterior is ignored, was not estimated (``ratio`` ``None``) or,
+    under ``verified_information``, was not verified by its estimate's own check. ``ratio`` is
+    the model's ``field`` per cell, ``supported`` the cells its members support and ``estimate``
+    its run's record of the estimate (:func:`estimate_check`)."""
+
+    if reading == "ignore":
+        return None, not_read(IGNORED)
+    if ratio is None:
+        return None, not_read(NO_FIELD.format(field=field))
+    record = information_record(field, ratio, supported, estimate)
+    if reading == "verified_information" and not record["verification"]["verified"]:
+        return None, {
+            **not_read(UNVERIFIED),
+            "field": field,
+            "verification": record["verification"],
+        }
+    return cell_information(ratio), record
 
 
 def estimate_check(metadata: Mapping[str, Any] | None, kind: str) -> Mapping[str, Any] | None:
@@ -213,22 +258,29 @@ def posterior_summary(
         read = [name(item) for item in items if item.get("posterior", {}).get("read")]
         return {"read": read, "not_read": [name(item) for item in items if name(item) not in read]}
 
-    def unverified(items, name):
+    def unverified(items, name, read=True):
+        # A model set aside for want of verification is the one unread model whose record
+        # carries a verification (``read_posterior``).
         return [
             name(item)
             for item in items
-            if item.get("posterior", {}).get("read")
+            if bool(item.get("posterior", {}).get("read")) == read
+            and (read or "verification" in item["posterior"])
             and not (item["posterior"].get("verification") or {}).get("verified")
+        ]
+
+    def every(read):
+        return [
+            *unverified(lines, lambda line: str(line["line_id"]), read),
+            *unverified(volumes or [], lambda volume: str(volume["volume_id"]), read),
+            *unverified(scopes, lambda scope: Path(scope["path"]).name, read),
         ]
 
     return {
         "reading": reading,
-        "unverified": [
-            *unverified(lines, lambda line: str(line["line_id"])),
-            *unverified(volumes or [], lambda volume: str(volume["volume_id"])),
-            *unverified(scopes, lambda scope: Path(scope["path"]).name),
-        ],
-        "weight": WEIGHT if reading == "information" else None,
+        "unverified": every(True),
+        **({"unverified_set_aside": every(False)} if reading == "verified_information" else {}),
+        "weight": WEIGHT if reading != "ignore" else None,
         "ip_lines": split(lines, lambda line: str(line["line_id"])),
         **(
             {"ip_volumes": split(volumes, lambda volume: str(volume["volume_id"]))}
@@ -271,7 +323,7 @@ def posterior_brief(summary: Mapping[str, Any]) -> str:
         return ""
     if summary["reading"] == "ignore":
         return "ignored"
-    return f"information: {_counts(summary)}"
+    return f"{summary['reading'].replace('_', ' ')}: {_counts(summary)}"
 
 
 def posterior_note(summary: Mapping[str, Any]) -> str:
@@ -283,7 +335,9 @@ def posterior_note(summary: Mapping[str, Any]) -> str:
             "member counts each cell its depth of investigation admits at the source's full "
             "reliability."
         )
-    read, not_read = _named(summary, "read"), _named(summary, "not_read")
+    set_aside = summary.get("unverified_set_aside") or []
+    read = _named(summary, "read")
+    not_read = [name for name in _named(summary, "not_read") if name not in set_aside]
     unverified = summary.get("unverified") or []
     caution = (
         f" The posteriors of {', '.join(unverified)} are read as their runs recorded them but are "
@@ -291,11 +345,19 @@ def posterior_note(summary: Mapping[str, Any]) -> str:
         if unverified
         else ""
     )
+    if set_aside:
+        caution += (
+            f" The posteriors of {', '.join(set_aside)} are not verified (their estimates' own "
+            "checks did not converge or were not recorded), so under geophysics.posterior "
+            "verified_information they are read on their depth of investigation alone."
+        )
     if not read:
         return (
             "Geophysical posterior: no IP line or magnetic model the specification reads carries "
-            "a posterior standard deviation ratio, so every member is read on its depth of "
-            "investigation alone."
+            "a "
+            + ("verified " if set_aside else "")
+            + "posterior standard deviation ratio, so every member is read on its depth of "
+            "investigation alone." + caution
         )
     return (
         "Geophysical posterior: within its depth of investigation each cell counts at the "

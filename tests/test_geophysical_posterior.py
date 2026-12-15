@@ -14,6 +14,7 @@ from mining_pipeline.core.interpretation.ip_members import ip_section_members
 from mining_pipeline.core.interpretation.magnetic_members import magnetic_members
 from mining_pipeline.core.interpretation.posterior_weight import (
     IGNORED,
+    UNVERIFIED,
     cell_information,
     estimate_check,
     information_record,
@@ -21,6 +22,7 @@ from mining_pipeline.core.interpretation.posterior_weight import (
     posterior_note,
     posterior_reading,
     posterior_summary,
+    read_posterior,
 )
 from mining_pipeline.core.interpretation.target_sources import (
     GridMember,
@@ -94,8 +96,106 @@ def test_a_posterior_whose_check_did_not_converge_is_read_as_recorded_and_said_u
 def test_a_specification_reads_the_posterior_unless_it_says_to_ignore_it():
     assert posterior_reading({}) == "information"
     assert posterior_reading({"posterior": "ignore"}) == "ignore"
+    assert posterior_reading({"posterior": "verified_information"}) == "verified_information"
     with pytest.raises(ValueError, match="geophysics.posterior"):
         posterior_reading({"posterior": "standard_deviation"})
+
+
+def test_verified_information_reads_only_a_posterior_its_own_check_verified():
+    """NUM-03 (a), built off by default: under verified_information a posterior whose check's
+    reference solves stopped short, or that recorded no check, weighs nothing and its model is
+    read on its depth of investigation alone; a verified one is read as under information."""
+
+    ratio, supported = np.array([0.5, 0.9, np.nan]), np.array([True, True, False])
+    failed = {"check": {"cells": 16, "solves": {"unconverged": 16}}}
+    settled = {"check": {"cells": 16, "solves": {"unconverged": 0}}}
+    for estimate in (failed, None):
+        information, record = read_posterior(
+            "verified_information", RATIO, ratio, supported, estimate
+        )
+        assert information is None
+        assert record["read"] is False and record["reason"] == UNVERIFIED
+        assert record["verification"]["verified"] is False
+    for reading in ("information", "verified_information"):
+        information, record = read_posterior(reading, RATIO, ratio, supported, settled)
+        assert information == pytest.approx(cell_information(ratio))
+        assert record == information_record(RATIO, ratio, supported, settled)
+    # The method of record reads the unverified posterior as recorded.
+    information, record = read_posterior("information", RATIO, ratio, supported, failed)
+    assert information == pytest.approx(cell_information(ratio)) and record["read"] is True
+    lines = [
+        {
+            "line_id": "L1",
+            "posterior": read_posterior("verified_information", RATIO, ratio, supported, failed)[1],
+        },
+        {
+            "line_id": "L2",
+            "posterior": read_posterior("verified_information", RATIO, ratio, supported, settled)[
+                1
+            ],
+        },
+        {
+            "line_id": "L3",
+            "posterior": read_posterior("verified_information", RATIO, None, supported)[1],
+        },
+    ]
+    summary = posterior_summary("verified_information", lines, [])
+    assert summary["unverified"] == [] and summary["unverified_set_aside"] == ["L1"]
+    assert summary["ip_lines"] == {"read": ["L2"], "not_read": ["L1", "L3"]}
+    assert posterior_brief(summary) == (
+        "verified information: IP lines 1 of 3, magnetic models 0 of 0"
+    )
+    note = posterior_note(summary)
+    assert "L3 have none" in note and "L1 have none" not in note
+    assert "posteriors of L1 are not verified" in note and "verified_information" in note
+    # The default record carries no set-aside list, so its runs' records are unchanged.
+    assert "unverified_set_aside" not in posterior_summary("information", lines, [])
+    alone = posterior_note(posterior_summary("verified_information", lines[:1], []))
+    assert "carries a verified posterior" in alone and "L1" in alone
+
+
+def test_an_unverified_section_is_read_exactly_as_one_without_a_posterior(tmp_path):
+    chargeability = np.arange(1.0, 11.0)
+    folders = {name: tmp_path / name for name in ("failed", "settled", "none")}
+    for folder in folders.values():
+        folder.mkdir()
+    ratio = np.full(10, 0.7)
+    _write_line(
+        folders["failed"],
+        "L1",
+        5.0,
+        chargeability,
+        ratio=ratio,
+        unseen=(45.0,),
+        check={"cells": 16, "solves": {"unconverged": 16}},
+    )
+    _write_line(
+        folders["settled"],
+        "L1",
+        5.0,
+        chargeability,
+        ratio=ratio,
+        unseen=(45.0,),
+        check={"cells": 16, "solves": {"unconverged": 0}},
+    )
+    _write_line(folders["none"], "L1", 5.0, chargeability, unseen=(45.0,))
+
+    def read(name, posterior):
+        return _sections(folders[name], ["L1_Model_v01.parquet"], posterior=posterior)
+
+    plain = _masses(read("none", "information")["members"])
+    set_aside = read("failed", "verified_information")
+    assert all(member.weight is None for member in set_aside["members"])
+    for masses, wanted in zip(_masses(set_aside["members"]), plain, strict=True):
+        assert np.array_equal(masses, wanted)
+    (line,) = set_aside["lines"]
+    assert line["posterior"]["read"] is False and line["posterior"]["reason"] == UNVERIFIED
+    # A verified posterior, and the method of record, weigh the cells as before.
+    for name, posterior in (("settled", "verified_information"), ("failed", "information")):
+        weighed = read(name, posterior)
+        assert all(member.weight == pytest.approx(1.0 - 0.7**2) for member in weighed["members"])
+        for masses, wanted in zip(_masses(weighed["members"]), plain, strict=True):
+            assert masses == pytest.approx(wanted * (1.0 - 0.7**2))
 
 
 def _write_line(folder, line_id, northing, chargeability, *, ratio=None, unseen=(), check=None):
@@ -402,10 +502,12 @@ def test_a_magnetic_model_s_posterior_weighs_its_direct_and_halo_readings(tmp_pa
     halo_layer = indicator_source("magnetics", [halo], reliability=0.3).layer(0)
     assert halo_layer.target == pytest.approx(0.3 * information * halo.values)
     assert (halo_layer.target + halo_layer.against) == pytest.approx(0.3 * information)
-    # A model without the field, or a run that ignores it, is read as before.
+    # A model without the field, a run that ignores it, or one that reads verified posteriors
+    # alone where the scope recorded no check of its estimate, is read as before.
     for path, posterior in (
         (tmp_path / "without.vtu", "information"),
         (tmp_path / "with.vtu", "ignore"),
+        (tmp_path / "with.vtu", "verified_information"),
     ):
         plain = _magnetics(path, posterior)
         assert all(member.weight is None for member in plain["members"]["scalar"])

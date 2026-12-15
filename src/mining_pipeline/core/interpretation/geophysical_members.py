@@ -58,14 +58,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.interpretation.body_detection import BodyBound
-from mining_pipeline.core.interpretation.posterior_weight import (
-    IGNORED,
-    NO_FIELD,
-    cell_information,
-    estimate_check,
-    information_record,
-    not_read,
-)
+from mining_pipeline.core.interpretation.posterior_weight import estimate_check, read_posterior
 from mining_pipeline.core.interpretation.section_cells import (
     CHARGEABILITY_AT_BOUND,
     RESISTIVITY_AT_BOUND,
@@ -598,21 +591,16 @@ def _line_posterior(
     model, supports: list[np.ndarray], posterior: str, metadata: Mapping[str, Any] | None = None
 ) -> tuple[np.ndarray | None, dict[str, Any]]:
     """A section's or joint model's information per cell from its base fit's chargeability
-    posterior, and its record of it; no information where the posterior is ignored or was not
-    estimated. ``model`` maps field names to per-cell values: a section's table or a joint
-    model's cell data; ``metadata`` is its run's record, which says whether the estimate was
-    verified."""
+    posterior, and its record of it (``posterior_weight.read_posterior``). ``model`` maps field
+    names to per-cell values: a section's table or a joint model's cell data; ``metadata`` is its
+    run's record, which says whether the estimate was verified."""
 
     field = POSTERIOR_RATIO_CHARGEABILITY
-    if posterior == "ignore":
-        return None, not_read(IGNORED)
-    if field not in model:
-        return None, not_read(NO_FIELD.format(field=field))
+    if posterior == "ignore" or field not in model:
+        return read_posterior(posterior, field, None, [], None)
     ratio = np.asarray(model[field], dtype=float)
     seen = np.logical_or.reduce(supports) if supports else np.zeros(len(ratio), dtype=bool)
-    return cell_information(ratio), information_record(
-        field, ratio, seen, estimate_check(metadata, "ip")
-    )
+    return read_posterior(posterior, field, ratio, seen, estimate_check(metadata, "ip"))
 
 
 def _bounded_counts(pieces: list[tuple[_BoundPiece, ...]]) -> list[int]:
