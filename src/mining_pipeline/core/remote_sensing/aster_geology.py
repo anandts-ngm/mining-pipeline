@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,12 @@ from mining_pipeline.core.datasets.scientific_contract import (
     ScientificPrerequisiteError,
 )
 from mining_pipeline.core.geology.geology_inputs import read_observations, stratigraphic_context
-from mining_pipeline.core.geology.geology_legend import ALTERATION, LITHOLOGY, MINERALIZATION
+from mining_pipeline.core.geology.geology_legend import (
+    ALTERATION,
+    LITHOLOGY,
+    MINERALIZATION,
+    MINERALIZATION_SUPPLIED_TRACES,
+)
 from mining_pipeline.core.lineaments import _drop_small_blobs, _skeleton_polylines
 from mining_pipeline.core.remote_sensing.aster_spectral import resample
 from mining_pipeline.core.remote_sensing.spectral_contract import require_spectral_processing
@@ -72,6 +78,102 @@ def response_state(classes, generalized):
 
     state = np.where(generalized != 0, 1, np.where(classes != 0, 2, 0))
     return np.where(classes == 255, 255, state).astype("uint8")
+
+
+#: How a cell's median window treats a neighbour without a measured value (audit SAT-16):
+#: ``filled``, the method of record, gives it the scene's median and mirrors the raster's edge;
+#: ``masked`` takes the median of the measured neighbours only; ``complete`` maps a cell only
+#: where its whole window is measured inside the raster (:func:`window_median`).
+FILTER_WINDOWS = ("filled", "masked", "complete")
+#: Which traces set the coincidence class "near a trace" (audit SAT-15): ``any``, the method of
+#: record, an edge traced in the same ASTER scene or a supplied trace; ``supplied``, a supplied
+#: trace only, since an edge traced from the readings the responses come from does not
+#: corroborate them.
+NEAR_TRACE_ORIGINS = ("any", "supplied")
+
+
+def window_median(values, size, rule="filled"):
+    """``values`` filtered by the median of each ``size`` x ``size`` window under ``rule``
+    (:data:`FILTER_WINDOWS`). Where a window is measured throughout inside the raster the three
+    agree exactly: the median of its nine values. Elsewhere ``filled`` lets the scene's median
+    and the mirrored edge stand in for the missing cells, ``masked`` reads the measured cells
+    alone (a cell no window cell measures is NaN), and ``complete`` gives NaN."""
+
+    if rule == "filled":
+        return median_filter(np.where(np.isfinite(values), values, np.nanmedian(values)), size=size)
+    if rule not in FILTER_WINDOWS:
+        raise ValueError(f"unknown median window rule {rule!r}; one of {FILTER_WINDOWS}")
+    half = size // 2
+    padded = np.pad(values, half, constant_values=np.nan)
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (size, size))
+    windows = windows.reshape(*values.shape, size * size)
+    with warnings.catch_warnings():
+        # A window holding no measured cell has no median; it is NaN, as intended.
+        warnings.simplefilter("ignore", RuntimeWarning)
+        median = np.nanmedian(windows, axis=-1).astype(values.dtype)
+    if rule == "complete":
+        return np.where(np.isfinite(windows).all(axis=-1), median, np.nan).astype(values.dtype)
+    return median
+
+
+def _near(traces, distance, shape, transform):
+    """The cells within ``distance`` of any of ``traces``."""
+
+    if traces.empty:
+        return np.zeros(shape, bool)
+    return rasterize(
+        [(geom.buffer(distance), 1) for geom in traces.geometry],
+        out_shape=shape,
+        transform=transform,
+        fill=0,
+        dtype="uint8",
+    ).astype(bool)
+
+
+def _settings(spec):
+    """The percentiles, filter size, mapping area and the two method choices of a mapping
+    specification, checked."""
+
+    percentile = float(spec.get("response_percentile", 90))
+    lith_percentile = float(spec.get("lithology_percentile", 75))
+    window = int(spec.get("lithology_filter_cells", 3))
+    minimum_area = float(spec.get("minimum_mapping_area_m2", 20000))
+    if not 50 < percentile < 100 or not 50 < lith_percentile < 100 or window < 1 or window % 2 != 1:
+        raise ValueError("invalid geological mapping percentile or odd median-filter size")
+    if not np.isfinite(minimum_area) or minimum_area <= 0:
+        raise ValueError("minimum geological mapping area must be positive and finite")
+    rule = spec.get("filter_window", "filled")
+    origin = spec.get("near_trace_origin", "any")
+    if rule not in FILTER_WINDOWS or origin not in NEAR_TRACE_ORIGINS:
+        raise ValueError(
+            f"filter_window is one of {FILTER_WINDOWS} and near_trace_origin one of "
+            f"{NEAR_TRACE_ORIGINS}, not {rule!r} and {origin!r}"
+        )
+    return percentile, lith_percentile, window, minimum_area, rule, origin
+
+
+def _alternatives(rule, origin):
+    """The method choices that differ from the method of record, with what each does; empty
+    under the method of record."""
+
+    found = {}
+    if rule != "filled":
+        found["filter_window"] = (
+            f"{rule}: the median windows read only measured cells"
+            + (
+                ", and a cell is mapped only where its whole window is measured"
+                if rule == "complete"
+                else ""
+            )
+            + " (audit SAT-16); not the method of record, a comparison the owner has not approved"
+        )
+    if origin != "any":
+        found["near_trace_origin"] = (
+            "supplied: only a supplied mapped trace sets the coincidence class near a trace, not "
+            "an edge traced in the same ASTER scene (audit SAT-15); not the method of record, a "
+            "comparison the owner has not approved"
+        )
+    return found
 
 
 def filter_support(arrays, size):
@@ -445,34 +547,23 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     def read(name, target=None):
         return _read_canonical(name, declarations[name], paths[name], epsg, native_grids, target)
 
-    percentile = float(spec.get("response_percentile", 90))
-    lith_percentile = float(spec.get("lithology_percentile", 75))
-    window = int(spec.get("lithology_filter_cells", 3))
-    minimum_area = float(spec.get("minimum_mapping_area_m2", 20000))
-    if not 50 < percentile < 100 or not 50 < lith_percentile < 100 or window < 1 or window % 2 != 1:
-        raise ValueError("invalid geological mapping percentile or odd median-filter size")
-    if not np.isfinite(minimum_area) or minimum_area <= 0:
-        raise ValueError("minimum geological mapping area must be positive and finite")
+    percentile, lith_percentile, window, minimum_area, rule, origin = _settings(spec)
     q, thermal = read("TIR_Quartz_Index")
     swir_available = "SWIR_AlOH_Proxy" in paths
     _, optical = read("SWIR_AlOH_Proxy" if swir_available else "VNIR_Ferric_Proxy")
     inside = geometry_mask([aoi], out_shape=q.shape, transform=thermal["transform"], invert=True)
     tir = [read(name)[0] for name in ("TIR_Quartz_Index", "TIR_Carbonate_Index", "TIR_Mafic_Index")]
-    valid = inside & np.isfinite(np.stack(tir)).all(axis=0)
+    tir_observed = inside & np.isfinite(np.stack(tir)).all(axis=0)
+    tir_support = filter_support(tir, window)
+    valid = tir_observed & (tir_support == window**2) if rule == "complete" else tir_observed
     # Do not turn a screened pixel into an interpreted domain through neighbourhood filtering.
-    smoothed = [
-        np.where(
-            valid, median_filter(np.where(np.isfinite(a), a, np.nanmedian(a)), size=window), np.nan
-        )
-        for a in tir
-    ]
+    smoothed = [np.where(valid, window_median(a, window, rule), np.nan) for a in tir]
     classified = [relative_high(a, lith_percentile) for a in smoothed]
     lithology_responses = response_classes([pair[0] for pair in classified], valid)
     lithology = generalize_classes(
         lithology_responses,
         np.ceil(minimum_area / abs(thermal["transform"].a * thermal["transform"].e)),
     )
-    tir_support = filter_support(tir, window)
     names = [
         "VNIR_Ferric_Proxy",
         "SWIR_AlOH_Proxy",
@@ -481,14 +572,17 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     ]
     names = [name for name in names if name in paths]
     optical_arrays = [read(name, optical)[0] for name in names]
-    optical_valid = np.isfinite(np.stack(optical_arrays)).all(axis=0)
-    optical_valid &= geometry_mask(
-        [aoi], out_shape=optical_valid.shape, transform=optical["transform"], invert=True
+    optical_observed = np.isfinite(np.stack(optical_arrays)).all(axis=0)
+    optical_observed &= geometry_mask(
+        [aoi], out_shape=optical_observed.shape, transform=optical["transform"], invert=True
     )
+    optical_support = filter_support(optical_arrays, 3)
+    optical_valid = optical_observed & (optical_support == 9 if rule == "complete" else True)
     thresholds, responses = {}, []
     for name, a in zip(names, optical_arrays, strict=True):
-        a = median_filter(np.where(np.isfinite(a), a, np.nanmedian(a)), size=3)
-        hit, threshold = relative_high(np.where(optical_valid, a, np.nan), percentile)
+        hit, threshold = relative_high(
+            np.where(optical_valid, window_median(a, 3, rule), np.nan), percentile
+        )
         responses.append(hit)
         thresholds[name] = threshold
     optical_groups = (
@@ -501,7 +595,6 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         alteration_responses,
         np.ceil(minimum_area / abs(optical["transform"].a * optical["transform"].e)),
     )
-    optical_support = filter_support(optical_arrays, 3)
     bands = [
         read(
             f"ASTER_B{b}_Surface_Reflectance"
@@ -511,7 +604,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         )[0]
         for b in (("1", "3N", "4", "6") if swir_available else ("1", "3N"))
     ]
-    structure_valid = optical_valid & np.isfinite(np.stack(bands)).all(axis=0)
+    structure_valid = optical_observed & np.isfinite(np.stack(bands)).all(axis=0)
     structures = spectral_structures(
         bands,
         optical,
@@ -539,22 +632,11 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     if not np.isfinite(distance) or distance <= 0:
         raise ValueError("structural proximity must be positive and finite")
     all_traces["trace_origin"] = ["same_scene_edge"] * len(structures) + ["supplied"] * len(mapped)
-
-    def near(traces):
-        return (
-            rasterize(
-                [(geom.buffer(distance), 1) for geom in traces.geometry],
-                out_shape=q.shape,
-                transform=thermal["transform"],
-                fill=0,
-                dtype="uint8",
-            ).astype(bool)
-            if not traces.empty
-            else np.zeros(q.shape, bool)
-        )
-
-    near_edge, near_mapped = near(structures), near(mapped)
-    near_trace = near_edge | near_mapped
+    near_edge, near_mapped = (
+        _near(traces, distance, q.shape, thermal["transform"]) for traces in (structures, mapped)
+    )
+    near_trace = near_mapped if origin == "supplied" else near_edge | near_mapped
+    coincidence_legend = MINERALIZATION_SUPPLIED_TRACES if origin == "supplied" else MINERALIZATION
     trace_context = np.where(
         thermal_valid, near_edge.astype("uint8") + 2 * near_mapped.astype("uint8"), 255
     ).astype("uint8")
@@ -572,7 +654,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     }
     lith = domain_polygons(lithology, thermal, aoi, LITHOLOGY, "TIR")
     alt = domain_polygons(alteration, optical, aoi, ALTERATION, "ALT")
-    mins = domain_polygons(mineralization, thermal, aoi, MINERALIZATION, "COIN")
+    mins = domain_polygons(mineralization, thermal, aoi, coincidence_legend, "COIN")
     # Every valid surface cell remains in the unified layer, including unresolved composition.
     combined = (
         lithology.astype("int32") * 100 + thermal_alteration.astype("int32") * 10 + mineralization
@@ -580,7 +662,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     combined[~thermal_valid] = 255
     combined_legend = {
         int(code): (
-            f"{LITHOLOGY[int(code) // 100][0]} | {ALTERATION[int(code) // 10 % 10][0]} | {MINERALIZATION[int(code) % 10][0]}",
+            f"{LITHOLOGY[int(code) // 100][0]} | {ALTERATION[int(code) // 10 % 10][0]} | {coincidence_legend[int(code) % 10][0]}",
             LITHOLOGY[int(code) // 100][1],
         )
         for code in np.unique(combined[combined != 255])
@@ -601,7 +683,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         for a, p, name, legend in [
             (lithology, thermal, "ASTER_TIR_Index_Domains", LITHOLOGY),
             (alteration, optical, "ASTER_Alteration_Groups", ALTERATION),
-            (mineralization, thermal, "ASTER_Spectral_Coincidence", MINERALIZATION),
+            (mineralization, thermal, "ASTER_Spectral_Coincidence", coincidence_legend),
             (
                 states["tir_domains"],
                 thermal,
@@ -624,9 +706,11 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         ]
     ]
     products += [
-        _count_raster(tir_support, valid, thermal, output, "ASTER_TIR_Filter_Support", window**2),
         _count_raster(
-            optical_support, optical_valid, optical, output, "ASTER_Optical_Filter_Support", 9
+            tir_support, tir_observed, thermal, output, "ASTER_TIR_Filter_Support", window**2
+        ),
+        _count_raster(
+            optical_support, optical_observed, optical, output, "ASTER_Optical_Filter_Support", 9
         ),
     ]
     frames = {
@@ -668,6 +752,13 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         "minimum_mapping_area_m2": minimum_area,
         "unified_pixel_m": abs(thermal["transform"].a),
         "structural_proximity_m": distance,
+        "near_trace_origin": origin,
+        "filter_window": rule,
+        **(
+            {"method_alternatives": alternatives}
+            if (alternatives := _alternatives(rule, origin))
+            else {}
+        ),
         "response_state": {name: _state_summary(state) for name, state in states.items()},
         "response_state_legend": {str(k): v[0] for k, v in RESPONSE_STATE.items()},
         "trace_context_cells": {
@@ -677,10 +768,13 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         },
         "trace_context_basis": "An edge traced in the same ASTER scene comes from the same readings as the responses it lies beside, so it places them but does not corroborate them. A supplied trace keeps the provenance its map records, which may itself be an image interpretation.",
         "filter_support": {
-            "tir": _support_summary(tir_support, valid, lithology_responses % 255 > 0, window),
-            "optical": _support_summary(
-                optical_support, optical_valid, alteration_responses % 255 > 0, 3
+            "tir": _support_summary(
+                tir_support, tir_observed, lithology_responses % 255 > 0, window
             ),
+            "optical": _support_summary(
+                optical_support, optical_observed, alteration_responses % 255 > 0, 3
+            ),
+            "window_rule": rule,
             "basis": "Each count is of the cells in a cell's median window that hold a measured value of every index filtered together. The filter fills a window cell without one with the scene's median and mirrors the raster's edge, and the response thresholds are percentiles of the filtered values, so a cell with an incomplete window is less observed than its class suggests.",
         },
         "counts": {k: len(v) for k, v in frames.items()},

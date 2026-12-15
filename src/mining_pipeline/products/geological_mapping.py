@@ -112,10 +112,18 @@ def qgis_layers(package, frames, epsg):
                 else MINERALIZATION
             )
             column = "tir_domain_id" if key == "geological_mapping" else "class_id"
+            # A class layer's polygons carry the label the mapping gave them, which the mapping's
+            # settings can word otherwise than the shared legend (near_trace_origin).
+            recorded = (
+                dict(zip(frame[column], frame["interpretation"], strict=True))
+                if column == "class_id" and "interpretation" in frame
+                else {}
+            )
             categories = []
             for code, (label, hex_colour) in legend.items():
                 if code not in frame[column].unique():
                     continue
+                label = recorded.get(code, label)
                 fill = qgis_project.qgis_rgba(hex_colour, 200 / 255)
                 categories.append(
                     (str(code), label, ("fill", {"color": fill, "outline_style": "no"}))

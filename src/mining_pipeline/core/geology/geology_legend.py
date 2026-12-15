@@ -27,3 +27,10 @@ MINERALIZATION = {
     1: ("Coincident spectral responses", "#ed9b45"),
     2: ("Coincident responses near a mapped or spectral trace", "#bd3b59"),
 }
+#: The coincidence classes where only a supplied trace sets code 2 (``near_trace_origin``
+#: ``supplied``, audit SAT-15): an edge traced in the same ASTER scene places the responses but
+#: does not corroborate them, so it no longer lifts them to code 2.
+MINERALIZATION_SUPPLIED_TRACES = {
+    **MINERALIZATION,
+    2: ("Coincident responses near a supplied mapped trace", "#bd3b59"),
+}

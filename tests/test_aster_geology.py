@@ -469,3 +469,178 @@ def test_code_zero_is_labelled_as_unmapped_not_as_negative_ground():
     for legend in (LITHOLOGY, ALTERATION, MINERALIZATION):
         label = legend[0][0]
         assert "mapped" in label and "below the mapping area" in label
+
+
+def _mapping(tmp_path, mapping_rasters, monkeypatch, name, **settings):
+    """The fixture mapped with an edge traced in the scene along row 10 and a supplied fault
+    along row 30, under ``settings``; the class grids by name, the frames and the record."""
+
+    from shapely.geometry import LineString
+
+    from mining_pipeline.core.remote_sensing import aster_geology
+
+    traced = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"trace_id": ["AST-STR-0001"], "source_kind": ["ASTER spectral edge"]},
+        geometry=[LineString([(500045, 5099055), (503555, 5099055)])],
+        crs="EPSG:32646",
+    )
+    monkeypatch.setattr(aster_geology, "spectral_structures", lambda *a, **k: traced)
+    traces = tmp_path / "traces.gpkg"
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"STD_CLASS": ["FAULT"]},
+        geometry=[LineString([(500045, 5097255), (503555, 5097255)])],
+        crs="EPSG:32646",
+    ).to_file(traces, layer="faults")
+    products, frames, metadata = build_mapping(
+        mapping_rasters,
+        tmp_path / name,
+        aoi=box(500000, 5096400, 503600, 5100000),
+        epsg=32646,
+        spec={"structures": [{"path": str(traces), "layer": "faults"}], **settings},
+        resolve=Path,
+        fingerprint=lambda *a: None,
+    )
+    grids = {}
+    for item in products:
+        if "class_path" in item:
+            with rasterio.open(item["class_path"]) as raster:
+                grids[Path(item["path"]).stem] = raster.read(1)
+    return grids, frames, metadata
+
+
+def test_only_a_supplied_trace_lifts_a_coincidence_when_asked(
+    tmp_path, mapping_rasters, monkeypatch
+):
+    """SAT-15: an edge traced in the same ASTER scene comes from the readings the responses come
+    from, so under near_trace_origin supplied it no longer makes a coincidence "near a trace";
+    a supplied fault still does, and the trace-context grid still records both."""
+
+    before, _, record = _mapping(tmp_path, mapping_rasters, monkeypatch, "any")
+    after, frames, alternative = _mapping(
+        tmp_path, mapping_rasters, monkeypatch, "supplied", near_trace_origin="supplied"
+    )
+    assert "method_alternatives" not in record and record["near_trace_origin"] == "any"
+    assert set(alternative["method_alternatives"]) == {"near_trace_origin"}
+    context = before["ASTER_Trace_Context"]
+    assert np.array_equal(context, after["ASTER_Trace_Context"])
+    old, new = before["ASTER_Spectral_Coincidence"], after["ASTER_Spectral_Coincidence"]
+    edge_only = context == 1
+    assert ((old == 2) & edge_only).any()
+    assert not ((new == 2) & edge_only).any()
+    assert (new[(old == 2) & edge_only] == 1).all()
+    supplied = (context == 2) | (context == 3)
+    assert np.array_equal(old[supplied], new[supplied]) and (new[supplied] == 2).any()
+    labels = dict(
+        zip(
+            frames["aster_spectral_coincidence"].class_id,
+            frames["aster_spectral_coincidence"].interpretation,
+            strict=True,
+        )
+    )
+    assert labels[2] == "Coincident responses near a supplied mapped trace"
+    for name in ("ASTER_TIR_Index_Domains", "ASTER_Alteration_Groups"):
+        assert np.array_equal(before[name], after[name])
+
+
+def _ramp_with_gaps():
+    """A sloping field with a little noise, whose complete 3 x 3 median is the known answer, and
+    the same field with missing cells: single cells, a 5 x 5 hole, a strip along a seam, and
+    ground measured only in 2 x 2 islands."""
+
+    from scipy.ndimage import median_filter
+
+    rng = np.random.default_rng(7)
+    y, x = np.mgrid[:60, :60]
+    field = (1.0 + x / 10.0 + y / 20.0 + 0.05 * rng.standard_normal((60, 60))).astype("float32")
+    truth = median_filter(field, size=3)
+    gaps = {kind: np.zeros(field.shape, bool) for kind in ("isolated", "hole", "seam")}
+    gaps["isolated"][10:50:6, 10:50:7] = True
+    gaps["hole"][27:32, 27:32] = True
+    gaps["seam"][:, 40] = True
+    gaps["islands"] = np.ones(field.shape, bool)
+    for row in range(4, 56, 10):
+        for column in range(4, 56, 10):
+            gaps["islands"][row : row + 2, column : column + 2] = False
+    return field, truth, gaps
+
+
+@pytest.mark.parametrize("kind", ["isolated", "hole", "seam", "islands"])
+def test_the_median_rules_agree_wherever_a_window_is_measured_throughout(kind):
+    """SAT-16, on a field with a known answer: where a window is measured throughout, the three
+    rules give the complete field's median exactly; beside missing ground the complete-window
+    rule maps nothing."""
+
+    from mining_pipeline.core.remote_sensing.aster_geology import filter_support, window_median
+
+    field, truth, gaps = _ramp_with_gaps()
+    values = np.where(gaps[kind], np.nan, field).astype("float32")
+    support = filter_support([values], 3)
+    interior = np.zeros(field.shape, bool)
+    interior[1:-1, 1:-1] = True
+    measured = np.isfinite(values) & interior
+    complete, beside = measured & (support == 9), measured & (support < 9)
+    found = {rule: window_median(values, 3, rule) for rule in ("filled", "masked", "complete")}
+    for rule, out in found.items():
+        assert np.array_equal(out[complete], truth[complete]), rule
+    assert np.isnan(found["complete"][beside]).all() and beside.any()
+
+
+def test_on_measured_islands_the_scene_median_takes_over_and_the_masked_median_does_not():
+    """SAT-16: on ground measured only in 2 x 2 islands of a sloping field, five of each window's
+    nine cells are filled with the scene's median, which then is the filtered value whatever
+    the island holds (its error is the field's distance from the scene median, metres of
+    slope); the masked median of the island's own four cells stays within the noise. Beside a
+    single missing cell the two are alike, and on a flat field the fill is a fair guess: the
+    controlled comparison of 15 December 2026 (BACKLOG) found the masked median no better there."""
+
+    from mining_pipeline.core.remote_sensing.aster_geology import window_median
+
+    field, truth, gaps = _ramp_with_gaps()
+    values = np.where(gaps["islands"], np.nan, field).astype("float32")
+    measured = np.isfinite(values)
+    filled = np.abs(window_median(values, 3, "filled")[measured] - truth[measured])
+    masked = np.abs(window_median(values, 3, "masked")[measured] - truth[measured])
+    assert masked.mean() < 0.1 < filled.mean()
+    assert masked.mean() < filled.mean() / 10
+
+
+def test_the_median_rules_keep_a_constant_field_and_an_isolated_high():
+    """A constant field stays constant under every rule. A high value whose neighbours are all
+    missing is filled away by the scene's median under the method of record, keeps its own value
+    under the masked rule and is not mapped under the complete-window rule."""
+
+    from mining_pipeline.core.remote_sensing.aster_geology import window_median
+
+    constant = np.full((9, 9), 4.0, "float32")
+    constant[2:5, 6] = np.nan
+    for rule in ("filled", "masked"):
+        out = window_median(constant, 3, rule)
+        assert np.allclose(out[np.isfinite(constant)], 4.0), rule
+    lonely = np.full((9, 9), 1.0, "float32")
+    lonely[3:6, 3:6] = np.nan
+    lonely[4, 4] = 10.0
+    assert window_median(lonely, 3, "filled")[4, 4] == 1.0
+    assert window_median(lonely, 3, "masked")[4, 4] == 10.0
+    assert np.isnan(window_median(lonely, 3, "complete")[4, 4])
+    with pytest.raises(ValueError, match="median window rule"):
+        window_median(lonely, 3, "nearest")
+
+
+def test_the_complete_window_rule_leaves_incomplete_windows_unmapped(
+    tmp_path, mapping_rasters, monkeypatch
+):
+    """SAT-16: under filter_window complete a cell whose window holds a screened cell or reaches
+    past the raster is not classified (255), the filter-support records still count every
+    measured cell, and the mapping says it is a comparison."""
+
+    before, _, _ = _mapping(tmp_path, mapping_rasters, monkeypatch, "filled")
+    after, _, record = _mapping(
+        tmp_path, mapping_rasters, monkeypatch, "complete", filter_window="complete"
+    )
+    domains = after["ASTER_TIR_Index_Domains"]
+    assert (domains[9:14, 9:14] == 255).all() and (domains[0, :] == 255).all()
+    assert (domains[20:30, 20:30] != 255).all()
+    assert before["ASTER_TIR_Index_Domains"][9, 9] != 255
+    assert set(record["method_alternatives"]) == {"filter_window"}
+    assert record["filter_support"]["window_rule"] == "complete"
+    assert record["filter_support"]["tir"]["valid_cells"] == 1600 - 9
