@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import numpy as np
 import pandas as pd
@@ -36,7 +36,13 @@ from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.geostatistics import Kind
 from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
 
-__all__ = ["SurfaceSpec", "calibrated_infill", "surface_indicators", "surface_source_paths"]
+__all__ = [
+    "INFILL_PAIRS",
+    "SurfaceSpec",
+    "calibrated_infill",
+    "surface_indicators",
+    "surface_source_paths",
+]
 
 _KEY = r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
 
@@ -59,9 +65,10 @@ class SurfacePopulation(Contract):
 class SurfaceInfill(Contract):
     """A pXRF population read where the element's own population took no sample.
 
-    A reading within ``pair_distance_m`` of one of the element population's stations measured
-    the same sample, and the readings so paired convert this population to that one's scale
-    (at least ``minimum_pairs`` of them). A reading counts as infill only where no station of the
+    A reading within ``pair_distance_m`` of one of the element population's stations may be
+    paired with it, as the surface block's ``infill_pairs`` says (:func:`calibrated_infill`),
+    and the readings so paired convert this population to that one's scale (at least
+    ``minimum_pairs`` pairs). A reading counts as infill only where no station of the
     element population, and no reading of an infill population listed before it, lies within
     ``gap_m``.
     """
@@ -85,8 +92,16 @@ class SurfaceElement(Contract):
     infill: list[SurfaceInfill] = Field(default_factory=list)
 
 
+#: How an infill's readings are paired with the element population's stations for its
+#: conversion (:func:`calibrated_infill`): every detected reading with its nearest station, the
+#: method of record, or each station once, with the reading of its own sample where one lies
+#: within the pair distance and otherwise with its nearest reading (audit CHEM-13).
+INFILL_PAIRS = ("every_reading", "one_per_station")
+
+
 class SurfaceSpec(Contract):
-    """The ``surface`` block: its populations, and the one population each element is read from."""
+    """The ``surface`` block: its populations, the one population each element is read from, and
+    how an infill's conversion pairs its readings (``infill_pairs``, :data:`INFILL_PAIRS`)."""
 
     populations: dict[str, SurfacePopulation]
     elements: dict[str, SurfaceElement]
@@ -96,6 +111,7 @@ class SurfaceSpec(Contract):
     max_distance_m: float = Field(gt=0)
     variogram: Kind
     support_relative_variance: float = Field(gt=0)
+    infill_pairs: Literal["every_reading", "one_per_station"] = "every_reading"
     basis: str | None = None
 
     @model_validator(mode="before")
@@ -235,6 +251,7 @@ def surface_indicators(
                     )
                     for fill in declared.infill
                 ],
+                pairing=plan.infill_pairs,
             )
             tables[f"Surface_{element}_Infill_Pairs"] = infill["pairs"]
         result, report, element_tables = _indicator(
@@ -398,7 +415,9 @@ def _assay_population(declared: SurfacePopulation, elements: list[str], resolve)
     )
 
 
-def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
+def calibrated_infill(
+    stations: pd.DataFrame, fills, *, pairing: str = "every_reading"
+) -> dict[str, Any]:
     """pXRF readings converted to an element population's scale where it took no sample.
 
     ``stations`` are the element population's observations of one element; ``fills`` pairs each
@@ -406,12 +425,16 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
     order. Only detected readings are converted: a pXRF result below detection carries no limit
     here, so it could lie on either side of the fence.
 
-    A reading is paired with the nearest station with a detected value within
-    ``pair_distance_m``: a neighbour on the ground, which may or may not be the same sample.
-    Each pair says whether the two ids name the same sample (``same_sample``, by
-    ``sample_ids.normalise``) and whether its station is paired with more than one reading
-    (``shared_station``), and each record counts its distinct stations, since a station paired
-    twice is one comparison, not two. The conversion factor is the median ratio of station to
+    With ``pairing`` ``every_reading`` (:data:`INFILL_PAIRS`, the method of record) a reading is
+    paired with the nearest station with a detected value within ``pair_distance_m``: a
+    neighbour on the ground, which may or may not be the same sample, and a station near several
+    readings is paired with each. With ``one_per_station`` (:func:`_one_per_station`) each
+    station is paired once, with the reading of its own sample where one lies within the
+    distance and otherwise with the nearest reading whose own nearest station it is, so every
+    pair is a separate comparison and the minimum counts independent stations. Each pair says
+    whether the two ids name the same sample (``same_sample``, by ``sample_ids.normalise``) and
+    whether its station is paired with more than one reading (``shared_station``), and each
+    record counts its distinct stations. The conversion factor is the median ratio of station to
     reading over the pairs, and its scatter (``log_sd``, in log10 units) the median absolute
     deviation of the log ratio scaled to a standard deviation. Returns ``stations`` (sample_id,
     easting, northing, population, value_ppm as read, converted_ppm, log_sd), ``pairs`` and per
@@ -422,6 +445,8 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
 
     from mining_pipeline.core.geochemistry.sample_ids import normalise
 
+    if pairing not in INFILL_PAIRS:
+        raise ValueError(f"an infill pairs its readings by one of {INFILL_PAIRS}, not {pairing!r}")
     located = np.isfinite(stations.easting) & np.isfinite(stations.northing)
     own_xy = stations.loc[located, ["easting", "northing"]].to_numpy(float)
     measured = stations[
@@ -446,15 +471,20 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
         ]
         xy = readings[["easting", "northing"]].to_numpy(float)
         distance, nearest = measured_tree.query(xy) if len(xy) else (np.zeros(0), np.zeros(0, int))
-        paired = distance <= fill.pair_distance_m
+        paired = np.flatnonzero(distance <= fill.pair_distance_m)
+        reading_at, station_at, apart = paired, nearest[paired], distance[paired]
+        if pairing == "one_per_station":
+            reading_at, station_at, apart = _one_per_station(
+                readings, xy, measured, (reading_at, station_at, apart), fill.pair_distance_m
+            )
         pair = pd.DataFrame(
             {
                 "population": fill.population,
-                "sample_id": readings.sample_id.to_numpy()[paired],
-                "reading_ppm": readings.value_ppm.to_numpy(float)[paired],
-                "station_id": measured.sample_id.to_numpy()[nearest[paired]],
-                "station_ppm": measured.value_ppm.to_numpy(float)[nearest[paired]],
-                "distance_m": distance[paired],
+                "sample_id": readings.sample_id.to_numpy()[reading_at],
+                "reading_ppm": readings.value_ppm.to_numpy(float)[reading_at],
+                "station_id": measured.sample_id.to_numpy()[station_at],
+                "station_ppm": measured.value_ppm.to_numpy(float)[station_at],
+                "distance_m": apart,
             }
         )
         pair = pair.assign(
@@ -497,6 +527,7 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
         records.append(
             {
                 "population": fill.population,
+                "pairing": pairing,
                 "pairs": len(pair),
                 "stations_paired": int(pair.station_id.nunique()),
                 "pairs_same_sample": int(pair.same_sample.sum()),
@@ -512,6 +543,80 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
         "pairs": pd.concat(pair_frames, ignore_index=True),
         "records": records,
     }
+
+
+def _one_per_station(
+    readings: pd.DataFrame,
+    xy: np.ndarray,
+    measured: pd.DataFrame,
+    nearest_pairs: tuple[np.ndarray, np.ndarray, np.ndarray],
+    reach: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The pairs of ``one_per_station`` (:data:`INFILL_PAIRS`): each station once and each
+    reading once, as (reading positions, station positions, distances).
+
+    The candidates are every reading and station of the same sample (``sample_ids.normalise``)
+    within ``reach`` of each other, whether or not the station is the reading's nearest, and the
+    method of record's pairs (``nearest_pairs``: each reading with its nearest station within
+    ``reach``). They are taken same sample first, then nearest first, a candidate skipped where
+    its station or reading is already paired. A tie is broken by the reading's normalised id and
+    value, then the station's, never by the order the files list them in, so reordering the
+    readings or the stations pairs them alike. A same id farther than ``reach`` is not taken:
+    the coordinates of one sample disagree, and which is wrong is not known here.
+    """
+
+    from mining_pipeline.core.geochemistry.sample_ids import normalise
+
+    reading_keys = np.array([normalise(str(value)) for value in readings.sample_id])
+    station_keys = np.array([normalise(str(value)) for value in measured.sample_id])
+    station_xy = measured[["easting", "northing"]].to_numpy(float)
+    by_key: dict[str, list[int]] = {}
+    for position, key in enumerate(station_keys):
+        by_key.setdefault(str(key), []).append(position)
+    same = [
+        (reading, station, float(np.hypot(*(xy[reading] - station_xy[station]))))
+        for reading, key in enumerate(reading_keys)
+        for station in by_key.get(str(key), ())
+    ]
+    candidates = pd.DataFrame(
+        [*same, *zip(*(part.tolist() for part in nearest_pairs), strict=True)],
+        columns=["reading", "station", "distance_m"],
+    ).drop_duplicates(["reading", "station"])
+    candidates = candidates[candidates.distance_m <= reach].astype(
+        {"reading": int, "station": int, "distance_m": float}
+    )
+    if candidates.empty:
+        return np.zeros(0, int), np.zeros(0, int), np.zeros(0)
+    reading_values = readings.value_ppm.to_numpy(float)
+    station_values = measured.value_ppm.to_numpy(float)
+    candidates = candidates.assign(
+        same=reading_keys[candidates.reading] == station_keys[candidates.station],
+        reading_key=reading_keys[candidates.reading],
+        reading_ppm=reading_values[candidates.reading],
+        station_key=station_keys[candidates.station],
+        station_ppm=station_values[candidates.station],
+    ).sort_values(
+        ["same", "distance_m", "reading_key", "reading_ppm", "station_key", "station_ppm"],
+        ascending=[False, True, True, True, True, True],
+        kind="stable",
+    )
+    taken_readings: set[int] = set()
+    taken_stations: set[int] = set()
+    kept = []
+    for reading, station, apart in candidates[["reading", "station", "distance_m"]].itertuples(
+        index=False
+    ):
+        if reading in taken_readings or station in taken_stations:
+            continue
+        taken_readings.add(reading)
+        taken_stations.add(station)
+        kept.append((int(reading), int(station), float(apart)))
+    kept.sort()
+    return (
+        np.array([item[0] for item in kept], dtype=int),
+        np.array([item[1] for item in kept], dtype=int),
+        np.array([item[2] for item in kept], dtype=float),
+    )
 
 
 def _loo_scores(cv: pd.DataFrame, converted: np.ndarray) -> dict[str, Any]:

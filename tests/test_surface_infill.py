@@ -115,6 +115,109 @@ def test_a_pair_by_distance_says_whether_it_is_the_same_sample_and_whether_its_s
     assert (record["pairs"], record["stations_paired"], record["pairs_same_sample"]) == (13, 12, 11)
 
 
+def _station_case():
+    """Six stations and readings around them that pair differently by distance and by sample
+    (pair distance 5 m): S0 has its own sample's reading 2 m away and two other samples'
+    readings 1 m and 3 m away; S1's own reading, spelled otherwise, lies 4 m from it but 2 m from
+    S2, 6 m east of S1, whose own reading lies beside it; S3 has two equidistant readings of
+    other samples; S4 has only a reading whose id names S5, 29 m away beyond the pair distance;
+    S5 has its own reading."""
+
+    east = [0.0, 100.0, 106.0, 200.0, 300.0, 330.0]
+    x0, y0 = 600000.0, 5400000.0
+    stations = _observations(
+        [(x0 + x, y0) for x in east],
+        [10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
+        ["NK26-000SS", "NK26-001SS", "NK26-002SS", "NK26-003SS", "NK26-004SS", "NK26-005SS"],
+    )
+    readings = [
+        ("NK26-000SS", (2.0, 0.0), 20.0),
+        ("NK26-100SS", (1.0, 0.0), 25.0),
+        ("NK26-101SS", (0.0, 3.0), 30.0),
+        ("nk26-001ss", (104.0, 0.0), 40.0),
+        ("NK26-002SS", (106.5, 0.0), 60.0),
+        ("NK26-103SS", (200.0, 2.0), 80.0),
+        ("NK26-104SS", (200.0, -2.0), 90.0),
+        ("NK26-005SS", (301.0, 0.0), 100.0),
+        ("NK26-005SS", (330.0, 1.0), 120.0),
+    ]
+    frame = _observations(
+        [(x0 + x, y0 + y) for _, (x, y), _ in readings],
+        [value for *_, value in readings],
+        [name for name, *_ in readings],
+    )
+    return stations, frame
+
+
+def test_one_pair_per_station_takes_its_own_sample_first_then_its_nearest_reading():
+    """CHEM-13: with infill_pairs one_per_station each station is one comparison: its own
+    sample's reading where one lies within the pair distance, even where another reading is
+    nearer or the reading lies nearer another station, else its nearest reading; a same id
+    beyond the pair distance is not the same sample here."""
+
+    stations, readings = _station_case()
+    fill = _fill("first", minimum_pairs=2)
+    plain = calibrated_infill(stations, [(fill, readings)])
+    by_station = calibrated_infill(stations, [(fill, readings)], pairing="one_per_station")
+    every = plain["pairs"].groupby("station_id").sample_id.apply(list).to_dict()
+    assert every["NK26-000SS"] == ["NK26-000SS", "NK26-100SS", "NK26-101SS"]
+    assert every["NK26-002SS"] == ["nk26-001ss", "NK26-002SS"] and "NK26-001SS" not in every
+    assert plain["records"][0]["pairs"] == 9 and plain["records"][0]["stations_paired"] == 5
+    pairs = by_station["pairs"].set_index("station_id")
+    assert pairs.sample_id.to_dict() == {
+        "NK26-000SS": "NK26-000SS",
+        "NK26-001SS": "nk26-001ss",
+        "NK26-002SS": "NK26-002SS",
+        "NK26-003SS": "NK26-103SS",
+        "NK26-004SS": "NK26-005SS",
+        "NK26-005SS": "NK26-005SS",
+    }
+    assert pairs.loc["NK26-004SS", "reading_ppm"] == 100.0
+    assert pairs.loc["NK26-005SS", "reading_ppm"] == 120.0
+    assert not pairs.shared_station.any()
+    (record,) = by_station["records"]
+    assert record["pairing"] == "one_per_station"
+    assert (record["pairs"], record["stations_paired"], record["pairs_same_sample"]) == (6, 6, 4)
+    ratio = np.log10(pairs.station_ppm / pairs.reading_ppm)
+    assert record["factor"] == pytest.approx(10 ** float(np.median(ratio)))
+
+
+def test_one_pair_per_station_does_not_depend_on_the_order_of_the_files():
+    stations, readings = _station_case()
+    fill = _fill("first", minimum_pairs=2)
+    forward = calibrated_infill(stations, [(fill, readings)], pairing="one_per_station")
+    backward = calibrated_infill(
+        stations.iloc[::-1].reset_index(drop=True),
+        [(fill, readings.iloc[::-1].reset_index(drop=True))],
+        pairing="one_per_station",
+    )
+
+    def pairs(found):
+        return sorted(zip(found["pairs"].station_id, found["pairs"].sample_id, strict=True))
+
+    assert pairs(forward) == pairs(backward)
+    assert forward["records"][0]["factor"] == backward["records"][0]["factor"]
+
+
+def test_the_minimum_counts_independent_stations_when_one_pair_per_station_is_taken():
+    laboratory_xy = _grid(5, 2)
+    stations = _observations(
+        laboratory_xy, np.linspace(10.0, 100.0, 10), [f"L{k}" for k in range(10)]
+    )
+    near = [(x + 1.0, y) for x, y in laboratory_xy] + [(x, y + 1.0) for x, y in laboratory_xy]
+    readings = _observations(near, np.linspace(20.0, 200.0, 20), [f"P{k}" for k in range(20)])
+    fill = _fill("first", minimum_pairs=12)
+    assert calibrated_infill(stations, [(fill, readings)])["records"][0]["pairs"] == 20
+    with pytest.raises(ValueError, match="10 paired samples, fewer than the 12"):
+        calibrated_infill(stations, [(fill, readings)], pairing="one_per_station")
+    with pytest.raises(ValueError, match="pairs its readings by one of"):
+        calibrated_infill(stations, [(fill, readings)], pairing="nearest")
+    block = _block({"pxrf": [_fill("pxrf").model_dump()]})
+    assert SurfaceSpec.model_validate(block).infill_pairs == "every_reading"
+    with pytest.raises(ValidationError):
+        SurfaceSpec.model_validate({**block, "infill_pairs": "nearest"})
+
+
 def test_converted_readings_enter_as_chances_above_the_laboratorys_own_fence():
     rng = np.random.default_rng(5)
     laboratory_xy = _grid(8, 6)
