@@ -27,6 +27,13 @@ __all__ = [
 PAGE_FLOOR = 0.07
 
 
+def _left_open(row: Mapping[str, Any]) -> str:
+    places = row.get("open_places") or []
+    if not places:
+        return ""
+    return f", {len(places)} left open and out of the test ({', '.join(places)})"
+
+
 def drilled_test_text(row: Mapping[str, Any], unit: str) -> str:
     """What the drilled test found for one model and score, in a sentence or two."""
 
@@ -36,7 +43,7 @@ def drilled_test_text(row: Mapping[str, Any], unit: str) -> str:
     return (
         f"Drilled test, each of the {row['places']} {unit} held out (see the test sheet): AUC "
         f"{row['auc']:.2f} over {row['reaching']} that reach the cut and {row['not_reaching']} "
-        f"that do not ({f'95 % interval {span}' if span else 'no 95 % interval'}), p "
+        f"that do not{_left_open(row)} ({f'95 % interval {span}' if span else 'no 95 % interval'}), p "
         f"{p_text(row.get('permutation_p_value'))} against permuted labels and "
         f"{p_text(row.get('shift_p_value'))} against the map shifted. "
         f"{VERDICTS.get(row.get('verdict'), VERDICTS['undecided'])}"
@@ -176,6 +183,7 @@ def drilled_test_rules(context) -> list[str]:
         + ", ".join(f"{element} {item['ppm']:g} ppm" for element, item in cuts.items())
         + ". This says only that core pXRF read the metal above a background fence; it is not "
         "an assayed intercept and implies no grade or tonnage (JORC Code)."
+        + (f" {validation['open_rule']}" if validation.get("open_rule") else "")
     ]
     if drilling.get("read"):
         length = drilling.get("composite_m")

@@ -629,7 +629,67 @@ def test_drilled_intervals_are_judged_against_their_cuts_and_label_the_holes():
     assert pd.isna(row.loc[("B", 20.0), "Cu"]) and pd.isna(row.loc[("B", 20.0), check.REACHES])
     assert pd.isna(row.loc[("B", 30.0), "Cu"])
     labels = check.hole_labels(intervals, {"skarn": ("Zn", "Fe"), "gold": ("Au",)})
-    assert labels == {"skarn": {"A": True, "B": False}}
+    # B's Cu is below the cut at 10 m, but its Zn is not judged there and both are open below:
+    # its result depends on what was not judged, so it is open, not barren (audit VAL-10).
+    assert labels == {"skarn": {"A": True, "B": None}}
+
+
+def _metal_runs(hole: str, flags: dict[str, list]) -> pd.DataFrame:
+    """2 m composites of ``hole`` from 0 m, each element's flag given per composite (None where
+    it is not judged)."""
+
+    count = len(next(iter(flags.values())))
+    frame = pd.DataFrame(
+        {"hole_id": hole, "from_m": np.arange(count) * 2.0, "to_m": np.arange(count) * 2.0 + 2.0}
+    )
+    for element, values in flags.items():
+        frame[element] = pd.array(values, dtype="boolean")
+    return frame
+
+
+def test_a_hole_is_barren_only_where_no_unjudged_stretch_could_hold_the_intersection():
+    # Audit VAL-10, with a 10 m intersection required and the Cu-Zn union as the event.
+    no, yes, open_ = False, True, None
+    intervals = pd.concat(
+        [
+            # Cu below the cut, Zn not judged anywhere in the hole: open throughout.
+            _metal_runs("MISSING_ZN", {"Cu": [no] * 10, "Zn": [open_] * 10}),
+            # Judged barren but for 4 m at the cut: no 10 m run is possible.
+            _metal_runs("SHORT", {"Cu": [no] * 3 + [yes] * 2 + [no] * 5, "Zn": [no] * 10}),
+            # Every metal unjudged: open, and a place holding it is open too.
+            _metal_runs("NONE", {"Cu": [open_] * 5, "Zn": [open_] * 5}),
+            # Cu and Zn at the cut in turn along 12 m: the any-metal union reaches it.
+            _metal_runs(
+                "ALTERNATE", {"Cu": [yes, no] * 3 + [no] * 4, "Zn": [no, yes] * 3 + [no] * 4}
+            ),  # fmt: skip
+            # 12 m judged at the cut.
+            _metal_runs("POSITIVE", {"Cu": [yes] * 6 + [no] * 4, "Zn": [no] * 10}),
+            # 4 m at the cut beside 8 m left open: 12 m could hold it.
+            _metal_runs(
+                "BESIDE_OPEN", {"Cu": [yes] * 2 + [open_] * 4 + [no] * 4, "Zn": [no] * 10}
+            ),  # fmt: skip
+        ],
+        ignore_index=True,
+    )
+    intervals[check.REACHES] = check._flags(intervals, ["Cu", "Zn"])
+    labels = check.hole_labels(intervals, {"skarn": ("Cu", "Zn")}, minimum_intersection_m=10.0)
+    assert labels == {
+        "skarn": {
+            "MISSING_ZN": None,
+            "SHORT": False,
+            "NONE": None,
+            "ALTERNATE": True,
+            "POSITIVE": True,
+            "BESIDE_OPEN": None,
+        }
+    }
+    # A gap between composites is unjudged ground too.
+    gapped = _metal_runs("GAP", {"Cu": [no] * 10, "Zn": [no] * 10})
+    gapped = gapped[(gapped.from_m < 6.0) | (gapped.from_m >= 16.0)]
+    found = check.hole_labels(gapped, {"skarn": ("Cu", "Zn")}, minimum_intersection_m=10.0)
+    assert found == {"skarn": {"GAP": None}}
+    found = check.hole_labels(gapped, {"skarn": ("Cu", "Zn")}, minimum_intersection_m=12.0)
+    assert found == {"skarn": {"GAP": False}}
 
 
 def _readings_down(hole: str, values: list[float], element: str = "Zn") -> pd.DataFrame:
@@ -735,6 +795,30 @@ def test_holes_reading_the_same_cells_are_one_place():
     assert places["A + B"]["against_barren:model"] == pytest.approx(
         np.mean([1.0, 2.0, 1.0, 2.0]) / math.log(10)
     )
+
+
+def test_a_place_with_an_open_hole_is_open_unless_one_of_its_holes_reaches_the_cut():
+    # Audit VAL-10: P1 and P2 read the same cells, as do Q1 and Q2; P1 and Q1 are not judged.
+    grid = maps.MapGrid.over(box(0, 0, 1_000, 100), 100.0, EPSG)
+    intervals = pd.DataFrame(
+        {
+            "hole_id": ["P1", "P2", "Q1", "Q2", "R"],
+            "easting": [150.0, 160.0, 550.0, 560.0, 850.0],
+            "northing": 50.0,
+            "from_m": 0.0,
+            "to_m": 1.0,
+            "Zn": pd.array([None, False, None, True, False], dtype="boolean"),
+        }
+    )
+    found = check.validate(
+        _scored_line(np.arange(10, dtype=float)), grid, intervals, {"model": ("Zn",)},
+        cuts=["Zn"], draws=19,
+    )  # fmt: skip
+    places = {row["place"]: row["reaches:model"] for row in found["places"]}
+    assert places == {"P1 + P2": None, "Q1 + Q2": True, "R": False}
+    result = found["results"][0]
+    assert result["open_places"] == ["P1 + P2"] and result["places"] == 2
+    assert "left open" in found["open_rule"]
 
 
 def _scored_line(values: np.ndarray) -> maps.Scores:

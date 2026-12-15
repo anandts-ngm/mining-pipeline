@@ -514,6 +514,46 @@ def calibrated_infill(stations: pd.DataFrame, fills) -> dict[str, Any]:
     }
 
 
+def _loo_scores(cv: pd.DataFrame, converted: np.ndarray) -> dict[str, Any]:
+    """The indicator's leave-one-out scores: a Brier score only over the stations the
+    laboratory measured, each a yes or no against the fence, and the squared error over every
+    row kriged, converted readings included.
+
+    A converted reading is the chance it lies above the fence, not an outcome, so its squared
+    error is no Brier score and a predictable one would flatter the indicator (audit VAL-12).
+    Each score has its constant beside it: for the measured stations the share of the other
+    measured stations above the fence, as a constant fitted without the held-out station would
+    give, and for every row the mean of all rows, as before."""
+
+    predicted = np.clip(cv["predicted"].to_numpy(float), 0.0, 1.0)
+    observed = cv["observed"].to_numpy(float)
+    if len(converted) != len(observed):
+        raise ValueError("the cross-validation rows do not match the rows kriged")
+    measured = ~converted
+    count = int(measured.sum())
+    events = observed[measured]
+    record: dict[str, Any] = {
+        "loo_rows": {"measured": count, "converted": int(converted.sum())},
+        "loo_brier_measured": None,
+        "loo_brier_measured_constant": None,
+        "loo_squared_error_all_rows": float(np.mean((predicted - observed) ** 2)),
+        "loo_squared_error_all_rows_constant": float(np.mean((observed.mean() - observed) ** 2)),
+        "loo_basis": (
+            "Brier score over the laboratory's stations only, each predicted by kriging from "
+            "every other row, converted readings included; the fence, the conversion and the "
+            "variogram were fitted with the held-out station, and neighbouring stations are not "
+            "independent, so it is a diagnostic of the interpolation, not an independent test "
+            "of skill. The all-rows squared error scores converted readings, which are chances, "
+            "not outcomes."
+        ),
+    }
+    if count >= 2:
+        constant = (events.sum() - events) / (count - 1)
+        record["loo_brier_measured"] = float(np.mean((predicted[measured] - events) ** 2))
+        record["loo_brier_measured_constant"] = float(np.mean((constant - events) ** 2))
+    return record
+
+
 def _indicator(
     element: str,
     stations: pd.DataFrame,
@@ -652,8 +692,7 @@ def _indicator(
         "precision": {"pairs_available": len(frame), "status": "too few pairs"}
         if precision is None
         else {"s0_ppm": precision.s0_ppm, "k": precision.k, "pairs": precision.pairs},
-        "loo_brier": float(np.mean((np.clip(cv.predicted, 0, 1) - cv.observed) ** 2)),
-        "loo_brier_climatology": float(np.mean((z.mean() - z) ** 2)),
+        **_loo_scores(cv, used["infill"].to_numpy(bool)),
         "supported_columns_fraction": float(supported.mean()),
     }
     if infill is not None:

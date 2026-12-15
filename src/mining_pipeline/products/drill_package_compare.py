@@ -42,8 +42,25 @@ def compare_runs(S: PackageScene, other: Path) -> pd.DataFrame:
             ("stations", lambda r: r.get("samples")),
             ("stations above the fence", lambda r: r.get("above_fence")),
             ("indicator range (m)", lambda r: r.get("variogram", {}).get("range_m")),
-            ("leave-one-out Brier score", lambda r: r.get("loo_brier")),
-            ("Brier score of the constant share", lambda r: r.get("loo_brier_climatology")),
+            (
+                "leave-one-out Brier score, laboratory stations",
+                lambda r: r.get("loo_brier_measured"),
+            ),
+            (
+                "Brier score of the constant share, laboratory stations",
+                lambda r: r.get("loo_brier_measured_constant"),
+            ),
+            # Runs before 15 December 2026 recorded only this score, under the name loo_brier.
+            (
+                "leave-one-out squared error, converted readings included",
+                lambda r: r.get("loo_squared_error_all_rows", r.get("loo_brier")),
+            ),
+            (
+                "squared error of the constant share, converted readings included",
+                lambda r: r.get(
+                    "loo_squared_error_all_rows_constant", r.get("loo_brier_climatology")
+                ),
+            ),
             ("share of columns supported", lambda r: r.get("supported_columns_fraction")),
             ("pXRF infill readings", lambda r: (r.get("infill") or {}).get("readings")),
         ):

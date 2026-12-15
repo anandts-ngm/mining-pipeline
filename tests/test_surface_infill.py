@@ -205,3 +205,52 @@ def test_the_fence_is_drawn_by_the_rule_of_the_populations_own_specification():
     wide, _ = background_fence(values, rule=FenceRule(minimum_detections=8, iqr_multiple=3.0))
     narrow, _ = background_fence(values, rule=FenceRule())
     assert wide is not None and narrow is not None and wide > narrow
+
+
+def test_the_indicators_brier_score_counts_only_the_stations_the_laboratory_measured():
+    """Audit VAL-12: a converted reading is the chance it lies above the fence, not an outcome.
+    A block of converted readings that kriging predicts almost exactly lowers the squared error
+    over all rows, but the Brier score is taken over the laboratory's stations alone, each a yes
+    or no, against the constant share of the other stations."""
+
+    from mining_pipeline.core.geochemistry.surface_indicators import _loo_scores
+
+    rng = np.random.default_rng(5)
+    laboratory_xy = _grid(8, 6)
+    laboratory = rng.lognormal(np.log(30.0), 0.3, len(laboratory_xy))
+    laboratory[[0, 1, 8]] = [200.0, 250.0, 300.0]
+    stations = _observations(
+        laboratory_xy, laboratory, [f"L{k}" for k in range(len(laboratory_xy))]
+    )
+    east = _grid(4, 6, x0=600400.0)
+    reading = np.r_[
+        laboratory * 2.0 * rng.lognormal(0, 0.15, len(laboratory)), [2000.0] * len(east)
+    ]
+    pxrf = _observations(laboratory_xy + east, reading, [f"P{k}" for k in range(len(reading))])
+    infill = calibrated_infill(stations, [(_fill("pxrf"), pxrf)])
+    columns = np.array([[600150.0, 5400250.0]])
+    no_pairs = pd.DataFrame(columns=["first", "second"])
+    _, report, tables = _indicator(
+        "Pb", stations, no_pairs, columns, _plan(), rule=FenceRule(), infill=infill
+    )
+    assert report["loo_rows"] == {"measured": len(laboratory_xy), "converted": len(east)}
+    assert "loo_brier" not in report and "loo_brier_climatology" not in report
+    cv, used = tables["Surface_Pb_Indicator_CV"], tables["Surface_Pb_Stations"]
+    lab = ~used.infill.to_numpy(bool)
+    events = cv.observed.to_numpy(float)[lab]
+    assert set(np.unique(events)) <= {0.0, 1.0}
+    predicted = np.clip(cv.predicted.to_numpy(float), 0, 1)
+    assert report["loo_brier_measured"] == pytest.approx(np.mean((predicted[lab] - events) ** 2))
+    others = (events.sum() - events) / (len(events) - 1)
+    assert report["loo_brier_measured_constant"] == pytest.approx(np.mean((others - events) ** 2))
+    # The converted block flatters the all-rows score, never the Brier score.
+    soft = ~lab
+    soft_error = np.mean((predicted[soft] - cv.observed.to_numpy(float)[soft]) ** 2)
+    assert soft_error < report["loo_brier_measured"]
+    assert report["loo_squared_error_all_rows"] < report["loo_brier_measured"]
+    # Converted rows predicted perfectly add nothing to the Brier score: score the same table
+    # with every converted row's prediction made exact.
+    exact = cv.assign(predicted=np.where(soft, cv.observed, cv.predicted))
+    again = _loo_scores(exact, soft)
+    assert again["loo_brier_measured"] == pytest.approx(report["loo_brier_measured"])
+    assert again["loo_squared_error_all_rows"] < report["loo_squared_error_all_rows"]
