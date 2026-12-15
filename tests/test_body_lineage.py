@@ -394,7 +394,7 @@ def test_rows_carry_each_body_s_sealed_dimensions_and_turn_its_bearing_as_a_line
         "area_rank": 1,
         "area_ranked": 2,
         "leading_deposit_model": "fe_zn_skarn",
-        "leading_bayes_factor": 4.0,
+        "leading_support_ratio": 4.0,
         "evidence": "positive",
         "depth_to_top_m": 10.0,
         "depth_to_base_m": 35.0,

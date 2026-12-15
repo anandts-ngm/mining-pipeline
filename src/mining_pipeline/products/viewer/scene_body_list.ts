@@ -4,7 +4,7 @@
    the scene (each body with a ``deposit`` record) in one table, a group of rows for each detail
    area in the scene's order and the bodies its run ranked across the licence outside every
    detail area last, under "Outside the detail areas". Each row gives a body's rank, its id, its
-   leading deposit model by its short name, that model's Bayes factor against barren ground as the
+   leading deposit model by its short name, that model's weighted support ratio against barren ground as the
    run's packages print it, barren ground's relative weight, its recorded depth to top and its
    volume, all as the scene records them from the run: nothing is worked out here. A column's
    heading sorts the bodies of every area by it, a second press the other way (``aria-sort``); a
@@ -20,13 +20,13 @@ const SceneBodyList = (() => {
         text: (deposit: SceneDeposit) => string; value: (deposit: SceneDeposit) => number | string;
         /** Whether a first press sorts the largest first. */
         largest: boolean};
-    const factor = (d: SceneDeposit) => d.leading?.bayes_factor_vs_barren ?? -Infinity;
+    const factor = (d: SceneDeposit) => d.leading?.support_ratio_vs_barren ?? -Infinity;
     const COLUMNS: Column[] = [
-        {name: "rank", title: "Rank", tip: "Its rank in its area, by its leading deposit model's Bayes factor against barren ground", numeric: true, text: d => String(d.rank), value: d => d.rank, largest: false},
+        {name: "rank", title: "Rank", tip: "Its rank in its area, by its leading deposit model's weighted support ratio against barren ground", numeric: true, text: d => String(d.rank), value: d => d.rank, largest: false},
         {name: "body", title: "Body", tip: "The body's id in the body inventory", numeric: false, text: d => d.body, value: d => d.body, largest: false},
         {name: "model", title: "Leading model", tip: "Its leading deposit model", numeric: false, text: d => SceneInspection.shortName(d), value: d => SceneInspection.shortName(d), largest: false},
-        {name: "factor", title: "Bayes factor", tip: "The leading deposit model's Bayes factor against barren ground", numeric: true,
-            text: d => d.leading ? d.leading.factor_text || SceneInspection.number(d.leading.bayes_factor_vs_barren, 1) : "–", value: factor, largest: true},
+        {name: "factor", title: "Support ratio", tip: "The leading deposit model's weighted support ratio against barren ground", numeric: true,
+            text: d => d.leading ? d.leading.factor_text || SceneInspection.number(d.leading.support_ratio_vs_barren, 1) : "–", value: factor, largest: true},
         {name: "barren", title: "Barren weight", tip: "Barren ground's relative weight among the models scored", numeric: true,
             text: d => SceneInspection.percentOf(d.barren_weight), value: d => d.barren_weight ?? Infinity, largest: false},
         {name: "top", title: "Top depth", tip: "Its recorded depth to top below the ground", numeric: true, text: d => SceneInspection.number(d.depth_from_m, 0, "m"), value: d => d.depth_from_m ?? Infinity, largest: false},
@@ -60,7 +60,7 @@ const SceneBodyList = (() => {
             if (!rows.length) { host.replaceChildren(); return; }
             const note = document.createElement("p"), table = document.createElement("table"), thead = document.createElement("thead"), head = document.createElement("tr");
             note.className = "note";
-            note.textContent = say("The deposit-hypothesis bodies as their run ranked them: within each detail area a body's footprint overlaps most, and the bodies that overlap none together, by the leading deposit model's Bayes factor against barren ground. Bodies of equal factor share a rank, and the next rank skips as many; a body's label carries the same rank. Their Bayes factors and weights are exploration results, not a chance of a deposit. A heading sorts the bodies of every area; a row goes to its body.");
+            note.textContent = say("The deposit-hypothesis bodies as their run ranked them: within each detail area a body's footprint overlaps most, and the bodies that overlap none together, by the leading deposit model's weighted support ratio against barren ground. Bodies of equal ratio share a rank, and the next rank skips as many; a body's label carries the same rank. Their support ratios and weights are exploration results, not a chance of a deposit. A heading sorts the bodies of every area; a row goes to its body.");
             table.className = "ranked";
             for (const column of COLUMNS) {
                 const cell = document.createElement("th"), button = document.createElement("button");

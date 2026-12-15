@@ -46,13 +46,14 @@ const SceneInspection = (() => {
         const lead = deposit.leading;
         return lead ? say(lead.short_label ?? EARLIER_SHORT_NAMES[lead.model] ?? lead.label) : say("no deposit model ranked");
     }
-    // The bands of evidence a body's label names (Kass and Raftery, 1995). A page written before
+    // The bands of evidence a body's label names (Kass and Raftery's 1995 categories for a Bayes
+    // factor, a convention on the support ratio, which is not one). A page written before
     // 30 November 2026 records barren ground ranked first as a band of its own, which no label
     // names: its details say it.
     const LABEL_BANDS = new Set(["weak", "positive", "strong", "very strong"]);
     /** A body's label in the scene, the one place its form is made: its rank in its area, its
-        leading deposit model's short name, then that model's Bayes factor against barren ground
-        as the packages print it and its band of evidence, "#1 Polymetallic vein · BF 47
+        leading deposit model's short name, then that model's weighted support ratio against barren ground
+        as the packages print it and its band of evidence, "#1 Polymetallic vein · SR 47
         (strong)". The candidate is named first on every body, so a body reads by what it may
         hold (the owner's decisions of 3 December 2026), and every body says how strong its
         evidence is in the number the drill, trench and line packages give, so a label never
@@ -70,8 +71,8 @@ const SceneInspection = (() => {
         const rank = deposit.area ? `#${deposit.rank}` : `${format("#{0} outside the areas", deposit.rank)} ·`;
         const head = named ? `${rank} ${bodyName(deposit)} ·` : rank;
         if (!lead) return `${head} ${short}`;
-        const band = deposit.glow ?? deposit.evidence ?? "", factor = lead.factor_text || number(lead.bayes_factor_vs_barren, 1);
-        return `${head} ${short} · BF ${factor}${LABEL_BANDS.has(band) ? ` (${say(band)})` : ""}`;
+        const band = deposit.glow ?? deposit.evidence ?? "", factor = lead.factor_text || number(lead.support_ratio_vs_barren, 1);
+        return `${head} ${short} · SR ${factor}${LABEL_BANDS.has(band) ? ` (${say(band)})` : ""}`;
     }
     /** The pieces of a deposit body's label (depositLabel) that name a term of the glossary,
         each with the term its data names: the leading deposit model by its key and the band of
@@ -86,8 +87,8 @@ const SceneInspection = (() => {
     /** The places in ``deposits`` (one for each body, undefined where it is no deposit body) of
         the bodies whose labels would read the same as another's, which depositLabel therefore
         names. Bodies of equal evidence share a rank (scene_deposits.OPENING_RULE), so a run's
-        magnetic bodies of one leading model and one Bayes factor carry one label otherwise:
-        Nudengiin Khar's six bodies ranked 12 with BF 0.81 among them. */
+        magnetic bodies of one leading model and one support ratio carry one label otherwise:
+        Nudengiin Khar's six bodies ranked 12 with SR 0.81 among them. */
     function namedDeposits(deposits: (SceneDeposit | undefined)[]): Set<number> {
         const places = new Map<string, number[]>();
         deposits.forEach((deposit, i) => { if (deposit) { const label = depositLabel(deposit); places.set(label, [...(places.get(label) ?? []), i]); } });
@@ -218,7 +219,7 @@ const SceneInspection = (() => {
     const percent = (range: number[] | undefined) => range && range.length === 2 ? `${Math.round(100 * range[0])}–${Math.round(100 * range[1])}%` : say("Unknown");
     function expected(row: ProposedInterval) {
         if (row.kind === "deposit body")
-            return format("{0}: {1}, Bayes factor {2} against barren ground", row.body ?? "", say(row.model ?? "None"), number(row.bayes_factor, 1));
+            return format("{0}: {1}, support ratio {2} against barren ground", row.body ?? "", say(row.model ?? "None"), number(row.support_ratio, 1));
         if (row.kind === "target zone") {
             const parts = (row.minerals || []).map(mineral => say(mineral));
             parts.push(format("hit fraction {0}; expected {1} m inside", fraction(row.hit_fraction), number(row.expected_target_m)));
@@ -292,9 +293,9 @@ const SceneInspection = (() => {
         const b = p.deposit_body;
         if (!b) return [];
         const rows: DetailRow[] = [["Body", b.body ?? say("Unknown")], ["Area", b.area ? say(b.area) : say("Outside the detail areas")],
-            ["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", b.rank ?? "", b.ranked ?? "")],
+            ["Rank", format("{0} of {1} in its area, by its leading deposit model's weighted support ratio against barren ground", b.rank ?? "", b.ranked ?? "")],
             ["Leading deposit model", b.model_label ? say(b.model_label) : say("None")],
-            ["Bayes factor against barren ground", number(b.bayes_factor, 1)]];
+            ["Weighted support ratio against barren ground", number(b.support_ratio, 1)]];
         if (b.band) rows.push(["Evidence (Kass and Raftery, 1995)", evidenceWords(b.band)]);
         if (b.flag) rows.push(["Flag", say(b.flag)]);
         rows.push(["Through the body", format("{0}–{1} m along the hole, {2} m inside", number(b.from_m), number(b.to_m), number(b.metres))]);
@@ -381,9 +382,9 @@ const SceneInspection = (() => {
     function trenchBodySections(t: SceneProposedTrench): DetailSection[] {
         if (t.ground_kind !== "deposit body") return [];
         const rows: DetailRow[] = [["Body", t.body_id ?? say("Unknown")]];
-        if (finite(t.body_area_rank)) rows.push(["Rank", format("{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground", t.body_area_rank, t.body_area_ranked ?? "")]);
+        if (finite(t.body_area_rank)) rows.push(["Rank", format("{0} of {1} in its area, by its leading deposit model's weighted support ratio against barren ground", t.body_area_rank, t.body_area_ranked ?? "")]);
         rows.push(["Leading deposit model", t.body_model_label ? say(t.body_model_label) : say("None")],
-            ["Bayes factor against barren ground", number(t.body_bayes_factor, 1)]);
+            ["Weighted support ratio against barren ground", number(t.body_support_ratio, 1)]);
         if (t.body_band) rows.push(["Evidence (Kass and Raftery, 1995)", evidenceWords(t.body_band)]);
         if (t.body_flag) rows.push(["Flag", say(t.body_flag)]);
         rows.push(["Across the body", format("{0} m dug or pitted across its own cells", number(t.body_m, 0))]);
@@ -488,10 +489,10 @@ const SceneInspection = (() => {
     // bands' bounds the page carries in their slots (SceneGlossary.bands).
     const EVIDENCE_WORDS: Record<string, string> = {
         barren: "barren ground ranked first",
-        weak: "a Bayes factor below {0}, not worth more than a bare mention: no glow",
-        positive: "positive, a Bayes factor of {1} to {2}: faint glow",
-        strong: "strong, a Bayes factor of {2} to {3}: bright glow",
-        "very strong": "very strong, a Bayes factor of {3} or more: brightest glow",
+        weak: "a support ratio below {0}, not worth more than a bare mention: no glow",
+        positive: "positive, a support ratio of {1} to {2}: faint glow",
+        strong: "strong, a support ratio of {2} to {3}: bright glow",
+        "very strong": "very strong, a support ratio of {3} or more: brightest glow",
     };
     /** What the band of evidence ``band`` says, in the page's language. */
     function evidenceWords(band: string) { const words = EVIDENCE_WORDS[band]; return words ? SceneGlossary.bands(words) : say(band); }
@@ -499,12 +500,12 @@ const SceneInspection = (() => {
     const EVIDENCE_SHORT: Record<string, [band: string, glow: string]> = {
         weak: ["weak", "no glow"], positive: ["positive", "faint glow"], strong: ["strong", "bright glow"], "very strong": ["very strong", "brightest glow"],
     };
-    // The band shows as a tag before its Bayes factor and glow (the owner's decision of 4
+    // The band shows as a tag before its support ratio and glow (the owner's decision of 4
     // December 2026), as Blueprint's tag shows a short state.
     function evidenceRow(deposit: SceneDeposit): DetailRow {
         const band = deposit.glow ?? deposit.evidence, short = band ? EVIDENCE_SHORT[band] : undefined, lead = deposit.leading;
         if (!short) return ["Evidence", band ? evidenceWords(band) : say("Unknown")];
-        return ["Evidence", lead ? format("Bayes factor {0} ({1})", lead.factor_text, say(short[1])) : say(short[1]), {tag: say(short[0])}];
+        return ["Evidence", lead ? format("support ratio {0} ({1})", lead.factor_text, say(short[1])) : say(short[1]), {tag: say(short[0])}];
     }
     /** The size and depth of a body of model cells, read by body_dimensions.of_cells: a deposit
         body's, or one piece's of a shell's drawn solid. */
@@ -555,7 +556,7 @@ const SceneInspection = (() => {
         const colour = d.fill
             ? format("Filled in its leading deposit model's colour, the dot on its label's, while Colour bodies by deposit model, under Display, is on, as it is when the page opens, and otherwise in the colour of what was measured, {0}.", say(FILL_NAMES[d.fill] ?? d.fill))
             : say("In its leading deposit model's colour.");
-        const barren = barrenFirst(d) ? [say("Its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its Bayes factor all the same.")] : [];
+        const barren = barrenFirst(d) ? [say("Its run ranks barren ground above every deposit model, so barren ground is the likelier, which its label says; it glows by its support ratio all the same.")] : [];
         return [how, colour, ...barren].join(" ");
     }
     // A body a deposit-hypotheses run ranked: its essentials, then how it is drawn and why, how
@@ -566,9 +567,9 @@ const SceneInspection = (() => {
         const drawn: DetailRow[] = [["Drawn", depositDrawn(d)]];
         if (band) drawn.push(["Evidence (Kass and Raftery, 1995)", evidenceWords(band)]);
         const ranking: DetailSection = {title: "Deposit models", open: true,
-            rows: [["Rank", format(d.area ? "{0} of {1} in its area, by its leading deposit model's Bayes factor against barren ground" : "{0} of {1} outside the detail areas, by its leading deposit model's Bayes factor against barren ground", d.rank, d.ranked)],
+            rows: [["Rank", format(d.area ? "{0} of {1} in its area, by its leading deposit model's weighted support ratio against barren ground" : "{0} of {1} outside the detail areas, by its leading deposit model's weighted support ratio against barren ground", d.rank, d.ranked)],
                 ["Weights", say("Each relative weight rests on the models' assumed starting weights (the licence's priors) as well as on the catalogue's drafted likelihoods; it is not a calibrated chance that a deposit exists.")]], table: {
-            columns: [["rank", "Rank"], ["model", "Model"], ["factor", "Bayes factor against barren ground"], ["weight", "Relative weight"]],
+            columns: [["rank", "Rank"], ["model", "Model"], ["factor", "Weighted support ratio against barren ground"], ["weight", "Relative weight"]],
             records: d.models.map(item => ({rank: item.rank, model: say(item.label), factor: item.barren ? say("reference (1)") : item.factor_text, weight: item.relative_weight.toFixed(2)}))}};
         const source: DetailRow[] = [["Drawn from", say(DEPOSIT_SOURCES[d.method] || d.method)], ["Body", d.body], ["Model", d.model],
             ["Level", number(d.level, d.unit === "SI" ? 4 : 2, d.unit)], ["Level basis", say(d.level_basis)], ...cellRows(body), ...decisionRows(body)];

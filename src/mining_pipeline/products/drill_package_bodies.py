@@ -93,7 +93,7 @@ def crossing_lines(S, d: dict[str, Any], wrap) -> list[str]:
             {
                 "body_id": item["body"],
                 "body_model_label": item["model"],
-                "body_bayes_factor": item["factor"],
+                "body_support_ratio": item["factor"],
                 "body_band": item["band"],
             }
         )
@@ -127,7 +127,7 @@ def hole_bodies(S) -> pd.DataFrame:
                 "area_rank": row.get("body_rank"),
                 "area_ranked": row.get("body_ranked"),
                 "leading_label": row.get("body_model_label"),
-                "bayes_factor": row.get("body_bayes_factor"),
+                "support_ratio": row.get("body_support_ratio"),
                 "evidence": row.get("body_band"),
                 "from_m": row.get("body_from_m", row.get("ground_from_m")),
                 "to_m": row.get("body_to_m", row.get("ground_to_m")),
@@ -157,7 +157,9 @@ def hole_bodies(S) -> pd.DataFrame:
                         for key in ("role", "target", "body", "area", "area_rank", "area_ranked")
                     },
                     "leading_label": stretch.get("leading_label") or size.get("leading_label"),
-                    "bayes_factor": stretch.get("bayes_factor", size.get("leading_bayes_factor")),
+                    "support_ratio": stretch.get(
+                        "support_ratio", size.get("leading_support_ratio")
+                    ),
                     "evidence": stretch.get("evidence") or size.get("evidence"),
                     "enters_m": _round(start),
                     "leaves_m": _round(end),
@@ -192,7 +194,7 @@ def trench_bodies(S) -> pd.DataFrame:
                 "area_rank": row.get("body_area_rank"),
                 "area_ranked": row.get("body_area_ranked"),
                 "leading_label": row.get("body_model_label"),
-                "bayes_factor": row.get("body_bayes_factor"),
+                "support_ratio": row.get("body_support_ratio"),
                 "evidence": row.get("body_band"),
                 "metres_across": _round(row.get("body_m")),
                 "trench_length_m": _round(row.get("length_m")),
@@ -258,11 +260,11 @@ def _body_cell(row: Mapping[Any, Any]) -> str:
     placed = (
         f", {rank:.0f} of {ranked:.0f}" if math.isfinite(rank) and math.isfinite(ranked) else ""
     )
-    factor = num(row.get("bayes_factor"))
+    factor = num(row.get("support_ratio"))
     evidence = text(row.get("evidence"))
     return (
         f"{text(row.get('body')) or '-'}{placed}: {text(row.get('leading_label')) or '-'}"
-        + (f", BF {factor_text(factor)}" if math.isfinite(factor) else "")
+        + (f", SR {factor_text(factor)}" if math.isfinite(factor) else "")
         + (f", {evidence}" if evidence else "")
     )
 
@@ -294,7 +296,7 @@ def hole_bodies_page(S, table: pd.DataFrame) -> tuple[str, list, list[dict], str
     ]
     columns = [
         ("Hole", 0.12, "hole"),
-        ("Body, rank in its area: leading deposit model, Bayes factor, evidence", 0.26, "body"),
+        ("Body, rank in its area: leading deposit model, support ratio, evidence", 0.26, "body"),
         ("Enters-leaves along the hole (m)", 0.13, "through"),
         *SIZE_PAGE_COLUMNS,
     ]
@@ -328,7 +330,7 @@ def trench_bodies_page(S, table: pd.DataFrame) -> tuple[str, list, list[dict], s
     ]
     columns = [
         ("Trench", 0.14, "trench"),
-        ("Body, rank in its area: leading deposit model, Bayes factor, evidence", 0.26, "body"),
+        ("Body, rank in its area: leading deposit model, support ratio, evidence", 0.26, "body"),
         ("Metres across the body, of the trench's length", 0.11, "across"),
         *SIZE_PAGE_COLUMNS,
     ]

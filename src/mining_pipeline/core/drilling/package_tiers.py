@@ -10,7 +10,7 @@ its purpose says which ground or body it tests and how near that ground came or 
 runs through the body. A near-miss or best exploration hole's design page says once that it is
 no target, in the label it opens with (the owner's rule for drill packages, 3 December 2026: a
 limitation is stated once). A deposit-body hole is named by its body's own evidence instead
-(``body_holes.body_evidence``: the body, its leading deposit model, that model's Bayes factor and
+(``body_holes.body_evidence``: the body, its leading deposit model, that model's support ratio and
 band), never by a nought chance of meeting a target it is not aimed at (the owner's decision of
 7 December 2026); the tables' column gives its chance of crossing the body, the chance its value
 of information is taken times (:func:`crossing_chance`). Where no plausible model makes a target
@@ -400,7 +400,7 @@ def _body_purpose(d: dict[str, Any]) -> str:
     area = row.get("body_area")
     where = f" in {area}" if isinstance(area, str) and area else ""
     placed = (
-        f", rank {rank:.0f} of {ranked:.0f}{where} by its leading deposit model's Bayes factor "
+        f", rank {rank:.0f} of {ranked:.0f}{where} by its leading deposit model's weighted support ratio "
         "against barren ground"
         if math.isfinite(rank) and math.isfinite(ranked)
         else ""
@@ -526,7 +526,7 @@ def tier_details(S: PackageScene, d: dict[str, Any]) -> None:
             # The body's evidence or the ground's measure, as the other intervals give the
             # models' values; the hole's purpose describes the body or ground in full.
             "values": (
-                f"Bayes factor {factor_text(num(row.get('body_bayes_factor')))} against barren "
+                f"support ratio {factor_text(num(row.get('body_support_ratio')))} against barren "
                 "ground"
                 if body
                 else f"{measure} up to {num(row.get('path_aim_peak')):.2f}"

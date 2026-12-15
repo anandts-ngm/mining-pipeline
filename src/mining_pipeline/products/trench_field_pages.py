@@ -143,7 +143,7 @@ def plain_summary(S, t: dict, log: StripLog | None = None) -> list[str]:
     out = []
     if t["kind"] == "deposit body":
         hole = row.get("body_hole")
-        factor = finite_float(row.get("body_bayes_factor"))
+        factor = finite_float(row.get("body_support_ratio"))
         why = (
             f"Why here: across deposit-hypothesis body {row.get('body_id')}, "
             f"{_count(row.get('body_area_rank'))} of {_count(row.get('body_area_ranked'))} "
@@ -651,7 +651,7 @@ def sheet_lines(
             "it (the deposit catalogue)."
         )
         for k, model in enumerate(models, start=1):
-            factor = model["bayes_factor"]
+            factor = model["support_ratio"]
             out += wrap.wrap(
                 f"  {k}. {model['label']}"
                 + (

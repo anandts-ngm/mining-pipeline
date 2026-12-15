@@ -44,12 +44,12 @@ def _after(compiled, surface, holes, kind_weight=1.0):
 
 
 def _assert_scored(compiled, weights, factors, observations):
-    """The weights and Bayes factors are the scorer's on ``observations``."""
+    """The weights and support ratios are the scorer's on ``observations``."""
 
     expected = evidence_contract.score(compiled, observations)
     for key in compiled.model.keys:
         assert weights[key] == pytest.approx(expected["probabilities"][key], rel=1e-12)
-        assert factors[key] == pytest.approx(expected["bayes_factors"][key], rel=1e-12)
+        assert factors[key] == pytest.approx(expected["support_ratios"][key], rel=1e-12)
 
 
 def test_a_hole_s_sulphides_replace_a_non_chargeable_ip_reading(compiled):
@@ -167,7 +167,7 @@ def test_the_holes_of_one_area_count_as_one_observation_of_each_unit(compiled):
         drilled.area_holes(compiled, surface, {"A": strong}, 1.5)
 
 
-def test_each_hole_s_share_of_the_holes_bayes_factor_says_which_hole_moved_a_model(compiled):
+def test_each_hole_s_share_of_the_holes_support_ratio_says_which_hole_moved_a_model(compiled):
     surface = _seen(host_rock=["carbonate"])
     holes = {
         "A": _seen(geochemistry__polymetallic_vein=["strong"]),
@@ -192,6 +192,6 @@ def test_the_update_is_bayes_rule_on_the_weights_it_is_given(compiled):
     assert after == pytest.approx(
         {"a": 0.1 / total, "b": 0.18 / total, "c": 0.2 / total, "barren": 0.0}
     )
-    # A Bayes factor after the update is the factor before times the holes'.
+    # A support ratio after the update is the ratio before times the holes'.
     assert moved["a"] == pytest.approx(2.0 * 0.2 / 0.4) and moved["barren"] == 1.0
     assert math.isnan(moved["c"])

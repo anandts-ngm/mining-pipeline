@@ -524,7 +524,7 @@ class CompiledHypotheses:
     licence); ``suites`` the pathfinder elements of every plausible model that has a suite;
     ``systems`` the alteration groups of every system a plausible model links; ``bases`` the
     basis of each scored row, by evidence and model; ``barren`` the model each deposit model's
-    Bayes factor is taken against. ``barren_rows`` records barren ground's rows taken from the
+    support ratio is taken against. ``barren_rows`` records barren ground's rows taken from the
     licence's own maps (:func:`barren_from_shares`), ``None`` while it scores by the catalogue's.
     ``system_labels`` names each linked system as the mineral-systems library does, for pages.
     ``dependence`` names the dependency groups the scoring applies beyond the method of record

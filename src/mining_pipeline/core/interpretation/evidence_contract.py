@@ -46,7 +46,7 @@ __all__ = [
     "Observation",
     "Reliability",
     "Support",
-    "bayes_factors",
+    "support_ratios",
     "dependence",
     "dependency_group",
     "family_of",
@@ -453,7 +453,7 @@ def score(
 ) -> dict[str, Any]:
     """The posterior over the licence's models given what was observed, with every scored
     observation's contribution, dependency group (``groups``) and share of it
-    (``group_shares``), each model's Bayes factor against barren ground, and for each kind of
+    (``group_shares``), each model's weighted support ratio against barren ground, and for each kind of
     evidence the level each model expects.
 
     Each observation's likelihood is raised to its weight (:func:`weights`); one set aside is
@@ -463,7 +463,7 @@ def score(
     replaces the licence's priors (a deposit-hypotheses run's weights, as the deposit check
     sets a hole against them).
 
-    The Bayes factor of a model is how many times likelier the target's evidence is under it
+    The support ratio of a model is how many times likelier the target's evidence is under it
     than under the barren model, by the drafted likelihoods alone; unlike the posterior it does
     not depend on the priors.
     """
@@ -480,7 +480,7 @@ def score(
         name: dependency_group(name, observations, compiled.dependence) for name in exponents
     }
     scored["group_shares"] = group_shares(compiled, observations)
-    scored["bayes_factors"] = bayes_factors(scored["log_likelihood"], compiled.barren)
+    scored["support_ratios"] = support_ratios(scored["log_likelihood"], compiled.barren)
     scored["expected_levels"] = {
         name: {
             key: max(row, key=row.__getitem__)
@@ -493,7 +493,7 @@ def score(
     return scored
 
 
-def bayes_factors(log_likelihood: Mapping[str, float], barren: str) -> dict[str, float]:
+def support_ratios(log_likelihood: Mapping[str, float], barren: str) -> dict[str, float]:
     """Each model's likelihood of the evidence over the barren model's (1 for barren ground)."""
 
     reference = log_likelihood[barren]

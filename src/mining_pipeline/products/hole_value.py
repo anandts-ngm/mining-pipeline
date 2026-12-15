@@ -39,6 +39,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.renamed_keys import read_record, read_table
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.datasets.values import as_float
 from mining_pipeline.core.drilling.collar_sites import beyond_limits, flagged, marked
@@ -476,7 +477,7 @@ def _trench_lines(record: Mapping[str, Any], trenches: pd.DataFrame) -> list[str
         "",
         *(f"- **{name}**: {rule}" for name, rule in record["classes"].items()),
         "",
-        "| Trench | Body (leading model, Bayes factor) | Hole through it | Metres across the body "
+        "| Trench | Body (leading model, support ratio) | Hole through it | Metres across the body "
         "| Value of information, USD M | Cost, USD k | Class |",
         "|---|---|---|---|---|---|---|",
     ]
@@ -484,7 +485,7 @@ def _trench_lines(record: Mapping[str, Any], trenches: pd.DataFrame) -> list[str
         hole = row.body_hole if isinstance(row.body_hole, str) and row.body_hole else "none"
         lines.append(
             f"| {row.trench_id} | {row.body_id} ({row.body_model_label}, "
-            f"{as_float(row.body_bayes_factor):.3g}) | {hole} | {as_float(row.body_m):.0f} | "
+            f"{as_float(row.body_support_ratio):.3g}) | {hole} | {as_float(row.body_m):.0f} | "
             f"{_millions(row.value_of_information_usd)} | {_thousands(row.trench_cost_usd)} | "
             f"{_class_text(row.trench_class, getattr(row, 'value_status', None))} |"
         )
@@ -972,10 +973,10 @@ def read_hole_values(folder: Path) -> HoleValues:
     """The run in ``folder`` (its scientific folder)."""
 
     folder, run_id = run_folder(Path(folder), "drilling.hole-value", FACTS)
-    facts = json.loads((folder / FACTS).read_text(encoding="utf-8"))
-    holes = pd.read_csv(folder / HOLES, dtype={"design_id": str, "hole_id": str})
+    facts = read_record(folder / FACTS)
+    holes = read_table(folder / HOLES, dtype={"design_id": str, "hole_id": str})
     trenches = (
-        pd.read_csv(folder / TRENCHES, dtype={"trench_id": str, "design_id": str})
+        read_table(folder / TRENCHES, dtype={"trench_id": str, "design_id": str})
         if (folder / TRENCHES).is_file()
         else None
     )

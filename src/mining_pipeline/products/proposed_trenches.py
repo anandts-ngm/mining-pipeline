@@ -28,6 +28,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.renamed_keys import read_record, read_table
 from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.interpretation.deposit_bands import band_bounds
 
@@ -55,7 +56,7 @@ PROPOSED_TRENCH_NOTE = (
     "proposed into it), a shared surface anomaly (SA; shallow ground where at least two kinds "
     "of surface "
     "evidence argue for a target) or a deposit-hypothesis body that glows and comes within a "
-    "trench's depth of the ground (DB; its leading deposit model's Bayes factor against barren "
+    "trench's depth of the ground (DB; its leading deposit model's weighted support ratio against barren "
     "ground at least {positive_from}, trenched whether or not a hole is also proposed through "
     "it). Near misses, shared anomalies and deposit bodies are not targets. Each is laid "
     "as a straight line across the strike of the structure near it where one is known, and dug "
@@ -96,7 +97,7 @@ RECORD_COLUMNS = (
 #: What a deposit-body trench's details show beside them: its body, from its run, and where a
 #: hole-value run valued it, its value, class and the base rate they are taken at.
 BODY_COLUMNS = (
-    "body_target", "body_id", "body_model_label", "body_bayes_factor", "body_band", "body_flag",
+    "body_target", "body_id", "body_model_label", "body_support_ratio", "body_band", "body_flag",
     "body_area_rank", "body_area_ranked", "body_m", "body_hole",
 )  # fmt: skip
 VALUE_COLUMNS = ("trench_class", "value_of_information_usd", "net_value_of_information_usd")
@@ -109,7 +110,7 @@ def _programme(designs: Path) -> pd.DataFrame:
     path = designs / "Trench_Designs.csv"
     if not path.is_file():
         return pd.DataFrame()
-    table = pd.read_csv(path, dtype={"trench_id": str, "design_id": str})
+    table = read_table(path, dtype={"trench_id": str, "design_id": str})
     if table.empty:
         return table
     chosen = table[table["programme"].astype(str).str.lower().eq("true")]
@@ -124,7 +125,7 @@ def _grounds(designs: Path) -> dict[str, dict[str, Any]]:
     if not path.is_file():
         return {}
     try:
-        table = pd.read_csv(path, dtype={"ground_id": str})
+        table = read_table(path, dtype={"ground_id": str})
     except pd.errors.EmptyDataError:
         return {}
     return {
@@ -140,7 +141,7 @@ def _trench_record(designs: Path) -> dict[str, Any]:
     path = designs / "Designs_Summary.json"
     if not path.is_file():
         return {}
-    return json.loads(path.read_text(encoding="utf-8")).get("trenches") or {}
+    return read_record(path).get("trenches") or {}
 
 
 def recorded_settings(record: dict[str, Any]) -> tuple[dict[str, float], str]:

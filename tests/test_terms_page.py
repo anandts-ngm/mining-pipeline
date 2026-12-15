@@ -38,7 +38,7 @@ def _text_of(sheet: Sheet) -> str:
 
 def test_a_package_ends_with_the_terms_its_pages_print(tmp_path):
     sheets = [
-        _sheet("map", "Anomaly body 3 glows:\nBF 25 (strong evidence)"),
+        _sheet("map", "Anomaly body 3 glows:\nSR 25 (strong evidence)"),
         _sheet("notes", "Drawn at 1:5000."),
     ]
     described = []
@@ -59,11 +59,11 @@ def test_a_package_ends_with_the_terms_its_pages_print(tmp_path):
     assert len(re.findall(rb"/Type\s*/Page(?!s)", (tmp_path / "package.pdf").read_bytes())) == 3
     used = [
         term.id
-        for term in terms_page.terms_used(["Anomaly body 3 glows:\nBF 25 (strong evidence)"])
+        for term in terms_page.terms_used(["Anomaly body 3 glows:\nSR 25 (strong evidence)"])
     ]
     assert used == [term.id for term in load().terms if term.id in set(used)]
-    assert {"anomaly_body", "glow", "bayes_factor", "strong_evidence"} <= set(used)
-    text = _text_of(terms_page.sheets(["Anomaly body 3 glows", "BF 25 (strong evidence)"])[0])
+    assert {"anomaly_body", "glow", "support_ratio", "strong_evidence"} <= set(used)
+    text = _text_of(terms_page.sheets(["Anomaly body 3 glows", "SR 25 (strong evidence)"])[0])
     assert "Terms used" in text and "What it does not mean" in text
     assert "awaiting review by a company geologist" in " ".join(text.split())
     # A term the pages do not print is not listed.

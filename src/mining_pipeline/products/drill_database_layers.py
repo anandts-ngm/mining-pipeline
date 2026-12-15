@@ -437,7 +437,7 @@ def _deposit_model_layers(
     rows = agreement.agreement_table(models).drop_duplicates("hole_id", keep="first")
     kept = [
         "hole_id", "before_drilling_kind", "before_drilling", "favoured_label",
-        "favoured_bayes_factor", "licence_verdict", "leading_label", "leading_bayes_factor",
+        "favoured_support_ratio", "licence_verdict", "leading_label", "leading_support_ratio",
         "barren_weight_before", "first_weight_before", "first_weight_after", "agreement",
         "movement", "statement",
     ]  # fmt: skip

@@ -32,9 +32,9 @@ from tests.helpers.viewer_words import viewer_words
 #: Mongolian alias running on into a suffix; the longest alias at one place.
 EDGES = {
     "en": [
-        "BF 25 (strong)",
-        "bf 25, a BFG",
-        "éBF 3BF _BF BF_ BF-2",
+        "SR 25 (strong)",
+        "sr 25, a SRG",
+        "éSR 3SR _SR SR_ SR-2",
         "the DOI. DOI-limited, doi",
         "seashells and shellfish",
         "Porphyry Cu-Mo(-Au) stockwork",
@@ -191,15 +191,15 @@ fs.writeFileSync({json.dumps(str(out))},JSON.stringify({{english,mongolian:read(
 
     english, mongolian = result["english"], result["mongolian"]
     assert english["bands"] == [
-        "a Bayes factor below 4, not worth more than a bare mention: no glow",
-        "positive, a Bayes factor of 4 to 40: faint glow",
-        "strong, a Bayes factor of 40 to 400: bright glow",
-        "very strong, a Bayes factor of 400 or more: brightest glow",
+        "a support ratio below 4, not worth more than a bare mention: no glow",
+        "positive, a support ratio of 4 to 40: faint glow",
+        "strong, a support ratio of 40 to 400: bright glow",
+        "very strong, a support ratio of 400 or more: brightest glow",
     ]
     assert english["none"] == "below 4: no glow" and mongolian["none"] == "4-аас бага: гэрэлтэхгүй"
     assert (
         mongolian["bands"][3]
-        == "маш хүчтэй, Байесийн фактор 400 ба түүнээс их: хамгийн тод гэрэлтэлт"
+        == "маш хүчтэй, дэмжлэгийн харьцаа 400 ба түүнээс их: хамгийн тод гэрэлтэлт"
     )
     assert english["notes"] == [moved for _, moved in notes]
     assert all(
@@ -238,7 +238,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.details=[...panel.querySelectorAll('.term')].map(t=>[t.dataset.term,t.textContent,t.dataset.tip,t.hasAttribute('data-open')]);
   result.detailsUnderline=underline(panel.querySelector('.term'));
   // The tooltip shows the meaning of a term the pointer rests on.
-  const term=panel.querySelector('.term[data-term="bayes_factor"]');
+  const term=panel.querySelector('.term[data-term="support_ratio"]');
   term.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}));await sleep(600);
   const tooltip=document.getElementById('tooltip');result.tooltip=[tooltip.hidden,tooltip.textContent];
   term.dispatchEvent(new PointerEvent('pointerout',{bubbles:true,pointerType:'mouse'}));
@@ -249,14 +249,14 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   document.getElementById('glossary-open').click();
   result.panel=[dialog.open,entries().length,dialog.querySelector('#glossary-draft')?.textContent,dialog.querySelector('h2').textContent,
    [...dialog.querySelectorAll('.grp')].map(g=>g.textContent)];
-  const search=dialog.querySelector('#glossary-search');search.value='Bayes';search.dispatchEvent(new Event('input'));
+  const search=dialog.querySelector('#glossary-search');search.value='support ratio';search.dispatchEvent(new Event('input'));
   result.search=entries();
   search.value='zzzz';search.dispatchEvent(new Event('input'));result.none=[entries().length,dialog.querySelector('#glossary-none').hidden];
   search.value='';search.dispatchEvent(new Event('input'));
   dialog.close();
   // A click on a term in the details opens its entry.
   term.click();
-  const opened=dialog.querySelector('#glossary-bayes_factor');
+  const opened=dialog.querySelector('#glossary-support_ratio');
   result.opened=[dialog.open,!!opened&&opened.open,opened&&[...opened.querySelectorAll('dt')].map(dt=>dt.textContent)];
   dialog.close();
   // In Mongolian.
@@ -296,27 +296,27 @@ def test_the_page_explains_its_terms_and_lists_them_in_its_glossary(tmp_path):
     # Each term of the details is underlined once with its meaning, and opens its entry.
     details = {term_id: (text, tip, opens) for term_id, text, tip, opens in result["details"]}
     assert len(details) == len(result["details"]) >= 5
-    assert details["bayes_factor"][1] == terms["bayes_factor"].what.en
+    assert details["support_ratio"][1] == terms["support_ratio"].what.en
     assert all(tip == terms[term_id].what.en for term_id, (_, tip, _) in details.items())
     hidden, said = result["tooltip"]
-    assert not hidden and said == terms["bayes_factor"].what.en
+    assert not hidden and said == terms["support_ratio"].what.en
     assert "positive_evidence" in result["legend"] or "glow" in result["legend"]
     # The panel lists every term by group, finds them and says the words are drafts.
     shown, count, draft, heading, groups = result["panel"]
     assert shown and count == len(terms.terms) and heading == "Glossary"
     assert draft == "Draft: these explanations await review by a company geologist."
     assert groups == [terms.groups[key].en for key in terms.groups]
-    assert "bayes_factor" in result["search"] and len(result["search"]) < count
+    assert "support_ratio" in result["search"] and len(result["search"]) < count
     assert result["none"] == [0, False]
     sections = ["Why it matters", "What it does not mean", "More", "Sources"]
-    assert terms["bayes_factor"].more is not None and terms["bayes_factor"].published
+    assert terms["support_ratio"].more is not None and terms["support_ratio"].published
     assert result["opened"] == [True, True, sections]
     # In Mongolian.
     assert result["mnLabel"] == [
         ["porphyry_cu_mo", "Порфирын Cu-Mo"],
         ["positive_evidence", "эерэг"],
     ]
-    assert {term_id for term_id, _ in result["mnDetails"]} >= {"bayes_factor"}
+    assert {term_id for term_id, _ in result["mnDetails"]} >= {"support_ratio"}
     heading, draft, first, placeholder = result["mnPanel"]
     assert heading == "Нэр томьёоны тайлбар" and draft.startswith("Ноорог")
     assert first == terms.terms[0].term.mn and placeholder == "Нэр томьёо хайх"

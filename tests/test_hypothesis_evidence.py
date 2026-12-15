@@ -52,13 +52,17 @@ def test_a_family_left_out_is_scored_again_not_subtracted_when_its_group_shares_
     alone = contract.score(
         compiled, {name: observations[name] for name in ("resistivity", "depth")}
     )
-    assert without_ip["scored"]["bayes_factors"] == pytest.approx(alone["bayes_factors"], rel=1e-12)
+    assert without_ip["scored"]["support_ratios"] == pytest.approx(
+        alone["support_ratios"], rel=1e-12
+    )
     factors = account_of.log10_factors(full, compiled.barren)
     subtracted = {
-        key: math.log10(full["bayes_factors"][key]) - factors["ip"][key]
+        key: math.log10(full["support_ratios"][key]) - factors["ip"][key]
         for key in compiled.model.keys
     }
-    found = {key: math.log10(value) for key, value in without_ip["scored"]["bayes_factors"].items()}
+    found = {
+        key: math.log10(value) for key, value in without_ip["scored"]["support_ratios"].items()
+    }
     assert any(abs(found[key] - subtracted[key]) > 1e-3 for key in compiled.model.keys)
 
 
@@ -92,7 +96,7 @@ def test_the_separation_of_two_models_is_their_factor_ratio_in_kass_and_raftery_
 def test_a_scoring_that_does_not_give_the_runs_numbers_is_refused(compiled):
     observations = {"depth": _observation(["near_surface"])}
     scored = contract.score(compiled, observations)
-    factors = dict(scored["bayes_factors"])
+    factors = dict(scored["support_ratios"])
     account_of.reproduce(compiled, observations, factors=factors, weights=scored["probabilities"])
     moved = {key: value * (1 + 1e-6) for key, value in factors.items()}
     with pytest.raises(ValueError, match="does not give the run's numbers"):
@@ -180,8 +184,8 @@ def test_leaving_the_magnetics_out_scores_as_a_run_that_never_read_them(packaged
         pytest.skip("the synthetic IP body has no magnetic observation to leave out")
     without = next(item for item in result.leave_out if item["family"] == "magnetics")
     blind = scored(tmp_path / "blind", magnetic_runs=[])
-    assert without["scored"]["bayes_factors"] == pytest.approx(
-        blind.bayes_factors(ip[0], compiled.barren), rel=1e-9
+    assert without["scored"]["support_ratios"] == pytest.approx(
+        blind.support_ratios(ip[0], compiled.barren), rel=1e-9
     )
 
 

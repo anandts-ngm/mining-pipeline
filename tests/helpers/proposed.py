@@ -124,7 +124,7 @@ def with_body_hole(
 ) -> Path:
     """``drill`` (a drill run's scientific folder) with a deposit-body hole ``<prefix>-DB01``
     after its programme, collared at (``e``, ``n``) and aimed through the deposit-hypothesis body
-    ``body`` (a Cu skarn, Bayes factor 7.1, rank 1 of 4 in North), which its planned path runs
+    ``body`` (a Cu skarn, support ratio 7.1, rank 1 of 4 in North), which its planned path runs
     through from 60 to 180 m along the hole; it meets the calculation's target in no plausible
     model and also crosses the body ``MAG-02`` from 190 to 204 m."""
 
@@ -146,7 +146,7 @@ def with_body_hole(
         "body_ranked": 4,
         "body_model": "cu_au_skarn",
         "body_model_label": "Cu(-Au-Mo) skarn",
-        "body_bayes_factor": 7.1,
+        "body_support_ratio": 7.1,
         "body_band": "positive",
         "body_m": 120.0,
         "body_from_m": 60.0,

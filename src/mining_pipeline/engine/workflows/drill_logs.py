@@ -11,6 +11,7 @@ from pyproj import CRS
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.code_identity import asset_path
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
+from mining_pipeline.core.datasets.renamed_keys import current_keys
 from mining_pipeline.core.datasets.scene_transport import (
     read_scene_payload,
     scene_asset_dependencies,
@@ -256,6 +257,9 @@ def execute(
     )
     original_scene = sha256_value(scene)
     input_hash = sha256_file(scene_path)
+    # The scene is written again with today's viewer, which reads its keys under their current
+    # names; one written before a key was renamed holds it under the old name.
+    scene = current_keys(scene)
     # Written to another folder, the scene takes copies of everything it links to, so the
     # export does not depend on the folder it came from.
     scene, linked = copy_scene_links(scene, scene_path.parent, output.parent)

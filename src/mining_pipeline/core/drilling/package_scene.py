@@ -27,6 +27,7 @@ from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.renamed_keys import read_table
 from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC, run_specification
 from mining_pipeline.core.drilling.collar_sites import (
     beyond_limits,
@@ -1079,7 +1080,7 @@ def _build_designs(S: PackageScene) -> None:
         path = folder / name
         if path.is_file():
             S.inputs.append((f"designs: {name}", path, True))
-            return pd.read_csv(path)
+            return read_table(path)
         return pd.DataFrame()
 
     tables = design_tables(folder, settings.declared, read)
@@ -1091,7 +1092,7 @@ def _build_designs(S: PackageScene) -> None:
     pareto_ids = set(pareto.design_id.astype(str)) if len(pareto) else set()
     # Read through design_tables' own input already, so not recorded again.
     every = folder / "Design_Options.csv"
-    options = pd.read_csv(every) if every.is_file() and not settings.declared else pd.DataFrame()
+    options = read_table(every) if every.is_file() and not settings.declared else pd.DataFrame()
     programme, pareto = drawn_designs(
         programme, pareto, options, S.hole_values, S.plans,
         filtered=settings.economics_filter, run_id=S.run_id,

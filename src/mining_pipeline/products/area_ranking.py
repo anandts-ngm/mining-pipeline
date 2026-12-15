@@ -10,9 +10,9 @@ Written to ``package/`` beside the operation's records, the way every package wr
   observing it, the drill calculation's targets and test, the drilled holes against the null,
   the best hole's value of information per dollar, and what it lacks;
   ``tables/licences.csv``: each licence with the runs read and what it lacks;
-  ``tables/area_weights.csv``: each area's models with prior, relative weight, Bayes factor
+  ``tables/area_weights.csv``: each area's models with prior, relative weight, weighted support ratio
   against barren ground and their term of the divergence, and after drilling their weight,
-  Bayes factor, the holes' Bayes factor and the hole that moved each most;
+  support ratio, the holes' support ratio and the hole that moved each most;
   ``tables/holes.csv``: each drilled hole placed in an area, against the null;
   ``tables/drilled_update.csv``: each hole's reading that entered an area's weights, with each
   model's log-likelihood of it; ``tables/rank_stability.csv``: how stable each ranked area's
@@ -28,7 +28,7 @@ Written to ``package/`` beside the operation's records, the way every package wr
 - ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv`` and ``<stem>_Index.json``.
 
 The deposit models are presented as the deposit-hypotheses package presents them, by relative
-weight and Bayes factor against barren ground, never as probabilities of discovery. Nothing here
+weight and weighted support ratio against barren ground, never as probabilities of discovery. Nothing here
 computes a value: the order is ``core.interpretation.area_ranking``'s and the stability
 ``core.interpretation.rank_stability``'s. Each area's columns are put in words, in English and
 Mongolian, by ``area_ranking_words``.
@@ -119,7 +119,7 @@ QUALIFICATION = (
     "of the surface's readings of the same evidence, and the value before drilling stands "
     "beside it with its own rank. The value and decision at the other base "
     "rate, and the conditional value (what the area would be worth if it held a deposit), stand "
-    "beside it with their own ranks. Relative weights, Bayes factors and P(economic) are "
+    "beside it with their own ranks. Relative weights, support ratios and P(economic) are "
     "conditional on those likelihoods and priors, and the chance of a deposit rests on other "
     "districts' densities; none is a measured probability of discovery, and nothing here is a "
     "resource. The divergence of an area's weights from its priors says how far its own "
@@ -141,8 +141,8 @@ COLUMNS = (
     "drilled_weight_not_valued", "drilled_decision", "drilled_decision_basis",
     "drilled_decision_low", "drilled_decision_high", "drilled_conditional_decision",
     "ranked_first", "leading_model", "leading_label",
-    "leading_weight", "leading_bayes_factor", "barren_weight", "drilled_leading_model",
-    "drilled_leading_label", "drilled_leading_weight", "drilled_leading_bayes_factor",
+    "leading_weight", "leading_support_ratio", "barren_weight", "drilled_leading_model",
+    "drilled_leading_label", "drilled_leading_weight", "drilled_leading_support_ratio",
     "drilled_barren_weight", "drilled_holes", "drilled_holes_read", "drilled_kinds",
     "drilled_replaced", "drilled_moves", "kl_posterior_prior_nats",
     "kl_ceiling_nats", "kl_share_of_ceiling", "rests_on_prior", "drilled_kl_posterior_prior_nats",
@@ -154,7 +154,7 @@ COLUMNS = (
     "deposit_types_renewed", "drill_statement", "hole_value_run", "holes_valued", "best_hole",
     "best_hole_class", "best_value_of_information_usd", "best_hole_cost_usd",
     "best_information_per_cost", "holes_drilled", "holes", "historical_holes", "holes_also_in",
-    "leading_log_bayes_factor_vs_null", "leading_below_null", "leading_falsified_over_licence",
+    "leading_log_support_ratio_vs_null", "leading_below_null", "leading_falsified_over_licence",
     "holes_favour", "lacks",
 )  # fmt: skip
 #: The fields of the GeoPackage's ``areas`` layer, beside its label and geometry. Its
@@ -167,7 +167,7 @@ LAYER_COLUMNS = (
     "value_p10_usd", "value_p90_usd", "p_deposit", "decision_low", "value_mean_usd_low",
     "decision_high", "value_mean_usd_high", "conditional_decision", "conditional_value_mean_usd",
     "p_economic_low", "p_economic_high", "leading_label", "leading_weight",
-    "leading_bayes_factor", "barren_weight", "kl_posterior_prior_nats", "kl_ceiling_nats",
+    "leading_support_ratio", "barren_weight", "kl_posterior_prior_nats", "kl_ceiling_nats",
     "kl_share_of_ceiling", "prior_flag", "families_observed", "target_volumes",
     "persistence_max", "holes_drilled", "best_information_per_cost", "lacks",
 )  # fmt: skip
@@ -250,7 +250,7 @@ QUALIFICATION_MONGOLIAN = (
 #: The rank stability's table (``rank_stability.csv``), in order: each ranked area with its
 #: place, and at each base rate the spread of its rank, its shares of draws in the top three of
 #: its licence and of all areas and the spread of its value; its leading deposit model with the
-#: share of draws in which it stays the leading one and the spread of its Bayes factor; and the
+#: share of draws in which it stays the leading one and the spread of its support ratio; and the
 #: same in words.
 STABILITY_COLUMNS = (
     "licence", "area", "rank", "rank_in_licence", "base_rate", "draws",
@@ -262,25 +262,25 @@ STABILITY_COLUMNS = (
             "value_mean_usd_p05", "value_mean_usd_p50", "value_mean_usd_p95",
         )
     ),
-    "leading_model", "leading_label", "leading_model_kept", "leading_bayes_factor_p05",
-    "leading_bayes_factor_p50", "leading_bayes_factor_p95", "in_words",
+    "leading_model", "leading_label", "leading_model_kept", "leading_support_ratio_p05",
+    "leading_support_ratio_p50", "leading_support_ratio_p95", "in_words",
 )  # fmt: skip
 STABILITY_HEADING = ("How stable is each place?", "Байр бүр хэр тогтвортой вэ?")
 #: The columns of ``area_weights.csv``: each area's models before drilling, and after drilling
-#: where its holes add a reading, with the holes' Bayes factor and the hole that moved each most.
+#: where its holes add a reading, with the holes' support ratio and the hole that moved each most.
 WEIGHT_COLUMNS = (
-    "licence", "area", "model", "label", "prior", "relative_weight", "bayes_factor_vs_barren",
-    "kl_term_nats", "drilled_relative_weight", "drilled_bayes_factor_vs_barren",
-    "holes_bayes_factor_vs_barren", "weight_change", "hole_moving_most",
-    "hole_moving_most_bayes_factor",
+    "licence", "area", "model", "label", "prior", "relative_weight", "support_ratio_vs_barren",
+    "kl_term_nats", "drilled_relative_weight", "drilled_support_ratio_vs_barren",
+    "holes_support_ratio_vs_barren", "weight_change", "hole_moving_most",
+    "hole_moving_most_support_ratio",
 )  # fmt: skip
 #: The columns of ``drilled_update.csv``: each hole's reading that entered an area's weights
 #: (the kinds it showed, the surface's reading of the same unit the holes replace and its share
-#: of the area's kind weight), with each model's log-likelihood of it and its log Bayes factor
-#: against barren ground, whose sum over an area's readings is the holes' log Bayes factor.
+#: of the area's kind weight), with each model's log-likelihood of it and its log weighted support ratio
+#: against barren ground, whose sum over an area's readings is the holes' log support ratio.
 DRILLED_COLUMNS = (
     "licence", "area", "hole_id", "campaign", "evidence", "replaces_surface", "share", "model",
-    "label", "log_likelihood", "log_bayes_factor_vs_barren",
+    "label", "log_likelihood", "log_support_ratio_vs_barren",
 )  # fmt: skip
 #: The rank stability on the page, in English and Mongolian, given the number of draws, the two
 #: concentrations and the standard error.
@@ -385,7 +385,7 @@ def _methods(
             "reads a kind the deposit models score; drilled_replaced names each surface reading "
             "its holes replace and by what, drilled_update.csv gives each hole's reading with "
             "each model's log-likelihood of it, and area_weights.csv each model's weight after "
-            "drilling, the holes' Bayes factor and the hole that moved it most. Each unit a "
+            "drilling, the holes' support ratio and the hole that moved it most. Each unit a "
             "hole reads replaces the surface's reading of the same unit: "
             + "; ".join(f"{unit}, {why}" for unit, why in SUPERSEDES.items())
             + ". The surface's resistivity and rock chips are never replaced: no hole reads "
@@ -414,7 +414,7 @@ def _methods(
             "Deposit models",
             "The deposit model ranked first (barren ground among them) and the leading deposit "
             "model, the one of greatest relative weight other than barren ground, with its "
-            "relative weight and Bayes factor against barren ground, and barren ground's "
+            "relative weight and weighted support ratio against barren ground, and barren ground's "
             "relative weight, as the licence's deposit-hypotheses run wrote them "
             "(area_rankings.csv).",
         ),
@@ -685,7 +685,7 @@ def _stability_section(stability: Stability | None, rows, mongolian: Mapping[str
         both("In the top three of all areas, share of draws: low / high deposit density", f"Бүх талбайн эхний гуравт орсон түүврийн хувь: ордын {low} / {high} нягтшил"),
         both("Rank, 5th-95th percentile (median): low / high deposit density", f"Эрэмбэ, 5-95-р перцентиль (медиан): ордын {low} / {high} нягтшил"),
         both("Leading deposit model (share of draws it stays the leading one)", "Тэргүүлэх ордын загвар (тэргүүлсээр байгаа түүврийн хувь)"),
-        both("Its Bayes factor, 5th-95th percentile (median)", "Түүний Байесийн фактор, 5-95-р перцентиль (медиан)"),
+        both("Its support ratio, 5th-95th percentile (median)", "Түүний дэмжлэгийн харьцаа, 5-95-р перцентиль (медиан)"),
         both("Mean value with the chance of a deposit, 5th-95th percentile (USD M): low / high deposit density", f"Орд байх магадлалыг тооцсон дундаж үнэ цэнэ, 5-95-р перцентиль (сая ам.доллар): ордын {low} / {high} нягтшил"),
         both("In words", "Үгээр"),
     ]  # fmt: skip
@@ -706,9 +706,9 @@ def _stability_section(stability: Stability | None, rows, mongolian: Mapping[str
         leading = _text(item.get("leading_label"))
         factors = " ".join(
             (
-                f"{factor_text(as_float(item.get('leading_bayes_factor_p05')))}-"
-                f"{factor_text(as_float(item.get('leading_bayes_factor_p95')))}",
-                f"({factor_text(as_float(item.get('leading_bayes_factor_p50')))})",
+                f"{factor_text(as_float(item.get('leading_support_ratio_p05')))}-"
+                f"{factor_text(as_float(item.get('leading_support_ratio_p95')))}",
+                f"({factor_text(as_float(item.get('leading_support_ratio_p50')))})",
             )
         )
         cells = [
@@ -762,7 +762,7 @@ def _page(
         both("Chance of a deposit, low-high", "Орд байх магадлал, бага-өндөр"),
         both("Mean value if the area held a deposit, before drilling (USD M; decision)", "Талбайд орд байгаа нөхцөлд өрөмдлөгийн өмнөх дундаж үнэ цэнэ (сая ам.доллар; шийдвэр)"),
         both("P(economic) before drilling", "Өрөмдлөгийн өмнөх P(ашигтай)"),
-        both("Leading deposit model before drilling (weight, Bayes factor)", "Өрөмдлөгийн өмнөх тэргүүлэх ордын загвар (жин, Байесийн фактор)"),
+        both("Leading deposit model before drilling (weight, support ratio)", "Өрөмдлөгийн өмнөх тэргүүлэх ордын загвар (жин, дэмжлэгийн харьцаа)"),
         both("Barren ground's relative weight before drilling", "Хүдэржилтгүй чулуулгийн өрөмдлөгийн өмнөх харьцангуй жин"),
         both("KL(posterior || prior), nats (ceiling)", "KL(апостериори || априори), нат (дээд хязгаар)"),
         both("Data or prior assumptions?", "Өгөгдөл үү, априори таамаглал уу?"),
@@ -792,7 +792,7 @@ def _page(
             f"{_fraction(row.get('p_economic_low'))}-{_fraction(row.get('p_economic_high'))}",
             (
                 f"{_named(leading, mongolian)} ({_fraction(row.get('leading_weight'))}, "
-                f"{factor_text(as_float(row.get('leading_bayes_factor')))})"
+                f"{factor_text(as_float(row.get('leading_support_ratio')))})"
                 if leading
                 else "-"
             ),
@@ -912,7 +912,7 @@ def _summary(project, status, rows, licences, stability=None, weights=()) -> str
         "Mean before drilling, low / high (USD M) | Decision before drilling, low / high | "
         "Mean after drilling, low / high (USD M; decision) | Chance of a deposit, low-high | "
         "Mean if it held a deposit (USD M; decision) | P(economic) | Leading deposit model "
-        "(weight, Bayes factor) | Barren weight | KL nats (ceiling) | Data or prior "
+        "(weight, support ratio) | Barren weight | KL nats (ceiling) | Data or prior "
         "assumptions | Families | Drill calculation | Drilled holes | Next hole | Lacks |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
@@ -959,7 +959,7 @@ def _summary(project, status, rows, licences, stability=None, weights=()) -> str
                     f"{_fraction(row.get('p_economic_low'))}-"
                     f"{_fraction(row.get('p_economic_high'))}",
                     f"{leading} ({_fraction(row.get('leading_weight'))}, "
-                    f"{factor_text(as_float(row.get('leading_bayes_factor')))})"
+                    f"{factor_text(as_float(row.get('leading_support_ratio')))})"
                     if leading
                     else "-",
                     _fraction(row.get("barren_weight")),
@@ -1005,7 +1005,7 @@ def _stability_summary(stability: Stability | None, rows) -> list[str]:
     lines += [
         "| Rank | Licence | Area | Top three of its licence, low / high | Top three of all, "
         "low / high | Rank 5th-95th (median), low / high | Leading deposit model (kept) | Its "
-        "Bayes factor 5th-95th (median) | Mean value 5th-95th (USD M), low / high |",
+        "support ratio 5th-95th (median) | Mean value 5th-95th (USD M), low / high |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for item in found:
@@ -1030,9 +1030,9 @@ def _stability_summary(stability: Stability | None, rows) -> list[str]:
                     " / ".join(_share(item[f"top_three_overall_{r}"]) for r in BASE_RATES),
                     ranks,
                     f"{leading} ({_share(item.get('leading_model_kept'))})" if leading else "-",
-                    f"{factor_text(as_float(item.get('leading_bayes_factor_p05')))}-"
-                    f"{factor_text(as_float(item.get('leading_bayes_factor_p95')))} "
-                    f"({factor_text(as_float(item.get('leading_bayes_factor_p50')))})"
+                    f"{factor_text(as_float(item.get('leading_support_ratio_p05')))}-"
+                    f"{factor_text(as_float(item.get('leading_support_ratio_p95')))} "
+                    f"({factor_text(as_float(item.get('leading_support_ratio_p50')))})"
                     if leading
                     else "-",
                     values,
@@ -1125,9 +1125,9 @@ def write_ranking(
                 "campaign",
                 "areas_crossed",
                 "hole_favours",
-                "hole_bayes_factor_vs_barren",
+                "hole_support_ratio_vs_barren",
                 "area_leading_model",
-                "leading_log_bayes_factor_vs_null",
+                "leading_log_support_ratio_vs_null",
                 "leading_below_null",
             ),
         ),

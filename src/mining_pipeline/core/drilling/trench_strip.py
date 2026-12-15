@@ -408,7 +408,7 @@ def _strip(S: PackageScene, t: dict, grounds: GroundColumns) -> StripLog:
                     "own": ground_id == t["region_id"],
                     **{
                         key: record.get(f"body_{key}")
-                        for key in ("target", "id", "model", "model_label", "bayes_factor", "band")
+                        for key in ("target", "id", "model", "model_label", "support_ratio", "band")
                     },
                 }
             )
@@ -716,7 +716,7 @@ def look_for(S: PackageScene, t: dict) -> list[dict[str, Any]]:
         minerals = sulphides(S.elements)
         return (
             [{"model": "", "label": "", "minerals": minerals, "alteration": [], "elements": "",
-              "setting": "", "rank": None, "bayes_factor": math.nan}]
+              "setting": "", "rank": None, "support_ratio": math.nan}]
             if minerals
             else []
         )  # fmt: skip

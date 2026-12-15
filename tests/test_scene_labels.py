@@ -2,7 +2,7 @@
 before a line's and a line's before any other feature's, a label whose place is taken stands
 beside its point or is left out, the ticks of each axis keep the round values that clear each
 other, and a deposit body is labelled by its rank, its leading model's short name and that model's
-Bayes factor against barren ground, its full name on the label's hover. They are written in one
+weighted support ratio against barren ground, its full name on the label's hover. They are written in one
 sans-serif face over a halo, without boxes."""
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ console.log(JSON.stringify([SceneLabels.thin(ticks,t=>t.index),SceneLabels.thin(
 
 
 def _deposit(rank: int, model: str, label: str, weight: float, area: str) -> dict:
-    lead = {"rank": 1, "model": model, "label": label, "barren": False, "bayes_factor_vs_barren": 30.0, "factor_text": "30", "relative_weight": weight}  # fmt: skip
+    lead = {"rank": 1, "model": model, "label": label, "barren": False, "support_ratio_vs_barren": 30.0, "factor_text": "30", "relative_weight": weight}  # fmt: skip
     return {"run": "hyp", "target": f"t{rank}", "body": f"IP3D-0{rank}", "area": area, "rank": rank, "ranked": 3, "shown": True, "method": "electrical", "model": "ip", "level": 5.0, "unit": "mV/V", "level_basis": "P90", "cells": 10, "cell_m": 25.0, "volume_m3": 1.0, "depth_from_m": 0.0, "depth_to_m": 100.0, "leading": lead, "top": lead, "barren_weight": 0.1, "models": [lead]}  # fmt: skip
 
 
@@ -250,8 +250,8 @@ def test_the_opening_labels_never_overlap_and_name_bodies_briefly(tmp_path):
     assert result["overlaps"] == [], result
     assert result["area"] == ["Altan Jim"]
     full = "#1 IP3D-01 · Polymetallic Ag-Pb-Zn(-Cu) vein or replacement · weight 0.37"
-    # Its rank, its leading model's short name and that model's Bayes factor against barren ground.
-    assert ["#1 Polymetallic vein · BF 30", full] in result["deposits"], result
+    # Its rank, its leading model's short name and that model's weighted support ratio against barren ground.
+    assert ["#1 Polymetallic vein · SR 30", full] in result["deposits"], result
     assert all(text.startswith("#") and len(text) < 30 for text, _ in result["deposits"])
     family, background, border, halo = result["font"]
     assert "monospace" not in family.casefold() and "consolas" not in family.casefold()
@@ -259,7 +259,7 @@ def test_the_opening_labels_never_overlap_and_name_bodies_briefly(tmp_path):
     # Far off the twenty lines are too short to carry their names; close in some come in, and
     # still none overlaps another.
     assert result["lines"] == 0 and result["linesNear"] > 0 and not result["overlapsNear"], result
-    assert "#1 Олон металлын судал · BF 30" in result["mongolian"], result
+    assert "#1 Олон металлын судал · SR 30" in result["mongolian"], result
 
 
 #: Once the page has loaded: every deposit body's label and how it looks, the labels that overlap,

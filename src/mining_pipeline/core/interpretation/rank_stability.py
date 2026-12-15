@@ -1,7 +1,7 @@
 """How stable each area's place in the ranking is under the drafted numbers it rests on.
 
 The deposit catalogue's likelihood rows and the licences' priors are drafted judgement, not
-counts, and an area's place follows from them: its relative weights and Bayes factors
+counts, and an area's place follows from them: its relative weights and support ratios
 (``interpretation.deposit-hypotheses``), and through them its value with the chance of a deposit
 (``interpretation.deposit-value``). Practice for knowledge-driven scoring is to report how the
 ranking moves under the elicited numbers (O'Hagan et al. 2006, Uncertain Judgements; Kreuzer et
@@ -102,7 +102,7 @@ BASIS = (
     "deposit the run's chance for the ground over the drawn prior), and the areas are ranked "
     "again by the ranking's rule, after drilling where the ranking ranks so. Each "
     "area's share of draws in the top three of its licence and of all areas, its rank's spread "
-    "and the spread of its leading deposit model's Bayes factor and of its value at each base "
+    "and the spread of its leading deposit model's support ratio and of its value at each base "
     "rate are reported; the draws are independent, so the number of draws is the least that "
     "holds every share within the declared standard error, sqrt(p (1 - p) / n) <= 1 / (2 "
     "sqrt(n)). Reporting how a knowledge-driven ranking moves under its elicited numbers is the "
@@ -198,7 +198,7 @@ def _valued(
     rates: Sequence[str],
 ) -> dict[str, Any]:
     """An area under ``weights`` and ``factors``: its leading deposit model and that model's
-    Bayes factor, its conditional value, lower P(economic) and weight not valued, and its value
+    support ratio, its conditional value, lower P(economic) and weight not valued, and its value
     with the chance of a deposit at each of ``rates``, the chance given a type being the run's
     chance for the ground over ``compiled``'s prior."""
 
@@ -218,9 +218,9 @@ def _valued(
         )
     return {
         "weights": dict(weights),
-        "bayes_factors": dict(factors),
+        "support_ratios": dict(factors),
         "leading_model": leading,
-        "leading_bayes_factor": float(factors[leading]) if leading else math.nan,
+        "leading_support_ratio": float(factors[leading]) if leading else math.nan,
         "conditional_value_mean_usd": float(conditional["value_mean_usd"][0]),
         "p_economic_low": float(conditional["p_economic_low"][0]),
         "weight_not_valued": float(conditional["weight_not_valued"][0]),
@@ -232,8 +232,8 @@ def rescore(
     licence: LicenceInputs, compiled: CompiledHypotheses, rates: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     """Each area of ``licence`` scored and valued under ``compiled`` (its rows and priors): its
-    relative weights and Bayes factors against barren ground, its leading deposit model and that
-    model's Bayes factor, its conditional value, its value with the chance of a deposit at each
+    relative weights and weighted support ratios against barren ground, its leading deposit model and that
+    model's support ratio, its conditional value, its value with the chance of a deposit at each
     of ``rates``, its lower P(economic) and its weight not valued; and, where holes drilled in it
     add a reading (``AreaInputs.holes``), the same after drilling (``drilled``, with the holes'
     log-likelihood of each model, ``holes_log_likelihood``), else ``drilled`` None."""
@@ -241,7 +241,7 @@ def rescore(
     found = {}
     for area, item in licence.areas.items():
         scored = evidence_contract.score(compiled, item.observations)
-        weights, factors = scored["probabilities"], scored["bayes_factors"]
+        weights, factors = scored["probabilities"], scored["support_ratios"]
         before = _valued(item, weights, factors, compiled, rates)
         drilled = None
         if item.holes is not None and item.holes.counted:
@@ -452,7 +452,7 @@ def stability(
                 place = column[licence.name, area]
                 record = of_record(scored)
                 leading[index, place] = record["leading_model"]
-                factor[index, place] = record["leading_bayes_factor"]
+                factor[index, place] = record["leading_support_ratio"]
                 scored_rows.append({"licence": licence.name, "area": area, **record})
         for rate in rates:
             ranked = area_ranking.rank_areas(
@@ -507,7 +507,7 @@ def stability(
             float(np.mean(leading[:, place] == kept)) if kept else math.nan
         )
         for label, number in zip(("p05", "p50", "p95"), _quantiles(factor[:, place]), strict=True):
-            summary[f"leading_bayes_factor_{label}"] = number
+            summary[f"leading_support_ratio_{label}"] = number
         areas.append(summary)
 
     shares = [

@@ -8,7 +8,7 @@
    The terms a text uses are found by the glossary's one rule (Glossary.spans), ported here and
    held to the Python by a test over the whole dictionary: at each place the leftmost alias wins,
    and of those starting there the longest; an alias with no lower-case letter (an abbreviation:
-   BF, DOI, ӨТ) matches only as written and any other in any case; every alias starts at the start
+   SR, DOI, ӨТ) matches only as written and any other in any case; every alias starts at the start
    of a word; an English alias and an abbreviation end at the end of one, while a Mongolian alias
    may run on into the suffixes Mongolian adds to a word. A word's characters are letters, digits
    and the underscore of every script ([\p{L}\p{N}_]), which is what Python's \w matches.

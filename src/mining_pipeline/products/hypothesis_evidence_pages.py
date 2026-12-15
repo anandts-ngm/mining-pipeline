@@ -99,7 +99,7 @@ FOOTER = (
 LINE = 150
 
 
-def _bf(value: float | None) -> str:
+def _ratio(value: float | None) -> str:
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return map_sheets.MISSING
     if math.isinf(value):
@@ -155,24 +155,24 @@ def summary_lines(result: BodyAccount, project: str, run_id: str) -> list[str]:
         f"{result.area or 'none (licence-wide)'}.",
         "",
         "Every explanation the catalogue ranks, by relative weight (the posterior under the drafted "
-        "likelihoods and the licence's priors) and by Bayes factor against barren ground (the "
+        "likelihoods and the licence's priors) and by weighted support ratio against barren ground (the "
         "evidence alone):",
         "",
-        f"  {'Rank':<5}{'Model':<58}{'Prior':>7}{'Bayes factor':>14}{'log10':>8}"
+        f"  {'Rank':<5}{'Model':<58}{'Prior':>7}{'Support ratio':>14}{'log10':>8}"
         f"{'Weight':>9}{'Needs':>8}  Band of evidence",
     ]
     for rank, key in enumerate(result.ranked, start=1):
         factor = result.recorded[key]
         lines.append(
             f"  {rank:<5}{model_name(result, key)[:57]:<58}{result.priors[key]:>7.2f}"
-            f"{_bf(factor):>14}{_log(math.log10(factor) if factor > 0 else -math.inf):>8}"
+            f"{_ratio(factor):>14}{_log(math.log10(factor) if factor > 0 else -math.inf):>8}"
             f"{scored['probabilities'][key]:>9.4f}"
-            f"{(_bf(result.needed[key]) if key != barren else 'ref'):>8}  "
+            f"{(_ratio(result.needed[key]) if key != barren else 'ref'):>8}  "
             f"{'reference' if key == barren else glow_band(factor)}"
         )
     lines += [
         "",
-        "  Needs: the factor against barren ground a model needs for its relative weight to "
+        "  Needs: the support ratio against barren ground a model needs for its relative weight to "
         "reach barren ground's under these priors.",
         "",
     ]
@@ -195,10 +195,11 @@ def _separation_lines(result: BodyAccount) -> list[str]:
         else f"the evidence separates them ({_band_words(item['band'])})"
     )
     return [
-        f"Leading deposit models: {model_name(result, first)} (Bayes factor {_bf(result.recorded[first])}) "
-        f"and {model_name(result, second)} ({_bf(result.recorded[second])}). Their Bayes factor "
-        f"against each other is {_bf(ratio)} (log10 {_log(item['log10'])}), "
-        f"{_band_words(item['band'])} on the scale of Kass and Raftery (1995): {plain}.",
+        f"Leading deposit models: {model_name(result, first)} (support ratio {_ratio(result.recorded[first])}) "
+        f"and {model_name(result, second)} ({_ratio(result.recorded[second])}). Their support ratio "
+        f"against each other is {_ratio(ratio)} (log10 {_log(item['log10'])}), "
+        f"{_band_words(item['band'])} in the categories Kass and Raftery (1995) give for a Bayes "
+        f"factor, a convention here since this ratio is not one: {plain}.",
     ]
 
 
@@ -213,15 +214,15 @@ def _barren_lines(result: BodyAccount) -> list[str]:
     if result.barren_first:
         return [
             f"Barren ground ranks first. Its prior is {prior:.2f}, so a model with prior "
-            f"{result.priors[leading]:.2f} needs a Bayes factor of {_bf(need)} against it to "
-            f"match its weight; the leading model's is {_bf(factor)}, short of it. The body is "
+            f"{result.priors[leading]:.2f} needs a support ratio of {_ratio(need)} against it to "
+            f"match its weight; the leading model's is {_ratio(factor)}, short of it. The body is "
             "packaged all the same: what it showed, and what would change its ranking, are "
             "set out below.",
         ]
     return [
         f"Barren ground ranks {result.barren_rank} of {len(result.ranked)}: its prior of "
-        f"{prior:.2f} would need the leading model's Bayes factor below {_bf(need)}; the "
-        f"evidence gives {_bf(factor)}.",
+        f"{prior:.2f} would need the leading model's support ratio below {_ratio(need)}; the "
+        f"evidence gives {_ratio(factor)}.",
     ]
 
 
@@ -249,13 +250,13 @@ def _kept_apart_lines(result: BodyAccount) -> list[str]:
         f"variants: {overlap}.",
         "  Separation of the deposit types: "
         + (
-            f"{_bf(result.separation['ratio'])} between the leading two "
+            f"{_ratio(result.separation['ratio'])} between the leading two "
             f"({result.separation['band']})."
             if result.separation
             else map_sheets.MISSING
         ),
-        f"  Strength of the evidence against barren ground: leading model's factor "
-        f"{_bf(factor)} ({evidence_band(factor, result.barren_first)}).",
+        f"  Strength of the evidence against barren ground: leading model's support ratio "
+        f"{_ratio(factor)} ({evidence_band(factor, result.barren_first)}).",
     ]
 
 
@@ -280,9 +281,9 @@ def _next_lines(result: BodyAccount) -> list[str]:
         + ("not yet observed " if unread else "")
         + f"whose rows set {model_name(result, first)} and {model_name(result, second)} furthest apart "
         f"(Jeffreys divergence {best['divergence']:.2f}); {how}. Its level "
-        f"{best['for_first']} would favour {model_name(result, first)} by {_bf(best['for_first_ratio'])}, "
+        f"{best['for_first']} would favour {model_name(result, first)} by {_ratio(best['for_first_ratio'])}, "
         f"{best['for_second']} would favour {model_name(result, second)} by "
-        f"{_bf(1 / best['for_second_ratio']) if best['for_second_ratio'] else 'without bound'}. "
+        f"{_ratio(1 / best['for_second_ratio']) if best['for_second_ratio'] else 'without bound'}. "
         "This names evidence to gather; the choice of any hole is drilling.calculate's and the "
         "owner's.",
     ]
@@ -291,7 +292,7 @@ def _next_lines(result: BodyAccount) -> list[str]:
 def matrix_rows(result: BodyAccount) -> list[dict[str, Any]]:
     """The evidence contribution matrix: each observation's log10 factor against barren ground
     under each model, grouped by family with each family's sum, then the sum over every
-    observation and the run's recorded log10 Bayes factor, which it must equal."""
+    observation and the run's recorded log10 support ratio, which it must equal."""
 
     keys = [key for key in result.ranked if key != result.barren]
     rows = []
@@ -351,7 +352,7 @@ def matrix_rows(result: BodyAccount) -> list[dict[str, Any]]:
          "group": "", "support": "", "weight": "", **{key: _log(totals[key]) for key in keys}}
     )  # fmt: skip
     rows.append(
-        {"family": "run", "evidence": "recorded log10 Bayes factor", "status": "", "levels": "",
+        {"family": "run", "evidence": "recorded log10 support ratio", "status": "", "levels": "",
          "group": "", "support": "", "weight": "",
          **{key: _log(math.log10(result.recorded[key]) if result.recorded[key] > 0 else -math.inf)
             for key in keys}}
@@ -656,7 +657,7 @@ def _context_notes(result: BodyAccount) -> list[str]:
         notes.append(
             f"The detail area {result.area}, scored as a target of its own from all its ground "
             f"(kept apart from this body): {top['label']} ranked first; leading deposit model "
-            f"{leading['label']}, Bayes factor {_bf(leading['bayes_factor_vs_barren'])}."
+            f"{leading['label']}, support ratio {_ratio(leading['support_ratio_vs_barren'])}."
         )
     near = context["near"]
     if near:
@@ -714,7 +715,7 @@ def _provenance_lines(
         "",
         "Every factor, weight and contribution is the run's own, read back from its tables and "
         f"scored again by evidence_contract.score; the largest difference between the summed "
-        f"contributions and the recorded log10 Bayes factors is {result.reconciled:.1e}.",
+        f"contributions and the recorded log10 support ratios is {result.reconciled:.1e}.",
         "",
         "Limitations:",
         "  Every likelihood is a drafted judgement of the catalogue for the owner's review, and "
@@ -846,7 +847,7 @@ def sheets(
             matrix_rows(result),
             subtitle="Each observation's likelihood under each model, raised to its weight (its "
             "support weight times its dependency group's share), over barren ground's; the sums "
-            "equal the run's recorded log10 Bayes factors.",
+            "equal the run's recorded log10 support ratios.",
         ),
     )  # fmt: skip
     leading, second = model_name(result, result.leading), model_name(result, result.second)
@@ -857,9 +858,9 @@ def sheets(
             [("Evidence", 2.0, "evidence"), ("Shows", 1.2, "shows"), ("Why", 4.2, "reason"),
              (f"{leading[:22]} vs barren", 1.1, "vs_barren"),
              (f"{leading[:22]} vs {second[:22]}", 1.1, "vs_second")],
-            [{**row, "vs_barren": f"{row['vs_barren']} ({_bf(row['factor_vs_barren'])})"
+            [{**row, "vs_barren": f"{row['vs_barren']} ({_ratio(row['factor_vs_barren'])})"
               if row["factor_vs_barren"] is not None else row["vs_barren"],
-              "vs_second": f"{row['vs_second']} ({_bf(row['factor_vs_second'])})"
+              "vs_second": f"{row['vs_second']} ({_ratio(row['factor_vs_second'])})"
               if row["factor_vs_second"] is not None else row["vs_second"]}
              for row in stance_rows(result)],
         ),
@@ -869,10 +870,10 @@ def sheets(
         _table(
             "Sensitivity: each family left out, and equal priors",
             [("Case", 1.6, "case"), ("Ranked first", 2.0, "first"), ("Leading model", 2.0, "leading"),
-             ("Its factor", 0.8, "factor"), ("Second", 2.0, "second"),
+             ("Its ratio", 0.8, "factor"), ("Second", 2.0, "second"),
              ("Between them", 0.8, "ratio"), ("Barren rank", 0.7, "barren_rank"),
              ("Leading changes", 0.8, "leading_changes")],
-            [{**row, "factor": _bf(row["factor"]), "ratio": _bf(row["ratio"]),
+            [{**row, "factor": _ratio(row["factor"]), "ratio": _ratio(row["ratio"]),
               "leading_changes": "yes" if row["leading_changes"] else "no"}
              for row in result.sensitivity],
             subtitle="Scored again by the run's scorer with each family's observations left "
@@ -937,8 +938,8 @@ def _discrimination_rows(result: BodyAccount) -> list[dict[str, Any]]:
                 "divergence": "unbounded"
                 if math.isinf(row["divergence"])
                 else f"{row['divergence']:.3f}",
-                "for_first": f"{row['for_first']} (x{_bf(row['for_first_ratio'])})",
-                "for_second": f"{row['for_second']} (x{_bf(1 / row['for_second_ratio']) if row['for_second_ratio'] else 'unbounded'})",
+                "for_first": f"{row['for_first']} (x{_ratio(row['for_first_ratio'])})",
+                "for_second": f"{row['for_second']} (x{_ratio(1 / row['for_second_ratio']) if row['for_second_ratio'] else 'unbounded'})",
                 "hole": hole,
             }
         )

@@ -1,7 +1,7 @@
 """The ranked anomaly bodies of the 3-D view: a panel of the action bar, opened by its button or
 the B key, lists every deposit-hypothesis body of the scene once, in one table, a group of rows
 for each detail area in the scene's order and the bodies ranked outside every area last, each row
-giving the body's rank, id, leading deposit model, Bayes factor, barren ground's weight, depth to
+giving the body's rank, id, leading deposit model, support ratio, barren ground's weight, depth to
 top and volume as the scene records them; a heading sorts the bodies of every area, a second
 press the other way, ties kept in rank order; a row goes to its body as the search does; in
 English and in Mongolian; and a view without deposit bodies offers no list."""
@@ -14,7 +14,7 @@ from tests.test_scene_search import _view
 
 #: Each body's area, its rank there, its depth to top and its volume (the bodies of
 #: tests/test_scene_deposit_glow.BODIES in order). The last two outside every area have equal
-#: Bayes factors (1.8), so their run ranks them alike, second, as deposit_bands.ranked_bodies
+#: support ratios (1.8), so their run ranks them alike, second, as deposit_bands.ranked_bodies
 #: does.
 PLACES = [
     ("West", 1, 50.0, 2.0e6),
@@ -113,11 +113,13 @@ def test_the_ranked_bodies_are_listed_by_area_sorted_and_reached_from_their_rows
     assert result["closed"] is None and result["clicked"] == "bodies"
     assert result["headings"] == [
         ["Rank", "ascending", "numeric"], ["Body", None, ""], ["Leading model", None, ""],
-        ["Bayes factor", None, "numeric"], ["Barren weight", None, "numeric"],
+        ["Support ratio", None, "numeric"], ["Barren weight", None, "numeric"],
         ["Top depth", None, "numeric"], ["Volume", None, "numeric"],
     ]  # fmt: skip
     # A heading's tooltip says what its column holds.
-    assert result["tip"] == "The leading deposit model's Bayes factor against barren ground"
+    assert (
+        result["tip"] == "The leading deposit model's weighted support ratio against barren ground"
+    )
     # Every deposit body once: the areas in the scene's order, then those outside every area,
     # each by its rank.
     assert result["tables"] == [
@@ -129,7 +131,7 @@ def test_the_ranked_bodies_are_listed_by_area_sorted_and_reached_from_their_rows
         f"body:{k}" for k in range(len(PLACES))
     ]
     # Each body's label carries the rank its row gives, in the same grouping: the rank its run
-    # gave it in its area, or among the bodies outside every area, bodies of equal Bayes factor
+    # gave it in its area, or among the bodies outside every area, bodies of equal support ratio
     # sharing one (here the last two outside, both second); the note says so. A body outside
     # every area says so after its rank, as its group's heading does, so its "#2" never reads
     # as an area's; a body in an area carries its rank alone.
@@ -155,14 +157,14 @@ def test_the_ranked_bodies_are_listed_by_area_sorted_and_reached_from_their_rows
         else:
             assert label.startswith(f"#{place} ") and "гадна" not in label, (key, label)
     assert [rows[f"body:{k}"][1] for k in (2, 3, 5)] == ["1", "2", "2"]
-    assert "Bodies of equal factor share a rank, and the next rank skips as many" in result["note"]
+    assert "Bodies of equal ratio share a rank, and the next rank skips as many" in result["note"]
     assert "a body's label carries the same rank" in result["note"]
     # The row says what the scene records.
     assert result["first"] == ["1", "B0", "Porphyry Cu-Mo", "180", "25 %", "50 m", "2,000,000 m³"]
     assert result["gold"] == [
         "1", "B6", "Intrusion-related Au", "180", "25 %", "300 m", "4,000,000 m³"
     ]  # fmt: skip
-    # A heading sorts the bodies of every area, the shallowest first, and again the other way; the Bayes factor
+    # A heading sorts the bodies of every area, the shallowest first, and again the other way; the support ratio
     # the largest first, a tie kept in rank order.
     shallowest, sorted_by, focused = result["shallowest"]
     assert [table["rows"] for table in shallowest] == [
@@ -189,8 +191,8 @@ def test_the_ranked_bodies_are_listed_by_area_sorted_and_reached_from_their_rows
     assert result["mn"] == [
         "Эрэмбэлсэн гажлын биетүүд",
         "Нарийвчилсан талбайнуудаас гадна · 3 биет",
-        ["Эрэмбэ", "Биет", "Тэргүүлэх загвар", "Байесийн фактор", "Хүдэржилтгүйн жин", "Оройн гүн", "Эзлэхүүн"],
-        "Ажиллагааны эрэмбэлсэн ордын таамаглалын биетүүд: биетийн ул мөр хамгийн их давхцсан нарийвчилсан талбай бүрийн дотор, аль нэг талбайтай давхцаагүй биетүүдийг хамтад нь, тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан Байесийн фактороор. Ижил фактортой биетүүд нэг эрэмбэтэй бөгөөд дараагийн эрэмбэ тэдний тоогоор алгасна; биетийн шошго ижил эрэмбийг заана. Тэдгээрийн Байесийн фактор ба жин нь хайгуулын үр дүн бөгөөд орд байх магадлал биш. Гарчиг дээр дарвал талбай бүрийн биетүүдийг эрэмбэлнэ; мөр дээр дарвал биет рүү нь очно.",
+        ["Эрэмбэ", "Биет", "Тэргүүлэх загвар", "Дэмжлэгийн харьцаа", "Хүдэржилтгүйн жин", "Оройн гүн", "Эзлэхүүн"],
+        "Ажиллагааны эрэмбэлсэн ордын таамаглалын биетүүд: биетийн ул мөр хамгийн их давхцсан нарийвчилсан талбай бүрийн дотор, аль нэг талбайтай давхцаагүй биетүүдийг хамтад нь, тэргүүлэх ордын загварын хүдэржилтгүй чулуулагтай харьцуулсан жинлэсэн дэмжлэгийн харьцаагаар. Ижил харьцаатай биетүүд нэг эрэмбэтэй бөгөөд дараагийн эрэмбэ тэдний тоогоор алгасна; биетийн шошго ижил эрэмбийг заана. Тэдгээрийн дэмжлэгийн харьцаа ба жин нь хайгуулын үр дүн бөгөөд орд байх магадлал биш. Гарчиг дээр дарвал талбай бүрийн биетүүдийг эрэмбэлнэ; мөр дээр дарвал биет рүү нь очно.",
     ]  # fmt: skip
 
 

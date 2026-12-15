@@ -49,7 +49,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   const panel=document.getElementById('feature-inspector');
   const row=label=>[...panel.querySelectorAll(':scope>dl>dt')].find(dt=>dt.textContent===label)?.nextElementSibling;
   const note=()=>{const box=panel.querySelector(':scope>.callout');return box&&[box.getAttribute('role'),box.textContent,box.querySelector('scene-icon')?.getAttribute('name')];};
-  // A deposit body: its evidence a tag before its Bayes factor, its volume's unit muted, its
+  // A deposit body: its evidence a tag before its support ratio, its volume's unit muted, its
   // figures tabular, the standing note under its heading, a button to copy its id.
   inspector.inspect('body:2');await sleep(50);
   const evidence=row('Evidence'),tag=evidence.querySelector('.tag'),volume=row('Volume');
@@ -87,11 +87,11 @@ def test_the_details_set_out_figures_evidence_the_exploration_note_and_copy_butt
     )
     assert "error" not in result, (result.get("error"), result)
     note = ["note", "Exploration information, not a Mineral Resource", "info-sign"]
-    # A deposit body: its band of evidence a tag in Blueprint's gray 1 before its Bayes factor;
+    # A deposit body: its band of evidence a tag in Blueprint's gray 1 before its support ratio;
     # its volume's unit in the muted text's gray beside its figures in the text's light gray,
     # in tabular figures; the standing note under its heading.
     assert result["deposit"] == [
-        "positive Bayes factor 9.5 (faint glow)",
+        "positive support ratio 9.5 (faint glow)",
         ["positive", "rgb(95, 107, 124)", "4px"],
         [["m³", "rgb(171, 179, 191)"]],
         "tabular-nums",
@@ -111,5 +111,5 @@ def test_the_details_set_out_figures_evidence_the_exploration_note_and_copy_butt
     assert result["mongolian"] == [
         "Хайгуулын мэдээлэл; ашигт малтмалын баялаг (Mineral Resource) биш",
         "Дугаарыг хуулах",
-        "сул Байесийн фактор 1.8 (гэрэлтэхгүй)",
+        "сул дэмжлэгийн харьцаа 1.8 (гэрэлтэхгүй)",
     ]

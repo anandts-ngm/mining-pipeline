@@ -421,14 +421,14 @@ class Scores:
         return np.broadcast_to(total, shape).copy()
 
     def against_barren(self, log_likelihood: np.ndarray) -> np.ndarray:
-        """log10 of each model's Bayes factor against barren ground."""
+        """log10 of each model's weighted support ratio against barren ground."""
 
         barren = log_likelihood[self.models.index(self.barren)]
         with np.errstate(invalid="ignore"):
             return (log_likelihood - barren) / math.log(10.0)
 
     def against_others(self, log_likelihood: np.ndarray) -> np.ndarray:
-        """log10 of each model's Bayes factor against all the other models together, each
+        """log10 of each model's support ratio against all the other models together, each
         weighted by its prior: how many times likelier the evidence is under the model than
         under the licence's other explanations, barren ground among them."""
 
@@ -445,7 +445,7 @@ class Scores:
         return found / math.log(10.0)
 
     def deposits_against_barren(self, log_likelihood: np.ndarray) -> np.ndarray:
-        """log10 of the Bayes factor of the licence's deposit models together against barren
+        """log10 of the support ratio of the licence's deposit models together against barren
         ground: the evidence's likelihood under the deposit models, each weighted by its share of
         their priors, over its likelihood under barren ground. It is barren ground's factor
         against the others (:meth:`against_others`) turned over, so it reads on the scale of
@@ -491,7 +491,7 @@ class Scores:
 
     def maps(self) -> MapValues:
         """Every map of the scored cells. A cell no family scores holds no evidence: its scores
-        are left empty (NaN) rather than drawn as a Bayes factor of one, and no model leads
+        are left empty (NaN) rather than drawn as a support ratio of one, and no model leads
         there."""
 
         total = self.log_likelihood()
@@ -543,7 +543,7 @@ class DepositRanking:
 
 @dataclass(frozen=True)
 class MapValues:
-    """The maps of the scored cells, models by cells: log10 of each model's Bayes factor
+    """The maps of the scored cells, models by cells: log10 of each model's support ratio
     against the other models together and against barren ground, its relative weight, the
     model ranked first (``leading``, an index of ``models``, -1 where nothing is observed),
     the cells each family scored, the weight each family carried there and its log10 factor
@@ -551,7 +551,7 @@ class MapValues:
     map against barren ground.
 
     Beside them, per cell, the three maps that read the deposit models apart from barren
-    ground, from the same log-likelihoods and priors: log10 of the Bayes factor of the deposit
+    ground, from the same log-likelihoods and priors: log10 of the support ratio of the deposit
     models together against barren ground (``deposits_against_barren``,
     :meth:`Scores.deposits_against_barren`), the deposit models ranked first and second with
     barren ground left out (``leading_deposit``, ``second_deposit``, -1 for none or where

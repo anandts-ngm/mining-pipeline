@@ -279,7 +279,7 @@ def updated(
     holes: Mapping[str, float],
     barren: str,
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """The relative weights and Bayes factors against ``barren`` of ``weights`` and ``factors``
+    """The relative weights and support ratios against ``barren`` of ``weights`` and ``factors``
     updated by Bayes' rule with a log-likelihood of each model (``holes``,
     :func:`log_likelihood`)."""
 
@@ -290,7 +290,7 @@ def updated(
     after = relative_weights(
         score, "the drilled holes rule out every model the area's weights hold", math.fsum
     )
-    moved = evidence_contract.bayes_factors(holes, barren)
+    moved = evidence_contract.support_ratios(holes, barren)
     found = {}
     for key, factor in factors.items():
         if key == barren:
@@ -305,14 +305,14 @@ def updated(
 def after_drilling(
     compiled: CompiledHypotheses, surface: Mapping[str, Observation], area: AreaHoles
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
-    """The area's relative weights and Bayes factors against barren ground after drilling, and
+    """The area's relative weights and weighted support ratios against barren ground after drilling, and
     the holes' log-likelihood of each model: the scorer's result on the surface observations the
     holes do not replace (:func:`kept`), updated by Bayes' rule with the holes' pooled readings."""
 
     scored = evidence_contract.score(compiled, kept(surface, area))
     holes = log_likelihood(compiled, area)
     weights, factors = updated(
-        scored["probabilities"], scored["bayes_factors"], holes, compiled.barren
+        scored["probabilities"], scored["support_ratios"], holes, compiled.barren
     )
     return weights, factors, holes
 
@@ -320,9 +320,9 @@ def after_drilling(
 def hole_factors(
     readings: Sequence[tuple[Reading, Mapping[str, float]]], barren: str
 ) -> dict[str, dict[str, float]]:
-    """Each hole's share of the holes' log Bayes factor against ``barren``, by model: the sum
+    """Each hole's share of the holes' log support ratio against ``barren``, by model: the sum
     over its readings of each model's log-likelihood less barren ground's. The shares add up to
-    the holes' log Bayes factor, so they say which hole moved which model's weight and how far."""
+    the holes' log support ratio, so they say which hole moved which model's weight and how far."""
 
     found: dict[str, dict[str, float]] = {}
     for reading, scored in readings:

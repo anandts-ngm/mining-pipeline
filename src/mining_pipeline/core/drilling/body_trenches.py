@@ -4,7 +4,7 @@ proposes (the owner's request of 1 December 2026, mirroring the deposit-body hol
 ``body_holes``).
 
 A body a deposit-body hole aims at (``deposit_bands.glows_in_view``: its leading deposit model's
-Bayes factor against barren ground is 3 or more, in the area the calculation's deposit-type link
+weighted support ratio against barren ground is 3 or more, in the area the calculation's deposit-type link
 reads; a body whose run ranks barren ground first too, after the others and flagged so, as its
 hole is: ``body_holes.body_flag``) is a trench ground where at least one of the
 calculation's grid cells inside it (``body_holes.ground_cells``) is a cell a trench reads
@@ -59,7 +59,7 @@ BODY_TRENCH_FIELDS = (
     "body_area_ranked",
     "body_model",
     "body_model_label",
-    "body_bayes_factor",
+    "body_support_ratio",
     "body_band",
     "body_flag",
     "body_hole",
@@ -76,7 +76,7 @@ BODY_GROUND_FIELDS = (
     "body_area_ranked",
     "body_model",
     "body_model_label",
-    "body_bayes_factor",
+    "body_support_ratio",
     "body_band",
     "body_flag",
     "body_hole",
@@ -85,7 +85,7 @@ BODY_GROUND_FIELDS = (
 
 BODY_TRENCH_RULE = (
     "Across each deposit-hypothesis body a deposit-body hole aims at (its leading deposit "
-    "model's Bayes factor against barren ground is at least 3, in the linked area), brightest "
+    "model's weighted support ratio against barren ground is at least 3, in the linked area), brightest "
     "first, the bodies whose run ranks a deposit model first before those whose run ranks "
     "barren ground first (trenched on their evidence and flagged so), whose top comes within "
     "the trench's reach of the "
@@ -117,7 +117,7 @@ BODY_TRENCH_BASES = {
         "The owner's request of 1 December 2026: the deposit-hypothesis bodies with a good "
         "chance, the ones that glow, get trenches where a trench can reach them, as the "
         "deposit-body holes (the owner's request of 30 November 2026) drill those a hole can "
-        "reach; at Buduunkhad BT-1 the strongest body, IP3D-04 (greisen Sn-W, Bayes factor 22.5), "
+        "reach; at Buduunkhad BT-1 the strongest body, IP3D-04 (greisen Sn-W, support ratio 22.5), "
         "is too shallow for a hole and had no test at all."
     ),
     "bodies": (
@@ -254,7 +254,7 @@ def body_grounds(
             "body_area_ranked": body.ranked,
             "body_model": body.model,
             "body_model_label": body.label,
-            "body_bayes_factor": body.factor,
+            "body_support_ratio": body.factor,
             "body_band": body.band,
             "body_flag": body_flag(body, trench=True),
             "body_hole": hole,
@@ -278,7 +278,7 @@ def body_purpose(
     from mining_pipeline.core.drilling.body_holes import evidence_words
     from mining_pipeline.core.interpretation.deposit_bands import factor_text
 
-    factor = record.get("body_bayes_factor")
+    factor = record.get("body_support_ratio")
     factor = float(factor) if isinstance(factor, int | float) else math.nan
     hole = record.get("body_hole") or ""
     status = str(record.get("body_hole_status") or "")
@@ -291,7 +291,7 @@ def body_purpose(
     )
     return (
         f"Tests deposit-hypothesis body {record.get('body_id')} ({record.get('body_model_label')}, "
-        f"Bayes factor {factor_text(factor)} against barren ground, {evidence_words(record)}; "
+        f"support ratio {factor_text(factor)} against barren ground, {evidence_words(record)}; "
         f"{record.get('body_area_rank')} of {record.get('body_area_ranked')} in "
         f"{record.get('body_area')}), whose top comes within the trench's reach; NOT A TARGET; "
         f"{beside}; {across}; it exposes {float(row['body_m']):.0f} m across the body's own "

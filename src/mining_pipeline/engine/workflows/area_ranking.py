@@ -31,6 +31,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.renamed_keys import read_table
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
@@ -205,7 +206,7 @@ def read_drill_run(folder: Path) -> DrillRun:
 
 def _table(path: Path) -> pd.DataFrame:
     try:
-        return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+        return read_table(path) if path.is_file() else pd.DataFrame()
     except pd.errors.EmptyDataError:
         return pd.DataFrame()
 
@@ -355,7 +356,7 @@ def _licence_rows(
             area,
             run.posteriors(area, "area"),
             priors,
-            run.bayes_factors(area, barren),
+            run.support_ratios(area, barren),
             labels,
             barren=barren,
             top=leading[area],
@@ -505,7 +506,7 @@ def _drilled(name, area, drafted, value, labels, barren, campaigns) -> _Update:
         f"{DRILLED}leading_model": top,
         f"{DRILLED}leading_label": labels.get(top) if top else None,
         f"{DRILLED}leading_weight": after["weights"].get(top) if top else None,
-        f"{DRILLED}leading_bayes_factor": after["leading_bayes_factor"],
+        f"{DRILLED}leading_support_ratio": after["leading_support_ratio"],
         f"{DRILLED}barren_weight": after["weights"][barren],
     }
     readings = drilled_update.reading_log_likelihoods(drafted.compiled, holes)
@@ -520,11 +521,11 @@ def _drilled(name, area, drafted, value, labels, barren, campaigns) -> _Update:
             moving = None
         weights[key] = {
             "drilled_relative_weight": weight,
-            "drilled_bayes_factor_vs_barren": after["bayes_factors"][key],
-            "holes_bayes_factor_vs_barren": math.exp(pooled[key] - pooled[barren]),
+            "drilled_support_ratio_vs_barren": after["support_ratios"][key],
+            "holes_support_ratio_vs_barren": math.exp(pooled[key] - pooled[barren]),
             "weight_change": weight - scored["weights"][key],
             "hole_moving_most": moving,
-            "hole_moving_most_bayes_factor": math.exp(shares[moving][key]) if moving else None,
+            "hole_moving_most_support_ratio": math.exp(shares[moving][key]) if moving else None,
         }
     found = []
     for reading, logs in readings:
@@ -549,7 +550,7 @@ def _drilled(name, area, drafted, value, labels, barren, campaigns) -> _Update:
                 "model": key,
                 "label": labels.get(key, key),
                 "log_likelihood": logs[key],
-                "log_bayes_factor_vs_barren": logs[key] - logs[barren],
+                "log_support_ratio_vs_barren": logs[key] - logs[barren],
             }
             for key in logs
         ]
@@ -595,7 +596,7 @@ def _area_row(
     name, area, posterior, priors, factors, labels, *, barren, top, observed, prior_flag_share
 ):
     """An area's deposit models as the ranking shows them, and one row per model with its prior,
-    relative weight, Bayes factor against barren ground and its term of the divergence, barren
+    relative weight, weighted support ratio against barren ground and its term of the divergence, barren
     ground's row marked (``barren``)."""
 
     from mining_pipeline.core.interpretation import area_ranking as ranking
@@ -610,7 +611,7 @@ def _area_row(
         "leading_model": top,
         "leading_label": labels.get(top) if top else None,
         "leading_weight": posterior.get(top) if top else None,
-        "leading_bayes_factor": factors.get(top) if top else None,
+        "leading_support_ratio": factors.get(top) if top else None,
         "barren_weight": posterior[barren],
         "kl_posterior_prior_nats": kl,
         "kl_ceiling_nats": ceiling,
@@ -627,7 +628,7 @@ def _area_row(
             "label": labels[key],
             "prior": priors[key],
             "relative_weight": posterior[key],
-            "bayes_factor_vs_barren": factors[key],
+            "support_ratio_vs_barren": factors[key],
             "kl_term_nats": posterior[key] * math.log(posterior[key] / priors[key])
             if posterior[key] > 0
             else 0.0,
@@ -667,7 +668,7 @@ def _stability_inputs(
 
     Refused: a licence that names no deposit priors, priors or a catalogue version other than
     the run's, and priors and a catalogue under which the run's own areas do not score again to
-    the run's weights, Bayes factors and values, since the draws would then not be centred on
+    the run's weights, support ratios and values, since the draws would then not be centred on
     what the ranking shows."""
 
     from mining_pipeline.core.economics.mine_economics import BASE_RATES
@@ -738,15 +739,15 @@ def _rescoring_differs(scored, run, value, area: str, barren: str) -> list[str]:
         return math.isclose(a, b, rel_tol=relative, abs_tol=absolute)
 
     weights = run.posteriors(area, "area")
-    factors = run.bayes_factors(area, barren)
+    factors = run.support_ratios(area, barren)
     target = value.targets[(value.targets["kind"] == "area") & (value.targets["target"] == area)]
     found = []
     if set(weights) != set(scored["weights"]) or not all(
         close(scored["weights"][key], weights[key], 0.0, 1e-9) for key in weights
     ):
         found.append("relative weights")
-    if not all(close(scored["bayes_factors"][key], factors[key], 1e-6, 0.0) for key in factors):
-        found.append("Bayes factors")
+    if not all(close(scored["support_ratios"][key], factors[key], 1e-6, 0.0) for key in factors):
+        found.append("support ratios")
     row = target.iloc[0]
     columns = [f"value_mean_usd_{rate}" for rate in BASE_RATES] + ["conditional_value_mean_usd"]
     if not all(close(scored[column], row[column], 1e-6, 1.0) for column in columns):

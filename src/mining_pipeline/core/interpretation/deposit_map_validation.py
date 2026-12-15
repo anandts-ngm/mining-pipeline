@@ -76,7 +76,7 @@ PLACE_OVERLAP = 0.5
 SIGNIFICANCE = 0.05
 #: How many places of the smaller outcome a reason names; more are counted only.
 NAMED = 5
-#: The scores a model's map is tested by: its Bayes factor against the other models together,
+#: The scores a model's map is tested by: its support ratio against the other models together,
 #: the map's own question, and against barren ground.
 SCORES = ("against_others", "against_barren")
 #: The column that says whether a composite reaches the cut of any element.
@@ -440,7 +440,7 @@ def validate(
             observed[name][k] = values[:, cells].mean(axis=1)
             for draw, (down, across) in enumerate(shifts):
                 moved = positions[(rows[own] + down) % height, (columns[own] + across) % width]
-                # Ground off the licence holds no evidence: its score is a Bayes factor of one.
+                # Ground off the licence holds no evidence: its score is a support ratio of one.
                 taken = np.where(moved >= 0, values[:, np.maximum(moved, 0)], 0.0)
                 shifted[name][draw, k] = taken.mean(axis=1)
         folds.append(

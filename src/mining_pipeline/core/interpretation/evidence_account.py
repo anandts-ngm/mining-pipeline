@@ -1,22 +1,22 @@
 """One target's deposit-model evidence taken apart for a reader, from what its run recorded.
 
 A deposit-hypotheses run records every observation of every target whole, and every
-contribution each made to each model's Bayes factor against barren ground. This module reads a
+contribution each made to each model's weighted support ratio against barren ground. This module reads a
 target's observations back through the one scorer (``evidence_contract.score``) and gives:
 
 - the run's own numbers again (:func:`reproduce`), refused where they do not come back to the
   run's records within :data:`REPRODUCED_WITHIN`, since every sensitivity below is centred on
   them;
-- each family of evidence's share of the log Bayes factor (:func:`family_factors`), whose sum
+- each family of evidence's share of the log support ratio (:func:`family_factors`), whose sum
   over the families is the model's;
 - the scoring again with each family left out (:func:`leave_family_out`) and under equal priors
   (:func:`with_equal_priors`): a family is removed from the observations and the rest scored
   again, so the dependency groups' shares are taken again over what is left, never the full
   score less a contribution;
-- how far apart two models are (:func:`separation`): their Bayes factor against each other, the
-  ratio of their factors against barren ground, on the scale of Kass and Raftery (1995) the
-  3-D view's bands use (``deposit_bands``);
-- the factor each model needs for its relative weight to reach barren ground's under the
+- how far apart two models are (:func:`separation`): their support ratio against each other, the
+  ratio of their support ratios against barren ground, in the bands the 3-D view uses
+  (``deposit_bands``: Kass and Raftery's 1995 categories for a Bayes factor, a convention here);
+- the support ratio each model needs for its relative weight to reach barren ground's under the
   licence's priors (:func:`factors_needed`);
 - which kinds of evidence would separate two models most, by the catalogue's rows
   (:func:`discriminating`).
@@ -72,7 +72,7 @@ def reproduce(
     label: str = "the target",
 ) -> dict[str, Any]:
     """``observations`` scored again (``evidence_contract.score``), checked against what the
-    run recorded: each model's Bayes factor against barren ground (``factors``) and relative
+    run recorded: each model's weighted support ratio against barren ground (``factors``) and relative
     weight (``weights``), and, where given, each observation's factor against barren ground by
     ``(observation, model)`` (``contributions``, the run's ``against_barren``). Refused where any
     differs by more than :data:`REPRODUCED_WITHIN`, or where the run recorded a contribution
@@ -82,7 +82,7 @@ def reproduce(
     differs = []
     for key in compiled.model.keys:
         for name, found, recorded in (
-            ("Bayes factor", scored["bayes_factors"], factors),
+            ("support ratio", scored["support_ratios"], factors),
             ("relative weight", scored["probabilities"], weights),
         ):
             if key not in recorded:
@@ -114,7 +114,7 @@ def reproduce(
 def log10_factors(scored: Mapping[str, Any], barren: str) -> dict[str, dict[str, float]]:
     """Each scored observation's factor against barren ground under each model, in log10: its
     likelihood under the model, raised to its weight, over barren ground's. Their sum over the
-    observations is the model's log10 Bayes factor against barren ground."""
+    observations is the model's log10 weighted support ratio against barren ground."""
 
     found: dict[str, dict[str, float]] = {}
     for name, item in scored["contributions"].items():
@@ -181,14 +181,14 @@ def leave_family_out(
 
 def with_equal_priors(compiled, observations: Mapping[str, contract.Observation]) -> dict:
     """The target scored with every model given the same prior: its ranking is then its
-    ranking by Bayes factor, the evidence alone."""
+    ranking by support ratio, the evidence alone."""
 
     keys = compiled.model.keys
     return contract.score(compiled, observations, priors=dict.fromkeys(keys, 1.0 / len(keys)))
 
 
 def factors_needed(compiled) -> dict[str, float]:
-    """The Bayes factor against barren ground each model needs for its relative weight to reach
+    """The weighted support ratio against barren ground each model needs for its relative weight to reach
     barren ground's under the licence's priors: barren ground's prior over the model's. Barren
     ground ranks first exactly where every model's factor falls short of its own."""
 
@@ -202,7 +202,7 @@ def factors_needed(compiled) -> dict[str, float]:
 
 
 def separation(factors: Mapping[str, float], first: str, second: str) -> dict[str, Any]:
-    """How far the evidence separates ``first`` from ``second``: the Bayes factor between them,
+    """How far the evidence separates ``first`` from ``second``: the support ratio between them,
     the ratio of their factors against barren ground (``factors``), with its log10 and the band
     (``deposit_bands.glow_band``, Kass and Raftery 1995) the larger of it and its inverse falls
     in, and which of the two the evidence favours."""

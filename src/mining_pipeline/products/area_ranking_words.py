@@ -276,7 +276,7 @@ def _holes_words(row: Mapping[str, Any]) -> Words:
     if shared:
         english.append(f"also in another area: {shared}")
         mongolian.append(f"өөр талбайд мөн орсон: {shared}")
-    total = as_float(row.get("leading_log_bayes_factor_vs_null"))
+    total = as_float(row.get("leading_log_support_ratio_vs_null"))
     if math.isfinite(total):
         english.append(f"leading model {total:+.1f} log against the null")
         mongolian.append(f"тэргүүлэх загвар тэг таамаглалтай харьцуулахад {total:+.1f} log")
@@ -333,7 +333,7 @@ def _replaced_words(row: Mapping[str, Any]) -> Words:
 def _moves_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -> Words:
     """Which deposit models' weights the holes drilled in an area moved most (the two that
     moved most, by at least ``MOVED``), from what to what, and which hole moved each most with
-    its Bayes factor against barren ground; barren ground's weight; and the leading model's
+    its weighted support ratio against barren ground; barren ground's weight; and the leading model's
     change, in English and Mongolian. ``weights`` are the area's ``area_weights`` rows."""
 
     def change(item) -> float:
@@ -365,12 +365,14 @@ def _moves_words(row: Mapping[str, Any], weights: Sequence[Mapping[str, Any]]) -
         mongolian.append(f"{MODEL_MONGOLIAN.get(label, label)} {span}")
         hole = _text(item.get("hole_moving_most"))
         if hole:
-            factor = factor_text(as_float(item.get("hole_moving_most_bayes_factor")))
+            factor = factor_text(as_float(item.get("hole_moving_most_support_ratio")))
             # The weight also moves with the surface readings the holes replace, so the hole is
-            # named for its own Bayes factor, not as the cause of the whole change.
-            english[-1] += f" ({hole} moved its Bayes factor most, x{factor} against barren ground)"
+            # named for its own support ratio, not as the cause of the whole change.
+            english[-1] += (
+                f" ({hole} moved its support ratio most, x{factor} against barren ground)"
+            )
             mongolian[-1] += (
-                f" ({hole} түүний Байесийн факторыг хамгийн их хөдөлгөсөн, хүдэржилтгүй "
+                f" ({hole} түүний дэмжлэгийн харьцааг хамгийн их хөдөлгөсөн, хүдэржилтгүй "
                 f"чулуулгийн эсрэг x{factor})"
             )
     before, after = _text(row.get("leading_label")), _text(row.get("drilled_leading_label"))

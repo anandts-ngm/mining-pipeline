@@ -3,7 +3,7 @@ where the holes drilled in an area add evidence, with what else is known about e
 it.
 
 An area's place is read from finished runs and never typed: its deposit models' relative
-weights and Bayes factors (``interpretation.deposit-hypotheses``), its value before drilling and
+weights and support ratios (``interpretation.deposit-hypotheses``), its value before drilling and
 go rule decision (``interpretation.deposit-value``), the drill calculation's target volumes and
 test against the null, the drilled holes' readings and verdicts against the null
 (``drilling.deposit-check``) and the best hole's value of information (``drilling.hole-value``).
@@ -141,7 +141,7 @@ TRACE_BASIS = (
 )
 NULL_BASIS = (
     "Each drilled hole in the area, set against the null that knows no deposit (Mern et al. "
-    "2024, arXiv:2410.10610): the log Bayes factor of the area's leading deposit model against "
+    "2024, arXiv:2410.10610): the log support ratio of the area's leading deposit model against "
     "the null, summed over the area's holes, below zero where the null explains them better; "
     "and whether the check falsifies that model over every hole of the licence."
 )
@@ -301,7 +301,7 @@ def holes_against_null(
     for area, holes in placed.items():
         for hole in holes:
             crossed.setdefault(hole, []).append(area)
-    readable = {"hole_id", "model", "log_bayes_factor_vs_null"} <= set(references.columns)
+    readable = {"hole_id", "model", "log_support_ratio_vs_null"} <= set(references.columns)
     rows: list[dict[str, Any]] = []
     areas: dict[str, dict[str, Any]] = {}
     for area, holes in placed.items():
@@ -315,7 +315,7 @@ def holes_against_null(
                 else references.iloc[0:0]
             )
             log_factor = (
-                float(against["log_bayes_factor_vs_null"].iloc[0]) if len(against) else math.nan
+                float(against["log_support_ratio_vs_null"].iloc[0]) if len(against) else math.nan
             )
             if math.isfinite(log_factor):
                 scored.append(log_factor)
@@ -328,13 +328,13 @@ def holes_against_null(
                     "campaign": campaigns.get(hole),
                     "areas_crossed": ", ".join(crossed[hole]),
                     "hole_favours": top,
-                    "hole_bayes_factor_vs_barren": as_float(
-                        favours.at[hole, "hole_top_bayes_factor"]
+                    "hole_support_ratio_vs_barren": as_float(
+                        favours.at[hole, "hole_top_support_ratio"]
                         if hole in favours.index
                         else math.nan
                     ),
                     "area_leading_model": model,
-                    "leading_log_bayes_factor_vs_null": log_factor,
+                    "leading_log_support_ratio_vs_null": log_factor,
                     "leading_below_null": bool(log_factor < 0)
                     if math.isfinite(log_factor)
                     else None,
@@ -352,7 +352,7 @@ def holes_against_null(
                 for hole in holes
                 if len(crossed[hole]) > 1
             ),
-            "leading_log_bayes_factor_vs_null": total,
+            "leading_log_support_ratio_vs_null": total,
             "leading_below_null": bool(total < 0) if scored else None,
             "leading_falsified_over_licence": bool(falsified.get(model, False)) if model else None,
             "holes_favour": f"{top} ({count} of {len(holes)})",

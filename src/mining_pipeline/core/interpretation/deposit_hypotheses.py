@@ -271,7 +271,7 @@ def posterior(
     (``given_by``, ``given_levels``).
 
     The result also holds each hypothesis's weighted log-likelihood of all the evidence
-    (``log_likelihood``, the prior left out), from which a Bayes factor between two hypotheses
+    (``log_likelihood``, the prior left out), from which a support ratio between two hypotheses
     is read without the priors.
     """
 

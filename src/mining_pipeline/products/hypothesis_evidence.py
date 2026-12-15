@@ -2,7 +2,7 @@
 
 One short PDF per body sets its leading deposit model against the others: the full ranking and
 how far apart the leading models are, the body's geometry measured on its own cells, every
-observation's contribution to every model's Bayes factor against barren ground (summing to the
+observation's contribution to every model's weighted support ratio against barren ground (summing to the
 run's recorded factor), the scoring again with each family of evidence left out and under equal
 priors, the area around it kept apart from it, what would separate the leading models, and the
 runs and code behind it. A workbook gathers the run's own tables and the packages' tables, its
@@ -164,7 +164,7 @@ def account(run, compiled, target: str, *, inventory=None) -> BodyAccount:
 
     barren = compiled.barren
     observations = run.observations(target, "body")
-    recorded = run.bayes_factors(target, barren)
+    recorded = run.support_ratios(target, barren)
     scored = account_of.reproduce(
         compiled,
         observations,
@@ -249,9 +249,10 @@ def _dimension(run, target: str) -> dict[str, Any]:
     """The body's dimensions as the run wrote them (``tables/body_dimensions.csv``), never
     measured again."""
 
-    from mining_pipeline.products.deposit_hypotheses import FOLDER
+    from mining_pipeline.core.datasets.renamed_keys import read_table
+    from mining_pipeline.products.deposit_hypotheses import DIMENSIONS_TABLE, FOLDER
 
-    table = pd.read_csv(run.folder / FOLDER / "tables" / "body_dimensions.csv")
+    table = read_table(run.folder / FOLDER / DIMENSIONS_TABLE)
     rows = table[table["target"] == target]
     if len(rows) != 1:
         raise ValueError(f"{run.run_id} records no dimensions of {target}")
@@ -320,7 +321,7 @@ def _context(run, result: BodyAccount, compiled) -> dict[str, Any]:
                     "target": str(row.target),
                     "distance_m": distance,
                     "leading": str(row.leading_deposit_model),
-                    "leading_bayes_factor": float(row.leading_bayes_factor),
+                    "leading_support_ratio": float(row.leading_support_ratio),
                     "barren_first": str(row.top_model) == result.barren,
                 }
             )
@@ -334,12 +335,12 @@ def _context(run, result: BodyAccount, compiled) -> dict[str, Any]:
 
 def sensitivity_rows(result: BodyAccount, compiled) -> list[dict[str, Any]]:
     """The scoring again without each family of evidence and under equal priors, each with the
-    model ranked first, the leading deposit model, its factor and its separation from the next,
+    model ranked first, the leading deposit model, its support ratio and its separation from the next,
     and where barren ground ranks; the run's own scoring first."""
 
     def row(case: str, scored: Mapping[str, Any]) -> dict[str, Any]:
         first, second = _leading_two(compiled, scored)
-        factors = scored["bayes_factors"]
+        factors = scored["support_ratios"]
         ratio = (
             factors[first] / factors[second] if first and second and factors[second] > 0 else None
         )
@@ -598,9 +599,9 @@ def _tables(accounts: Sequence[BodyAccount], pdfs, record) -> dict[str, pd.DataF
                 "ranked_first": result.ranked[0],
                 "barren_rank": result.barren_rank,
                 "leading_model": leading,
-                "leading_bayes_factor": result.recorded[leading] if leading else None,
+                "leading_support_ratio": result.recorded[leading] if leading else None,
                 "second_model": result.second,
-                "second_bayes_factor": result.recorded[result.second] if result.second else None,
+                "second_support_ratio": result.recorded[result.second] if result.second else None,
                 "between_leading_two": result.separation["ratio"] if result.separation else None,
                 "separation_band": result.separation["band"] if result.separation else None,
                 "evidence_band": evidence_band(

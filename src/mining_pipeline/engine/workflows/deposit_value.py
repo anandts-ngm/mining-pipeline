@@ -250,7 +250,7 @@ def execute(spec_path: Path, output: Path, *, hypotheses_run: Path) -> dict[str,
                 "depth_to_top_m": depth,
                 "area_km2": float(outline.area) / 1e6,
                 "weights": weights,
-                "bayes_factors": run.bayes_factors(str(target), compiled.barren),
+                "support_ratios": run.support_ratios(str(target), compiled.barren),
                 "methods": {key: method_of(key) for key in types},
                 **_valued(
                     weights,

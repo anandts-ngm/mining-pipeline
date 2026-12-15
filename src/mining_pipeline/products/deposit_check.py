@@ -12,11 +12,11 @@ Written to ``package/`` beside the operation's records, the way every package wr
   ``tables/evidence_verdicts.csv``: per hole, prediction and kind of evidence the level shown,
   the level predicted, the probability the prediction's weights and the drafted likelihoods
   give each, and the verdict; ``tables/observations.csv``: every kind of evidence of every
-  hole, observed or why not; ``tables/hole_rankings.csv``: each model's prior, its Bayes factor
+  hole, observed or why not; ``tables/hole_rankings.csv``: each model's prior, its weighted support ratio
   against barren ground on the hole's evidence alone and its relative weight under the
   licence's priors; ``tables/models_vs_references.csv``: per hole in drilling order and model,
   the model's log-likelihood of the hole's observations, a uniform reference's and the null's,
-  the log Bayes factors against both and their sums over the holes so far
+  the log support ratios against both and their sums over the holes so far
   (``deposit_check.reference_check``); ``tables/fences.csv`` and
   ``tables/readings_by_hole.csv``: the core pXRF fences and the readings judged against them;
   with a deposit-hypotheses run, ``tables/body_crossings.csv``: every stretch of a hole inside a
@@ -28,8 +28,8 @@ Written to ``package/`` beside the operation's records, the way every package wr
 - ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
   ``<stem>.qgz`` and ``<stem>_Index.json``.
 
-The deposit types are presented as the deposit-hypotheses package presents them: by Bayes
-factor against barren ground and relative weight, never as a probability of discovery.
+The deposit types are presented as the deposit-hypotheses package presents them: by weighted support
+ratio against barren ground and relative weight, never as a probability of discovery.
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.renamed_keys import current_columns, read_record, read_table
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.drilling.deposit_check import REFERENCES
 from mining_pipeline.products import color_ramps, package_outputs, sheet_package
@@ -60,14 +61,14 @@ QUALIFICATION = (
     "catalogue's levels and set against what the catalogue predicted. The pXRF is screening "
     "grade, and the elements it cannot measure are left out. Few drilled intervals are "
     "mineralised, so the check mostly catches gross misses; agreement does not confirm the "
-    "numbers. The deposit models are reported by their Bayes factor against barren ground and "
+    "numbers. The deposit models are reported by their weighted support ratio against barren ground and "
     "their relative weight (the posterior under the catalogue's drafted likelihoods and the "
     "licence's priors, conditional on both), for the owner's review, not probabilities of "
     "discovery."
 )
 REFERENCE_BASIS = (
     "Each deposit model's log-likelihood of the holes' observations (the kinds and family weights "
-    "its Bayes factors against barren ground are read from, the priors left out) is set against "
+    "its weighted support ratios against barren ground are read from, the priors left out) is set against "
     "two references that know no deposit. Neither is ever a prior or a hypothesis, and both score "
     "an observation that allows several levels by the sum of their probabilities. The uniform "
     "reference gives each of a kind's n levels 1/n; it is weak where most holes show one level, "
@@ -79,7 +80,7 @@ REFERENCE_BASIS = (
     "so a level no other hole showed is not impossible and a kind no other hole observed is "
     "scored as uniform. Laplace's one count per level was not used because it weighs as n holes "
     "and, beside a licence's ten or so, pulls the null back towards uniform; that the doubt is "
-    "worth one hole is a judgement. A model whose log Bayes factor against the null, summed over "
+    "worth one hole is a judgement. A model whose log support ratio against the null, summed over "
     "the holes, is negative explains the holes worse than their histograms do and is falsified "
     "in Mern et al.'s sense."
 )
@@ -123,7 +124,7 @@ def _tables(evidence, comparisons, compiled, judged, fences, campaigns) -> dict[
                     "model": key,
                     "label": model.hypotheses[key]["label"],
                     "prior": model.priors[key],
-                    "bayes_factor_vs_barren": summary["hole_bayes_factors"][key],
+                    "support_ratio_vs_barren": summary["hole_support_ratios"][key],
                     "relative_weight": summary["hole_weights"][key],
                 }
                 for key in model.keys
@@ -176,7 +177,7 @@ def _against_references(table: pd.DataFrame) -> dict[str, dict[str, Any]]:
             **{
                 name: {
                     "log_likelihood": row[f"cumulative_{name}_log_likelihood"],
-                    "log_bayes_factor": row[f"cumulative_log_bayes_factor_vs_{name}"],
+                    "log_support_ratio": row[f"cumulative_log_support_ratio_vs_{name}"],
                     "holes_below": int(below.loc[row["model"], f"below_{name}"]),
                     "falsified": bool(row[f"cumulative_below_{name}"]),
                 }
@@ -206,16 +207,16 @@ def _reference_lines(table: pd.DataFrame, models: Mapping[str, Mapping[str, Any]
         f"Order of the holes ({order_basis}): {', '.join(order)}; {tested} of {len(order)} show "
         "a kind of evidence the models score.",
         "",
-        "| Model | Uniform: log Bayes factor, all holes (nats) | Uniform: holes below | "
-        "Uniform: falsified | Null: log Bayes factor, all holes (nats) | Null: holes below | "
+        "| Model | Uniform: log support ratio, all holes (nats) | Uniform: holes below | "
+        "Uniform: falsified | Null: log support ratio, all holes (nats) | Null: holes below | "
         "Null: falsified |",
         "|---|---|---|---|---|---|---|",
     ]
     for item in sorted(
-        models.values(), key=lambda item: item["null"]["log_bayes_factor"], reverse=True
+        models.values(), key=lambda item: item["null"]["log_support_ratio"], reverse=True
     ):
         cells = [
-            f"{item[name]['log_bayes_factor']:+.2f} | {item[name]['holes_below']} of {tested} | "
+            f"{item[name]['log_support_ratio']:+.2f} | {item[name]['holes_below']} of {tested} | "
             f"{'yes' if item[name]['falsified'] else 'no'}"
             for name in REFERENCES
         ]
@@ -285,7 +286,7 @@ def _layers(
                 "hole_id": hole,
                 "campaign": campaigns[hole],
                 "hole_top": item.get("hole_top"),
-                "hole_top_bayes_factor": item.get("hole_top_bayes_factor"),
+                "hole_top_support_ratio": item.get("hole_top_support_ratio"),
                 "type_verdict": item.get("type_verdict"),
                 "observed_kinds": item.get("observed_kinds", 0),
                 "miss_kinds": item.get("miss_kinds", 0),
@@ -380,23 +381,23 @@ def _summary(project, compiled, tables, judged, runs, reference_lines, historica
         "",
         "## What each hole's own evidence favours",
         "",
-        "The favoured model is the one the hole's own evidence is likeliest under; its Bayes "
-        "factor is against barren ground, and its relative weight is under the licence's "
+        "The favoured model is the one the hole's own evidence is likeliest under; its support "
+        "ratio is against barren ground, and its relative weight is under the licence's "
         "priors and the drafted likelihoods, not a probability of discovery.",
         "",
-        "| Hole | Campaign | Observed kinds | Favoured model | Bayes factor against barren ground | "
+        "| Hole | Campaign | Observed kinds | Favoured model | Weighted support ratio against barren ground | "
         "Relative weight (licence priors) |",
         "|---|---|---|---|---|---|",
     ]
     rankings = tables["hole_rankings"]
     for hole, group in rankings.groupby("hole_id", sort=False) if len(rankings) else []:
-        top = group.sort_values("bayes_factor_vs_barren", ascending=False).iloc[0]
+        top = group.sort_values("support_ratio_vs_barren", ascending=False).iloc[0]
         own = verdicts[
             (verdicts["hole_id"] == hole) & (verdicts["prediction_kind"] == "licence priors")
         ].iloc[0]
         lines.append(
             f"| {hole} | {own['campaign']} | {own['observed_kinds']} | {top['label']} | "
-            f"{factor_text(top['bayes_factor_vs_barren'])} | {top['relative_weight']:.2f} |"
+            f"{factor_text(top['support_ratio_vs_barren'])} | {top['relative_weight']:.2f} |"
         )
     lines += _historical_lines(historical)
     lines += ["", "## Predictions against the holes", ""]
@@ -406,7 +407,7 @@ def _summary(project, compiled, tables, judged, runs, reference_lines, historica
             f"- {row.hole_id} against {row.prediction}: predicted {label} "
             f"(relative weight {row.predicted_weight:.2f}); {row.type_verdict} (the best other "
             f"model, {row.best_alternative}, explains the hole {row.alternative_ratio:.2g} "
-            f"times as well, its Bayes factor against the predicted type); "
+            f"times as well, its support ratio against the predicted type); "
             f"{row.agrees_kinds} kinds agree, {row.partly_kinds} partly, "
             f"{row.miss_kinds} miss."
         )
@@ -698,15 +699,15 @@ def read_results(folder: Path) -> CheckRun:
     references = package / "tables" / "models_vs_references.csv"
     gpkg = package / facts_files[0].name.replace("_Facts.json", ".gpkg")
     traces = (
-        gpd.read_file(gpkg, layer="traces")
+        current_columns(gpd.read_file(gpkg, layer="traces"))
         if gpkg.is_file() and "traces" in vector_io.layer_names(gpkg)
         else gpd.GeoDataFrame({"hole_id": []}, geometry=[])  # ty: ignore[no-matching-overload]
     )
     return CheckRun(
         folder=folder,
         run_id=run_id,
-        facts=json.loads(facts_files[0].read_text(encoding="utf-8")),
-        verdicts=pd.read_csv(package / "tables" / "hole_verdicts.csv"),
-        references=pd.read_csv(references) if references.is_file() else pd.DataFrame(),
+        facts=read_record(facts_files[0]),
+        verdicts=read_table(package / "tables" / "hole_verdicts.csv"),
+        references=read_table(references) if references.is_file() else pd.DataFrame(),
         traces=traces,
     )

@@ -273,7 +273,7 @@ def _place_table(figure, context, by_model, *, y: float) -> None:
     unit = validation.get("unit", "holes")
     rows = [[
         unit.removesuffix("s").capitalize(), "Composites scored",
-        *(f"{label[model]['label']}: reaches the cut; log10 Bayes factor against the others"
+        *(f"{label[model]['label']}: reaches the cut; log10 support ratio against the others"
           for model in models),
     ]]  # fmt: skip
     for place in places:

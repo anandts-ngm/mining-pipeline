@@ -308,8 +308,8 @@ type SceneDepositModel = {
         page written before 12 December 2026. */
     short_label?: string;
     barren: boolean;
-    bayes_factor_vs_barren: number;
-    /** The Bayes factor as the run's package prints it (``deposit_hypotheses.factor_text``). */
+    support_ratio_vs_barren: number;
+    /** The support ratio as the run's package prints it (``deposit_hypotheses.factor_text``). */
     factor_text: string;
     relative_weight: number;
 };
@@ -325,14 +325,14 @@ type SceneDeposit = {
     name?: string;
     /** The area the run assigned the body to, none outside every area. */
     area: string | null;
-    /** Its rank among the bodies of its area, by its leading deposit model's Bayes factor. */
+    /** Its rank among the bodies of its area, by its leading deposit model's support ratio. */
     rank: number;
     ranked: number;
     /** Its band as the deposit-body holes read it (deposit_bands.evidence_band): ``barren`` where
-        the run ranks barren ground first, else the band of its leading deposit model's Bayes
-        factor against barren ground, ``weak`` below 3. */
+        the run ranks barren ground first, else the band of its leading deposit model's weighted support
+        ratio against barren ground, ``weak`` below 3. */
     evidence?: 'barren' | 'weak' | 'positive' | 'strong' | 'very strong';
-    /** The band its leading deposit model's Bayes factor against barren ground falls in whatever
+    /** The band its leading deposit model's weighted support ratio against barren ground falls in whatever
         its run ranks first (deposit_bands.glow_band), which sets its white glow; a page written
         before 30 November 2026 has none, and glows by ``evidence``. */
     glow?: 'weak' | 'positive' | 'strong' | 'very strong';
@@ -698,13 +698,13 @@ type SceneProposedTrench = {
     ground_trenches?: string[];
     first_trench?: string | null;
     /** A deposit-body trench's body: its id and key in its deposit-hypotheses run, its leading
-        deposit model with that model's Bayes factor against barren ground and band of evidence,
+        deposit model with that model's weighted support ratio against barren ground and band of evidence,
         its rank in its area, the metres the trench exposes across its own cells, and the
         deposit-body hole also drilled through it. None on trenches of other grounds. */
     body_id?: string | null;
     body_target?: string | null;
     body_model_label?: string | null;
-    body_bayes_factor?: number | null;
+    body_support_ratio?: number | null;
     body_band?: string | null;
     /** Where its run ranks barren ground first: that the trench is dug on its evidence. */
     body_flag?: string | null;
@@ -978,10 +978,10 @@ type ProposedInterval = {
     probability_min?: number | null;
     expected_grade?: number | null;
     /** A deposit-body hole's stretch through its body: the body's id, its leading deposit
-     * model, that model's Bayes factor against barren ground and its band of evidence. */
+     * model, that model's weighted support ratio against barren ground and its band of evidence. */
     body?: string | null;
     model?: string | null;
-    bayes_factor?: number | null;
+    support_ratio?: number | null;
     band?: string | null;
 };
 
@@ -1004,7 +1004,7 @@ type ProposedDepositBody = {
     ranked: number | null;
     model: string | null;
     model_label: string | null;
-    bayes_factor: number | null;
+    support_ratio: number | null;
     band: string | null;
     /** Where its run ranks barren ground first: that the hole is drilled on its evidence (the owner's decision of 8 December 2026). */
     flag?: string | null;

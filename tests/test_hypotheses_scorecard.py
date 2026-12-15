@@ -131,7 +131,7 @@ def test_the_population_stays_fixed_when_a_hard_place_is_dropped(settings):
     labels = [True, True, True, True, False, False, False, False]
     base = places([2.0, 1.5, 1.2, -3.0, -1.0, -1.2, -1.5, -2.0], labels)
     # The candidate no longer predicts the hard place P3 (a positive scored lowest): its fallback
-    # of a Bayes factor of one would lift the AUC to 1, but the place stays in the population and
+    # of a support ratio of one would lift the AUC to 1, but the place stays in the population and
     # the abstention is counted against it.
     dropped = base.copy()
     dropped.loc[3, ["score", "abstained"]] = [0.0, True]
@@ -203,8 +203,8 @@ def test_metrics_are_refused_on_labels_or_predictions_not_of_their_kind(settings
     def reason(name, label, prediction, **kwargs):
         return card.refusal(metric(settings, name), label, prediction, **kwargs)
 
-    # A Bayes factor and a relative weight rank; neither is a probability of an outcome.
-    assert "probability" in reason("log_loss", "logged_level", "log10_bayes_factor")
+    # A support ratio and a relative weight rank; neither is a probability of an outcome.
+    assert "probability" in reason("log_loss", "logged_level", "log10_support_ratio")
     assert "probability" in reason("brier_top_level", "logged_level", "relative_weight")
     assert reason("log_loss", "logged_level", "level_probability") is None
     # The catalogue's reading of a hole is not a deposit-type label.
@@ -213,18 +213,18 @@ def test_metrics_are_refused_on_labels_or_predictions_not_of_their_kind(settings
     assert reason("top_1_accuracy", "independent_type", "relative_weight") is None
     assert "probability" in reason("multiclass_log_loss", "independent_type", "relative_weight")
     # No decision threshold is declared, and a colour limit is not one.
-    assert "decision threshold" in reason("precision", "core_pxrf_cut", "log10_bayes_factor")
-    assert reason("pr_auc", "core_pxrf_cut", "log10_bayes_factor") is None
-    assert "metres" in reason("metres_to_first_success", "core_pxrf_cut", "log10_bayes_factor")
+    assert "decision threshold" in reason("precision", "core_pxrf_cut", "log10_support_ratio")
+    assert reason("pr_auc", "core_pxrf_cut", "log10_support_ratio") is None
+    assert "metres" in reason("metres_to_first_success", "core_pxrf_cut", "log10_support_ratio")
     assert (
-        reason("metres_to_first_success", "core_pxrf_cut", "log10_bayes_factor", has_cost=True)
+        reason("metres_to_first_success", "core_pxrf_cut", "log10_support_ratio", has_cost=True)
         is None
     )
 
 
 def test_what_no_series_can_feed_is_named(settings):
     series = [
-        card.Series("deposit maps", "m", "core_pxrf_cut", "log10_bayes_factor", places([1], [1]))
+        card.Series("deposit maps", "m", "core_pxrf_cut", "log10_support_ratio", places([1], [1]))
     ]
     missing = {item["metric"]: item for item in card.unmeasurable(settings.metrics(), series)}
     assert {"top_1_accuracy", "brier", "interval_iou", "precision"} <= set(missing)
@@ -408,7 +408,7 @@ def test_a_prospective_series_is_dated_by_its_own_prediction_run():
 
     units = pd.DataFrame([{"unit": "P0", "group": "P0", "holes": "H0", "role": "prospective",
                            "started": "2026-02-01"}])  # fmt: skip
-    maps = card.Series("deposit maps", "m · s", "core_pxrf_cut", "log10_bayes_factor", units)
+    maps = card.Series("deposit maps", "m · s", "core_pxrf_cut", "log10_support_ratio", units)
     identities = {
         "maps": {"finished_at": "2026-03-01T00:00:00+00:00"},
         "hypotheses": {"finished_at": "2026-01-01T00:00:00+00:00"},
@@ -417,7 +417,7 @@ def test_a_prospective_series_is_dated_by_its_own_prediction_run():
                              identities=identities, lineage=[])  # fmt: skip
     assert "postdates its label" in said(guards["prospective"])
     # A prediction whose lineage reaches its labels is refused in every dataset.
-    development = card.Series("deposit maps", "m · s", "core_pxrf_cut", "log10_bayes_factor",
+    development = card.Series("deposit maps", "m · s", "core_pxrf_cut", "log10_support_ratio",
                               units.assign(role="development"))  # fmt: skip
     guards = rs._role_guards(development, frozen_method=None, method="m", looks=[],
                              identities=identities, lineage=["run: read its labels"])  # fmt: skip

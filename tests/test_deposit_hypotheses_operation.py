@@ -166,14 +166,14 @@ def test_every_area_and_body_is_ranked_from_all_the_evidence_its_runs_hold(score
         assert weight.sum() == pytest.approx(1.0)
         assert list(group.sort_values("rank").relative_weight) == sorted(weight, reverse=True)
         assert len(group) == 4
-        # A model's Bayes factor against barren ground is its posterior odds over its prior
+        # A model's weighted support ratio against barren ground is its posterior odds over its prior
         # odds against barren ground, so it does not depend on the priors.
         rows = group.set_index("model")
         barren = rows.loc["barren_lithology"]
-        assert barren.bayes_factor_vs_barren == 1.0
+        assert barren.support_ratio_vs_barren == 1.0
         for key, row in rows.iterrows():
             odds = (row.relative_weight / row.prior) / (barren.relative_weight / barren.prior)
-            assert row.bayes_factor_vs_barren == pytest.approx(odds), key
+            assert row.support_ratio_vs_barren == pytest.approx(odds), key
     bodies = _table(folder, "body_rankings")
     assert set(bodies.area.dropna()) == {"Slab"}
     observed = _table(folder, "evidence_observed").set_index(["target", "evidence"])
@@ -411,7 +411,7 @@ def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
         assert (folder / f"{STEM}{name}").is_file(), name
     areas = gpd.read_file(folder / f"{STEM}.gpkg", layer="areas")
     assert set(areas.target) == {"Slab", "Soils", "Porphyry"}
-    assert {"top_model", "top_bayes_factor", "top_weight", "leading_deposit_model"} <= set(
+    assert {"top_model", "top_support_ratio", "top_weight", "leading_deposit_model"} <= set(
         areas.columns
     )
     assert not any("posterior" in column for column in areas.columns)
@@ -435,7 +435,7 @@ def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     assert facts["licence"]["priors"]["barren_lithology"]["basis_kind"] == ["uninformative"]
     assert facts["licence"]["barren"] == "barren_lithology"
     ranking = facts["areas"][0]["ranking"]
-    assert {"rank", "bayes_factor_vs_barren", "relative_weight"} <= set(ranking[0])
+    assert {"rank", "support_ratio_vs_barren", "relative_weight"} <= set(ranking[0])
     assert "posterior" not in ranking[0]
     roles = {item["population"]: item["role"] for item in facts["inputs"]["populations"]}
     assert roles == {"assay/soil": "soil", "pxrf/area": "rock chip"}
@@ -447,10 +447,11 @@ def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     assert not any("rock-chip results not judged" in note for note in notes)
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
     assert "## Porphyry" in summary and "Not observed" in summary
-    # Each model reads as a Bayes factor against barren ground and a rank; the posterior reads
+    # Each model reads as a weighted support ratio against barren ground and a rank; the posterior reads
     # only as a relative weight, conditional on the drafted likelihoods, never as a percentage.
-    assert "| Rank | Model | Bayes factor against barren ground | Relative weight | Prior |" in (
-        summary
+    assert (
+        "| Rank | Model | Weighted support ratio against barren ground | Relative weight | Prior |"
+        in (summary)
     )
     assert "| Barren rock unit | reference (1) |" in summary
     assert "conditional on the drafted likelihoods" in summary

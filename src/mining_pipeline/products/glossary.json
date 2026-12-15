@@ -87,16 +87,16 @@
         "mn": "Гажлын биетийн эргэн тойронд зурсан цагаан гэрэлтэлт бөгөөд биетийн нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас хэр хүчтэй илүүд үзнэ, төдий чинээ тод байна."
       },
       "why": {
-        "en": "A body glows from a Bayes factor of {positive_from}, and the drill calculation proposes a deposit-body hole through every body that glows.",
-        "mn": "Байесийн фактор нь {positive_from} буюу түүнээс их бол биет гэрэлтэх бөгөөд өрөмдлөгийн тооцоо гэрэлтэж буй биет бүрийг дайрах ордын биетийн цооног санал болгоно."
+        "en": "A body glows from a weighted support ratio of {positive_from}, and the drill calculation proposes a deposit-body hole through every body that glows.",
+        "mn": "Жинлэсэн дэмжлэгийн харьцаа нь {positive_from} буюу түүнээс их бол биет гэрэлтэх бөгөөд өрөмдлөгийн тооцоо гэрэлтэж буй биет бүрийг дайрах ордын биетийн цооног санал болгоно."
       },
       "not": {
         "en": "The glow says how strong the evidence is, not how much metal a body holds or how likely a deposit is.",
         "mn": "Гэрэлтэлт нь нотолгоо хэр хүчтэйг харуулна, биетэд хэр их металл байгааг ч, орд байх магадлалыг ч биш."
       },
       "more": {
-        "en": "No glow below {positive_from}, a faint glow from {positive_from} (positive evidence), a bright glow from {strong_from} (strong) and the brightest from {very_strong_from} (very strong). A body whose run ranks barren ground first glows by its factor all the same, and its label says that barren ground is first.",
-        "mn": "Фактор {positive_from} хүрэхгүй бол гэрэлтэхгүй, {positive_from} буюу түүнээс их бол бүдэг (эерэг нотолгоо), {strong_from} буюу түүнээс их бол тод (хүчтэй), {very_strong_from} буюу түүнээс их бол хамгийн тод (маш хүчтэй) гэрэлтэнэ. Ажиллагаа нь хүдэржилтгүй чулуулгийг нэгдүгээрт эрэмбэлсэн биет ч фактороороо адил гэрэлтэх бөгөөд шошго нь хүдэржилтгүй чулуулаг нэгдүгээрт байгааг заана."
+        "en": "No glow below {positive_from}, a faint glow from {positive_from} (positive evidence), a bright glow from {strong_from} (strong) and the brightest from {very_strong_from} (very strong). A body whose run ranks barren ground first glows by its ratio all the same, and its label says that barren ground is first.",
+        "mn": "Харьцаа {positive_from} хүрэхгүй бол гэрэлтэхгүй, {positive_from} буюу түүнээс их бол бүдэг (эерэг нотолгоо), {strong_from} буюу түүнээс их бол тод (хүчтэй), {very_strong_from} буюу түүнээс их бол хамгийн тод (маш хүчтэй) гэрэлтэнэ. Ажиллагаа нь хүдэржилтгүй чулуулгийг нэгдүгээрт эрэмбэлсэн биет ч харьцаагаараа адил гэрэлтэх бөгөөд шошго нь хүдэржилтгүй чулуулаг нэгдүгээрт байгааг заана."
       },
       "basis": {
         "published": ["Kass, R.E. and Raftery, A.E. (1995). Bayes factors. Journal of the American Statistical Association 90, 773-795, section 3.2."],
@@ -106,33 +106,33 @@
       "review": "draft"
     },
     {
-      "id": "bayes_factor",
+      "id": "support_ratio",
       "group": "bodies",
       "scientific": true,
-      "term": {"en": "Bayes factor", "mn": "Байесийн фактор"},
+      "term": {"en": "Weighted support ratio against barren ground", "mn": "Хүдэржилтгүй чулуулагтай харьцуулсан жинлэсэн дэмжлэгийн харьцаа"},
       "aliases": {
-        "en": ["Bayes factor", "Bayes factors", "BF"],
-        "mn": ["Байесийн фактор"]
+        "en": ["weighted support ratio against barren ground", "weighted support ratios against barren ground", "weighted support ratio", "support ratio", "support ratios", "SR"],
+        "mn": ["хүдэржилтгүй чулуулагтай харьцуулсан жинлэсэн дэмжлэгийн харьцаа", "дэмжлэгийн харьцаа"]
       },
       "what": {
-        "en": "How many times more likely a body's evidence would be if the body were its leading deposit model than if it were barren ground.",
-        "mn": "Биет нь хүдэржилтгүй чулуулаг байснаас тэргүүлэх ордын загвар байсан тохиолдолд түүний нотолгоо хэдэн дахин илүү магадлалтай болохыг илэрхийлэх тоо."
+        "en": "How much better a body's evidence fits its leading deposit model than barren ground, each kind of evidence counted by its weight under the deposit catalogue's drafted likelihoods.",
+        "mn": "Нотолгооны төрөл бүрийг ордын каталогийн төсөл үнэний хувь бүхий функцуудаар жингээр нь тооцоход биетийн нотолгоо хүдэржилтгүй чулуулгаас илүү тэргүүлэх ордын загварт хэр сайн тохирохыг илэрхийлэх тоо."
       },
       "why": {
         "en": "It ranks the bodies of each area, sets how brightly each glows and decides which bodies get a deposit-body hole.",
         "mn": "Үүгээр талбай бүрийн биетүүдийг эрэмбэлж, биет бүр хэр тод гэрэлтэхийг тогтоож, аль биетүүдэд ордын биетийн цооног санал болгохыг шийднэ."
       },
       "not": {
-        "en": "It is not the chance that a deposit is there: it says how far the evidence moves the odds, which start small because most ground holds no deposit.",
-        "mn": "Энэ нь орд байх магадлал биш: нотолгоо магадлалын харьцааг хэр өөрчлөхийг заана, харин ихэнх газарт орд байдаггүй тул эхлэлийн магадлал бага байдаг."
+        "en": "It is not a Bayes factor, since each kind of evidence's drafted likelihood is weighted by its reliability and by its share of a group of related kinds, so it is no ratio of marginal likelihoods; nor is it the chance that a deposit is there: it says how far the weighted evidence moves the odds, which start small because most ground holds no deposit.",
+        "mn": "Энэ нь Байесийн фактор биш, учир нь нотолгооны төрөл бүрийн төсөл үнэний хувийг түүний найдвартай байдал болон холбоотой төрлүүдийн бүлэг дэх хувиар нь жинлэдэг тул ахиу үнэний хувийн харьцаа болохгүй; орд байх магадлал ч биш: жинлэсэн нотолгоо магадлалын харьцааг хэр өөрчлөхийг заах бөгөөд ихэнх газарт орд байдаггүй тул эхлэлийн магадлал бага байдаг."
       },
       "more": {
-        "en": "BF on a body's label is this number. Below 1 the evidence fits barren ground better than the deposit model. The bands follow Kass and Raftery (1995): weak below {weak_below}, positive from {positive_from}, strong from {strong_from} and very strong from {very_strong_from}. The factor rests on the deposit catalogue's drafted likelihoods, and under the JORC Code it is exploration information.",
-        "mn": "Биетийн шошгон дээрх BF нь энэ тоо. 1-ээс бага бол нотолгоо ордын загвараас илүү хүдэржилтгүй чулуулагт тохирно. Зэрэглэлүүд нь Kass, Raftery (1995)-ийн шкалыг дагана: {weak_below} хүрэхгүй бол сул, {positive_from} буюу түүнээс их бол эерэг, {strong_from} буюу түүнээс их бол хүчтэй, {very_strong_from} буюу түүнээс их бол маш хүчтэй. Фактор нь ордын каталогийн төсөл үнэний хувь бүхий функцуудад тулгуурлах бөгөөд JORC кодын дагуу хайгуулын мэдээлэл юм."
+        "en": "SR on a body's label is this number. Below 1 the evidence fits barren ground better than the deposit model. The bands are the categories Kass and Raftery (1995) give for Bayes factors, used here as a convention for drawing and selecting bodies by this ratio: weak below {weak_below}, positive from {positive_from}, strong from {strong_from} and very strong from {very_strong_from}; the ratio is not a Bayes factor, so the categories' meaning as evidence does not carry over exactly. The ratio rests on the deposit catalogue's drafted likelihoods, and under the JORC Code it is exploration information.",
+        "mn": "Биетийн шошгон дээрх SR нь энэ тоо. 1-ээс бага бол нотолгоо ордын загвараас илүү хүдэржилтгүй чулуулагт тохирно. Зэрэглэлүүд нь Kass, Raftery (1995)-ийн Байесийн факторт өгсөн ангиллууд бөгөөд энд биетүүдийг энэ харьцаагаар зурах, сонгох тохиролцоо болгон хэрэглэнэ: {weak_below} хүрэхгүй бол сул, {positive_from} буюу түүнээс их бол эерэг, {strong_from} буюу түүнээс их бол хүчтэй, {very_strong_from} буюу түүнээс их бол маш хүчтэй; харьцаа нь Байесийн фактор биш тул ангиллуудын нотолгооны утга яг хэвээр шилжихгүй. Харьцаа нь ордын каталогийн төсөл үнэний хувь бүхий функцуудад тулгуурлах бөгөөд JORC кодын дагуу хайгуулын мэдээлэл юм."
       },
       "basis": {
         "published": ["Kass, R.E. and Raftery, A.E. (1995). Bayes factors. Journal of the American Statistical Association 90, 773-795, section 3.2."],
-        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py"]}
+        "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py", "core/interpretation/evidence_contract.py"]}
       },
       "shown": ["view", "products/deposit_hypotheses.py", "products/drill_package_bodies.py"],
       "review": "draft"
@@ -148,8 +148,8 @@
         "mn": ["нотолгоо сул"]
       },
       "what": {
-        "en": "The band of a body whose leading deposit model's Bayes factor is below {weak_below}, or was not recorded: evidence not worth more than a bare mention.",
-        "mn": "Тэргүүлэх ордын загварын Байесийн фактор нь {weak_below} хүрэхгүй, эсвэл бүртгэгдээгүй биетийн зэрэглэл: дурдахаас цаашгүй нотолгоо."
+        "en": "The band of a body whose leading deposit model's support ratio is below {weak_below}, or was not recorded: evidence not worth more than a bare mention.",
+        "mn": "Тэргүүлэх ордын загварын дэмжлэгийн харьцаа нь {weak_below} хүрэхгүй, эсвэл бүртгэгдээгүй биетийн зэрэглэл: дурдахаас цаашгүй нотолгоо."
       },
       "why": {
         "en": "A weak body does not glow and gets no deposit-body hole, though it stays in the view and keeps its rank.",
@@ -181,8 +181,8 @@
         "mn": ["нотолгоо эерэг"]
       },
       "what": {
-        "en": "The band of a Bayes factor from {positive_from} up to {strong_from}: the evidence favours the leading deposit model over barren ground, but not strongly.",
-        "mn": "{positive_from} буюу түүнээс их, {strong_from} хүрэхгүй Байесийн факторын зэрэглэл: нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас илүүд үзэх боловч хүчтэй биш."
+        "en": "The band of a support ratio from {positive_from} up to {strong_from}: the evidence favours the leading deposit model over barren ground, but not strongly.",
+        "mn": "{positive_from} буюу түүнээс их, {strong_from} хүрэхгүй дэмжлэгийн харьцааны зэрэглэл: нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас илүүд үзэх боловч хүчтэй биш."
       },
       "why": {
         "en": "From this band up a body glows, faintly, and the drill calculation proposes a deposit-body hole through it.",
@@ -210,8 +210,8 @@
         "mn": ["нотолгоо хүчтэй"]
       },
       "what": {
-        "en": "The band of a Bayes factor from {strong_from} up to {very_strong_from}: the evidence clearly favours the leading deposit model over barren ground.",
-        "mn": "{strong_from} буюу түүнээс их, {very_strong_from} хүрэхгүй Байесийн факторын зэрэглэл: нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас тодорхой илүүд үзнэ."
+        "en": "The band of a support ratio from {strong_from} up to {very_strong_from}: the evidence clearly favours the leading deposit model over barren ground.",
+        "mn": "{strong_from} буюу түүнээс их, {very_strong_from} хүрэхгүй дэмжлэгийн харьцааны зэрэглэл: нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас тодорхой илүүд үзнэ."
       },
       "why": {
         "en": "The body glows brightly and gets a deposit-body hole, the brighter bodies' holes being proposed first.",
@@ -239,8 +239,8 @@
         "mn": ["нотолгоо маш хүчтэй"]
       },
       "what": {
-        "en": "The band of a Bayes factor of {very_strong_from} or more: the evidence very strongly favours the leading deposit model over barren ground.",
-        "mn": "{very_strong_from} буюу түүнээс их Байесийн факторын зэрэглэл: нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас маш хүчтэй илүүд үзнэ."
+        "en": "The band of a support ratio of {very_strong_from} or more: the evidence very strongly favours the leading deposit model over barren ground.",
+        "mn": "{very_strong_from} буюу түүнээс их дэмжлэгийн харьцааны зэрэглэл: нотолгоо тэргүүлэх ордын загварыг хүдэржилтгүй чулуулгаас маш хүчтэй илүүд үзнэ."
       },
       "why": {
         "en": "The body glows brightest, and the deposit-body holes are proposed brightest body first.",
@@ -334,8 +334,8 @@
         "mn": "Биетэд үнэлсэн ордын загваруудаас хүдэржилтгүй чулуулгийг тооцохгүйгээр ажиллагааны хамгийн дээгүүр эрэмбэлсэн нь."
       },
       "why": {
-        "en": "A body is named, coloured and scored by it: its label gives this model's short name and its Bayes factor.",
-        "mn": "Биетийг үүгээр нэрлэж, будаж, үнэлдэг: шошго нь энэ загварын товч нэр ба Байесийн факторыг өгнө."
+        "en": "A body is named, coloured and scored by it: its label gives this model's short name and its support ratio.",
+        "mn": "Биетийг үүгээр нэрлэж, будаж, үнэлдэг: шошго нь энэ загварын товч нэр ба дэмжлэгийн харьцааг өгнө."
       },
       "not": {
         "en": "Leading does not mean likely: barren ground can still be ranked above it, and its lead over the next model can be small.",
@@ -415,16 +415,16 @@
         "mn": ["талбай дахь эрэмбэ"]
       },
       "what": {
-        "en": "A body's place among the bodies of its area by its leading deposit model's Bayes factor, highest first, so #1 has the strongest evidence there.",
-        "mn": "Талбайн биетүүдийн дунд тэргүүлэх ордын загварын Байесийн фактороор нь, өндрөөс нь эхлэн эрэмбэлсэн биетийн байр бөгөөд #1 нь тэнд хамгийн хүчтэй нотолгоотой."
+        "en": "A body's place among the bodies of its area by its leading deposit model's support ratio, highest first, so #1 has the strongest evidence there.",
+        "mn": "Талбайн биетүүдийн дунд тэргүүлэх ордын загварын дэмжлэгийн харьцаагаар нь, өндрөөс нь эхлэн эрэмбэлсэн биетийн байр бөгөөд #1 нь тэнд хамгийн хүчтэй нотолгоотой."
       },
       "why": {
         "en": "It orders where to look first within an area, and the body list and the labels give it.",
         "mn": "Энэ нь талбай дотор юуг түрүүлж харахыг эрэмбэлэх бөгөөд биетийн жагсаалт ба шошгууд үүнийг өгнө."
       },
       "not": {
-        "en": "A rank compares bodies within one area only, so #1 in one area is not better than #2 in another, and bodies of equal factor share a rank.",
-        "mn": "Эрэмбэ нь зөвхөн нэг талбайн биетүүдийг харьцуулдаг тул нэг талбайн #1 нь өөр талбайн #2-оос илүү гэсэн үг биш бөгөөд ижил фактортой биетүүд нэг эрэмбийг хуваалцана."
+        "en": "A rank compares bodies within one area only, so #1 in one area is not better than #2 in another, and bodies of equal ratio share a rank.",
+        "mn": "Эрэмбэ нь зөвхөн нэг талбайн биетүүдийг харьцуулдаг тул нэг талбайн #1 нь өөр талбайн #2-оос илүү гэсэн үг биш бөгөөд ижил харьцаатай биетүүд нэг эрэмбийг хуваалцана."
       },
       "basis": {
         "pipeline": {"architecture": ["Deposit hypotheses"], "code": ["core/interpretation/deposit_bands.py"]}

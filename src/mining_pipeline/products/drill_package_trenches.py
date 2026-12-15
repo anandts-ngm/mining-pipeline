@@ -252,8 +252,8 @@ def body_words(S: PackageScene, t: dict) -> str:
     hole = row.get("body_hole")
     beside = f"also drilled by {hole}" if isinstance(hole, str) and hole else "no hole tests it"
     text = (
-        f"deposit-hypothesis body {row.get('body_id')} ({row.get('body_model_label')}, Bayes "
-        f"factor {_fmt(row.get('body_bayes_factor'), '.3g')} against barren ground, "
+        f"deposit-hypothesis body {row.get('body_id')} ({row.get('body_model_label')}, support "
+        f"ratio {_fmt(row.get('body_support_ratio'), '.3g')} against barren ground, "
         f"{evidence_words(row)}; {_fmt(row.get('body_area_rank'), '.0f')} of "
         f"{_fmt(row.get('body_area_ranked'), '.0f')} in its area), NOT A TARGET; it exposes "
         f"{_fmt(row.get('body_m'), '.0f')} m across the body; {beside}"

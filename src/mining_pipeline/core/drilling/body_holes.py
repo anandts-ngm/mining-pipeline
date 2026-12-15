@@ -3,7 +3,7 @@ of the holes a drill calculation proposes (the owner's request of 30 November 20
 two", and decisions of 8 December 2026).
 
 The 3-D view draws every body a deposit-hypotheses run ranks, solid, and glows it by its leading
-deposit model's Bayes factor against barren ground (``deposit_bands``) whatever its run ranks
+deposit model's weighted support ratio against barren ground (``deposit_bands``) whatever its run ranks
 first: not below 3, faintly from 3, brightly from 20 and brightest above 150. The calculation's
 own tiers place holes where its sources make, or nearly make, a target, which no deposit model
 decides, so a body could glow with no hole through it.
@@ -117,7 +117,7 @@ BODY_COLUMNS = (
     "area_ranked",
     "leading_model",
     "leading_label",
-    "bayes_factor",
+    "support_ratio",
     "band",
     "glows",
     "aimed_at",
@@ -144,8 +144,8 @@ BODY_COLUMNS = (
 #: The tier's rule in words, as the run records it.
 BODY_RULE = (
     "Through each deposit-hypothesis body of the deposit-type link's deposit-hypotheses run that "
-    "lies in the linked area and that glows in the 3-D view (its leading deposit model's Bayes "
-    "factor against barren ground at least 3), brightest first, the bodies whose run ranks a "
+    "lies in the linked area and that glows in the 3-D view (its leading deposit model's weighted support "
+    "ratio against barren ground at least 3), brightest first, the bodies whose run ranks a "
     "deposit model above barren ground before those whose run ranks barren ground first, the run "
     "proposes one deposit-body hole, unless a hole proposed before it already runs at least the "
     "minimum target metres through the body's own cells. Each is designed by the hole search "
@@ -168,10 +168,12 @@ BODY_BASES = {
         "do not read."
     ),
     "glow": (
-        "A hole aims at a body whose leading deposit model's Bayes factor against barren ground "
-        "is at least 3, positive evidence on the scale of Kass and Raftery (1995, Journal of the "
-        "American Statistical Association 90, 773-795, section 3.2): the bodies that glow in the "
-        "3-D view (deposit_bands.glows_in_view), which glows a body by its factor alone, whatever "
+        "A hole aims at a body whose leading deposit model's weighted support ratio against barren ground "
+        "is at least 3, positive evidence in the categories Kass and Raftery (1995, Journal of the "
+        "American Statistical Association 90, 773-795, section 3.2) give for a Bayes factor, used "
+        "as a display and selection convention on this ratio, which is not one, so their meaning "
+        "as evidence does not carry over exactly: the bodies that glow in the 3-D view "
+        "(deposit_bands.glows_in_view), which glows a body by its ratio alone, whatever "
         "its run ranks first. A body whose run ranks barren ground first is drilled too (the "
         "owner's decision of 8 December 2026, 'include them anyway'), its hole flagged that "
         "barren ground is still ranked first and that it is drilled on its evidence."
@@ -185,7 +187,7 @@ BODY_BASES = {
         "as Buduunkhad BT-1 that can declare no link)."
     ),
     "order": (
-        "Brightest first, by the leading Bayes factor, so where two bodies could share a hole "
+        "Brightest first, by the leading support ratio, so where two bodies could share a hole "
         "the brighter one is drilled and the other is tested by its hole; the bodies whose run "
         "ranks a deposit model first before those whose run ranks barren ground first, whose "
         "holes and grounds are numbered after theirs, so drilling the second group (the owner's "
@@ -248,8 +250,8 @@ class DeclaredBodies(Contract):
 class DepositBody:
     """A body of a deposit-hypotheses run as the tier reads it: its key in the run (``target``,
     ``<run id> <body id>``) and id, the area the run assigns it to with its rank there by the
-    leading Bayes factor (``ranked`` bodies in all), its leading deposit model with that model's
-    Bayes factor against barren ground and band of evidence, its depths, plan footprint and its
+    leading support ratio (``ranked`` bodies in all), its leading deposit model with that model's
+    weighted support ratio against barren ground and band of evidence, its depths, plan footprint and its
     own cells (``centres``, ``cell_m``; none for a run written before 20 November 2026, whose
     bodies are read as the prism of their footprint between their top and base)."""
 
@@ -315,7 +317,7 @@ class DepositBody:
             "area_ranked": self.ranked,
             "leading_model": self.model,
             "leading_label": self.label,
-            "bayes_factor": self.factor,
+            "support_ratio": self.factor,
             "band": self.band,
             "glows": self.glows,
             "aimed_at": self.aimed,
@@ -329,19 +331,19 @@ class DepositBody:
 def body_evidence(row: dict[str, Any]) -> str:
     """The body a deposit-body hole runs through with its own evidence, as every page and note
     names the hole by it (the owner's decision of 7 December 2026): its id, its leading deposit
-    model, that model's Bayes factor against barren ground and the band of evidence the 3-D view
-    glows it in, ``IP3D-01 (Polymetallic vein, Bayes factor 47, strong)``; where its run ranks
+    model, that model's weighted support ratio against barren ground and the band of evidence the 3-D view
+    glows it in, ``IP3D-01 (Polymetallic vein, support ratio 47, strong)``; where its run ranks
     barren ground first, its flag in place of the band (:data:`BODY_FLAG`), so every page says
     plainly that barren ground is still ranked first. ``row`` is a hole's row of the programme
-    (``body_id``, ``body_model_label``, ``body_bayes_factor``, ``body_band``, ``body_flag``)."""
+    (``body_id``, ``body_model_label``, ``body_support_ratio``, ``body_band``, ``body_flag``)."""
 
     from mining_pipeline.core.datasets.values import as_float
     from mining_pipeline.core.interpretation.deposit_bands import factor_text
 
-    factor = factor_text(as_float(row.get("body_bayes_factor")))
+    factor = factor_text(as_float(row.get("body_support_ratio")))
     flag = row.get(BODY_FLAG)
     band = flag if isinstance(flag, str) and flag.strip() else row.get("body_band")
-    return f"{row.get('body_id')} ({row.get('body_model_label')}, Bayes factor {factor}, {band})"
+    return f"{row.get('body_id')} ({row.get('body_model_label')}, support ratio {factor}, {band})"
 
 
 def evidence_words(row: dict[str, Any]) -> str:
@@ -364,7 +366,7 @@ def body_flag(body: DepositBody, *, trench: bool = False) -> str | None:
 def brightest_first(bodies: Sequence[DepositBody]) -> list[DepositBody]:
     """``bodies`` in the order the tier takes them: those a hole aims at (they glow) whose run
     ranks a deposit model first, then those whose run ranks barren ground first, then the
-    others, each group by its leading Bayes factor (highest first), then its rank in its area,
+    others, each group by its leading support ratio (highest first), then its rank in its area,
     then its key."""
 
     def key(body: DepositBody):

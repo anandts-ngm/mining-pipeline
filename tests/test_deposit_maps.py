@@ -149,10 +149,10 @@ def test_a_cell_is_scored_as_the_area_ranking_scores_its_window(tmp_path):
         if name.startswith("geochemistry:") and item.scored
     ][:1]
     assert suite.support is not None and 0 < suite.support.weight < 1
-    # The window's Bayes factor against barren ground is the area ranking's, per model.
+    # The window's weighted support ratio against barren ground is the area ranking's, per model.
     values = scores.maps()
     index = int(np.flatnonzero(scores.observed["soils"])[0])
-    factors = evidence_contract.score(compiled, cells[index])["bayes_factors"]
+    factors = evidence_contract.score(compiled, cells[index])["support_ratios"]
     for row, model in enumerate(scores.models):
         assert 10 ** values.against_barren[row, index] == pytest.approx(factors[model])
 
@@ -224,7 +224,7 @@ def test_the_maps_and_the_hypotheses_read_the_same_evidence_from_one_specificati
             assert pickle.dumps(getattr(by_cell, item.name)) == pickle.dumps(expected), item.name
 
 
-def test_the_bayes_factor_against_the_others_weighs_the_other_models_by_their_priors():
+def test_the_support_ratio_against_the_others_weighs_the_other_models_by_their_priors():
     scores = maps.Scores(
         models=("a", "b", "barren"),
         barren="barren",
@@ -258,11 +258,11 @@ def _scores(priors, likelihoods, models=("a", "b", "barren")) -> maps.Scores:
 
 
 def test_the_deposit_models_together_against_barren_ground_leave_out_the_prior_odds():
-    """The map of the deposit models together against barren ground is a Bayes factor: the
+    """The map of the deposit models together against barren ground is a support ratio: the
     evidence's likelihood under the deposit models, each weighted by its share of their priors,
     over its likelihood under barren ground. Moving the licence's prior odds of barren ground
     leaves it where it is, while the odds under the priors (the weights) move; it is barren
-    ground's factor against the others turned over."""
+    ground's support ratio against the others turned over."""
 
     values = _scores([0.2, 0.3, 0.5], [[0.6], [0.3], [0.1]]).maps()
     expected = ((0.2 * 0.6 + 0.3 * 0.3) / 0.5) / 0.1
@@ -279,7 +279,7 @@ def test_the_deposit_models_together_against_barren_ground_leave_out_the_prior_o
 
 def test_under_uniform_priors_the_maps_are_the_evidences_alone():
     """With every model at one prior, the deposit models together are their mean likelihood
-    over barren ground's, and the leading model's weight over the second's is the Bayes factor
+    over barren ground's, and the leading model's weight over the second's is the support ratio
     between the two."""
 
     values = _scores([1 / 3] * 3, [[0.6, 0.2], [0.3, 0.5], [0.1, 0.3]]).maps()
@@ -1316,7 +1316,7 @@ def test_a_deposit_map_writes_its_bar_notes_and_area_names_apart(tmp_path, monke
         notes = [text for text in figure.texts if text.get_text()]
         clashes, crossing, named = [], [], 0
         for axes in figure.axes:
-            if axes.get_title(loc="left").startswith("log10 Bayes factor"):
+            if axes.get_title(loc="left").startswith("log10 support ratio"):
                 own = [child for child in axes.get_children() if isinstance(child, Text)]
                 for word in [*own, *axes.yaxis.get_ticklabels()]:
                     if not word.get_text():

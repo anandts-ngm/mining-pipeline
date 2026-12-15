@@ -33,13 +33,13 @@ ELEMENTS = [
 #: software the dictionary keeps, the design system the controls follow, its maker and its licence
 #: as About credits them, the palettes' names, and the codes proposed hole and trench ids
 #: carry for their tier (NM a near miss, DB a deposit-body hole, EX a best exploration hole, SA a
-#: shared anomaly), the Bayes factor's abbreviation a deposit body's label gives before its number
-#: (BF), as the drill, trench and line packages print it, and the JORC Code's term the
+#: shared anomaly), the support ratio's abbreviation a deposit body's label gives before its number
+#: (SR), as the drill, trench and line packages print it, and the JORC Code's term the
 #: exploration note gives in English beside its Mongolian, so it reads as the Code's; the Code's
 #: own name (JORC), and the axes a body's centroid is given along (X, Y, Z).
 KEPT = [
     "m", "km", "m3", "mV", "V", "mS", "ohm", "SI", "nT", "ppm", "ha", "USD", "P", "A", "B", "D", "R", "H", "Shift",
-    "NM", "DB", "EX", "SA", "BF",
+    "NM", "DB", "EX", "SA", "SR",
     "Esc", "Home", "End", "Enter", "PNG", "dpi", "EN", "MN", "MVI", "pXRF", "EPSG", "RGB", "sRGB", "WebGL", "QGIS", "GemPy", "Sentinel", "Copernicus", "inferno",
     "Blueprint", "Palantir", "Technologies", "Apache", "Mineral", "Resource", "JORC", "X", "Y", "Z",
     "plasma", "viridis", "cividis", "magma", "twilight", "gray", "terrain", "RdBu_r", "BrBG",
@@ -624,7 +624,7 @@ def test_a_deposit_body_hole_kept_beyond_its_limits_or_barren_first_says_so_in_b
     )
     body = {
         "target": "run IP3D-01", "body": "IP3D-01", "area": "Tsagaan Del", "rank": 3, "ranked": 9,
-        "model": "m", "model_label": "Porphyry Cu-Mo", "bayes_factor": 4.5, "band": "barren",
+        "model": "m", "model_label": "Porphyry Cu-Mo", "support_ratio": 4.5, "band": "barren",
         "flag": BARREN_FIRST_HOLE, "from_m": 180, "to_m": 230, "metres": 50, "crossing_share": 0.4,
         "crossed": [],
     }  # fmt: skip
@@ -636,7 +636,7 @@ def test_a_deposit_body_hole_kept_beyond_its_limits_or_barren_first_says_so_in_b
     }  # fmt: skip
     trench = {"id": "TDTR-DB04", "run": "run", "design_id": "DB04-TR01", "region_id": "DB04",
               "ground_kind": "deposit body", "body_id": "IP3D-02", "body_model_label": "m",
-              "body_bayes_factor": 3.4, "body_band": "barren", "body_flag": BARREN_FIRST_TRENCH,
+              "body_support_ratio": 3.4, "body_band": "barren", "body_flag": BARREN_FIRST_TRENCH,
               "body_m": 20, "families": []}  # fmt: skip
     checks = f"""
 const assert=require('node:assert/strict');

@@ -3357,7 +3357,7 @@ def _body_hole(rank: int) -> dict:
         ground_from_m=40.0, ground_to_m=160.0, body_target="nkh-ip-3d-test IP3D-01",
         body_id="IP3D-01", body_area="Altan Jim", body_rank=1, body_ranked=5,
         body_model="polymetallic_vein", body_model_label="Polymetallic Ag-Pb-Zn(-Cu) vein",
-        body_bayes_factor=47.0, body_band="strong", body_m=120.0, body_from_m=40.0,
+        body_support_ratio=47.0, body_band="strong", body_m=120.0, body_from_m=40.0,
         body_to_m=160.0, body_crossing_share=0.95, extension_depth_m=320.0,
         bodies_crossed=json.dumps([{"target": "nkh-ip-3d-test IP3D-03", "body": "IP3D-03",
                                     "model": "Cu skarn", "band": "positive", "from_m": 170.0,
@@ -3386,7 +3386,7 @@ def _with_body_hole(run, rank: int) -> None:
 def test_a_deposit_body_hole_is_named_by_its_body_s_evidence(tmp_path):
     """A deposit-body hole beside the target holes (the owner's request of 30 November 2026):
     named wherever it is named by its body's own evidence, the body, its leading deposit model,
-    that model's Bayes factor and band, never by a nought chance of meeting a target it is not
+    that model's support ratio and band, never by a nought chance of meeting a target it is not
     aimed at (the owner's decision of 7 December 2026); its purpose gives the body's rank in its
     area and where the hole runs through it, and the summary heads the programme as both."""
 
@@ -3404,18 +3404,18 @@ def test_a_deposit_body_hole_is_named_by_its_body_s_evidence(tmp_path):
     scene = load_scene(spec, run, settings, tmp_path / "cache")
     body = next(d for d in scene.designs if d["name"] == "AR-DB01")
     assert body["tier"] == "deposit body"
-    evidence = "IP3D-01 (Polymetallic Ag-Pb-Zn(-Cu) vein, Bayes factor 47, strong)"
+    evidence = "IP3D-01 (Polymetallic Ag-Pb-Zn(-Cu) vein, support ratio 47, strong)"
     assert body["label"] == f"AR-DB01, deposit-body hole through {evidence}"
     assert body["purpose"].startswith(
         "Tests the deposit-hypothesis body IP3D-01, rank 1 of 5 in Altan Jim by its leading "
-        "deposit model's Bayes factor against barren ground, which glows in the 3-D view"
+        "deposit model's weighted support ratio against barren ground, which glows in the 3-D view"
     )
     assert "runs 120 m through the body's own cells, entering at 40 m" in body["purpose"]
     assert "it also crosses IP3D-03 (Cu skarn, positive) 170-190 m" in body["purpose"]
     assert "0.95 of its plausible deviated paths" in body["purpose"]
     assert body["intervals"][0]["kind"] == "deposit body"
     assert body["intervals"][0]["statement"] == "the body it is aimed at, IP3D-01 (DB01)"
-    assert body["intervals"][0]["values"] == "Bayes factor 47 against barren ground"
+    assert body["intervals"][0]["values"] == "support ratio 47 against barren ground"
     # Its design page names the body's evidence once, in its label, and its rank once, in its
     # purpose (the owner's decision of 3 December 2026), and never heads it as no target.
     page = " ".join(" ".join([body["label"], *design_lines(scene, body)]).split())

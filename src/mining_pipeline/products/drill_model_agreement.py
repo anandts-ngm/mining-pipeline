@@ -4,7 +4,7 @@ before drilling, as the drillhole package draws it on its core pXRF pages.
 The drillhole package (``products.drill_database_package``) reads a ``drilling.deposit-check`` run
 made on its own database run and, through it, the ``interpretation.deposit-hypotheses`` run the
 check tested the holes against. Nothing here scores a model. The suites read from the core pXRF,
-the model a hole's evidence favours with its Bayes factor against barren ground, the verdict
+the model a hole's evidence favours with its weighted support ratio against barren ground, the verdict
 against the licence's priors, and the weights each area or body gave the models before drilling
 and after the hole's evidence are the two runs' own; each reading is judged against the check's
 own fence by the check's own rule (``deposit_check.judge_readings``), and refused where the counts
@@ -88,11 +88,11 @@ def level_words(text: str) -> str:
 
 @dataclass(frozen=True)
 class Ranked:
-    """One deposit model of a ranking: its Bayes factor against barren ground and its weight."""
+    """One deposit model of a ranking: its weighted support ratio against barren ground and its weight."""
 
     model: str
     label: str
-    bayes_factor: float
+    support_ratio: float
     weight: float
 
 
@@ -396,7 +396,7 @@ def _hole(models, hole, own, tested, observations, rankings, hypotheses, commodi
     others += [f"Not read: {', '.join(names)} ({why})" for why, names in unread.items()]
     weights = dict(zip(rankings["model"].astype(str), rankings["relative_weight"], strict=True))
     factors = dict(
-        zip(rankings["model"].astype(str), rankings["bayes_factor_vs_barren"], strict=True)
+        zip(rankings["model"].astype(str), rankings["support_ratio_vs_barren"], strict=True)
     )
     favoured = tuple(
         sorted(
@@ -405,7 +405,7 @@ def _hole(models, hole, own, tested, observations, rankings, hypotheses, commodi
                 for key in factors
                 if key != models.barren
             ),
-            key=lambda item: -item.bayes_factor,
+            key=lambda item: -item.support_ratio,
         )
     )
     hole_top = str(own["hole_top"])
@@ -470,7 +470,7 @@ def _hypothesis(models, row, hypotheses, hole_top, factors, commodities) -> Hypo
     weights = hypotheses.posteriors(name, kind)
     if not weights:
         raise ValueError(f"{hypotheses.run_id} ranks no {kind} {name!r}")
-    ranked = _ranked(models, hypotheses.bayes_factors(name, models.barren), weights)
+    ranked = _ranked(models, hypotheses.support_ratios(name, models.barren), weights)
     leading = ranked[0] if ranked else None
     shared: tuple[str, ...] = ()
     if hole_top == models.barren:
@@ -517,7 +517,7 @@ def _statement(models, item: Hypothesis, hole_top: str, factors) -> str:
     leading = item.leading
     led = (
         f"{target} leads with {short_label(leading.model, leading.label)} "
-        f"({factor_text(leading.bayes_factor)} times before drilling)"
+        f"({factor_text(leading.support_ratio)} times before drilling)"
         if leading is not None
         else f"{target} ranks no deposit model"
     )
@@ -573,7 +573,7 @@ def agreement_table(models: DepositModels) -> pd.DataFrame:
             "observed_kinds": item.observed_kinds,
             "favoured_model": item.hole_top,
             "favoured_label": models.labels.get(item.hole_top, item.hole_top),
-            "favoured_bayes_factor": top.bayes_factor if top else 1.0,
+            "favoured_support_ratio": top.support_ratio if top else 1.0,
             "favoured_relative_weight": top.weight if top else math.nan,
             "favoured_suite_level": (
                 "" if item.own_suite is None else item.own_suite.level or "not read"
@@ -600,7 +600,7 @@ def agreement_table(models: DepositModels) -> pd.DataFrame:
                     "before_drilling": hypothesis.name,
                     "leading_model": leading.model if leading else None,
                     "leading_label": leading.label if leading else None,
-                    "leading_bayes_factor": leading.bayes_factor if leading else math.nan,
+                    "leading_support_ratio": leading.support_ratio if leading else math.nan,
                     "leading_weight": leading.weight if leading else math.nan,
                     "barren_weight_before": hypothesis.barren_weight,
                     "first_model": hypothesis.first,
@@ -614,10 +614,10 @@ def agreement_table(models: DepositModels) -> pd.DataFrame:
             )
     columns = [
         "hole_id", "before_drilling_kind", "before_drilling", "observed_kinds",
-        "suites_above_fence", "favoured_model", "favoured_label", "favoured_bayes_factor",
+        "suites_above_fence", "favoured_model", "favoured_label", "favoured_support_ratio",
         "favoured_relative_weight", "favoured_suite_level", "licence_verdict", "licence_first_model",
         "licence_best_alternative", "licence_alternative_ratio", "leading_model", "leading_label",
-        "leading_bayes_factor", "leading_weight", "barren_weight_before", "first_model",
+        "leading_support_ratio", "leading_weight", "barren_weight_before", "first_model",
         "first_weight_before", "first_weight_after", "agreement", "shared_commodities",
         "movement", "statement",
     ]  # fmt: skip
@@ -685,7 +685,7 @@ def methods(models: DepositModels) -> list[str]:
     return [
         f"Core pXRF against the deposit models: the deposit-check run {models.check_run}, made "
         f"on this database run,{hypotheses}. The suites, the model each hole's evidence favours "
-        "with its Bayes factor against barren ground and relative weight, and the verdict "
+        "with its weighted support ratio against barren ground and relative weight, and the verdict "
         "against the licence's priors are the check's; each area's and body's ranking before "
         "drilling is the hypotheses run's, and its weight after the hole's evidence the check's.",
         "Each element the check drew a core pXRF fence for, and read in the hole (at least "

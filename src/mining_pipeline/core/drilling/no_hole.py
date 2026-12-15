@@ -21,13 +21,13 @@ recalculated.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.renamed_keys import read_record, read_table
 from mining_pipeline.core.datasets.values import finite_float
 from mining_pipeline.core.drilling.package_tiers import expected_target
 
@@ -36,13 +36,13 @@ __all__ = ["attainability", "persistence_reason", "undecided_reasons", "why_no_h
 
 def _table(path: Path) -> pd.DataFrame:
     try:
-        return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+        return read_table(path) if path.is_file() else pd.DataFrame()
     except pd.errors.EmptyDataError:
         return pd.DataFrame()
 
 
 def _json(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return read_record(path) if path.is_file() else {}
 
 
 def attainability(folder: Path) -> dict[str, Any] | None:

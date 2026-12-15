@@ -16,7 +16,7 @@ ROW = {
     "body_target": "run1 IP3D-04",
     "body_id": "IP3D-04",
     "body_model_label": "Greisen Sn-W",
-    "body_bayes_factor": 22.5,
+    "body_support_ratio": 22.5,
     "body_band": "strong",
     "body_area_rank": 1,
     "body_area_ranked": 20,
@@ -46,7 +46,7 @@ def test_the_drill_package_names_each_body_trench_with_its_body_value_and_class(
 
     scene = SimpleNamespace(trench_designs=[_trench()], stem="BT1", trench_values=VALUED)
     words = body_words(scene, scene.trench_designs[0])  # ty: ignore[invalid-argument-type]
-    assert words.startswith("deposit-hypothesis body IP3D-04 (Greisen Sn-W, Bayes factor 22.5")
+    assert words.startswith("deposit-hypothesis body IP3D-04 (Greisen Sn-W, support ratio 22.5")
     assert "1 of 20 in its area), NOT A TARGET; it exposes 25 m across the body" in words
     assert "no hole tests it" in words
     # With no trench price declared, its value is set against no cost, and the words say so

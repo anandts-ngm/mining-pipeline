@@ -604,7 +604,7 @@ def test_a_deposit_body_hole_is_drawn_with_its_tier_and_names_its_body(tmp_path)
     ]
     body = proposal["deposit_body"]
     assert (body["body"], body["area"], body["rank"], body["ranked"]) == ("IP3D-01", "North", 1, 4)
-    assert (body["model_label"], body["bayes_factor"], body["band"]) == (
+    assert (body["model_label"], body["support_ratio"], body["band"]) == (
         "Cu(-Au-Mo) skarn",
         7.1,
         "positive",
@@ -639,7 +639,7 @@ setTimeout(()=>{
   inspector.inspect('hole:'+holes.findIndex(o=>o.h.id==='TH-DB01'));
   for(const details of document.querySelectorAll('#feature-inspector details'))details.open=true;
   const text=document.getElementById('feature-inspector').textContent;
-  for(const word of ['Proposed drill hole: not a target','Deposit-body hole: not a target','Deposit body tested','IP3D-01','1 of 4 in its area','Cu(-Au-Mo) skarn','7.1','positive, a Bayes factor of 3 to 20: faint glow','60–180 m along the hole, 120 m inside','0.95','Other bodies crossed','MAG-02','Deposit body','IP3D-01: Cu(-Au-Mo) skarn, Bayes factor 7.1 against barren ground'])check(text.includes(word),'the details name '+word+': '+text);
+  for(const word of ['Proposed drill hole: not a target','Deposit-body hole: not a target','Deposit body tested','IP3D-01','1 of 4 in its area','Cu(-Au-Mo) skarn','7.1','positive, a support ratio of 3 to 20: faint glow','60–180 m along the hole, 120 m inside','0.95','Other bodies crossed','MAG-02','Deposit body','IP3D-01: Cu(-Au-Mo) skarn, support ratio 7.1 against barren ground'])check(text.includes(word),'the details name '+word+': '+text);
   // What its hole-value run makes of it, at the base rate of record and at each base rate.
   const rows=Object.fromEntries([...document.querySelectorAll('#feature-inspector dl>dt')].map(dt=>[dt.textContent,dt.nextElementSibling.textContent]));
   check(rows.Class==='Not worth drilling'&&rows['Valued at']==='The low published base rate'&&rows.Cost==='USD 55,000','the class, cost and base rate of record: '+JSON.stringify(rows));
@@ -658,7 +658,7 @@ setTimeout(()=>{
 def test_the_view_shows_a_deposit_body_hole_distinctly_with_its_body(tmp_path):
     """The deposit-body tier in the view: its hole listed with its tier, a legend line for the
     tier by the code its ids carry, solid over its stretch through its body, details naming the
-    body, its rank, model, Bayes factor and band, and About saying what the tier is."""
+    body, its rank, model, support ratio and band, and About saying what the tier is."""
 
     from mining_pipeline.products.proposed_holes import PROPOSED_NOTE
     from mining_pipeline.products.scene_browser import render_scene_html

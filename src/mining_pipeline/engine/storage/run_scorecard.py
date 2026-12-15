@@ -40,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_json
+from mining_pipeline.core.datasets.renamed_keys import current_text
 from mining_pipeline.core.datasets.value_comparison import Rules, Tolerance, compare_tables
 from mining_pipeline.core.interpretation import hypotheses_scorecard as card
 from mining_pipeline.core.interpretation.deposit_map_validation import SCORES
@@ -350,7 +351,7 @@ def _maps_series(run: SealedRun, roles: Roles, cost: bool) -> tuple[list[card.Se
                     "deposit maps",
                     f"{model} · {score}",
                     "core_pxrf_cut",
-                    "log10_bayes_factor",
+                    "log10_support_ratio",
                     pd.DataFrame(rows),
                     {**provenance, "elements": elements},
                     has_cost=cost,
@@ -386,7 +387,7 @@ def _area_series(
 ) -> tuple[list[card.Series], dict]:
     """The deposit maps' places scored by the deposit hypotheses' area holding each hole (the
     mean over a place's holes); a hole in no area of the run falls back to the licence's
-    priors (a Bayes factor of one, the prior's weight) and a place none of whose holes lies in
+    priors (a support ratio of one, the prior's weight) and a place none of whose holes lies in
     an area is an abstention."""
 
     run, checked = _hypotheses(hypotheses), _check(check)
@@ -407,10 +408,15 @@ def _area_series(
             continue
         model = item.name.split(" · ")[0]
         rows = table[table["model"] == model]
-        factor = dict(zip(rows["target"], np.log10(rows["bayes_factor_vs_barren"]), strict=True))
+        factor = dict(zip(rows["target"], np.log10(rows["support_ratio_vs_barren"]), strict=True))
         weight = dict(zip(rows["target"], rows["relative_weight"], strict=True))
         for name, values, fallback, kind in (
-            ("area log10 Bayes factor against barren ground", factor, 0.0, "log10_bayes_factor"),
+            (
+                "area log10 weighted support ratio against barren ground",
+                factor,
+                0.0,
+                "log10_support_ratio",
+            ),
             ("area relative weight", weight, priors.get(model, np.nan), "relative_weight"),
         ):
             units = item.units.drop(columns=["score", "abstained", "retrospective"]).copy()
@@ -710,9 +716,12 @@ def read_frozen(path: Path) -> dict[str, Any]:
 
 
 def _frozen_series(content: dict[str, Any]) -> list[card.Series]:
+    # A benchmark frozen before a quantity was renamed names it, in its series and their kind of
+    # prediction, under the old words; the file stays as frozen and is read under the current.
     return [
-        card.Series(item["source"], item["name"], item["label_kind"], item["prediction_kind"],
-                    pd.DataFrame(item["units"]), item["provenance"], item["has_cost"])
+        card.Series(item["source"], current_text(item["name"]), item["label_kind"],
+                    current_text(item["prediction_kind"]), pd.DataFrame(item["units"]),
+                    item["provenance"], item["has_cost"])
         for item in content["series"]
     ]  # fmt: skip
 
@@ -720,7 +729,7 @@ def _frozen_series(content: dict[str, Any]) -> list[card.Series]:
 def _fixed(base: card.Series, found: list[card.Series]) -> pd.DataFrame:
     """The candidate's units on the baseline's population, in its order. A unit the candidate
     lacks takes its fallback and is an abstention: a check unit the next level's prediction of
-    the same hole and evidence, a place a Bayes factor of one (or the prior's weight)."""
+    the same hole and evidence, a place a support ratio of one (or the prior's weight)."""
 
     units = base.units
     same = {item.name: item for item in found if item.source == base.source}
@@ -773,7 +782,7 @@ def _fixed(base: card.Series, found: list[card.Series]) -> pd.DataFrame:
             row.update({key: fallback[key] for key in ("observed", "p_observed", "p_mode",
                                                        "mode_observed")})  # fmt: skip
         elif "score" in row:
-            row["score"] = 0.0 if base.prediction_kind == "log10_bayes_factor" else np.nan
+            row["score"] = 0.0 if base.prediction_kind == "log10_support_ratio" else np.nan
         else:
             row["p_observed"], row["p_mode"] = np.nan, np.nan
         out.append(row)

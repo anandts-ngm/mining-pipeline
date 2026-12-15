@@ -39,7 +39,7 @@ BODY_COLUMNS = [(10, 11), (11, 11)]
 BODY = {
     "body_target": "run1 IP3D-04", "body_id": "IP3D-04", "body_area": "Area",
     "body_area_rank": 1, "body_area_ranked": 20, "body_model": "greisen",
-    "body_model_label": "Greisen Sn-W", "body_bayes_factor": 22.5, "body_band": "strong",
+    "body_model_label": "Greisen Sn-W", "body_support_ratio": 22.5, "body_band": "strong",
     "body_hole": "",
 }  # fmt: skip
 

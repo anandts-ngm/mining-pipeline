@@ -64,7 +64,7 @@ BODY_FIELDS = (
     "body_ranked",
     "body_model",
     "body_model_label",
-    "body_bayes_factor",
+    "body_support_ratio",
     "body_band",
     BODY_FLAG,
 )
@@ -165,7 +165,7 @@ def _target_area(target: dict[str, Any], hypotheses) -> tuple[str | None, str | 
 def linked_bodies(hypotheses, area: str | None, only: str | None = None) -> list:
     """Every body of ``hypotheses`` (a ``HypothesesRun``) the run assigns to ``area`` (or the
     body ``only``), as the tier reads it: its rank in its area, its leading deposit model with
-    that model's Bayes factor against barren ground and its band of evidence, read as the 3-D
+    that model's weighted support ratio against barren ground and its band of evidence, read as the 3-D
     view reads them (``HypothesesRun.ranking``, ``deposit_bands``), its depths, footprint and its
     own cells."""
 
@@ -193,7 +193,7 @@ def linked_bodies(hypotheses, area: str | None, only: str | None = None) -> list
         ranking = hypotheses.ranking(target, "body", barren)
         leading = ranking["leading"] or {}
         barren_first = bool(ranking["top"] and ranking["top"]["barren"])
-        factor = leading.get("bayes_factor_vs_barren")
+        factor = leading.get("support_ratio_vs_barren")
         own = owned.get(target)
         found.append(
             DepositBody(
@@ -352,10 +352,10 @@ def _search_bodies(ctx: Context, targets, designs, bodies, before, existing, fir
             factor = "no deposit model ranked" if body.factor is None else f"{body.factor:.3g}"
             row.update(
                 status=rules.NOT_GLOWING,
-                reason=f"its run ranks barren ground first and its leading Bayes factor "
+                reason=f"its run ranks barren ground first and its leading support ratio "
                 f"against barren ground is {factor}, below 3"
                 if body.barren_first
-                else f"its leading Bayes factor against barren ground is {factor}, below 3",
+                else f"its leading weighted support ratio against barren ground is {factor}, below 3",
             )
             continue
         if body.barren_first and not second:
@@ -677,10 +677,10 @@ def _why(run_id: str, area, bodies, proposed: pd.DataFrame, rows) -> str:
     where = f"{area}" if area else "no area"
     if not any(body.aimed for body in bodies):
         best = max((body.factor for body in bodies if body.factor is not None), default=None)
-        strongest = f"; the strongest leading Bayes factor is {best:.3g}" if best else ""
+        strongest = f"; the strongest leading support ratio is {best:.3g}" if best else ""
         return (
             f"No deposit-body hole: no body of {run_id} in {where} glows in the 3-D view "
-            f"({len(bodies)} bodies; none has a leading deposit model with a Bayes factor of at "
+            f"({len(bodies)} bodies; none has a leading deposit model with a support ratio of at "
             f"least 3 against barren ground{strongest})."
         )
     left = [
@@ -706,8 +706,8 @@ def _why(run_id: str, area, bodies, proposed: pd.DataFrame, rows) -> str:
     )
     return (
         "DEPOSIT-BODY HOLES, EACH TESTING A DEPOSIT-HYPOTHESIS BODY: through the bodies of "
-        f"{run_id} in {where} glowing in the 3-D view (a leading deposit model with a Bayes "
-        "factor of at least 3 against barren ground), brightest first, those whose run ranks a "
+        f"{run_id} in {where} glowing in the 3-D view (a leading deposit model with a support "
+        "ratio of at least 3 against barren ground), brightest first, those whose run ranks a "
         "deposit model first before those whose run ranks barren ground first, the run proposes "
         f"{len(proposed)} hole(s), ranked after the target and near-miss holes, and with them no "
         f"best exploration hole: {holes}.{second}{rest}"

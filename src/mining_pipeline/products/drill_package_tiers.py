@@ -67,8 +67,9 @@ BESIDE_SUMMARY = (
 BODY_SUMMARY = (
     "DEPOSIT-BODY HOLES - EACH TESTS A DEPOSIT-HYPOTHESIS BODY",
     "Through each deposit-hypothesis body of {run} in {area} that glows in the 3-D view (its "
-    "leading deposit model's Bayes factor against barren ground at least 3, positive evidence "
-    "on the scale of Kass and Raftery, 1995), brightest first, the run proposes one hole, unless "
+    "leading deposit model's weighted support ratio against barren ground at least 3, positive evidence "
+    "in the categories Kass and Raftery, 1995, give for a Bayes factor, a convention here since "
+    "this ratio is not one), brightest first, the run proposes one hole, unless "
     "a hole proposed before it already runs the minimum target metres through the body. Each is "
     "designed by the hole search every hole is designed with and ranked after the target and "
     "near-miss holes; where any is proposed, no best exploration hole is (the owner's decision "

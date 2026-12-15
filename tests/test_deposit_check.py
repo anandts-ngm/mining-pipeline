@@ -160,19 +160,19 @@ def test_the_skarn_hole_counts_against_a_barren_prediction_and_for_the_skarn(che
     assert skarn["type_verdict"] == "against" and skarn["alternative_ratio"] >= 20
     rankings = _table(folder, "hole_rankings")
     hole = rankings[rankings.hole_id == "SKARN"].set_index("model")
-    top = hole.sort_values("bayes_factor_vs_barren").index[-1]
+    top = hole.sort_values("support_ratio_vs_barren").index[-1]
     assert top == "fe_zn_skarn" == skarn["hole_top"]
-    # The hole's Bayes factor of a model against barren ground is its weight's odds over the
+    # The hole's support ratio of a model against barren ground is its weight's odds over the
     # priors' odds, and the best other model's ratio is the quotient of two of them.
     barren = hole.loc["barren_lithology"]
-    assert barren["bayes_factor_vs_barren"] == 1.0
+    assert barren["support_ratio_vs_barren"] == 1.0
     skarn_row = hole.loc["fe_zn_skarn"]
     odds = (skarn_row["relative_weight"] / skarn_row["prior"]) / (
         barren["relative_weight"] / barren["prior"]
     )
-    assert skarn_row["bayes_factor_vs_barren"] == pytest.approx(odds)
-    assert skarn["alternative_ratio"] == pytest.approx(skarn_row["bayes_factor_vs_barren"])
-    assert skarn["hole_top_bayes_factor"] == pytest.approx(skarn_row["bayes_factor_vs_barren"])
+    assert skarn_row["support_ratio_vs_barren"] == pytest.approx(odds)
+    assert skarn["alternative_ratio"] == pytest.approx(skarn_row["support_ratio_vs_barren"])
+    assert skarn["hole_top_support_ratio"] == pytest.approx(skarn_row["support_ratio_vs_barren"])
     assert result["predictions"] == 3
 
 
@@ -483,7 +483,7 @@ def test_holes_score_barren_ground_as_the_hypotheses_run_scored_it(tmp_path):
     def factor(folder: str) -> float:
         rankings = _table(tmp_path / folder / "package", "hole_rankings")
         own = rankings[(rankings.hole_id == "GRANITE") & (rankings.model == "porphyry_cu_mo")]
-        return float(own["bayes_factor_vs_barren"].iloc[0])
+        return float(own["support_ratio_vs_barren"].iloc[0])
 
     # GRANITE logs granodiorite throughout: only barren ground's chance of a felsic intrusive
     # host moves, from the catalogue's row to the licence's own shares.
@@ -670,12 +670,15 @@ def test_the_outputs_are_a_package_the_licence_project_files_under_drilling(chec
     assert facts["runs"]["database_run"] == "database"
     summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
     assert "## Misses" in summary and "licence priors" in summary
-    # The models read as Bayes factors against barren ground and relative weights.
-    assert "| Bayes factor against barren ground | Relative weight (licence priors) |" in summary
+    # The models read as weighted support ratios against barren ground and relative weights.
+    assert (
+        "| Weighted support ratio against barren ground | Relative weight (licence priors) |"
+        in summary
+    )
     assert "not probabilities of discovery" in facts["qualification"]
     assert facts["licence"]["barren"] == "barren_lithology"
     verdicts = _table(folder, "hole_verdicts")
-    assert {"predicted_weight", "hole_top_bayes_factor"} <= set(verdicts.columns)
+    assert {"predicted_weight", "hole_top_support_ratio"} <= set(verdicts.columns)
     columns = [str(column) for column in verdicts.columns]
     assert not any("posterior" in column or "probability" in column for column in columns)
     package = licence_project.read_package(folder)
@@ -753,11 +756,13 @@ def test_each_model_is_read_against_a_uniform_reference(tmp_path):
     # The Fe-Zn skarn row gives carbonate 0.55, direct 0.65 and the two chargeable levels 0.60.
     skarn = math.log(0.55) + math.log(0.65) + math.log(0.45 + 0.15)
     assert table.loc["fe_zn_skarn", "log_likelihood"] == pytest.approx(skarn)
-    assert table.loc["fe_zn_skarn", "log_bayes_factor_vs_uniform"] == pytest.approx(skarn - uniform)
+    assert table.loc["fe_zn_skarn", "log_support_ratio_vs_uniform"] == pytest.approx(
+        skarn - uniform
+    )
     assert not table.loc["fe_zn_skarn", "below_uniform"]
     # A porphyry rates carbonate host 0.03: worse than the uniform guess.
     porphyry = math.log(0.03) + math.log(0.35) + math.log(0.25 + 0.4)
-    assert table.loc["porphyry_cu_mo", "log_bayes_factor_vs_uniform"] == pytest.approx(
+    assert table.loc["porphyry_cu_mo", "log_support_ratio_vs_uniform"] == pytest.approx(
         porphyry - uniform
     )
     assert table.loc["porphyry_cu_mo", "below_uniform"]
@@ -811,8 +816,8 @@ def test_greisen_beats_the_uniform_reference_on_granodiorite_holes_but_not_their
     common = math.log(0.8)
     assert greisen.loc["H0", "uniform_log_likelihood"] == pytest.approx(uniform)
     assert greisen.loc["H0", "null_log_likelihood"] == pytest.approx(common_null)
-    assert greisen.loc["H0", "log_bayes_factor_vs_uniform"] == pytest.approx(common - uniform)
-    assert greisen.loc["H0", "log_bayes_factor_vs_null"] == pytest.approx(common - common_null)
+    assert greisen.loc["H0", "log_support_ratio_vs_uniform"] == pytest.approx(common - uniform)
+    assert greisen.loc["H0", "log_support_ratio_vs_null"] == pytest.approx(common - common_null)
     # The clastic hole: no other hole is clastic, 1/7 of 11; outside an intrusion its band shares
     # the levels the link leaves free, none of which another hole showed, so a third each. Greisen
     # reads its proximity row without the inside share: 0.22 of 0.30.
@@ -829,7 +834,7 @@ def test_greisen_beats_the_uniform_reference_on_granodiorite_holes_but_not_their
     last = greisen.loc["P"]
     assert not last["cumulative_below_uniform"]
     assert not last["cumulative_below_null"]
-    assert last["cumulative_log_bayes_factor_vs_null"] == pytest.approx(
+    assert last["cumulative_log_support_ratio_vs_null"] == pytest.approx(
         10 * (common - common_null) + beside - beside_null
     )
 
@@ -866,7 +871,7 @@ def test_the_reference_takes_each_observation_at_its_family_weight(tmp_path):
         + 0.5 * math.log((1 + 2 / len(levels[porphyry])) / 2)
     )
     assert twice["null_log_likelihood"].iloc[0] == pytest.approx(counted)
-    # The models' log-likelihoods are the ones the hole's Bayes factors are read from.
+    # The models' log-likelihoods are the ones the hole's support ratios are read from.
     verdicts = Verdicts.model_validate(
         {
             "miss_below": {"value": 0.1, "basis": "t"},
@@ -874,7 +879,7 @@ def test_the_reference_takes_each_observation_at_its_family_weight(tmp_path):
         }
     )
     summary, _rows = compare(hole, PRIORS, compiled, verdicts)
-    for key, factor in summary["hole_bayes_factors"].items():
+    for key, factor in summary["hole_support_ratios"].items():
         difference = row.loc[key, "log_likelihood"] - row.loc["barren_lithology", "log_likelihood"]
         assert math.exp(difference) == pytest.approx(factor)
 
@@ -911,15 +916,15 @@ def test_a_model_below_a_reference_over_the_holes_is_falsified_whatever_their_or
     assert null["forward"] == pytest.approx(null["backward"])
     # The sums over every hole do not depend on their order.
     for column in (
-        "cumulative_log_bayes_factor_vs_uniform",
-        "cumulative_log_bayes_factor_vs_null",
+        "cumulative_log_support_ratio_vs_uniform",
+        "cumulative_log_support_ratio_vs_null",
     ):
         final = forward[forward["order"] == 3].set_index("model")[column].to_dict()
         assert final == pytest.approx(
             backward[backward["order"] == 3].set_index("model")[column].to_dict()
         )
     last = forward[forward["order"] == 3].set_index("model")
-    totals = last["cumulative_log_bayes_factor_vs_uniform"].to_dict()
+    totals = last["cumulative_log_support_ratio_vs_uniform"].to_dict()
     assert totals["porphyry_cu_mo"] < totals["fe_zn_skarn"] < 0
 
 
@@ -950,12 +955,12 @@ def test_the_package_tables_and_summarises_the_models_against_both_references(ch
     assert set(table.model) == set(PRIORS)
     # The run's database lists no finish dates, so the holes are taken in its collar order.
     assert list(dict.fromkeys(table.hole_id)) == ["SKARN", "GRANITE", "BLIND"]
-    # The same evidence as the Bayes factors against barren ground.
+    # The same evidence as the weighted support ratios against barren ground.
     skarn = table[table.hole_id == "SKARN"].set_index("model")["log_likelihood"]
     rankings = _table(folder, "hole_rankings")
     factor = rankings[(rankings.hole_id == "SKARN") & (rankings.model == "fe_zn_skarn")]
     assert math.exp(skarn["fe_zn_skarn"] - skarn["barren_lithology"]) == pytest.approx(
-        factor["bayes_factor_vs_barren"].iloc[0]
+        factor["support_ratio_vs_barren"].iloc[0]
     )
     facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
     references = facts["references"]
@@ -965,8 +970,8 @@ def test_the_package_tables_and_summarises_the_models_against_both_references(ch
     last = table[table.order == 3].set_index("model")
     for key, item in references["models"].items():
         for name in ("uniform", "null"):
-            assert item[name]["log_bayes_factor"] == pytest.approx(
-                last.loc[key, f"cumulative_log_bayes_factor_vs_{name}"]
+            assert item[name]["log_support_ratio"] == pytest.approx(
+                last.loc[key, f"cumulative_log_support_ratio_vs_{name}"]
             )
             assert item[name]["falsified"] == bool(last.loc[key, f"cumulative_below_{name}"])
             assert item[name]["holes_below"] == int(

@@ -40,6 +40,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.renamed_keys import read_table
 from mining_pipeline.core.datasets.values import as_float
 
 __all__ = [
@@ -84,7 +85,7 @@ def _read(path: Path) -> pd.DataFrame:
     if not path.is_file():
         return pd.DataFrame()
     try:
-        return pd.read_csv(path, dtype={"trench_id": str, "design_id": str, "ground_id": str})
+        return read_table(path, dtype={"trench_id": str, "design_id": str, "ground_id": str})
     except pd.errors.EmptyDataError:
         return pd.DataFrame()
 
@@ -132,7 +133,7 @@ def body_trenches(drill: Path) -> pd.DataFrame:
                     "body_target": str(ground["body_target"]),
                     "body_id": ground.get("body_id"),
                     "body_model_label": ground.get("body_model_label"),
-                    "body_bayes_factor": as_float(ground.get("body_bayes_factor")),
+                    "body_support_ratio": as_float(ground.get("body_support_ratio")),
                     "body_band": ground.get("body_band"),
                     "body_flag": ground.get("body_flag")
                     if isinstance(ground.get("body_flag"), str)

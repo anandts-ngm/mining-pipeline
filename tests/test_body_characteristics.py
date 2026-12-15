@@ -366,7 +366,7 @@ const slab={kind:'interpreted geological body',cells:540,cell_m:25,centroid_m:[2
  variants:[{family:'cutoff',name:'cutoff p80',level:4.195,present:true,kept_share:1,depth_to_top_m:0,depth_to_base_m:219.5,volume_m3:8140625}],
  properties:[{quantity:'chargeability',unit:'mV/V',model:'IP_3D:IP3D',run:'ip-r1',cells:540,share:1,p10:6.547,median:7.05,p90:7.881},
   {quantity:'susceptibility',unit:'SI',model:'block_GROUND_B01:SCALAR',run:'mag-r4',cells:300,share:0.556,p10:0,median:0.0008874,p90:0.002294}]};
-const lead={rank:1,model:'greisen',label:'Greisen Sn-W',barren:false,bayes_factor_vs_barren:17.86,factor_text:'18',relative_weight:0.38};
+const lead={rank:1,model:'greisen',label:'Greisen Sn-W',barren:false,support_ratio_vs_barren:17.86,factor_text:'18',relative_weight:0.38};
 const deposit={run:'r',target:'r IP3D-03',body:'IP3D-03',area:'BT-1',rank:2,ranked:20,method:'electrical',model:'m',level:12,unit:'mV/V',level_basis:'P90',
  cells:540,cell_m:25,volume_m3:8437500,depth_from_m:12.5,depth_to_m:376.6,leading:lead,top:lead,barren_weight:0.29,models:[lead],evidence:'positive',glow:'positive',
  barren_first:false,characteristics:slab};

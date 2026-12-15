@@ -1,6 +1,6 @@
 """The guide of the 3-D view: on a reader's first open three cards, one after the other, tell
 anomaly bodies from model shells and drill holes, say what the colour and the glow mean, and how
-to read the Bayes factor and the weights in the JORC Code's terms; the frame takes no focus; closing
+to read the support ratio and the weights in the JORC Code's terms; the frame takes no focus; closing
 it at any card or finishing it is remembered, so it does not open by itself again, while the
 keyboard shortcuts' dialog and About open it again at its first card; where the browser refuses
 its storage it opens each time; in English and in Mongolian; a drill hole's own view has none."""
@@ -92,14 +92,14 @@ def test_the_guide_opens_once_and_again_on_request(tmp_path):
         ["Back", "Next"],
     ]
     assert result["glow"].startswith(
-        "A body glows white as strongly as its leading deposit model's Bayes factor against "
+        "A body glows white as strongly as its leading deposit model's weighted support ratio against "
         "barren ground: none below 3,"
     )
     title, step, terms, buttons, said = result["third"]
     assert [title, step, terms, buttons] == [
         "How to read the scores",
         "3 of 3",
-        ["Bayes factor", "Weights", "Exploration results"],
+        ["Support ratio", "Weights", "Exploration results"],
         ["Back", "Done"],
     ]
     # The JORC Code's terms: an anomaly is not mineralisation, a score is no chance of a deposit.

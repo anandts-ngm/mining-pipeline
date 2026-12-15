@@ -145,14 +145,14 @@ def test_an_areas_holes_are_set_against_the_null_by_its_leading_model():
             "prediction_kind": ["licence priors", "area", "licence priors", "licence priors"],
             "prediction": ["licence priors", "North", "licence priors", "licence priors"],
             "hole_top": ["vein", "vein", "skarn", "vein"],
-            "hole_top_bayes_factor": [4.0, 4.0, 9.0, 2.0],
+            "hole_top_support_ratio": [4.0, 4.0, 9.0, 2.0],
         }
     )
     references = pd.DataFrame(
         {
             "hole_id": ["H1", "H1", "H2", "H2"],
             "model": ["vein", "skarn", "vein", "skarn"],
-            "log_bayes_factor_vs_null": [0.5, -2.0, -1.5, 3.0],
+            "log_support_ratio_vs_null": [0.5, -2.0, -1.5, 3.0],
         }
     )
     placed = {"North": ["H1", "H2"], "South": ["H2"]}
@@ -165,13 +165,13 @@ def test_an_areas_holes_are_set_against_the_null_by_its_leading_model():
     )
     north = areas["North"]
     assert north["holes"] == ["H1", "H2"]
-    assert north["leading_log_bayes_factor_vs_null"] == pytest.approx(-1.0)
+    assert north["leading_log_support_ratio_vs_null"] == pytest.approx(-1.0)
     assert north["leading_below_null"] is True
     assert north["leading_falsified_over_licence"] is True
     assert north["holes_favour"] in {"vein (1 of 2)", "skarn (1 of 2)"}
     # A hole in two areas is set against each area's own leading model and named in both.
     assert north["holes_also_in"] == "H2 (South)"
-    assert areas["South"]["leading_log_bayes_factor_vs_null"] == pytest.approx(3.0)
+    assert areas["South"]["leading_log_support_ratio_vs_null"] == pytest.approx(3.0)
     assert areas["South"]["holes_also_in"] == "H2 (North)"
     assert [(row["area"], row["hole_id"], row["areas_crossed"]) for row in rows] == [
         ("North", "H1", "North"),
@@ -184,7 +184,7 @@ def test_an_areas_holes_are_set_against_the_null_by_its_leading_model():
         placed, verdicts, pd.DataFrame(), {}, {"North": "vein"}
     )
     assert areas["North"]["leading_below_null"] is None
-    assert math.isnan(areas["North"]["leading_log_bayes_factor_vs_null"])
+    assert math.isnan(areas["North"]["leading_log_support_ratio_vs_null"])
 
 
 def test_an_area_names_its_historical_holes_and_each_hole_its_campaign():
@@ -195,7 +195,7 @@ def test_an_area_names_its_historical_holes_and_each_hole_its_campaign():
             "prediction_kind": ["licence priors", "licence priors"],
             "prediction": ["licence priors", "licence priors"],
             "hole_top": ["vein", "vein"],
-            "hole_top_bayes_factor": [4.0, 3.0],
+            "hole_top_support_ratio": [4.0, 3.0],
         }
     )
     campaigns = dict(zip(verdicts.hole_id, verdicts.campaign, strict=True))
@@ -573,8 +573,8 @@ def test_the_drill_calculation_and_the_holes_are_read_where_an_area_has_them(run
     )
     leading = belt["leading_model"]
     expected = references[(references.hole_id == "SKARN") & (references.model == leading)]
-    assert belt["leading_log_bayes_factor_vs_null"] == pytest.approx(
-        expected["log_bayes_factor_vs_null"].sum()
+    assert belt["leading_log_support_ratio_vs_null"] == pytest.approx(
+        expected["log_support_ratio_vs_null"].sum()
     )
     assert table.loc["Granite ground", "lacks"] == "a drill calculation"
     # The second licence has no deposit check, so its holes are unknown rather than none.
@@ -663,13 +663,13 @@ def test_the_holes_drilled_in_an_area_move_its_weights_its_value_and_its_rank(ru
         }
     )
     # The weight the holes moved most is named, with the hole that moved it.
-    assert "SKARN moved its Bayes factor most" in belt["drilled_moves"]
-    # Each hole's readings, summed over an area's holes, give the holes' Bayes factor.
+    assert "SKARN moved its support ratio most" in belt["drilled_moves"]
+    # Each hole's readings, summed over an area's holes, give the holes' support ratio.
     readings = pd.read_csv(folder / "tables" / "drilled_update.csv")
     for (area, key), group in readings.groupby(["area", "model"]):
         held = weights[(weights.area == area) & (weights.model == key)].iloc[0]
-        total = math.exp(group["log_bayes_factor_vs_barren"].sum())
-        assert held["holes_bayes_factor_vs_barren"] == pytest.approx(total, rel=1e-9)
+        total = math.exp(group["log_support_ratio_vs_barren"].sum())
+        assert held["holes_support_ratio_vs_barren"] == pytest.approx(total, rel=1e-9)
     # BLIND's trace crosses two areas, and its core is read in both.
     assert set(readings.loc[readings.hole_id == "BLIND", "area"]) == {
         "Granite ground",
@@ -1030,7 +1030,7 @@ def test_under_an_overwhelming_concentration_every_draw_ranks_as_the_runs_do(run
         assert item["leading_model"] == row[f"{prefix}leading_model"]
         assert item["leading_model_kept"] == 1.0
         for name, column in (
-            ("leading_bayes_factor_p50", "leading_bayes_factor"),
+            ("leading_support_ratio_p50", "leading_support_ratio"),
             ("value_mean_usd_p50_low", "value_mean_usd_low"),
             ("value_mean_usd_p50_high", "value_mean_usd_high"),
         ):
@@ -1066,7 +1066,7 @@ def test_the_shares_of_draws_add_up_and_a_drafted_number_moves_a_place(runs):
     # can overturn: the drafted numbers alone decide it.
     quiet = next(item for item in result.areas if item["area"] == "Quiet ground")
     assert 0 < quiet["leading_model_kept"] < 1
-    assert quiet["leading_bayes_factor_p05"] == quiet["leading_bayes_factor_p95"] == 1.0
+    assert quiet["leading_support_ratio_p05"] == quiet["leading_support_ratio_p95"] == 1.0
 
 
 def test_the_stability_refuses_priors_the_runs_were_not_made_with(runs, tmp_path):

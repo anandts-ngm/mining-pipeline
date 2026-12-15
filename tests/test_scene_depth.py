@@ -108,7 +108,7 @@ def test_a_deposit_body_over_the_shell_it_lies_on_covers_or_tints_it_alike_every
     scene = _scene()
     scene["drillholes"], scene["geology"] = [], []
     cells = _cells((0.0, 0.0, 0.0), 60.0, 20.0)
-    lead = {"rank": 1, "model": "porphyry_mo", "label": "Porphyry Mo(-W-Cu) stockwork, low fluorine", "barren": False, "bayes_factor_vs_barren": 30.0, "factor_text": "30", "relative_weight": 0.6}  # fmt: skip
+    lead = {"rank": 1, "model": "porphyry_mo", "label": "Porphyry Mo(-W-Cu) stockwork, low fluorine", "barren": False, "support_ratio_vs_barren": 30.0, "factor_text": "30", "relative_weight": 0.6}  # fmt: skip
     deposit = {"run": "hyp", "target": "t", "body": "IP3D-01", "area": None, "rank": 1, "ranked": 1, "shown": True, "method": "electrical", "model": "ip", "level": 5.0, "unit": "mV/V", "level_basis": "P90", "cells": 10, "cell_m": 25.0, "volume_m3": 1.0, "depth_from_m": 0.0, "depth_to_m": 100.0, "leading": lead, "top": lead, "barren_weight": 0.1, "models": [lead]}  # fmt: skip
     scene["bodies"] = [
         _shell("shell", 5.0, [0.9, 0.1, 0.1], cells),

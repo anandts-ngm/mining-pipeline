@@ -13,7 +13,7 @@ Written to ``package/`` beside the operation's records, the way every package wr
   value with the chance of a deposit at the base rate the go rule decides by, with its value and
   decision under each base rate (``_<rate>``) and its conditional value and decision
   (``conditional_``); ``tables/target_types.csv``: each target's types with their relative weight
-  and Bayes factor against barren ground, the mining method, the share of a type's draws that pay,
+  and weighted support ratio against barren ground, the mining method, the share of a type's draws that pay,
   its mean value, and its chance of holding a deposit under each base rate;
   ``tables/type_values.csv``: each deposit type's valuation by each method, or why it has none;
   ``tables/economic_inputs.csv``: every declared price, recovery, cost, rate and threshold with
@@ -27,7 +27,7 @@ Written to ``package/`` beside the operation's records, the way every package wr
   ``<stem>.qgz`` and ``<stem>_Index.json``.
 
 The types are presented as the deposit-hypotheses package presents them: each by its relative
-weight (the run's posterior) and its Bayes factor against barren ground, never as a probability
+weight (the run's posterior) and its weighted support ratio against barren ground, never as a probability
 of discovery; the probability of being economic is stated as computed over those weights.
 Nothing here computes a value: the draws, the chances of a deposit and the mixtures are the
 workflow's.
@@ -35,7 +35,6 @@ workflow's.
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -45,6 +44,7 @@ from typing import Any
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.renamed_keys import read_record, read_table
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.economics.deposit_value import P_GIVEN_DEPOSIT, P_GIVEN_DEPOSIT_MEANING
 from mining_pipeline.core.economics.information_value import TargetEconomics
@@ -95,8 +95,8 @@ QUALIFICATION = (
     "value is not positive would not be built and is worth nothing; it is economic where that "
     "value is positive. The types are mixed by the run's relative weights, its posterior under the "
     "catalogue's drafted likelihoods and the licence's priors, which rank explanations for the "
-    "owner's review and are not probabilities of discovery; each type also carries its Bayes "
-    "factor against barren ground. The probability of being economic (P(economic), as bounds) is "
+    "owner's review and are not probabilities of discovery; each type also carries its weighted support "
+    "ratio against barren ground. The probability of being economic (P(economic), as bounds) is "
     "computed over those relative weights, so it holds only as far as the drafted likelihoods and "
     "the priors do. Nothing here is a resource or a reserve."
 )
@@ -134,8 +134,8 @@ DECISION_READS = (
 BARREN_FLOOR = (
     "Barren ground's least prior of one half (the catalogue's priors.barren.minimum) no longer "
     "keeps a value small; the published deposit density does. With the chance of a deposit, a "
-    "target holds a deposit of type t with the base rate times t's Bayes factor against barren "
-    "ground over the sum of every model's prior times its Bayes factor (at most t's relative "
+    "target holds a deposit of type t with the base rate times t's weighted support ratio against barren "
+    "ground over the sum of every model's prior times its support ratio (at most t's relative "
     "weight), so barren ground's prior enters only through that sum and changes nothing where "
     "the evidence says nothing. It still sets how the relative weights rank the explanations, "
     "and with them the conditional value."
@@ -311,7 +311,7 @@ def _ranked(targets: Sequence[Mapping[str, Any]], kind: str, labels, areas) -> p
                 "top_type": top,
                 "top_label": labels[top],
                 "top_weight": weights[top],
-                "top_bayes_factor": item["bayes_factors"][top],
+                "top_support_ratio": item["support_ratios"][top],
                 "depth_to_top_m": item["depth_to_top_m"],
             }
         )
@@ -334,7 +334,7 @@ def _target_types(targets, types, mapped, worthless, labels) -> pd.DataFrame:
                 "type": key,
                 "label": labels[key],
                 "relative_weight": weight,
-                "bayes_factor_vs_barren": item["bayes_factors"][key],
+                "support_ratio_vs_barren": item["support_ratios"][key],
             }
             if key in types:
                 method = item["methods"][key]
@@ -573,8 +573,8 @@ def _summary(project, status, rule, areas, bodies, type_values, existence, cappe
         "| Rank | Area | Decision, low | Decision, high | Decision, conditional | Mean, low "
         "(USD M) | Mean, high (USD M) | Mean, conditional (USD M) | P(deposit), low-high | "
         f"{P_GIVEN_DEPOSIT} (the rule's floors), over the weights | chance of an economic "
-        "deposit, low-high (read by no rule) | Area (km2) | Top type (relative weight, Bayes "
-        "factor against barren ground) |",
+        "deposit, low-high (read by no rule) | Area (km2) | Top type (relative weight, weighted support "
+        "ratio against barren ground) |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in areas.itertuples():
@@ -586,7 +586,7 @@ def _summary(project, status, rule, areas, bodies, type_values, existence, cappe
             f"{row.p_economic_low:.2f}-{row.p_economic_high:.2f} | "
             f"{_chance(row.p_economic_deposit_low)}-{_chance(row.p_economic_deposit_high)} | "
             f"{row.area_km2:.2f} | "
-            f"{row.top_label} ({row.top_weight:.2f}, {factor_text(row.top_bayes_factor)}) |"
+            f"{row.top_label} ({row.top_weight:.2f}, {factor_text(row.top_support_ratio)}) |"
         )
     lines += [
         "",
@@ -756,7 +756,7 @@ def write_values(
             "barren": compiled.barren,
         },
         "weights": "Each type's relative weight is the deposit-hypotheses run's posterior under "
-        "the catalogue's drafted likelihoods and the licence's priors, and its Bayes factor is "
+        "the catalogue's drafted likelihoods and the licence's priors, and its support ratio is "
         "taken against barren ground; P(economic) is computed over the relative weights.",
         "existence": {
             "rule": EXISTENCE_RULE,
@@ -971,7 +971,7 @@ def read_results(folder: Path) -> ValueRun:
     def table(name: str) -> pd.DataFrame:
         # A run with no body writes its body table without columns.
         try:
-            return pd.read_csv(package / "tables" / f"{name}.csv")
+            return read_table(package / "tables" / f"{name}.csv")
         except pd.errors.EmptyDataError:
             return pd.DataFrame()
 
@@ -983,7 +983,7 @@ def read_results(folder: Path) -> ValueRun:
     return ValueRun(
         folder=folder,
         run_id=run_id,
-        facts=json.loads(facts_files[0].read_text(encoding="utf-8")),
+        facts=read_record(facts_files[0]),
         targets=pd.concat(targets, ignore_index=True) if targets else pd.DataFrame(),
         target_types=table("target_types"),
         economic_inputs=table("economic_inputs"),

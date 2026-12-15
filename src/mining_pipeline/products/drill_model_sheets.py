@@ -83,9 +83,9 @@ def summary_sheet(c: _Context, models: drill_model_agreement.DepositModels):
             "Hole",
             "Before drilling",
             "Suites above the fences (core pXRF)",
-            "The hole favours (BF)",
+            "The hole favours (SR)",
             "Licence priors",
-            "The area leads with (BF); barren",
+            "The area leads with (SR); barren",
             "Agreement",
         )
     ]
@@ -101,7 +101,7 @@ def summary_sheet(c: _Context, models: drill_model_agreement.DepositModels):
         )
         top = next((r for r in item.favoured if r.model == item.hole_top), None)
         favoured = (
-            f"{short_label(top.model, top.label)} {factor_text(top.bayes_factor)}"
+            f"{short_label(top.model, top.label)} {factor_text(top.support_ratio)}"
             if top
             else "barren ground"
         )
@@ -122,7 +122,7 @@ def summary_sheet(c: _Context, models: drill_model_agreement.DepositModels):
             counts[hypothesis.agreement] = counts.get(hypothesis.agreement, 0) + 1
             leading = hypothesis.leading
             led = (
-                f"{short_label(leading.model, leading.label)} {factor_text(leading.bayes_factor)}; "
+                f"{short_label(leading.model, leading.label)} {factor_text(leading.support_ratio)}; "
                 f"{hypothesis.barren_weight:.2f}"
                 if leading
                 else "-"
@@ -147,14 +147,14 @@ def summary_sheet(c: _Context, models: drill_model_agreement.DepositModels):
         + ", ".join(f"{count} {name}" for name, count in tally)
         + ".",
         "The hole favours: the deposit model under which the hole's own evidence (logged rock, "
-        "magnetite, sulphides, alteration and the core pXRF suites) is likeliest, with its Bayes "
-        "factor (BF) against barren ground, as the deposit check read it; * where the core pXRF "
+        "magnetite, sulphides, alteration and the core pXRF suites) is likeliest, with its support "
+        "ratio (SR) against barren ground, as the deposit check read it; * where the core pXRF "
         "could not read the model's own suite, so the hole favours it on its other evidence. "
         "Licence priors: the "
         "check's verdict on the model the licence's priors rank first "
         f"({_priors_line(models)}).",
         "Before drilling: the area holding the collar, else the first body the trace crosses, "
-        "as the deposit-hypotheses run ranked it, with its leading deposit model's Bayes factor "
+        "as the deposit-hypotheses run ranked it, with its leading deposit model's support ratio "
         "and barren ground's weight. Agreement: the same type, a related type (a commodity in "
         "common) or a different one, and whether the hole's evidence makes the area less or "
         "more barren than the area expects. Each hole's page gives the reasons.",
@@ -360,7 +360,7 @@ def _model_blocks(
         favoured = ["Barren ground: no deposit model explains the hole's evidence better."]
     else:
         favoured = [
-            f"{top.label}: {factor_text(top.bayes_factor)} times likelier than under barren "
+            f"{top.label}: {factor_text(top.support_ratio)} times likelier than under barren "
             f"ground (relative weight {top.weight:.2f} under the licence's priors)."
         ]
         own = item.own_suite
@@ -376,7 +376,7 @@ def _model_blocks(
         favoured.append(
             "Next: "
             + ", ".join(
-                f"{short_label(r.model, r.label)} {factor_text(r.bayes_factor)}" for r in after
+                f"{short_label(r.model, r.label)} {factor_text(r.support_ratio)}" for r in after
             )
             + "."
         )
@@ -406,7 +406,7 @@ def _model_blocks(
         before = []
         for hypothesis in item.hypotheses:
             ranked = ", ".join(
-                f"{short_label(r.model, r.label)} {factor_text(r.bayes_factor)} ({r.weight:.2f})"
+                f"{short_label(r.model, r.label)} {factor_text(r.support_ratio)} ({r.weight:.2f})"
                 for r in hypothesis.ranked[:3]
             )
             place = (
@@ -415,7 +415,7 @@ def _model_blocks(
                 else f"Body {hypothesis.name}"
             )
             before.append(
-                f"{place}: {ranked}; barren ground {hypothesis.barren_weight:.2f}. Bayes factors "
+                f"{place}: {ranked}; barren ground {hypothesis.barren_weight:.2f}. Weighted support ratios "
                 "against barren ground, relative weights in brackets."
             )
         blocks += [
@@ -475,7 +475,7 @@ def facts(
         hypothesis = item.before_drilling
         holes[hole] = {
             "favoured": item.hole_top,
-            "bayes_factor": plain(top.bayes_factor) if top else 1.0,
+            "support_ratio": plain(top.support_ratio) if top else 1.0,
             "licence_verdict": item.verdict.get("type_verdict"),
             "before_drilling": None if hypothesis is None else hypothesis.name,
             "before_drilling_kind": None if hypothesis is None else hypothesis.kind,

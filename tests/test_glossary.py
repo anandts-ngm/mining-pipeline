@@ -32,7 +32,7 @@ ARCHITECTURE = Path(__file__).resolve().parents[1] / "architecture.md"
 RAW = json.loads(GLOSSARY.read_text(encoding="utf-8"))
 #: The entries a small glossary for the counterexamples is made of: plain, scientific, referring
 #: to a deposit model, a magnetic grid and a band, and one with placeholders.
-SAMPLE = ("glow", "bayes_factor", "positive_evidence", "porphyry_cu_mo", "residual_tmi", "trench")
+SAMPLE = ("glow", "support_ratio", "positive_evidence", "porphyry_cu_mo", "residual_tmi", "trench")
 
 
 def _view_words() -> tuple[tuple[str, str], ...]:
@@ -142,7 +142,7 @@ def _copy_of(term_id: str, new_id: str, **fields):
             _set("trench.aliases.en", ["trench", "GLOW"]), "claimed by", id="an alias of another"
         ),
         pytest.param(
-            _set("trench.aliases.mn", ["суваг", "Байесийн фактор"]),
+            _set("trench.aliases.mn", ["суваг", "дэмжлэгийн харьцаа"]),
             "claimed by",
             id="a Mongolian alias of another",
         ),
@@ -203,7 +203,7 @@ def _copy_of(term_id: str, new_id: str, **fields):
             id="an unknown placeholder",
         ),
         pytest.param(
-            _set("glow.why.en", "A body glows from a Bayes factor of 3."),
+            _set("glow.why.en", "A body glows from a support ratio of 3."),
             "bound 3",
             id="a band's bound written as a number",
         ),
@@ -213,7 +213,7 @@ def _copy_of(term_id: str, new_id: str, **fields):
             id="a bound written in the Mongolian of more",
         ),
         pytest.param(
-            _set("bayes_factor.what.en", "The factor, where BF > 1 favours the model."),
+            _set("support_ratio.what.en", "The factor, where SR > 1 favours the model."),
             "formula",
             id="a formula",
         ),
@@ -385,8 +385,8 @@ def test_every_alias_is_shown_where_its_entry_says_and_every_place_shows_the_ent
         ("судалгааны гүнээс доош", "mn", [("depth_of_investigation", 0, 14)]),
         ("ӨТ-ийн огтлол", "mn", [("ip_section", 0, 13)]),
         ("ӨТ загвар", "mn", [("induced_polarisation", 0, 2)]),
-        ("BF 25 (strong)", "en", [("bayes_factor", 0, 2)]),
-        ("bf 25, a BFG", "en", []),
+        ("SR 25 (strong)", "en", [("support_ratio", 0, 2)]),
+        ("sr 25, a SRG", "en", []),
         ("seashells and shellfish", "en", []),
         ("Porphyry Cu-Mo(-Au) stockwork", "en", [("porphyry_cu_mo", 0, 29)]),
         ("a Porphyry Cu-Mo body", "en", [("porphyry_cu_mo", 2, 16)]),

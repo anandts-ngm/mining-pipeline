@@ -139,15 +139,15 @@ def test_an_observation_is_scored_given_the_levels_its_target_was_selected_for()
         hypotheses.posterior(model, {"ip": "quiet"}, given={"ip": ("conductive", "resistive")})
 
 
-def test_the_log_likelihood_gives_bayes_factors_that_do_not_depend_on_the_priors():
+def test_the_log_likelihood_gives_support_ratios_that_do_not_depend_on_the_priors():
     from mining_pipeline.core.interpretation.evidence_contract import (
-        bayes_factors,
+        support_ratios,
     )
 
     compiled = _compiled({"porphyry_mo": 0.2, "cu_zn_vms": 0.2, "barren_lithology": 0.6})
     observed = {"ip": "chargeable_resistive", "host_rock": "felsic_intrusive"}
     scored = hypotheses.posterior(compiled.model, observed)
-    factors = bayes_factors(scored["log_likelihood"], compiled.barren)
+    factors = support_ratios(scored["log_likelihood"], compiled.barren)
     rows = compiled.model.likelihoods
     expected = (
         rows["ip"]["porphyry_mo"]["chargeable_resistive"]
@@ -349,8 +349,8 @@ def test_barren_ground_takes_its_map_rows_from_the_licences_own_shares():
         "host_rock": Observation(("felsic_intrusive",), "test"),
         "intrusion_proximity": Observation(("inside",), "test"),
     }
-    before = score(compiled, granite)["bayes_factors"]["greisen"]
-    after = score(local, granite)["bayes_factors"]["greisen"]
+    before = score(compiled, granite)["support_ratios"]["greisen"]
+    after = score(local, granite)["support_ratios"]["greisen"]
     assert before == pytest.approx(0.8 / generic["felsic_intrusive"])
     assert after == pytest.approx(0.8 / row["felsic_intrusive"])
     assert after < before / 3

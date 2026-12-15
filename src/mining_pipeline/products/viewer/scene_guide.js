@@ -3,7 +3,7 @@
 /* A short guide for a reader opening a 3-D view for the first time: three cards, one after the
    other, in a frame at the top right of the scene. The first tells anomaly bodies from model
    shells and drill holes, the second says what a body's colour and glow mean, and the third how
-   to read the Bayes factor and the weights, in the JORC Code's terms: a geophysical anomaly is
+   to read the support ratio and the weights, in the JORC Code's terms: a geophysical anomaly is
    not mineralisation, and the scores are exploration results, not a chance of a deposit.
 
    The frame is not modal and takes no focus, so the view can be used while it shows. Closing it
@@ -19,7 +19,7 @@ const SceneGuide = (() => {
         bounds it carries (SceneGlossary.bands). */
     const CARDS = [
         { title: "What the view shows", rows: [
-                ["Anomaly bodies", "The bodies a deposit-hypotheses run ranked, each drawn on the cells of the inversion model it was found in and labelled with its rank in its area, its leading deposit model and that model's Bayes factor. B lists them by rank."],
+                ["Anomaly bodies", "The bodies a deposit-hypotheses run ranked, each drawn on the cells of the inversion model it was found in and labelled with its rank in its area, its leading deposit model and that model's support ratio. B lists them by rank."],
                 ["Model shells", "The surfaces of an inversion model at one level of its property, such as susceptibility or chargeability. They open hidden; an anomaly body is a piece of a shell of its inversion, and that shell's details name the bodies it holds."],
                 ["Drill holes", "Drilled holes along their surveyed paths and proposed holes along their planned ones; their details give what was recorded along them."],
                 ["Pointer", "Move the pointer over a feature for a card of it, and click it for its details."],
@@ -27,10 +27,10 @@ const SceneGuide = (() => {
         { title: "What the colour and the glow mean", rows: [
                 ["Anomaly bodies", "Filled in the colour of their leading deposit model, as the legend shows; with Colour bodies by deposit model off, under Display, in the colour of what was measured: chargeability yellow, magnetics red."],
                 ["Model shells", "Coloured by their level on their quantity's fixed scale, so one colour is one value in every shell and area."],
-                ["Glow", "A body glows white as strongly as its leading deposit model's Bayes factor against barren ground: none below {0}, faint from {1} (positive evidence), bright from {2} (strong), brightest from {3} (very strong). The glow says how strong the evidence is, not how much metal a body holds."],
+                ["Glow", "A body glows white as strongly as its leading deposit model's weighted support ratio against barren ground: none below {0}, faint from {1} (positive evidence), bright from {2} (strong), brightest from {3} (very strong). The glow says how strong the evidence is, not how much metal a body holds."],
             ] },
         { title: "How to read the scores", rows: [
-                ["Bayes factor", "How many times likelier a body's evidence is under its leading deposit model than under barren ground (Kass and Raftery, 1995). The bodies of each area are ranked by it."],
+                ["Support ratio", "How many times better a body's evidence fits its leading deposit model than barren ground, each kind of evidence weighted by its reliability, so it is not a Bayes factor; its bands follow Kass and Raftery's (1995) categories for one as a convention. The bodies of each area are ranked by it."],
                 ["Weights", "Each model's share of the weight among the models its run scored, barren ground among them. They rest on assumed starting weights (the licence's priors) and on drafted likelihoods, so they are not a calibrated chance."],
                 ["Exploration results", "Under the JORC Code these are exploration results: a geophysical anomaly is not mineralisation, a body is not a deposit, and no score here is a chance that a deposit exists."],
             ] },

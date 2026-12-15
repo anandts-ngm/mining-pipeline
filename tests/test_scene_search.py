@@ -114,13 +114,13 @@ def test_the_search_box_finds_a_feature_shows_it_and_opens_its_details(tmp_path)
         "listbox",
         "Matches",
     ]
-    # A deposit body's rank, short model name and Bayes factor tell it from a body of the same
+    # A deposit body's rank, short model name and support ratio tell it from a body of the same
     # id; its run ranks the model first on evidence too weak to glow, and ranks it among the bodies
     # outside every detail area, which its label says.
     assert result["typed"] == [
         "true",
         False,
-        ["B3", "Deposit-hypothesis body · #4 outside the areas · Porphyry Cu-Mo · BF 1.8 (weak)"],
+        ["B3", "Deposit-hypothesis body · #4 outside the areas · Porphyry Cu-Mo · SR 1.8 (weak)"],
     ]
     assert result["marked"] == ["search-option-0", "B3"]
     # The fourth body lies at easting 0 (720 m east of the first, 240 m apart), at the middle of
@@ -139,6 +139,6 @@ def test_the_search_box_finds_a_feature_shows_it_and_opens_its_details(tmp_path)
     assert result["mongolian"] == [
         "Харагдацаас хайх",
         "Цооног, суваг, биет эсвэл шугам хайх",
-        ["B3", "Ордын таамаглалын биет · #4 талбайнуудаас гадна · Порфирын Cu-Mo · BF 1.8 (сул)"],
+        ["B3", "Ордын таамаглалын биет · #4 талбайнуудаас гадна · Порфирын Cu-Mo · SR 1.8 (сул)"],
         "Олдсон зүйлс",
     ]

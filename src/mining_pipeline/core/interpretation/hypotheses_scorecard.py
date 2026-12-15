@@ -5,13 +5,13 @@ A scorecard judges a candidate's predictions against an approved baseline's on o
 population of drilled places (:class:`Series`), frozen with the baseline, so the same places stay
 in the comparison when bodies vanish, split or merge and a method cannot gain by dropping a hard
 place. A place the candidate no longer predicts is scored by its fallback (a body's hole by its
-area, an area's by the licence's priors, a map cell nothing observes by a Bayes factor of one),
+area, an area's by the licence's priors, a map cell nothing observes by a support ratio of one),
 recorded as an abstention, and where the candidate abstains on a place the baseline predicted,
 the verdict is taken with those abstentions counted as wrong (:func:`pessimistic`).
 
 Five prediction objectives are kept apart (:data:`OBJECTIVES`), with the decisions a ranking
 would make beside them, and every metric (:meth:`ScorecardSettings.metrics`) states the kind of label and the kind of prediction it needs. A metric is
-refused, with its reason, where they are not of that kind (:func:`refusal`): a Bayes factor or a
+refused, with its reason, where they are not of that kind (:func:`refusal`): a support ratio or a
 relative weight is not a probability of mineralisation, so no calibration metric reads one, and
 the deposit model the catalogue favours for a hole's own evidence is derived from the same
 catalogue rows the predictions are scored with, so it is not a deposit-type label. The labels the
@@ -178,8 +178,8 @@ class PredictionKind:
 
 
 PREDICTION_KINDS = {
-    "log10_bayes_factor": PredictionKind(
-        "a log10 Bayes factor of a deposit model under the catalogue's drafted likelihoods: it "
+    "log10_support_ratio": PredictionKind(
+        "a log10 support ratio of a deposit model under the catalogue's drafted likelihoods: it "
         "ranks places and is not a probability of mineralisation"
     ),
     "relative_weight": PredictionKind(
@@ -268,7 +268,7 @@ def _never(_units):
 
 
 def _metrics(k_values: Sequence[int]) -> tuple[Metric, ...]:
-    ranking = ("log10_bayes_factor", "relative_weight", "level_probability")
+    ranking = ("log10_support_ratio", "relative_weight", "level_probability")
     found = [
         Metric("precision", "detection", "binary", (), True, _never, needs_decision=True),
         Metric("recall", "detection", "binary", (), True, _never, needs_decision=True),

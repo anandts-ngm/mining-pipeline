@@ -18,6 +18,7 @@ from typing import Any
 
 import pandas as pd
 
+from mining_pipeline.core.datasets.renamed_keys import read_table
 from mining_pipeline.core.drilling.hole_tiers import DEPOSIT_BODY, EXPLORATION
 from mining_pipeline.core.drilling.package_models import merged_spans
 
@@ -70,7 +71,7 @@ def body_models(S: Any, row: dict[str, Any], limit: int) -> list[dict[str, Any]]
     groups, and the elements, setting and magnetic and IP responses the deposit catalogue
     (``config/methodology/deposit_models.json``) gives it. ``row`` is the trench's or hole's
     record of its body (``body_target``, ``body_model``, ``body_model_label``,
-    ``body_bayes_factor``); its run's ranking is the package's (``deposit_rankings``) where it
+    ``body_support_ratio``); its run's ranking is the package's (``deposit_rankings``) where it
     holds one, else the body's leading model alone. The catalogue joins the package's inputs."""
 
     import math
@@ -89,7 +90,7 @@ def body_models(S: Any, row: dict[str, Any], limit: int) -> list[dict[str, Any]]
     if ranked is None:
         ranked = [
             {"model": row.get("body_model"), "label": row.get("body_model_label"),
-             "barren": False, "bayes_factor_vs_barren": finite(row.get("body_bayes_factor")),
+             "barren": False, "support_ratio_vs_barren": finite(row.get("body_support_ratio")),
              "rank": None}
         ]  # fmt: skip
     found = []
@@ -102,7 +103,7 @@ def body_models(S: Any, row: dict[str, Any], limit: int) -> list[dict[str, Any]]
                 "model": str(item["model"]),
                 "label": model.label,
                 "rank": item.get("rank"),
-                "bayes_factor": finite(item.get("bayes_factor_vs_barren")),
+                "support_ratio": finite(item.get("support_ratio_vs_barren")),
                 "minerals": sulphides(model.suite.elements),
                 "alteration": [
                     library.groups[group].label.split(" (")[0]
@@ -164,7 +165,7 @@ def design_tables(
 
     def table(name: str) -> pd.DataFrame:
         path = folder / name
-        return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+        return read_table(path) if path.is_file() else pd.DataFrame()
 
     read = read or table
     if declared:

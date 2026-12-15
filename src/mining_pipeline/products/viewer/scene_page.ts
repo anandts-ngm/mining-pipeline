@@ -109,7 +109,7 @@ let showGround=true,showDepths=false,showBoundary=true,labelHistorical=true;
 // This switch, under Display and on when the page opens (the owner's request of 9 December
 // 2026), fills it in that model's colour instead.
 let colourByModel=true;
-// Every deposit body shown is named, whatever its Bayes factor (the owner's decision of 14
+// Every deposit body shown is named, whatever its support ratio (the owner's decision of 14
 // December 2026); this switch, under Display and on when the page opens, thins the names off to
 // those of the bodies that glow, one too weak to glow then named only while the pointer is over it
 // or its details are open (the owner's request of 9 December 2026).
@@ -211,9 +211,9 @@ const isDeposit=(i: number)=>!!S.bodies[i].deposit;
 // The evidence row of the bodies that do not glow, their factor below the lowest band's bound
 // (SceneGlossary.bands fills it).
 const EVIDENCE_NONE='below {0}: no glow';
-// How strongly a deposit-hypothesis body glows, by the band its leading deposit model's Bayes
-// factor against barren ground falls in whatever its run ranks first (scene_deposits.GLOW_RULE,
-// deposit_bands.glow_band, after Kass and Raftery, 1995): faint for positive evidence, bright for
+// How strongly a deposit-hypothesis body glows, by the band its leading deposit model's weighted support
+// ratio against barren ground falls in whatever its run ranks first (scene_deposits.GLOW_RULE,
+// deposit_bands.glow_band, Kass and Raftery's 1995 categories as a convention): faint for positive evidence, bright for
 // strong, brightest for very strong. Below 3 a body is drawn matte, as a shell is. A page written
 // before 30 November 2026 records no glow band, and glows by its evidence, barren ground first
 // not at all.
@@ -806,13 +806,13 @@ function drawLabels(){const host=document.getElementById('labels')!;const candid
  if(showDepths)S.bodies.forEach((bd,i)=>{const top=visible[i]&&!ghostBody(i)&&!unnamed(i)&&!bd.deposit?bodyTop(i):null;if(!top)return;
   put('depth','depth',`${fmt(bd.depth_to_top_m)} m`,null,at(top[0],top[1],(top[2]+GZ(top[0],top[1]))/2),{key:`body:${i}`,order:i,beside:true});});
  // A body a deposit-hypotheses run ranked is named, while shown, above its top by its rank, its
- // leading deposit model's short name and that model's Bayes factor and band of evidence
+ // leading deposit model's short name and that model's support ratio and band of evidence
  // (SceneInspection.depositLabel), in one style whatever its run ranks first (the owner's
  // decisions of 3 and 4 December 2026). The name of a
  // body its run ranks barren ground first takes its place after the others' (the owner's choice
  // of 2 December 2026), so in a crowd the names of the bodies their runs rank a deposit model
  // first keep their places; its full name is the label's hover and heads its details. Every
- // body is named whenever it is shown, whatever its Bayes factor (the owner's decision of 14
+ // body is named whenever it is shown, whatever its support ratio (the owner's decision of 14
  // December 2026); with Label every anomaly body off, one too weak to glow only while the pointer
  // is over it or its details are open (the owner's request of 9 December 2026), each name in the
  // one style and size: a name whose places beside its body are taken moves to the nearest
@@ -1096,7 +1096,7 @@ function displayNotes(note: (text: string)=>string){let html='';
  if(!localHole)html+=note(say("Presentation only: the overview map, a panel the bar along the left edge opens, shows the licence, its sub-areas and IP lines in plan, north up, at one scale east and north, with the camera, the ground it sees and the point it looks at; a click on it moves that point there."));
  if(S.bodies.length||(S.geology||[]).length)html+=note(say("Presentation only: Isolate, in a shell's or a geological surface's details or by right-clicking or long-pressing a shell, draws every other shell and surface as a faint ghost, each surface at 12 % opacity (a closed shell seen through both its sides about 23 %), which cannot be picked; sections, holes and labels stay as they are. Show all or Esc ends it."));
  html+=note(say(LOOK_NOTE));
- html+=note(say("Presentation only: the labels give way to one another so that none covers another: the sub-areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. Every deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others'. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name, that model's Bayes factor against barren ground (BF) and its band of evidence; the weights of that model and of barren ground, and whether its run ranks barren ground first, are on the card the pointer shows over the body and in its details, and its full name and what its model and band mean are on the label's hover."));
+ html+=note(say("Presentation only: the labels give way to one another so that none covers another: the sub-areas' names first, then the deposit bodies', the lines' and every other feature's, the coordinates last, each moved beside what it names where its own place is taken, and left out where there is no room until the camera gives it some. Every deposit body's name is always written: where no clear place is left it is written over the labels there, but not under a panel, where it could not be read. The name of a body whose run ranks barren ground first takes its place after the others'. A line's or a feature's name shows once it is drawn wide enough on the screen to carry it. A deposit body's label gives its rank, its leading deposit model's short name, that model's weighted support ratio against barren ground (SR) and its band of evidence; the weights of that model and of barren ground, and whether its run ranks barren ground first, are on the card the pointer shows over the body and in its details, and its full name and what its model and band mean are on the label's hover."));
  if(TER)html+=note(format("Presentation only: the ground is the terrain, drawn in grey and lit from the north-west as a hillshade is. The ground opacity, under Display, fades the whole ground alike: at 100 % the ground is opaque where nothing else is drawn on the same line of sight, lower down it is drawn see-through at that opacity, and at 0 it is not drawn at all, so whatever lies beneath it shows whole. Over the shells, sections, surfaces and holes beneath or above it the ground is drawn at {0} % of the ground opacity, so they show through it even at 100 %.",Math.round(100*groundOverSolids)));
  if(PICTURES.some(isPhoto))html+=note(say("Presentation only: the satellite image, under Ground, is laid on the terrain over its own extent and lit by the same sun as the grey relief, in linear light over the light flat ground receives, as the packages shade their satellite backgrounds: flat ground keeps the picture's colours, a slope turned to the sun brightens and one turned away darkens, so the relief still reads. Close up each of its pixels is a block of its own colour, never blended with its neighbours, as a model's cells are; far off they are averaged; the ground beyond it, and wherever it holds no value, is grey. It fades with the ground."));
  if(PICTURES.some(record=>!isPhoto(record)))html+=note(say("The magnetic grids under Ground are data, not pictures: one at a time takes the satellite image's place on the terrain, each of its cells a block of its own colour on the colour scale the magnetics package draws it on, never blended with its neighbours, and lit by the same sun as the relief, so its colours are the bar's on flat ground. Where its run marked a merged cell inferred, and beyond the grid, the ground is grey."));
@@ -1210,7 +1210,7 @@ function treeHtml(){
  if(S.bodies.some(bd=>bd.surface))display+=`<div class="row"><label title="${escapeHTML(say("On: every shell and body is drawn as its model's cells as inverted, each cell whose value reaches its level a whole block. Off: as the surface where its model's values cross its level between the cell centres, nothing smoothed."))}"><input id="body-blocks" type="checkbox" ${bodiesAsBlocks?'checked':''}> ${escapeHTML(say('Show bodies as blocks'))} (${escapeHTML(say('raw, true cells'))})</label></div>`;
  if(GROUND_CELLS>0)display+=`<div class="row"><label>${escapeHTML(say('Ground opacity'))} <input id="alp" type="range" min="0" max="1" step="0.05" value="${groundOpacity}"></label></div>`;
  if(S.bodies.some((_,i)=>modelColour(i)))display+=`<div class="row"><label title="${escapeHTML(say("Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label."))}"><input id="by-model" type="checkbox" ${colourByModel?'checked':''}> ${escapeHTML(say('Colour bodies by deposit model'))}</label></div>`;
- if(S.bodies.some(bd=>bd.deposit))display+=`<div class="row"><label title="${escapeHTML(say("On when the page opens: every deposit-hypothesis body is named, whatever its Bayes factor. Off: a body too weak to glow is named only while the pointer is over it or its details are open."))}"><input id="label-all" type="checkbox" ${labelEverything?'checked':''}> ${escapeHTML(say('Label every anomaly body'))}</label></div>`;
+ if(S.bodies.some(bd=>bd.deposit))display+=`<div class="row"><label title="${escapeHTML(say("On when the page opens: every deposit-hypothesis body is named, whatever its support ratio. Off: a body too weak to glow is named only while the pointer is over it or its details are open."))}"><input id="label-all" type="checkbox" ${labelEverything?'checked':''}> ${escapeHTML(say('Label every anomaly body'))}</label></div>`;
  display+=boundary+overlayRows('context');
  display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(say(localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'))}</label></div>`;
  if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
@@ -1414,7 +1414,7 @@ function marksEntry(): LegendEntry | null{
  if(certain!==undefined)rows.push(row(sw(swatchBackground(rgb(meshes[certain].colour),!!meshes[certain].stripes),FAINT_ENSEMBLE),say("See-through: a shell's certain core or widest extent"),
   say("Drawn see-through in its shell's colour, over the shell.")));
  if(glowing)rows.push(row(['very strong','strong','positive'].map(glowSwatch).join(''),say("White glow, in three strengths: a deposit-hypothesis body's evidence"),
-  say("The white glow is the leading deposit model's Bayes factor against barren ground (Kass and Raftery, 1995), whatever the colour.")));
+  say("The white glow is the band of the leading deposit model's weighted support ratio against barren ground (Kass and Raftery's 1995 categories for a Bayes factor, a convention here), whatever the colour.")));
  // A deposit body is labelled, its dot before its name, while Label every anomaly body is on or it glows.
  const labelled=deposits.find(i=>labelEverything||!tooWeak(i));
  if(labelled!==undefined)rows.push(row(`<span class="sw dot" style="background:${css(modelColour(labelled)??meshes[labelled].colour)}"></span>`,say("Coloured dot on a label: the body's leading deposit model"),
@@ -1495,7 +1495,7 @@ function updateLegend(){if(!switchingArea)syncGroups();const body=document.getEl
    +`<div class="grp">${escapeHTML(say('Evidence (white glow)'))}</div>`
    +(['very strong','strong','positive','none'] as const).filter(band=>bands.has(band)).map(band=>`<div>${glowSwatch(band)}${escapeHTML(band==='none'?SceneGlossary.bands(EVIDENCE_NONE):SceneInspection.evidenceWords(band))} (${bands.get(band)})</div>`).join('')
    +(barren?`<div class="grp">${escapeHTML(say('Barren ground ranked first'))}</div><div>${escapeHTML(format('Barren ground ranked first, drawn as the rest: {0}, {1} of them glowing',barren,barrenGlowing))}</div>`:'')
-   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's Bayes factor against barren ground (BF) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Every body is labelled, whatever its Bayes factor; with Label every anomaly body, under Display, off, one too weak to glow is labelled only while the pointer is over it or its details are open. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
+   +`<div><small>${escapeHTML(say("Each labelled with its rank in its area, its leading deposit model, and that model's weighted support ratio against barren ground (SR) with its band of evidence, and with its name too where bodies of equal evidence share a rank and model; the models' weights, and whether the run ranks barren ground first, are in each body's details. Every body is labelled, whatever its support ratio; with Label every anomaly body, under Display, off, one too weak to glow is labelled only while the pointer is over it or its details are open. Drawn solid whether they glow or not; the shells of their inversions open hidden, a tick away."))}</small></div>`
    +(dotted?`<div><small>${escapeHTML(say("Filled in the colour of the quantity each was found in, one colour for each quantity and not by value. Colour bodies by deposit model, under Display, fills them in their models' colours instead."))}</small></div>`:'')+'</div>'});}
  else if(hidden.has('deposits'))entries.push({key:'deposits',order:legendOrder('deposits',0),ticks:[],html:title(say('Deposit-hypothesis bodies'))});
  // The certain cores and widest extents shown share one entry, a row each.

@@ -5,10 +5,10 @@ Written to ``package/`` beside the operation's records, the way every package wr
 (``package_outputs``):
 
 - ``<stem>.gpkg``: the areas and the bodies' plan footprints, each with its top two models, their
-  Bayes factors against barren ground and their relative weights, and its leading deposit model,
+  weighted support ratios against barren ground and their relative weights, and its leading deposit model,
   styled by the top model; each body also with its dimensions (:func:`dimension_table`);
 - ``tables/area_rankings.csv`` and ``tables/body_rankings.csv``: every model of every target with
-  its rank, prior, Bayes factor against barren ground and relative weight;
+  its rank, prior, weighted support ratio against barren ground and relative weight;
   ``tables/evidence_observed.csv``: every kind of evidence of every target, the levels observed
   or why none was, the levels a body was drawn as, and the level each model expects;
   ``tables/contributions.csv``: each observation's likelihood under each model, raised to its
@@ -23,10 +23,10 @@ Written to ``package/`` beside the operation's records, the way every package wr
 - ``<stem>_Summary.md``: a short reading of each area, and the dimensions of the glowing bodies;
 - ``<stem>_Facts.json``, ``<stem>_Sources.csv``, ``<stem>.qgz`` and ``<stem>_Index.json``.
 
-A model is presented by its Bayes factor against barren ground and its rank. The posterior is
+A model is presented by its weighted support ratio against barren ground and its rank. The posterior is
 shown only as a relative weight, because a line such as "barren rock unit 3 %" reads as a 97 %
 chance of a deposit, when it is a weight under drafted likelihoods and priors. Nothing here
-computes a scientific quantity: the levels, Bayes factors and weights are the workflow's.
+computes a scientific quantity: the levels, support ratios and weights are the workflow's.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
+from mining_pipeline.core.datasets.renamed_keys import current_columns, read_record, read_table
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.interpretation import body_dimensions
 from mining_pipeline.core.interpretation.deposit_bands import (
@@ -71,7 +72,7 @@ __all__ = [
 
 FOLDER = package_outputs.FOLDER
 QUALIFICATION = (
-    "Each model is reported by its Bayes factor against barren ground (how many times likelier "
+    "Each model is reported by its weighted support ratio against barren ground (how many times likelier "
     "the target's evidence is under it than under a barren rock unit, by the catalogue's drafted "
     "likelihoods alone) and its rank. The rank orders the models by relative weight, the "
     "posterior under those drafted likelihoods and the licence's priors: it is conditional on "
@@ -84,9 +85,9 @@ QUALIFICATION = (
 #: and against.
 SUMMARY_CONTRIBUTIONS = 3
 #: The columns of the rankings tables holding each model's posterior, by what it is called, and
-#: its Bayes factor against barren ground.
+#: its weighted support ratio against barren ground.
 WEIGHT = "relative_weight"
-BAYES_FACTOR = "bayes_factor_vs_barren"
+SUPPORT_RATIO = "support_ratio_vs_barren"
 #: The file beside the package's GeoPackage holding each body's own cells, after its stem. A run
 #: written before 2 December 2026 has no ``depth_m``, and one before 20 November 2026 no file.
 BODY_CELLS = "_Body_Cells.parquet"
@@ -113,7 +114,7 @@ DIMENSION_COLUMNS = (
     "area_ranked",
     "leading_deposit_model",
     "leading_label",
-    "leading_bayes_factor",
+    "leading_support_ratio",
     "evidence",
     "barren_ranked_first",
     "method",
@@ -148,13 +149,14 @@ DIMENSION_NOTES = (
     ("reading", body_dimensions.ANOMALY_STATEMENT),
     (
         "area_rank",
-        "the body's rank among the bodies of its area, by its leading deposit model's "
-        "Bayes factor against barren ground, as the 3-D view and the drill calculation rank it",
+        "the body's rank among the bodies of its area, by its leading deposit model's weighted "
+        "support ratio against barren ground, as the 3-D view and the drill calculation rank it",
     ),
     (
         "evidence",
         "barren where the run ranks barren ground first, else the band of the leading "
-        "model's Bayes factor (Kass and Raftery 1995): weak below {weak_below}, positive from "
+        "model's support ratio, in the categories Kass and Raftery (1995) give for a Bayes factor, "
+        "a convention here since this ratio is not one: weak below {weak_below}, positive from "
         "{positive_from}, strong from {strong_from}, very strong from {very_strong_from}; a body "
         "glows in the 3-D view from {positive_from}".format_map(band_bounds()),
     ),
@@ -201,13 +203,13 @@ LAYER_FIELDS = {
         "area",
         "top_model",
         "top_label",
-        "top_bayes_factor",
+        "top_support_ratio",
         "top_weight",
         "second_model",
-        "second_bayes_factor",
+        "second_support_ratio",
         "second_weight",
         "leading_deposit_model",
-        "leading_bayes_factor",
+        "leading_support_ratio",
         "leading_tied_with",
         "prior_only",
         "summary",
@@ -271,7 +273,7 @@ def _preference_words(compiled, scored) -> str:
         )
     if found["prior_only"]:
         words.append(
-            "No observation was scored here, so every Bayes factor is 1 and the ranking is the "
+            "No observation was scored here, so every support ratio is 1 and the ranking is the "
             "priors' alone: untested, not a preference."
         )
     return " ".join(words)
@@ -365,7 +367,7 @@ def _rows(compiled, results) -> dict[str, list[dict[str, Any]]]:
                     "model": key,
                     "label": model.hypotheses[key]["label"],
                     "prior": model.priors[key],
-                    BAYES_FACTOR: scored["bayes_factors"][key],
+                    SUPPORT_RATIO: scored["support_ratios"][key],
                     WEIGHT: scored["probabilities"][key],
                 }
             )
@@ -428,7 +430,7 @@ def _features(compiled, results, kind: str, epsg: int):
         if target.kind != kind:
             continue
         ranked = scored["ranked"]
-        weights, factors = scored["probabilities"], scored["bayes_factors"]
+        weights, factors = scored["probabilities"], scored["support_ratios"]
         second = ranked[1] if len(ranked) > 1 else None
         leading = _leading(compiled, scored)
         row = {
@@ -436,13 +438,13 @@ def _features(compiled, results, kind: str, epsg: int):
             "area": target.area,
             "top_model": ranked[0],
             "top_label": model.hypotheses[ranked[0]]["label"],
-            "top_bayes_factor": factors[ranked[0]],
+            "top_support_ratio": factors[ranked[0]],
             "top_weight": weights[ranked[0]],
             "second_model": second,
-            "second_bayes_factor": factors[second] if second else None,
+            "second_support_ratio": factors[second] if second else None,
             "second_weight": weights[second] if second else None,
             "leading_deposit_model": leading,
-            "leading_bayes_factor": factors[leading] if leading else None,
+            "leading_support_ratio": factors[leading] if leading else None,
             **_preference(compiled, scored),
             "summary": _ranking_line(compiled, scored),
             "observed": sum(1 for item in observations.values() if item.scored),
@@ -486,7 +488,7 @@ def model_style(keys: Sequence[str], labels: Mapping[str, str], barren: str) -> 
 
 def _contributions(compiled, scored, key: str | None) -> tuple[list[str], list[str]]:
     """What most favoured ``key`` over barren ground and what most favoured barren ground: each
-    observation's factor, whose product over the observations is the model's Bayes factor."""
+    observation's factor, whose product over the observations is the model's support ratio."""
 
     if key is None:
         return [], []
@@ -509,7 +511,7 @@ def _contributions(compiled, scored, key: str | None) -> tuple[list[str], list[s
 
 
 def _ranking_line(compiled, scored) -> str:
-    """The ranking in one line: each model's rank and Bayes factor against barren ground."""
+    """The ranking in one line: each model's rank and weighted support ratio against barren ground."""
 
     model = compiled.model
     return "; ".join(
@@ -517,7 +519,7 @@ def _ranking_line(compiled, scored) -> str:
         + (
             "(reference)"
             if key == compiled.barren
-            else f"BF {factor_text(scored['bayes_factors'][key])}"
+            else f"SR {factor_text(scored['support_ratios'][key])}"
         )
         for rank, key in enumerate(scored["ranked"], start=1)
     )
@@ -526,12 +528,14 @@ def _ranking_line(compiled, scored) -> str:
 def _ranking_table(compiled, scored) -> list[str]:
     model = compiled.model
     lines = [
-        "| Rank | Model | Bayes factor against barren ground | Relative weight | Prior |",
+        "| Rank | Model | Weighted support ratio against barren ground | Relative weight | Prior |",
         "| ---: | --- | ---: | ---: | ---: |",
     ]
     for rank, key in enumerate(scored["ranked"], start=1):
         factor = (
-            "reference (1)" if key == compiled.barren else factor_text(scored["bayes_factors"][key])
+            "reference (1)"
+            if key == compiled.barren
+            else factor_text(scored["support_ratios"][key])
         )
         lines.append(
             f"| {rank} | {model.hypotheses[key]['label']} | {factor} | "
@@ -573,7 +577,7 @@ def _summary(project: str, compiled, results) -> str:
         "",
         QUALIFICATION,
         "",
-        f"How to read a ranking: a Bayes factor above 1 says the target's evidence is that many "
+        f"How to read a ranking: a support ratio above 1 says the target's evidence is that many "
         f"times likelier under the model than under the {barren.lower()}, below 1 that it is "
         f"likelier under the {barren.lower()}. The relative weights sum to 1 over the models "
         "ranked and are conditional on the drafted likelihoods and the priors; they are not "
@@ -593,8 +597,8 @@ def _summary(project: str, compiled, results) -> str:
         favour, against = _contributions(compiled, scored, leading)
         lines += [
             "",
-            f"Leading deposit model: {leading}, Bayes factor "
-            f"{factor_text(scored['bayes_factors'][leading]) if leading else 'none'} against barren "
+            f"Leading deposit model: {leading}, support ratio "
+            f"{factor_text(scored['support_ratios'][leading]) if leading else 'none'} against barren "
             "ground." + (f" {words}" if (words := _preference_words(compiled, scored)) else ""),
             f"For it over barren ground: {'; '.join(favour) or 'nothing'}.",
             f"For barren ground over it: {'; '.join(against) or 'nothing'}.",
@@ -666,21 +670,21 @@ class HypothesesRun:
             zip(rows["model"].astype(str), rows[column].to_numpy(float).tolist(), strict=True)
         )
 
-    def bayes_factors(self, target: str, barren: str) -> dict[str, float]:
-        """Each model's Bayes factor against ``barren`` at ``target``: the package's own column,
+    def support_ratios(self, target: str, barren: str) -> dict[str, float]:
+        """Each model's support ratio against ``barren`` at ``target``: the package's own column,
         or, for a run written before it recorded one, the posterior odds over the prior odds,
         which are the same number."""
 
         rows = self.rankings[self.rankings["target"] == target]
         models = rows["model"].astype(str).tolist()
-        if BAYES_FACTOR in rows:
-            return dict(zip(models, rows[BAYES_FACTOR].to_numpy(float).tolist(), strict=True))
+        if SUPPORT_RATIO in rows:
+            return dict(zip(models, rows[SUPPORT_RATIO].to_numpy(float).tolist(), strict=True))
         weight = dict(zip(models, (rows["posterior"] / rows["prior"]).tolist(), strict=True))
         return {key: value / weight[barren] for key, value in weight.items()}
 
     def ranking(self, target: str, kind: str, barren: str) -> dict[str, Any]:
         """A target's ranking of the deposit models, as the run recorded it: every model by rank
-        with its Bayes factor against ``barren`` and relative weight, the leading deposit model
+        with its support ratio against ``barren`` and relative weight, the leading deposit model
         (the first that is not barren ground), the model ranked first and barren ground's
         weight. The 3-D view glows a body and the drill calculation drills it by this ranking."""
 
@@ -688,14 +692,14 @@ class HypothesesRun:
             (self.rankings["target"] == target) & (self.rankings["kind"] == kind)
         ].sort_values("rank")
         weights = self.posteriors(target, kind)
-        factors = self.bayes_factors(target, barren)
+        factors = self.support_ratios(target, barren)
         models = [
             {
                 "rank": int(row["rank"]),
                 "model": str(row["model"]),
                 "label": str(row["label"]),
                 "barren": str(row["model"]) == barren,
-                "bayes_factor_vs_barren": factors[str(row["model"])],
+                "support_ratio_vs_barren": factors[str(row["model"])],
                 "factor_text": factor_text(factors[str(row["model"])]),
                 "relative_weight": weights[str(row["model"])],
             }
@@ -722,7 +726,7 @@ class HypothesesRun:
 
         sealed = self.folder / FOLDER / DIMENSIONS_TABLE
         if sealed.is_file():
-            table = pd.read_csv(sealed)
+            table = read_table(sealed)
             # A column empty throughout (no body has a level, say) reads back as numbers, but
             # was written from None, which is how dimension_table gives it.
             for name in table.columns[table.isna().all()]:
@@ -915,16 +919,16 @@ def read_results(folder: Path) -> HypothesesRun:
     stem = facts_files[0].name.removesuffix("_Facts.json")
     frames = []
     for kind, name in (("area", "area_rankings"), ("body", "body_rankings")):
-        table = pd.read_csv(package / "tables" / f"{name}.csv")
+        table = read_table(package / "tables" / f"{name}.csv")
         frames.append(table.assign(kind=kind))
-    facts = json.loads(facts_files[0].read_text(encoding="utf-8"))
+    facts = read_record(facts_files[0])
     gpkg = package / f"{stem}.gpkg"
     held = set(vector_io.layer_names(gpkg)) if gpkg.is_file() else set()
     # The package leaves an empty layer out of its GeoPackage, and the whole GeoPackage where
     # every layer is empty, so a run that drew no area or no body is read with an empty layer.
     layers = {
         name: (
-            gpd.read_file(gpkg, layer=name)
+            current_columns(gpd.read_file(gpkg, layer=name))
             if name in held
             else gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
                 pd.DataFrame(columns=list(LAYER_FIELDS[kind])),
@@ -1011,7 +1015,7 @@ def dimension_table(
     """Every body of a run's ``bodies`` layer with its depth below ground and its size
     (:data:`DIMENSION_COLUMNS`), measured on its own ``cells`` (the run's body cells, ``None``
     for a run that recorded none), beside its area, its rank there, its leading deposit model
-    (named by ``labels``) with that model's Bayes factor against barren ground (``barren``) and
+    (named by ``labels``) with that model's weighted support ratio against barren ground (``barren``) and
     its band of evidence, and the level and peak value of the model it was drawn from where the
     run recorded them. Lengths are given to the decimetre, areas and volumes to the metre."""
 
@@ -1025,7 +1029,7 @@ def dimension_table(
     for row in bodies.itertuples():
         target = str(row.target)
         found = _measured(row, owned.get(target))
-        factor = _optional(row, "leading_bayes_factor")
+        factor = _optional(row, "leading_support_ratio")
         barren_first = str(row.top_model) == barren
         leading = _optional(row, "leading_deposit_model")
         record = found.record()
@@ -1052,7 +1056,7 @@ def dimension_table(
                 "area_ranked": ranks[target]["ranked"],
                 "leading_deposit_model": leading,
                 "leading_label": labels.get(str(leading)) if leading else None,
-                "leading_bayes_factor": factor,
+                "leading_support_ratio": factor,
                 "evidence": evidence_band(factor, barren_first),
                 "barren_ranked_first": barren_first,
                 "method": _optional(row, "method"),
@@ -1081,14 +1085,14 @@ def _dimension_lines(table: pd.DataFrame) -> list[str]:
         "volume, and its plan length, width and long-axis bearing, the extents of its "
         "footprint along the principal axes of its columns. Every body is in "
         "tables/body_dimensions.csv and on the bodies layer; the bodies that glow in the 3-D "
-        "view (leading deposit model's Bayes factor at least 3) are listed here.",
+        "view (leading deposit model's support ratio at least 3) are listed here.",
         "",
     ]
-    glowing = table[[glow_band(value) in GLOWING_BANDS for value in table["leading_bayes_factor"]]]
+    glowing = table[[glow_band(value) in GLOWING_BANDS for value in table["leading_support_ratio"]]]
     if glowing.empty:
         return [*lines, "No body glows.", ""]
     lines += [
-        "| Area | Rank | Body | Leading deposit model (Bayes factor, evidence) | Depth below "
+        "| Area | Rank | Body | Leading deposit model (support ratio, evidence) | Depth below "
         "ground (m) | Height (m) | Mean vertical thickness (m) | Plan length x width (m) | "
         "Long-axis bearing | Volume (m3) |",
         "| --- | ---: | --- | --- | --- | ---: | ---: | --- | ---: | ---: |",
@@ -1102,7 +1106,7 @@ def _dimension_lines(table: pd.DataFrame) -> list[str]:
         bearing = row["long_axis_bearing_deg"]
         lines.append(
             f"| {row['area'] or 'none'} | {row['area_rank']} of {row['area_ranked']} | "
-            f"{row['body']} | {row['leading_label']} ({factor_text(row['leading_bayes_factor'])}, "
+            f"{row['body']} | {row['leading_label']} ({factor_text(row['leading_support_ratio'])}, "
             f"{row['evidence']}) | {number(row['depth_to_top_m'], '.1f')}-"
             f"{number(row['depth_to_base_m'], '.1f')} | {number(row['vertical_extent_m'])} | "
             f"{number(row['mean_vertical_thickness_m'])} | {number(row['plan_length_m'])} x "
@@ -1194,7 +1198,7 @@ def write_results(
                     "model": key,
                     "label": model.hypotheses[key]["label"],
                     "prior": model.priors[key],
-                    BAYES_FACTOR: scored["bayes_factors"][key],
+                    SUPPORT_RATIO: scored["support_ratios"][key],
                     WEIGHT: scored["probabilities"][key],
                 }
                 for rank, key in enumerate(scored["ranked"], start=1)
@@ -1243,7 +1247,7 @@ def write_results(
                 "top_model": scored["ranked"][0],
                 "top_weight": scored["probabilities"][scored["ranked"][0]],
                 "leading_deposit_model": _leading(compiled, scored),
-                "leading_bayes_factor": scored["bayes_factors"].get(_leading(compiled, scored)),
+                "leading_support_ratio": scored["support_ratios"].get(_leading(compiled, scored)),
                 **_preference(compiled, scored),
                 "summary": _ranking_line(compiled, scored),
                 "dimensions": {

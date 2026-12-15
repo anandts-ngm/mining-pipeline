@@ -30,6 +30,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.renamed_keys import read_table
 from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.interpretation.deposit_bands import band_bounds
 from mining_pipeline.products import color_ramps
@@ -70,7 +71,7 @@ PROPOSED_NOTE = (
     "the bar without clearing it, at any depth, proposed beside the target holes or in their "
     "place; a "
     "deposit-body hole (DB) through a deposit-hypothesis body that glows, its leading deposit "
-    "model's Bayes factor against barren ground at least {positive_from}, brightest body first, "
+    "model's weighted support ratio against barren ground at least {positive_from}, brightest body first, "
     "where no hole proposed before it already runs through the body, drawn a sleeve wider over "
     "its stretch through the body, and its details name the body; a best exploration hole (EX) at the "
     "ground closest to being a target, only where the calculation proposes no target, "
@@ -248,7 +249,7 @@ def _plan_options(designs: Path, tables, planned: set[str]) -> pd.DataFrame:
     and the run's other design options, in the options' order."""
 
     path = designs / "Design_Options.csv"
-    pool = pd.read_csv(path) if path.is_file() else tables.pareto
+    pool = read_table(path) if path.is_file() else tables.pareto
     ids = pool["design_id"].astype(str)
     held = set(tables.programme["design_id"].astype(str)) if len(tables.programme) else set()
     return pool[ids.isin(planned - held)].drop_duplicates("design_id")
@@ -395,8 +396,8 @@ def _hole(
 
 def _deposit_body(row: dict) -> dict[str, Any]:
     """The deposit-hypothesis body a deposit-body hole is aimed through, as its run records it:
-    its key and id, its area and rank there, its leading deposit model and that model's Bayes
-    factor against barren ground and band, where its run ranks barren ground first the flag its
+    its key and id, its area and rank there, its leading deposit model and that model's weighted support
+    ratio against barren ground and band, where its run ranks barren ground first the flag its
     hole carries (``body_holes.BODY_FLAG``), the stretch of the planned path through its own
     cells, the share of the hole's deviated paths running the minimum target metres through it,
     and the other bodies the planned path crosses."""
@@ -410,7 +411,7 @@ def _deposit_body(row: dict) -> dict[str, Any]:
         "ranked": optional_finite(row.get("body_ranked")),
         "model": _text(row.get("body_model")),
         "model_label": _text(row.get("body_model_label")),
-        "bayes_factor": optional_finite(row.get("body_bayes_factor")),
+        "support_ratio": optional_finite(row.get("body_support_ratio")),
         "band": _text(row.get("body_band")),
         "flag": _text(row.get("body_flag")),
         "from_m": optional_finite(row.get("body_from_m")),
@@ -457,7 +458,7 @@ def _intervals(row: dict, logs: pd.DataFrame, grades: pd.DataFrame, dip: float, 
                 end,
                 body=_text(row.get("body_id")),
                 model=_text(row.get("body_model_label")),
-                bayes_factor=optional_finite(row.get("body_bayes_factor")),
+                support_ratio=optional_finite(row.get("body_support_ratio")),
                 band=_text(row.get("body_band")),
             )
         )

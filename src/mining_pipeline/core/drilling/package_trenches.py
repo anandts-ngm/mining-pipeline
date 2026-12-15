@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import LineString
 
+from mining_pipeline.core.datasets.renamed_keys import read_record, read_table
 from mining_pipeline.core.drilling.package_models import text as _text
 
 if TYPE_CHECKING:
@@ -72,10 +73,10 @@ def read_trench_designs(S: PackageScene, azimuths: Callable[..., dict[str, float
     S.trench_record = {}
     if summary.is_file():
         S.inputs.append(("designs: Designs_Summary.json", summary, True))
-        S.trench_record = json.loads(summary.read_text(encoding="utf-8")).get("trenches") or {}
+        S.trench_record = read_record(summary).get("trenches") or {}
     if path.is_file():
         S.inputs.append(("designs: Trench_Designs.csv", path, True))
-        table = pd.read_csv(path)
+        table = read_table(path)
         rank = pd.to_numeric(table["programme_rank"], errors="coerce").fillna(np.inf)
         table = table.assign(_rank=rank).sort_values(
             ["_rank", "region_id", "option_rank"], kind="stable"

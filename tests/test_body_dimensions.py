@@ -378,7 +378,7 @@ def _scene(sizes: dict | None):
         "length": 200.0,
         "row": {
             "body_target": "run B-01", "body_id": "B-01", "body_area": "Belt", "body_rank": 1,
-            "body_ranked": 3, "body_model_label": "Greisen Sn-W", "body_bayes_factor": 17.86,
+            "body_ranked": 3, "body_model_label": "Greisen Sn-W", "body_support_ratio": 17.86,
             "body_band": "positive", "body_from_m": 0.0, "body_to_m": 80.0,
             "ground_from_m": 0.0, "ground_to_m": 80.0, "bodies_crossed": json.dumps(crossed),
             "hit_fraction": 0.0,
@@ -395,7 +395,7 @@ def _scene(sizes: dict | None):
         "row": {
             "design_id": "DB01-TR01", "body_target": "run B-01", "body_id": "B-01",
             "body_area": "Belt", "body_area_rank": 1, "body_area_ranked": 3,
-            "body_model_label": "Greisen Sn-W", "body_bayes_factor": 17.86,
+            "body_model_label": "Greisen Sn-W", "body_support_ratio": 17.86,
             "body_band": "positive", "body_m": 138.6, "length_m": 221.3,
             "body_hole": "DH-DB01",
         },
@@ -556,7 +556,7 @@ def test_the_view_gives_a_deposit_body_s_size_and_depth_in_both_languages(tmp_pa
     node = require_node("a deposit body's size and depth")
     checks = r"""
 const assert=require('node:assert/strict');
-const lead={rank:1,model:'greisen',label:'Greisen Sn-W',barren:false,bayes_factor_vs_barren:17.86,factor_text:'18',relative_weight:0.38};
+const lead={rank:1,model:'greisen',label:'Greisen Sn-W',barren:false,support_ratio_vs_barren:17.86,factor_text:'18',relative_weight:0.38};
 const deposit={run:'r',target:'r IP3D-03',body:'IP3D-03',area:'BT-1',rank:2,ranked:20,method:'electrical',model:'m',level:12,unit:'mV/V',
  level_basis:'the chargeable threshold the run recorded for the fit',cells:76,cell_m:25,volume_m3:1187500,depth_from_m:0,depth_to_m:76.6,
  vertical_extent_m:75,mean_vertical_thickness_m:46.3,plan_length_m:245.4,plan_width_m:166.4,long_axis_bearing_deg:160.7,

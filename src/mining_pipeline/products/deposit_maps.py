@@ -8,12 +8,12 @@ model, each model's maps, and last the maps that read the deposit models apart f
 ground), ``package/`` holds, as every package does (``package_outputs``):
 
 - ``rasters/<model>_against_others.tif`` and ``<model>_against_barren.tif``: log10 of the
-  model's Bayes factor against the licence's other models together and against barren ground;
+  model's support ratio against the licence's other models together and against barren ground;
   ``rasters/<model>_weight.tif``: its relative weight; ``rasters/leading_model.tif``: the model
   ranked first; ``rasters/families_observed.tif`` and ``rasters/coverage.tif`` (one band per
   family): which families observed each cell; ``rasters/deposit_models_against_barren.tif``,
   ``rasters/leading_deposit_model.tif`` and ``rasters/leading_over_second.tif``: log10 of the
-  Bayes factor of the deposit models together against barren ground, the deposit model ranked
+  support ratio of the deposit models together against barren ground, the deposit model ranked
   first with barren ground left out, and log10 of its relative weight over the second's. Float
   rasters hold NaN where no family observes a cell and outside the licence; every raster is
   north-up in the licence's CRS;
@@ -37,7 +37,7 @@ maps nor their outlines (the owner's decisions of 9 December 2026). Every page s
 rasters keep the cells, the values.
 
 Nothing here computes a scientific quantity: the maps are ``core.interpretation.deposit_maps``'s
-and the test ``deposit_map_validation``'s. A Bayes factor is drawn as its log10 on one diverging
+and the test ``deposit_map_validation``'s. A support ratio is drawn as its log10 on one diverging
 scale for every model, so a colour means the same factor on every sheet.
 """
 
@@ -76,9 +76,10 @@ __all__ = [
 
 SUMMARY_FILE = "Deposit_Maps.json"
 CELLS_FILE = "Deposit_Maps_Cells.parquet"
-#: Judgement: every Bayes-factor map is drawn from a factor of 1/100 to 100 (log10 -2 to 2), so
-#: one colour is one factor on every sheet; larger factors saturate. A hundred is where Jeffreys
-#: (1961, Theory of Probability, Appendix B) calls evidence decisive.
+#: Judgement: every support-ratio map is drawn from a ratio of 1/100 to 100 (log10 -2 to 2), so
+#: one colour is one ratio on every sheet; larger ratios saturate. A hundred is where Jeffreys
+#: (1961, Theory of Probability, Appendix B) calls a Bayes factor decisive; the ratio is not a
+#: Bayes factor, so here the limit is a display convention only.
 FACTOR_LIMIT = 2.0
 #: Codes of the leading-model and coverage rasters beyond the models' own.
 NO_EVIDENCE, OUTSIDE = 254, 255
@@ -123,13 +124,13 @@ HOLE_COLLAR_SIZE = 3.2
 
 
 def _factor_scale(values) -> color_ramps.ColorScale:
-    style = color_ramps.quantity_style("log10_bayes_factor", unit="log10", signed=True)
+    style = color_ramps.quantity_style("log10_support_ratio", unit="log10", signed=True)
     return color_ramps.resolve_scale(style, values, limits=(-FACTOR_LIMIT, FACTOR_LIMIT))
 
 
 def _separation_scale(values) -> color_ramps.ColorScale:
     # A ratio of the leading deposit model's weight over the second's is never below one, so it
-    # is drawn as a magnitude from a factor of 1 to the factor maps' limit of 100.
+    # is drawn as a magnitude from a ratio of 1 to the ratio maps' limit of 100.
     style = color_ramps.quantity_style("log10_weight_ratio", unit="log10")
     return color_ramps.resolve_scale(style, values, limits=(0.0, FACTOR_LIMIT))
 
@@ -306,7 +307,7 @@ def _rasters(folder: Path, grid, values, compiled) -> tuple[list, dict[str, dict
 
 def _deposit_rasters(folder: Path, grid, values, compiled) -> tuple[list, dict[str, Any]]:
     """The rasters of the maps that read the deposit models apart from barren ground in
-    ``folder/rasters``: their Bayes factor together against barren ground, the deposit model
+    ``folder/rasters``: their support ratio together against barren ground, the deposit model
     ranked first with barren ground left out (coded as ``leading_model.tif`` codes each model)
     and how far it stands above the second; with how the project lists each and what the
     summary records of it."""
@@ -488,13 +489,13 @@ def _model_sheet(context, model: str):
         cells,
         scale,
         place=label,
-        scale_title="log10 Bayes factor against the others",
+        scale_title="log10 support ratio against the others",
         scale_notes=[
-            f"Bayes factor of the evidence within {context['window']:g} m of each cell under "
+            f"support ratio of the evidence within {context['window']:g} m of each cell under "
             f"{label} against the licence's other models together (each by its prior): above "
             "1 (red) the window's evidence is likelier under this model, below 1 (blue) under "
-            "the others. 2 on the scale is a factor of 100, -2 one of 1/100.",
-            f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; factor above 1 in "
+            "the others. 2 on the scale is a ratio of 100, -2 one of 1/100.",
+            f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; ratio above 1 in "
             f"{int((cells[seen] > 0).sum()):,}, above 10 in {int((cells[seen] > 1).sum()):,}.",
         ],
         notes=notes,
@@ -607,7 +608,7 @@ def _deposit_priors(compiled) -> tuple[float, float, bool]:
 
 
 def _weak(log10_factors) -> np.ndarray:
-    """Whether each Bayes factor, given by its log10 as the maps hold it, lies below every band
+    """Whether each support ratio, given by its log10 as the maps hold it, lies below every band
     of evidence (``deposit_bands.below_bands``); a cell without a value is not."""
 
     with np.errstate(over="ignore"):
@@ -629,13 +630,14 @@ def _weak_words() -> str:
     """What the weak band is, as the sheets say it."""
 
     return (
-        "not worth more than a bare mention on the scale of Kass and Raftery (1995), by which "
-        "the 3-D view glows its bodies"
+        "not worth more than a bare mention in the categories Kass and Raftery (1995) give for a "
+        "Bayes factor, a convention here since this ratio is not one, by which the 3-D view "
+        "glows its bodies"
     )
 
 
 def _deposits_sheet(context):
-    """The deposit models together against barren ground: log10 of their Bayes factor."""
+    """The deposit models together against barren ground: log10 of their support ratio."""
 
     values, compiled = context["values"], context["compiled"]
     cells = values.deposits_against_barren
@@ -648,22 +650,22 @@ def _deposits_sheet(context):
         "Evidence for the deposit models together against barren ground",
         cells,
         _factor_scale(cells),
-        scale_title="log10 Bayes factor against barren ground",
+        scale_title="log10 weighted support ratio against barren ground",
         scale_notes=[
-            f"Bayes factor of the evidence within {context['window']:g} m of each cell under the "
+            f"support ratio of the evidence within {context['window']:g} m of each cell under the "
             "licence's deposit models together, each weighted by its prior, against barren "
             f"ground ({label}): above 1 (red) the window's evidence is likelier under the "
-            "deposit models, below 1 (blue) under barren ground. 2 on the scale is a factor of "
+            "deposit models, below 1 (blue) under barren ground. 2 on the scale is a ratio of "
             "100, -2 one of 1/100.",
-            f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; factor above 1 in "
+            f"Cells observed: {int(seen.sum()):,} of {seen.size:,}; ratio above 1 in "
             f"{int((cells[seen] > 0).sum()):,}, {factor_text(WEAK_BELOW)} or more in "
             f"{int((seen & ~weak).sum()):,}, above 10 in {int((cells[seen] > 1).sum()):,}.",
         ],
         notes=[
-            "A Bayes factor, not the odds under the priors: the licence's prior odds of the "
+            "A support ratio, not the odds under the priors: the licence's prior odds of the "
             f"deposit models against barren ground ({deposits:.2f} to {barren:.2f}) are left "
             "out, so the map reads on the scale of each model's own map; the odds under the "
-            f"priors are the factor times {deposits / barren:.2f}. It is barren ground's factor "
+            f"priors are the ratio times {deposits / barren:.2f}. It is barren ground's ratio "
             "against the other models turned over.",
             "It says how much better the deposit models explain the window's evidence than "
             "barren ground does, by the catalogue's drafted likelihoods; it is not the "
@@ -695,7 +697,7 @@ def _leading_deposit_sheet(context):
     def classes(weak: bool):
         # Each square takes the deposit model whose interpolated relative weight is the largest,
         # as the summary map ranks every model, and is drawn in this pass only where the
-        # interpolated factor of the deposit models together is (or is not) weak.
+        # interpolated support ratio of the deposit models together is (or is not) weak.
         def chosen(drawn):
             weights = drawn[:-1]
             first = np.argmax(np.where(np.isfinite(weights), weights, -np.inf), axis=0)
@@ -738,7 +740,7 @@ def _leading_deposit_sheet(context):
             "under the licence's priors there, barren ground left out. It names the relatively "
             "most plausible deposit model, not that the ground is mineralised: read it with the "
             "map of the deposit models together against barren ground and the coverage.",
-            "Drawn faint where the Bayes factor of the deposit models together against barren "
+            "Drawn faint where the support ratio of the deposit models together against barren "
             f"ground is below {factor_text(WEAK_BELOW)} ({_weak_words()}): there the evidence "
             "barely favours, or does not favour, the deposit models taken together, each "
             "weighted by its prior, over barren ground. One deposit model alone may still stand "
@@ -765,11 +767,11 @@ def _separation_sheet(context):
     single = int(((values.leading_deposit >= 0) & (values.second_deposit < 0)).sum())
     _barren, _deposits, same = _deposit_priors(compiled)
     priors = (
-        "The licence gives its deposit models one prior, so the ratio is the Bayes factor "
+        "The licence gives its deposit models one prior, so the ratio is the support ratio "
         "between the two, the evidence's alone."
         if same
-        else "The licence's priors differ among its deposit models, so the ratio is the Bayes "
-        "factor between the two times the ratio of their priors."
+        else "The licence's priors differ among its deposit models, so the ratio is the support "
+        "ratio between the two times the ratio of their priors."
     )
     return _surface_sheet(
         context,
@@ -824,7 +826,7 @@ def _methods(context) -> list[str]:
         f"the systems from the same pixels, the IP and resistivity where {electrical}) share "
         "one weight, and each observation's likelihood is raised to "
         "its share times its support and its reliability; the groups are treated as "
-        "independent given the model. A model's map is its Bayes factor against the others "
+        "independent given the model. A model's map is its support ratio against the others "
         "together (each by its prior) and against barren ground, with its relative weight "
         "under the licence's priors.",
         *_deposit_methods(context),
@@ -846,7 +848,7 @@ def _methods(context) -> list[str]:
         "weights taken over the centres that hold a value, never into a cell nothing observes; "
         "the model ranked first is the model whose interpolated relative weight is the largest, "
         "the deposit model ranked first likewise among the deposit models, faint where the "
-        "interpolated factor of the deposit models together against barren ground is below "
+        "interpolated support ratio of the deposit models together against barren ground is below "
         f"{factor_text(WEAK_BELOW)}, "
         "and the coverage the interpolated count of families rounded. Nothing is contoured. The "
         "rasters keep the cells, the values every number is read from.",
@@ -863,28 +865,28 @@ def _deposit_methods(context) -> list[str]:
     scored = [labels[model]["label"] for model in values.models if model != compiled.barren]
     others = "; ".join(context["not_scored"][key] for key in context["not_scored"])
     return [
-        "The deposit models together against barren ground: log10 of the Bayes factor of the "
+        "The deposit models together against barren ground: log10 of the support ratio of the "
         "window's evidence under the licence's deposit models, each weighted by its share of "
-        "their priors, against barren ground, which is barren ground's factor against the "
-        "other models turned over. It is a Bayes factor rather than the odds under the priors "
+        "their priors, against barren ground, which is barren ground's support ratio against the "
+        "other models turned over. It is a support ratio rather than the odds under the priors "
         "(the deposit models' relative weights over barren ground's), so the prior odds "
         f"({deposits:.2f} to {barren:.2f}) do not enter it and it reads on the scale of each "
-        "model's own map; the odds under the priors are the factor times those prior odds.",
+        "model's own map; the odds under the priors are the ratio times those prior odds.",
         "The deposit model ranked first, barren ground left out: the deposit model of the "
         "largest relative weight under the licence's priors, ties to the model listed first. It "
         "names the relatively most plausible deposit model, never that a cell is mineralised, "
         "and is read with the map of the deposit models together against barren ground and the "
-        "coverage. It is drawn faint where that factor is below "
+        "coverage. It is drawn faint where that ratio is below "
         f"{factor_text(WEAK_BELOW)} ({_weak_words()}).",
         "How far the leading deposit model stands above the second: log10 of its relative "
         "weight over the second's, 0 where they weigh the same; a small value says the evidence "
         "does not separate them. "
         + (
-            "The licence gives its deposit models one prior, so it is the Bayes factor between "
+            "The licence gives its deposit models one prior, so it is the support ratio between "
             "the two."
             if same
-            else "The licence's priors differ among its deposit models, so it is the Bayes "
-            "factor between the two times the ratio of their priors."
+            else "The licence's priors differ among its deposit models, so it is the support "
+            "ratio between the two times the ratio of their priors."
         ),
         f"Deposit models scored for this licence: {'; '.join(scored)}; and barren ground, "
         f"{labels[compiled.barren]['label']}. "
@@ -1113,8 +1115,8 @@ def _deposit_facts(values, compiled, records: Mapping[str, Any]) -> dict[str, An
         **records,
         "definitions": {
             "deposit_models_against_barren": (
-                "log10 Bayes factor of the deposit models together, each weighted by its share "
-                "of their priors, against barren ground; barren ground's factor against the "
+                "log10 support ratio of the deposit models together, each weighted by its share "
+                "of their priors, against barren ground; barren ground's support ratio against the "
                 "others turned over; the prior odds are left out"
             ),
             "leading_deposit_model": (
@@ -1137,7 +1139,8 @@ def _deposit_facts(values, compiled, records: Mapping[str, Any]) -> dict[str, An
         "weak_basis": (
             "Kass and Raftery (1995, section 3.2): a Bayes factor below 3 is not worth more than "
             "a bare mention; the lowest band of deposit_bands.EVIDENCE_BANDS, by which the 3-D "
-            "view glows its bodies"
+            "view glows its bodies, used as a convention on the weighted support ratio, which "
+            "is not a Bayes factor"
         ),
         "cells_observed": int(seen.sum()),
         "cells_above_1": int((together[seen] > 0).sum()),

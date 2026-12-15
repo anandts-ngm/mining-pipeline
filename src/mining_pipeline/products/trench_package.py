@@ -268,7 +268,7 @@ def field_tables(S: PackageScene, field: FieldReading) -> dict[str, tuple[pd.Dat
                 "order": k,
                 "model": model["model"],
                 "label": model["label"],
-                "bayes_factor_vs_barren": model["bayes_factor"],
+                "support_ratio_vs_barren": model["support_ratio"],
                 "minerals": "; ".join(model["minerals"]),
                 "alteration": "; ".join(model["alteration"]),
                 "elements": model["elements"],
@@ -277,7 +277,7 @@ def field_tables(S: PackageScene, field: FieldReading) -> dict[str, tuple[pd.Dat
             for name, models in field.models.items()
             for k, model in enumerate(models, start=1)
         ],
-        columns=["trench", "order", "model", "label", "bayes_factor_vs_barren", "minerals",
+        columns=["trench", "order", "model", "label", "support_ratio_vs_barren", "minerals",
                  "alteration", "elements", "setting"],
     )  # fmt: skip
     return {

@@ -44,7 +44,7 @@ from mining_pipeline.core.interpretation.target_model import target_regions
 from tests.helpers import deposit_runs
 from tests.test_hole_tiers import GRID, GROUND, SPEC, _model, _terrain
 
-#: Levels whose leading deposit model (Cu skarn under these priors) scores a Bayes factor against
+#: Levels whose leading deposit model (Cu skarn under these priors) scores a weighted support ratio against
 #: barren ground of 15 (bright), 7.1 (faint), 2.5 (below the glow), and barren ground first.
 BRIGHT = {
     "host_rock": ["carbonate"],
@@ -177,13 +177,13 @@ def test_the_glowing_bodies_of_the_area_get_holes_brightest_first(explored):
     record, folder = explored
     programme = pd.read_csv(folder / "Drill_Programme.csv")
     bodies = programme[programme.tier == DEPOSIT_BODY]
-    # IP3D-01 (Bayes factor 15) before IP3D-02 and IP3D-04 (7.1), each through its own body,
+    # IP3D-01 (support ratio 15) before IP3D-02 and IP3D-04 (7.1), each through its own body,
     # named by the ground it is aimed at; IP3D-04 lies beyond the declared 400 m and keeps its
     # hole flagged (test_a_body_beyond_the_holes_limits_keeps_its_hole_flagged).
     assert bodies.body_id.tolist() == ["IP3D-01", "IP3D-02", "IP3D-04"]
     assert bodies.drill_hole_id.tolist() == ["TT-DB01", "TT-DB02", "TT-DB03"]
     assert bodies.region_id.tolist() == ["DB01", "DB02", "DB03"]
-    assert bodies.body_bayes_factor.iloc[0] > bodies.body_bayes_factor.iloc[1] >= 3.0
+    assert bodies.body_support_ratio.iloc[0] > bodies.body_support_ratio.iloc[1] >= 3.0
     assert bodies.body_band.tolist() == ["positive"] * 3
     assert bodies.body_flag.isna().all()
     assert set(bodies.body_area) == {"North"} and set(bodies.body_model) == {"cu_au_skarn"}
@@ -308,7 +308,7 @@ def test_a_deposit_body_hole_is_never_called_a_target_hole(explored):
     assert "no best exploration hole beside them" in record["why"]
     assert "DEPOSIT-BODY HOLES, EACH TESTING A DEPOSIT-HYPOTHESIS BODY" in record["why"]
     assert "TT-DB01 through IP3D-01 (" in record["why"]
-    assert ", Bayes factor 15, positive)" in record["why"]
+    assert ", support ratio 15, positive)" in record["why"]
     summary = json.loads((folder / "Designs_Summary.json").read_text(encoding="utf-8"))
     assert summary["target_holes"] == 0 and summary["programme_holes"] == 3
     assert summary["hole_tiers"]["deposit_bodies"]["hypotheses_run"]
@@ -415,7 +415,7 @@ def test_a_body_reachable_only_from_outside_the_licence_gets_no_hole_and_says_wh
     assert "run1 IP3D-02" in record["deposit_bodies"]["not_drilled"]
 
 
-#: Priors under which barren ground outranks Cu skarn in every faint body (Bayes factor 7.1,
+#: Priors under which barren ground outranks Cu skarn in every faint body (support ratio 7.1,
 #: posterior odds 7.1 x 0.1 / 0.8 < 1) but not in the bright one (15 x 0.1 / 0.8 > 1): the
 #: factors, and so the glow, are those of the other fixtures.
 BARREN_PRIORS = {"porphyry_cu_mo": 0.1, "cu_au_skarn": 0.1, "barren_lithology": 0.8}
@@ -462,7 +462,7 @@ def test_a_glowing_body_barren_ground_leads_is_drilled_after_the_others_and_flag
     assert bodies_record["barren_first_holes"] == ["TT-DB02", "TT-DB03"]
     # Its note names the body by the flag in place of its band.
     assert "TT-DB02 through IP3D-02 (" in record["why"]
-    assert f", Bayes factor 7.1, {BARREN_FIRST_HOLE})" in record["why"]
+    assert f", support ratio 7.1, {BARREN_FIRST_HOLE})" in record["why"]
     assert "2 of them run through bodies whose run still ranks barren ground first" in record["why"]
     # The first group's hole is the hole it would be without the second: the same design as the
     # bright body's hole where every faint body ranks a deposit model first.
@@ -619,7 +619,7 @@ def test_the_view_and_the_calculation_read_one_glow_rule():
         "strong",
         "very strong",
     ]
-    # A hole aims at every body the view glows, by its factor alone, whatever its run ranks
+    # A hole aims at every body the view glows, by its ratio alone, whatever its run ranks
     # first (the owner's decision of 8 December 2026).
     assert _body("e", 58.0, "barren").aimed and _body("c", 3.0, "positive").aimed
     assert not _body("b", 2.0, "weak").aimed and not _body("f", 2.0, "barren").aimed
@@ -635,7 +635,7 @@ def test_the_view_and_the_calculation_read_one_glow_rule():
         ]
     )
     # A glowing body barren ground leads comes after every body whose run ranks a deposit model
-    # first, however strong its factor; a body that does not glow comes last.
+    # first, however strong its ratio; a body that does not glow comes last.
     assert [body.target for body in ordered] == ["c", "d", "a", "e", "g", "b"]
     assert ordered[3].aimed and ordered[3].barren_first and not ordered[0].barren_first
 
@@ -688,10 +688,10 @@ def test_a_glowing_body_barren_ground_leads_is_aimed_at_and_flagged_as_such():
     assert faint.record()["aimed_at"] is False and faint.record()[BODY_FLAG] is None
     assert body_flag(_body("c", 47.0, "strong")) is None
     # A hole's pages name its body by the flag in place of its band.
-    row = {"body_id": "e", "body_model_label": "m", "body_bayes_factor": 9.5, "body_band": "barren",
+    row = {"body_id": "e", "body_model_label": "m", "body_support_ratio": 9.5, "body_band": "barren",
            BODY_FLAG: BARREN_FIRST_HOLE}  # fmt: skip
-    assert body_evidence(row) == f"e (m, Bayes factor 9.5, {BARREN_FIRST_HOLE})"
-    assert body_evidence({**row, BODY_FLAG: None}) == "e (m, Bayes factor 9.5, barren)"
+    assert body_evidence(row) == f"e (m, support ratio 9.5, {BARREN_FIRST_HOLE})"
+    assert body_evidence({**row, BODY_FLAG: None}) == "e (m, support ratio 9.5, barren)"
     note = _why("run1", "North", [faint, _body("b", 2.0, "weak")], pd.DataFrame(), [])
     assert note.startswith("No deposit-body hole: no body of run1 in North glows in the 3-D view")
     assert "listed, not drilled" not in note

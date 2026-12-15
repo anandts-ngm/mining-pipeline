@@ -33,13 +33,13 @@ The hole's levels are scored by the catalogue (``evidence_contract.score``) and 
 prediction: the licence's priors, and where a deposit-hypotheses run is given, the relative
 weights (its posterior) of the area holding the collar and of every body the trace crosses,
 through the body's own cells where the run wrote them (``crossings.body_crossings``). The
-hole's own evidence is reported as each model's Bayes factor against barren ground and its
+hole's own evidence is reported as each model's weighted support ratio against barren ground and its
 relative weight under the licence's priors, never as a probability of discovery. For each
 prediction a kind of evidence *agrees* where the level it makes most likely is one the hole
 shows, and is a *miss* where the levels the hole shows had less than the declared probability
 under it (the prediction's weights times the drafted likelihoods), both as predicted and after
 the hole's other evidence updates it. The predicted deposit type is *against* the hole where
-another model explains the hole's evidence at least the declared ratio better (a Bayes factor
+another model explains the hole's evidence at least the declared ratio better (a support ratio
 between the two). Few drilled intervals are mineralised, so the check mostly catches gross
 misses.
 
@@ -83,8 +83,8 @@ from mining_pipeline.core.interpretation.evidence_contract import (
     HOLE_PRESENT,
     HOLE_UNSEEN,
     Observation,
-    bayes_factors,
     score,
+    support_ratios,
 )
 
 __all__ = [
@@ -115,17 +115,17 @@ REFERENCE_COLUMNS = (
     "label",
     "log_likelihood",
     "uniform_log_likelihood",
-    "log_bayes_factor_vs_uniform",
+    "log_support_ratio_vs_uniform",
     "below_uniform",
     "null_log_likelihood",
-    "log_bayes_factor_vs_null",
+    "log_support_ratio_vs_null",
     "below_null",
     "cumulative_log_likelihood",
     "cumulative_uniform_log_likelihood",
-    "cumulative_log_bayes_factor_vs_uniform",
+    "cumulative_log_support_ratio_vs_uniform",
     "cumulative_below_uniform",
     "cumulative_null_log_likelihood",
-    "cumulative_log_bayes_factor_vs_null",
+    "cumulative_log_support_ratio_vs_null",
     "cumulative_below_null",
 )
 
@@ -592,7 +592,7 @@ def compare(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The hole's evidence against one prediction (a relative weight per model: the licence's
     priors, or a deposit-hypotheses run's posterior): the deposit-type verdict, the hole's own
-    relative weights under the licence's priors and Bayes factors against barren ground, and
+    relative weights under the licence's priors and weighted support ratios against barren ground, and
     each observed kind's verdict."""
 
     model = compiled.model
@@ -617,12 +617,12 @@ def compare(
     else:
         type_verdict = "against" if ratio >= against else "weakly against"
     hole_top = max(weight, key=weight.__getitem__)
-    factors = bayes_factors(licence["log_likelihood"], compiled.barren)
+    factors = support_ratios(licence["log_likelihood"], compiled.barren)
     summary = {
         "predicted_top": top,
         "predicted_weight": prior[top],
         "hole_top": hole_top,
-        "hole_top_bayes_factor": factors[hole_top],
+        "hole_top_support_ratio": factors[hole_top],
         "best_alternative": best_other,
         "alternative_ratio": ratio,
         "type_verdict": type_verdict,
@@ -630,7 +630,7 @@ def compare(
         "updated_weight_of_predicted": updated["probabilities"][top],
         "observed_kinds": len(observed),
         "hole_weights": licence["probabilities"],
-        "hole_bayes_factors": factors,
+        "hole_support_ratios": factors,
         "updated_weights": updated["probabilities"],
     }
     rows = []
@@ -751,12 +751,12 @@ def reference_check(evidence: Sequence[HoleEvidence], compiled: CompiledHypothes
     """Each catalogue model's log-likelihood (nats) of each hole's observations against a uniform
     reference's and the null's, per hole and summed over the holes in the order given.
 
-    The models' log-likelihoods are those ``compare`` reads the hole's Bayes factors from: the
+    The models' log-likelihoods are those ``compare`` reads the hole's support ratios from: the
     same observed kinds, each raised to its weight (``evidence_contract.weights``),
     the priors left out. Both references score an observation the way a model's row does: one
     that allows several levels (a hole that rules out direct magnetics allows ``halo``,
     ``adjacent`` and ``absent``) by the sum of the probabilities of the levels it allows, raised
-    to the observation's weight. So every log Bayes factor against a reference is a
+    to the observation's weight. So every log support ratio against a reference is a
     difference of commensurable sums, and an observation allowing every level scores one under
     every model and both references, and tests nothing.
 
@@ -783,7 +783,7 @@ def reference_check(evidence: Sequence[HoleEvidence], compiled: CompiledHypothes
     showed is worth one hole is a judgement. The null learns from every other hole, before or
     after this one in the order, so the order only decides when a sum first falls below it.
 
-    A model is ``below_uniform`` (``below_null``) on a hole where its log Bayes factor against
+    A model is ``below_uniform`` (``below_null``) on a hole where its log support ratio against
     that reference is negative, and ``cumulative_below_uniform`` (``cumulative_below_null``)
     where the sum over the holes up to and including that one is. A model still below the null
     after the last hole explains the holes worse than their histograms do and is falsified in
@@ -832,10 +832,10 @@ def reference_check(evidence: Sequence[HoleEvidence], compiled: CompiledHypothes
                 cumulative = totals[key] - reference_totals[name]
                 row |= {
                     f"{name}_log_likelihood": reference[name],
-                    f"log_bayes_factor_vs_{name}": factor,
+                    f"log_support_ratio_vs_{name}": factor,
                     f"below_{name}": factor < 0.0,
                     f"cumulative_{name}_log_likelihood": reference_totals[name],
-                    f"cumulative_log_bayes_factor_vs_{name}": cumulative,
+                    f"cumulative_log_support_ratio_vs_{name}": cumulative,
                     f"cumulative_below_{name}": cumulative < 0.0,
                 }
             rows.append(row)

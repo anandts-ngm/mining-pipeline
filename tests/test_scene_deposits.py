@@ -90,7 +90,7 @@ def test_the_view_draws_every_ranked_body_shown_in_its_quantitys_colour(tmp_path
     """Each body the run ranked is drawn from the view's own model, with its rank in its area, the
     run's ranking of the deposit models and its source, and every one opens shown, in the colour
     of the quantity it was found in (the owner's choice of 7 December 2026): the chargeable body
-    yellow with positive evidence (a Bayes factor of 4.2), its leading model the porphyry, the
+    yellow with positive evidence (a support ratio of 4.2), its leading model the porphyry, the
     magnetic body, which the run ranks barren ground first for, red,
     its leading model the skarn, each model's colour recorded for the body's label; the view
     records the opening and glow rules, the ranks, each body's bands and fill, the bodies barren
@@ -417,9 +417,9 @@ def test_a_run_whose_model_files_cannot_be_read_is_recorded_and_any_other_error_
 
 def test_bodies_are_ranked_in_their_areas_and_banded_by_their_evidence():
     """Bodies are ranked within the area the run assigned them to, the bodies of no area among
-    themselves, by their leading deposit model's Bayes factor against barren ground, equal
-    factors sharing a rank. Each glows by the band its factor falls in on the scale of Kass and
-    Raftery (1995): below 3 none, 3 to 20 positive, 20 to 150 strong, 150 and more very strong, a
+    themselves, by their leading deposit model's weighted support ratio against barren ground, equal
+    ratios sharing a rank. Each glows by the band its ratio falls in, Kass and Raftery's (1995)
+    categories for a Bayes factor used as a convention: below 3 none, 3 to 20 positive, 20 to 150 strong, 150 and more very strong, a
     factor at a bound up to rounding in the band above it; a body the run ranks barren ground
     first for is barren, however strong its leading deposit model."""
 
@@ -439,7 +439,7 @@ def test_bodies_are_ranked_in_their_areas_and_banded_by_their_evidence():
             ("n1", None, "vein", 26.0),
             ("n2", np.nan, "barren", np.nan),
         ],
-        columns=["target", "area", "top_model", "leading_bayes_factor"],
+        columns=["target", "area", "top_model", "leading_support_ratio"],
     )
     ranked = ranked_bodies(frame)
     assert {key: ranked[key]["rank"] for key in ranked} == {
@@ -458,7 +458,7 @@ def test_bodies_are_ranked_in_their_areas_and_banded_by_their_evidence():
 
 
 def test_no_opening_threshold_is_declared_or_taken(tmp_path):
-    """Every body opens shown, so the view has no opening Bayes factor: the processing standard
+    """Every body opens shown, so the view has no opening support ratio: the processing standard
     declares none, and a view that declares one is refused."""
 
     from mining_pipeline.core.processing_standard import read_specification
@@ -743,7 +743,7 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     2026). A piece of a shell says first that it is a model shell, not an anomaly body, and the
     piece a body was cut from names it by a link to its details, and the pointer's card over the
     piece names it too. Each is labelled by its rank, its leading
-    model's short name, and that model's Bayes factor against barren ground with its band of
+    model's short name, and that model's weighted support ratio against barren ground with its band of
     evidence (the full name, the weights and barren ground first on its label's hover), in one
     style whatever its run ranks first and whether it glows or not (the owner's decision of 4
     December 2026; the consistency audit of 7 December 2026, F02), and written always where it
@@ -754,7 +754,7 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     Nothing in the tree, the
     labels or the legend is faint. The legend names the deposit types shown, the glow's bands and
     the bodies barren ground leads; a body's details give its rank, its band of evidence, how it
-    is drawn and why, the run's ranking with Bayes factors and weights, and the model it was drawn
+    is drawn and why, the run's ranking with support ratios and weights, and the model it was drawn
     from."""
 
     from tests.helpers.browser import before_first_draw, browser_result, require_browser
@@ -810,22 +810,22 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     assert result["namedHover"] == result["namedOpen"] == ["#1", "#2"], result
     assert result["namedAway"] == result["namedClosed"] == ["#1"], result
     assert result["linkApplied"] == [False, False, ["#1"]], result
-    # With the switch on both are named alike, each by its leading deposit model's Bayes factor
+    # With the switch on both are named alike, each by its leading deposit model's support ratio
     # and band; the barren-first one's hover says barren ground is first, with its weight, and
     # what its model and band mean (tests/test_scene_glossary.py). The checks below run with it on.
     labels = sorted(result["labelsAll"])
     text, hover, kind = labels[0]
     assert [text, hover.split("\n")[0], kind] == [
-        "#1 Porphyry Cu-Mo · BF 5.4 (positive)", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"
+        "#1 Porphyry Cu-Mo · SR 5.4 (positive)", "#1 IP3D-01 · Porphyry Cu-Mo(-Au) stockwork · weight 0.68", "deposit"
     ], labels  # fmt: skip
     barren, hover, kind = labels[1]
-    assert re.fullmatch(r"#2 Cu skarn · BF [\d.]+ \(weak\)", barren) and kind == "deposit", labels
+    assert re.fullmatch(r"#2 Cu skarn · SR [\d.]+ \(weak\)", barren) and kind == "deposit", labels
     assert hover.startswith("#2 magnetic body 01 of the B01 ground survey · Cu(-Au-Mo) skarn")
     assert re.search(r" · barren ground first, weight 0\.\d\d$", hover.split("\n")[0]), labels
     # Given a glow, the barren-first body is named in the same style, its band in its label.
     glowing = sorted(result["barrenGlowing"])
     assert [kind for _, kind in glowing] == ["deposit", "deposit"]
-    assert re.fullmatch(r"#2 Cu skarn · BF [\d.]+ \(positive\)", glowing[1][0]), glowing
+    assert re.fullmatch(r"#2 Cu skarn · SR [\d.]+ \(positive\)", glowing[1][0]), glowing
     # Every body's name is written always, the barren-first body's whether it glows or not; where
     # the names crowd, each finds a clear row with a line back (tests/test_scene_labels.py).
     assert result["crowd"] == [["#1", True], ["#2", True]]
@@ -846,7 +846,7 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
         "Porphyry Cu-Mo(-Au) stockwork (1)",
         "Cu(-Au-Mo) skarn (1)",
         "Evidence (white glow)",
-        "positive, a Bayes factor of 3 to 20: faint glow (1)",
+        "positive, a support ratio of 3 to 20: faint glow (1)",
         "below 3: no glow (1)",
         "Barren ground ranked first, drawn as the rest: 1,",
         "the shells of their inversions open hidden",
@@ -862,10 +862,10 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     for words in (
         "Deposit-hypothesis body",
         "1 of 2 in its area",
-        "Bayes factor against barren ground",
+        "weighted support ratio against barren ground",
         "5.4",
         "0.68",
-        "positive, a Bayes factor of 3 to 20: faint glow",
+        "positive, a support ratio of 3 to 20: faint glow",
         "Solid, as every deposit body is.",
         "otherwise in the colour of what was measured, Chargeability.",
         "reference (1)",

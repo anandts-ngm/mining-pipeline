@@ -419,7 +419,7 @@ def deposit_maps_run(
 ) -> Path:
     """A deposit-maps run over ``bounds`` (west, south, east, north) as the operation records it
     (``Deposit_Maps.json``, its rasters under ``package/rasters``): each of ``models``' log10
-    Bayes factors against the others and against barren ground and its relative weight, barren
+    support ratios against the others and against barren ground and its relative weight, barren
     ground's weight, the model ranked first and the families observing each cell. The grid's
     northern row is outside the licence: no value, no class."""
 
@@ -446,7 +446,7 @@ def deposit_maps_run(
 
     ramp = np.linspace(-3.0, 3.0, width)[None, :].repeat(height, axis=0)
     ramp[0] = np.nan
-    factor = color_ramps.quantity_style("log10_bayes_factor", unit="log10", signed=True)
+    factor = color_ramps.quantity_style("log10_support_ratio", unit="log10", signed=True)
     styles = {
         "against_others": (factor, (-2.0, 2.0)),
         "against_barren": (factor, (-2.0, 2.0)),

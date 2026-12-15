@@ -34,7 +34,7 @@ FILES = ("body_lineage.csv", "body_lineage.json", "body_lineage.md")
 SIDES = (lineage.BEFORE, lineage.AFTER)
 DIMENSIONS_BASIS = (
     "each body's depths below ground, long-axis bearing, area, rank among its area's bodies, "
-    "leading deposit model and its Bayes factor against barren ground are those its run sealed "
+    "leading deposit model and its weighted support ratio against barren ground are those its run sealed "
     "in tables/body_dimensions.csv (HypothesesRun.dimensions); the bearing change is the turn "
     "between the two bearings taken as lines, 0 to 90 degrees"
 )
@@ -144,11 +144,11 @@ def _leading(row: dict[str, Any], side: str) -> str:
     if row[side] is None:
         return "–"
     model = row[f"{side}_leading_deposit_model"]
-    factor = _number(row[f"{side}_leading_bayes_factor"], 2)
+    factor = _number(row[f"{side}_leading_support_ratio"], 2)
     rank = row[f"{side}_area_rank"]
     ranked = row[f"{side}_area_ranked"]
     place = f"rank {rank} of {ranked}" if rank is not None else "unranked"
-    return f"{model or 'none'} (BF {factor}, {place})"
+    return f"{model or 'none'} (SR {factor}, {place})"
 
 
 def _markdown(record: dict[str, Any]) -> str:

@@ -189,7 +189,7 @@ assert.deepEqual(whole.rows.map(r=>r[0]),['Type','Threshold','Volume','Top depth
 assert.deepEqual(SceneInspection.bodyDetails(body,32649,null,7).rows,whole.rows);
 // A deposit body leads with the same rows, and one of a page written before 2 December 2026,
 // which records no plan dimensions, with its depth and volume.
-const lead={rank:1,model:'greisen',label:'Greisen Sn-W',barren:false,bayes_factor_vs_barren:17.86,factor_text:'18',relative_weight:0.38};
+const lead={rank:1,model:'greisen',label:'Greisen Sn-W',barren:false,support_ratio_vs_barren:17.86,factor_text:'18',relative_weight:0.38};
 const deposit={run:'r',target:'r IP3D-03',body:'IP3D-03',area:'BT-1',rank:2,ranked:20,method:'electrical',model:'m',level:12,unit:'mV/V',
  level_basis:'P90',cells:76,cell_m:25,volume_m3:1187500,depth_from_m:0,depth_to_m:76.6,vertical_extent_m:75,mean_vertical_thickness_m:46.3,
  plan_length_m:245.4,plan_width_m:166.4,long_axis_bearing_deg:160.7,leading:lead,top:lead,barren_weight:0.29,models:[lead],evidence:'positive',glow:'positive',barren_first:false};

@@ -1333,8 +1333,8 @@ def test_barren_grounds_map_rows_are_the_governing_maps_own_shares_inside_the_li
     # Ground of the licence's commonest rock says little: the epithermal model's volcanic host
     # (0.6) against barren ground's 0.2 in the catalogue, against nearly all of it here.
     volcanic = {"host_rock": evidence_contract.Observation(("volcanic",), "test")}
-    before = evidence_contract.score(compiled, volcanic)["bayes_factors"]["epithermal_ag_au"]
-    after = evidence_contract.score(local, volcanic)["bayes_factors"]["epithermal_ag_au"]
+    before = evidence_contract.score(compiled, volcanic)["support_ratios"]["epithermal_ag_au"]
+    after = evidence_contract.score(local, volcanic)["support_ratios"]["epithermal_ag_au"]
     assert before == pytest.approx(0.6 / generic["volcanic"])
     assert after == pytest.approx(0.6 / row["volcanic"]) and after < 1.0
 
@@ -2043,7 +2043,7 @@ def test_a_body_is_not_credited_with_the_property_it_was_drawn_for(tmp_path):
     assert found["magnetic"].levels == found["magnetic"].given == ("direct",)
     scored = evidence_contract.score(compiled, {"magnetic": found["magnetic"]})
     assert set(scored["contributions"]["magnetic"]["likelihood"].values()) == {1.0}
-    assert scored["bayes_factors"] == pytest.approx(dict.fromkeys(compiled.model.keys, 1.0))
+    assert scored["support_ratios"] == pytest.approx(dict.fromkeys(compiled.model.keys, 1.0))
     assert scored["probabilities"] == pytest.approx(compiled.model.priors)
     # Read otherwise by the evidence's own threshold, the kind it was drawn for is left out.
     halo = evidence.given_selection(

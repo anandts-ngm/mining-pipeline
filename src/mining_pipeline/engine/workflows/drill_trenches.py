@@ -376,8 +376,8 @@ def _note(programme: pd.DataFrame, records: list[dict], search, access=None, rea
             else ", no cost declared"
         )
         body = (
-            f" (body {row.body_id}, {row.body_model_label}, Bayes factor "
-            f"{row.body_bayes_factor:.3g} against barren ground; NOT A TARGET; it exposes "
+            f" (body {row.body_id}, {row.body_model_label}, support ratio "
+            f"{row.body_support_ratio:.3g} against barren ground; NOT A TARGET; it exposes "
             f"{row.body_m:.0f} m across the body)"
             if row.ground_kind == "deposit body"
             else ""

@@ -59,6 +59,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.renamed_keys import read_table
 from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.drilling.body_holes import BODY_FLAG
 from mining_pipeline.core.drilling.collar_sites import SITE_FLAG, flagged
@@ -142,7 +143,7 @@ def candidates(drill: Path) -> pd.DataFrame:
 
     def read(name: str) -> pd.DataFrame:
         path = folder / name
-        return pd.read_csv(path, dtype={"design_id": str}) if path.is_file() else pd.DataFrame()
+        return read_table(path, dtype={"design_id": str}) if path.is_file() else pd.DataFrame()
 
     programme, options, declared = (
         read("Drill_Programme.csv"),

@@ -223,7 +223,7 @@ def _bodies(ax, log: StripLog) -> str:
                       ec="black" if b["own"] else colour, lw=0.6, alpha=1.0 if b["own"] else 0.55)
         )  # fmt: skip
         word = f"{b['id']}: {b['model_label']}"
-        factor = float(b["bayes_factor"]) if b["bayes_factor"] is not None else math.nan
+        factor = float(b["support_ratio"]) if b["support_ratio"] is not None else math.nan
         if math.isfinite(factor):
             word += f", {factor_text(factor)} times likelier than barren ground"
         if word not in keys:

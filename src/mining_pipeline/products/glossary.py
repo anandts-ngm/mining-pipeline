@@ -218,7 +218,7 @@ class Glossary:
         each place the leftmost alias wins, and of those starting there the longest, so "best
         exploration hole" is one term and not "exploration hole" inside it.
 
-        An alias written without a lower-case letter (an abbreviation: BF, DOI, ӨТ) matches only
+        An alias written without a lower-case letter (an abbreviation: SR, DOI, ӨТ) matches only
         as written; any other matches in any case. Every alias starts at the start of a word. An
         English alias, and an abbreviation, ends at the end of one; a Mongolian alias may run on
         into the suffixes Mongolian adds to a word (``судалгааны гүн`` in

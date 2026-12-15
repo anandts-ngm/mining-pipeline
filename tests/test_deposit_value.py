@@ -1125,13 +1125,13 @@ def test_every_area_and_body_of_the_run_is_valued_and_ranked(tmp_path):
     assert "priors.barren.minimum" in facts["existence"]["barren_floor"]
     assert "existence.densities.porphyry_cu_mo.low" in set(inputs["input"])
     assert result["status"] == facts["status"]
-    # The types read as relative weights and Bayes factors against barren ground, as the
+    # The types read as relative weights and weighted support ratios against barren ground, as the
     # deposit-hypotheses run presents them, and P(economic) says what it is computed over.
-    assert {"top_weight", "top_bayes_factor", "weight_not_valued"} <= set(areas.columns)
+    assert {"top_weight", "top_support_ratio", "weight_not_valued"} <= set(areas.columns)
     assert not any("posterior" in column for column in (*areas.columns, *kinds.columns))
-    assert {"relative_weight", "bayes_factor_vs_barren"} <= set(kinds.columns)
+    assert {"relative_weight", "support_ratio_vs_barren"} <= set(kinds.columns)
     barren = kinds[kinds.type == "barren_lithology"]
-    assert set(barren["bayes_factor_vs_barren"]) == {1.0}
+    assert set(barren["support_ratio_vs_barren"]) == {1.0}
     assert "computed over the relative weights" in summary
     assert "computed over those relative weights" in facts["qualification"]
 
@@ -1172,7 +1172,7 @@ def test_ground_with_no_evidence_keeps_its_priors_and_is_not_a_go(tmp_path):
     kinds = kinds[kinds.target == "Untested"]
     # Nothing was observed, so no model explains the ground better than barren rock and the
     # relative weights are the licence's priors.
-    assert (kinds["bayes_factor_vs_barren"] == 1.0).all()
+    assert (kinds["support_ratio_vs_barren"] == 1.0).all()
     assert dict(zip(kinds["type"], kinds["relative_weight"], strict=True)) == pytest.approx(PRIORS)
     areas = pd.read_csv(tables / "area_values.csv").set_index("target")
     area = areas.loc["Untested"]

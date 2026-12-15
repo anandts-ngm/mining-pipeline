@@ -1,7 +1,7 @@
 """The deposit-hypothesis bodies glow (the owner's requests of 24 and 30 November 2026): every body
 shown when the page opens, each filled in the colour of the quantity it was found in (the owner's
 choice of 7 December 2026), its leading deposit model's colour on its label's dot, glowing in one
-white as strongly as that model's Bayes factor against barren ground, none below 3, and solid
+white as strongly as that model's weighted support ratio against barren ground, none below 3, and solid
 whether it glows or not when the page opens (the owner's request of 9 December 2026), drawn as the
 model cells it holds (the owner's decision of 9 December 2026); a body whose
 run ranks barren ground first is filled like the rest and glows by the same rule. Colour bodies by
@@ -28,7 +28,7 @@ from tests.helpers.browser import (
     run_product_script,
 )
 
-#: Each body's leading deposit model, its Bayes factor against barren ground, whether its run
+#: Each body's leading deposit model, its weighted support ratio against barren ground, whether its run
 #: ranks barren ground first and the kind of body, one beside the other under flat ground: magnetic
 #: bodies with very strong, strong, positive and weak evidence and a deposit model first; with
 #: positive and weak evidence and barren ground first; and a chargeable body intrusion-related
@@ -90,7 +90,7 @@ def _model(model: str, factor: float, barren: bool) -> dict:
         "label": "Intrusion-related gold (reduced)" if model == "intrusion_related_gold" else
         "Porphyry Cu-Mo(-Au) stockwork",
         "barren": False,
-        "bayes_factor_vs_barren": factor,
+        "support_ratio_vs_barren": factor,
         "factor_text": f"{factor:g}",
         "relative_weight": 0.2 if barren else 0.7,
     }  # fmt: skip
@@ -200,7 +200,7 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
     ring = np.array(result["ring"])
     very_strong, strong, positive, weak, barren_glowing, barren_matte, gold = ring.sum(axis=1)
     # The halo: brightest for very strong evidence, then strong, then positive; none below 3; a
-    # body barren ground leads glows by its factor alone, as much as one a deposit model leads,
+    # body barren ground leads glows by its ratio alone, as much as one a deposit model leads,
     # the one below 3 not at all.
     assert very_strong > strong > positive > 30, ring
     assert abs(weak) <= 6 and abs(barren_matte) <= 6, ring
@@ -267,8 +267,8 @@ def test_every_body_glows_one_white_by_its_evidence_in_its_quantitys_colour(tmp_
         "Porphyry Cu-Mo(-Au) stockwork (6)",
         "Intrusion-related gold (reduced) (1)",
         "Evidence (white glow)",
-        "very strong, a Bayes factor of 150 or more: brightest glow (2)",
-        "positive, a Bayes factor of 3 to 20: faint glow (2)",
+        "very strong, a support ratio of 150 or more: brightest glow (2)",
+        "positive, a support ratio of 3 to 20: faint glow (2)",
         "below 3: no glow (2)",
         "White glow, in three strengths: a deposit-hypothesis body's evidence",
         "Barren ground ranked first",

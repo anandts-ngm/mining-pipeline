@@ -70,9 +70,9 @@ DEPOSIT_METHOD = "deposit hypotheses"
 #: them (the owner's decisions of 4 December 2026).
 OPENING_RULE = (
     "Within each area a deposit-hypotheses run assigned bodies to (the bodies it assigned to no "
-    "area form one group of their own), the bodies are ranked by the Bayes factor against barren "
+    "area form one group of their own), the bodies are ranked by the weighted support ratio against barren "
     "ground of their leading deposit model, the model the run ranks highest other than barren "
-    "ground, highest first, equal factors sharing a rank. Every body is shown when the page "
+    "ground, highest first, equal ratios sharing a rank. Every body is shown when the page "
     "opens, and carries its label in the scene, its band of evidence in it."
 )
 #: How a body is drawn (the owner's requests of 24 and 30 November and 9 December 2026 and
@@ -80,7 +80,7 @@ OPENING_RULE = (
 #: (``color_ramps.DEPOSIT_MODEL_COLOURS``) on its label's dot, its details, the legend and the
 #: layer tree, and as its fill when the page opens; switched off, in the colour of the quantity of
 #: the model it was found in (``color_ramps.BODY_FILL_COLOURS``), so its hue says what was
-#: measured, as a shell's does; glowing white by the band of that model's Bayes factor alone
+#: measured, as a shell's does; glowing white by the band of that model's support ratio alone
 #: (``deposit_bands.glow_band``), so the glow says how strong the evidence is; solid whether it
 #: glows or not. The bands' bounds are filled in from ``deposit_bands`` (``band_bounds``), here
 #: and in ``DEPOSIT_NOTE``, so the words say what the code does.
@@ -90,9 +90,10 @@ GLOW_RULE = (
     "green), so its colour says what was measured, as a shell's does. Its leading deposit model, "
     "the model its run ranks highest other than barren ground, is named on its label after a dot "
     "in that model's colour; Colour bodies by deposit model, under Display and on when the page "
-    "opens, fills the bodies in their models' colours instead. It glows white as strongly as that model's Bayes factor "
+    "opens, fills the bodies in their models' colours instead. It glows white as strongly as that model's weighted support ratio "
     "against barren ground: no glow below {weak_below}, a faint glow from {positive_from} to "
-    "{strong_from} (positive evidence on the scale of Kass and Raftery, 1995), a bright glow from "
+    "{strong_from} (positive evidence in the categories Kass and Raftery, 1995, give for a Bayes "
+    "factor, a convention here since this ratio is not one), a bright glow from "
     "{strong_from} to {very_strong_from} (strong) and the brightest from {very_strong_from} (very "
     "strong). Every body is drawn solid, whether it glows or not. A body the run "
     "ranks barren ground first for "
@@ -124,14 +125,14 @@ DEPOSIT_NOTE = (
     "footprint and depths the run recorded, drawn as every body is: the surface where its "
     "model's value crosses the body's level between the cell centres, nothing smoothed, or its "
     "cells while Show bodies as blocks, under Display, is on. "
-    "Each is labelled with its rank in its area, its leading deposit model, that model's Bayes "
-    "factor against barren ground (BF) and the band of its evidence (very strong, strong, "
+    "Each is labelled with its rank in its area, its leading deposit model, that model's weighted support "
+    "ratio against barren ground (SR) and the band of its evidence (very strong, strong, "
     "positive or weak, the bands of the glow below), and where bodies of equal evidence share a "
     "rank and model, so that two labels would read the same, with its name too, as the list and "
     "its details name it; the models' weights, and whether its run ranks barren ground first "
     "with barren ground's weight, are in its details. In each area the bodies are ranked "
-    "by their leading deposit model's Bayes factor against barren ground, highest first, equal "
-    "factors sharing a rank; the bodies the run assigned to no area are ranked among themselves. "
+    "by their leading deposit model's weighted support ratio against barren ground, highest first, equal "
+    "ratios sharing a rank; the bodies the run assigned to no area are ranked among themselves. "
     "Every body is shown when the page opens, solid whether it glows or not. Its colour can say "
     "what was measured: each is "
     "filled in the colour of the quantity of the model it was found in, chargeability yellow and "
@@ -140,20 +141,20 @@ DEPOSIT_NOTE = (
     "deposit model's colour, which the legend and the layer tree give too; Colour bodies by "
     "deposit model, under Display, fills the bodies in their models' colours instead, and is on "
     "when the page opens. Its white glow says how strong the evidence is, "
-    "by that model's Bayes factor against barren ground: no glow below {weak_below}, a faint glow "
-    "from {positive_from} to {strong_from} (positive evidence on the scale of Kass and Raftery, "
-    "1995), a bright glow from {strong_from} to {very_strong_from} (strong) and the brightest from "
+    "by that model's weighted support ratio against barren ground: no glow below {weak_below}, a faint glow "
+    "from {positive_from} to {strong_from} (positive evidence in the categories Kass and Raftery, "
+    "1995, give for a Bayes factor, a convention here since this ratio is not one), a bright glow from {strong_from} to {very_strong_from} (strong) and the brightest from "
     "{very_strong_from} (very strong). A body the run ranks barren ground first "
     "for, barren ground likelier than every deposit model, is drawn as the rest are and glows "
     "by the same rule; its details say barren ground is first. Every body shown is labelled, "
-    "whatever its Bayes factor, and with Label every anomaly body, under Display, off, one too "
+    "whatever its support ratio, and with Label every anomaly body, under Display, off, one too "
     "weak to glow only while the pointer is over it or its details are open; where the labels "
     "crowd, the label of a "
     "body whose run ranks barren ground first gives way to the others, and the card the pointer "
     "shows over a body names it. The glow is "
     "presentation only: its white "
     "lies on the body and in a halo about fifteen pixels wide around it on the screen, and is no "
-    "part of the data. A Bayes factor says how many times likelier the body's evidence is under the model "
+    "part of the data. A support ratio says how many times likelier the body's evidence is under the model "
     "than under a barren rock unit, by the catalogue's drafted likelihoods alone; a relative "
     "weight is conditional on those likelihoods and the licence's priors. Neither is the "
     "probability that a deposit exists. Lowering the opacity of bodies and shells, under "
@@ -328,7 +329,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
         item["short_label"] = short_label(item["model"], item["label"])
     leading = ranking["leading"]
     barren_first = bool(ranking["top"] and ranking["top"]["barren"])
-    factor = leading["bayes_factor_vs_barren"]
+    factor = leading["support_ratio_vs_barren"]
     band = evidence_band(factor, barren_first)
     record = {
         "run": hypotheses.run_id,
@@ -375,7 +376,7 @@ def _record(hypotheses, row, lattice, body, rank, ranking, areas) -> dict:
         **ranking,
     }
     named = (
-        f"leading deposit model {leading['label']}, Bayes factor {leading['factor_text']} "
+        f"leading deposit model {leading['label']}, support ratio {leading['factor_text']} "
         f"against barren ground, relative weight {leading['relative_weight']:.2f}"
     )
     if barren_first and ranking["barren_weight"] is not None:
