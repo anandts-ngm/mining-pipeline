@@ -14,11 +14,13 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Literal
 
 import numpy as np
 
 from mining_pipeline.core.interpretation.evidence_contract import Observation
+from mining_pipeline.core.processing_standard import operation_standard
 
 __all__ = [
     "AREA",
@@ -312,12 +314,31 @@ class Geology:
         return self._kept[key]
 
 
+#: The operation whose section of the processing standard sets the evidence settings' values;
+#: the deposit maps' section sets the same values (``tests/test_processing_standard.py``).
+EVIDENCE_STANDARD = "interpretation.deposit-hypotheses"
+
+
+def standard_setting(name: str) -> Any:
+    """The processing standard's value of the evidence setting ``name``: the one default of
+    the setting, read wherever a reading rule or a deposit specification is made without it."""
+
+    return operation_standard(EVIDENCE_STANDARD)[name]
+
+
+def _standard(name: str) -> Any:
+    return field(default_factory=partial(standard_setting, name))
+
+
 @dataclass(frozen=True)
 class ReadingRule:
-    """How the readers count model cells and rock chips, where the method of record and a change
-    of the external review of 10 December 2026 or of the audit of 13 December 2026 differ. Each
-    change is a scientific-method change, off until the owner approves it, and is set by the
-    deposit specifications' setting of the same name.
+    """How the readers count model cells and rock chips, where the method before the external
+    review of 10 December 2026 and the audit of 13 December 2026 and their changes differ. Each
+    change is a scientific-method change, set by the deposit specifications' setting of the same
+    name; each field's default is the processing standard's value (:func:`standard_setting`).
+    The owner's decision of 15 December 2026 switched on ``ground_weighting``,
+    ``ip_partial_coverage``, ``resistivity_sensitivity_floor`` and ``rock_identified_tails``;
+    ``exact_coverage`` and ``geology_support_weight`` stay off.
 
     ``ground_weighting`` (fix 6): within a model every cell counts by its physical support (a
     volume, a 2.5-D section cell's area; :meth:`Cells.support`), models are pooled by the share
@@ -352,12 +373,12 @@ class ReadingRule:
     share it draws at all (``deposit_evidence.geology_levels``); off, each counts as one
     observation however little of the plan is drawn."""
 
-    ground_weighting: bool = False
-    ip_partial_coverage: bool = False
-    resistivity_sensitivity_floor: bool = False
-    rock_identified_tails: bool = False
-    exact_coverage: bool = False
-    geology_support_weight: bool = False
+    ground_weighting: bool = _standard("ground_weighting")
+    ip_partial_coverage: bool = _standard("ip_partial_coverage")
+    resistivity_sensitivity_floor: bool = _standard("resistivity_sensitivity_floor")
+    rock_identified_tails: bool = _standard("rock_identified_tails")
+    exact_coverage: bool = _standard("exact_coverage")
+    geology_support_weight: bool = _standard("geology_support_weight")
 
     def weights(self, cells: Cells, keep: np.ndarray) -> np.ndarray:
         """Each cell's weight in its model's shares: its physical support, or 1, and 0 outside
@@ -390,7 +411,7 @@ class EvidenceInputs:
     unjudged: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     #: Each magnetic run's background, computed once and kept between targets.
     cache: dict = field(default_factory=dict)
-    rule: ReadingRule = ReadingRule()
+    rule: ReadingRule = field(default_factory=ReadingRule)
 
 
 # --------------------------------------------------------------------------- shared geometry

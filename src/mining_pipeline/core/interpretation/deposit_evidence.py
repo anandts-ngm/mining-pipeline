@@ -341,7 +341,7 @@ def rock_levels(
     cuts: Mapping[str, float],
     *,
     unjudged: Mapping[str, str] | None = None,
-    rule: ReadingRule = ReadingRule(),
+    rule: ReadingRule | None = None,
 ) -> dict[str, Observation]:
     """Each suite's strength in the rock chips inside ``footprint``, at their own population's
     higher percentiles (:func:`rock_suite_levels`).
@@ -352,6 +352,8 @@ def rock_levels(
     ``deposit_sources.judged_rocks``).
     """
 
+    rule = rule or ReadingRule()
+
     inside = inside_footprint(
         footprint, rocks["easting"].to_numpy(float), rocks["northing"].to_numpy(float)
     )
@@ -359,9 +361,11 @@ def rock_levels(
     return rock_suite_levels(here, suites, cuts, unjudged=unjudged, rule=rule)
 
 
-def judged_chips(rocks, rule: ReadingRule = ReadingRule()):
+def judged_chips(rocks, rule: ReadingRule | None = None):
     """The rock chips of ``rocks`` the rock reader reads: those both levels know, or, where the
     chips are read level by level (``rule.rock_identified_tails``), those either level knows."""
+
+    rule = rule or ReadingRule()
 
     moderate = rocks["moderate"].notna().to_numpy()
     strong = rocks["strong"].notna().to_numpy()
@@ -374,7 +378,7 @@ def rock_suite_levels(
     cuts: Mapping[str, float],
     *,
     unjudged: Mapping[str, str] | None = None,
-    rule: ReadingRule = ReadingRule(),
+    rule: ReadingRule | None = None,
 ) -> dict[str, Observation]:
     """Each suite's strength from ``judged``: one row per rock chip and element with
     ``population``, ``element``, ``moderate`` and ``strong`` (true or false) and an optional
@@ -394,6 +398,8 @@ def rock_suite_levels(
     share at or above the level, ties included (``<level>_expected``), rather than the share the
     percentile nominally leaves. A population whose results all tie reaches its percentiles
     everywhere, so no target of it stands out."""
+
+    rule = rule or ReadingRule()
 
     tails = rule.rock_identified_tails
     pooled = _pooled(judged, ("moderate", "strong"), separate=tails)

@@ -11,8 +11,8 @@ data do not reach. A joint 3-D IP model gives each chargeability fit's chargeabi
 its resistivity, read as the deposit evidence reads it (``deposit_sources.resistivity_layer``):
 over every fit's ground and the resistivity-only lines' alike, where the model's own DC fit sees
 the ground (its depth of investigation and core, on the model's own record; the DC fit's
-sensitivity floor is a setting of the deposit evidence, off by default, and the view reads with
-the default);
+sensitivity floor is a setting of the deposit evidence, and the view reads with the processing
+standard's value, on since 15 December 2026);
 a magnetic model gives its susceptibility or MVI amplitude. The models are painted one at a
 time, so the view holds one painted model at once.
 """

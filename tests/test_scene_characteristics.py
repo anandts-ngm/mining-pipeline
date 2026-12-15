@@ -39,11 +39,12 @@ def test_a_joint_models_resistivity_is_read_once_wherever_the_model_holds_it(tmp
             assert len(chargeability) == 1
 
 
-def test_the_view_reads_the_resistivity_as_the_deposit_evidence_does_by_default(tmp_path):
-    """The DC sensitivity floor is a setting of the deposit evidence, off by default
-    (``resistivity_sensitivity_floor``). The view reads the resistivity as the method of record
-    does, so a column the DC fit barely sees still gives its resistivity, and the layer the
-    deposit evidence reads with the floor leaves that column out."""
+def test_the_view_reads_the_resistivity_as_the_deposit_evidence_does_under_the_standard(tmp_path):
+    """The DC sensitivity floor is a setting of the deposit evidence
+    (``resistivity_sensitivity_floor``), on in the processing standard since the owner's decision
+    of 15 December 2026. The view, which names no specification, reads the resistivity with the
+    standard's floor, so a column the DC fit barely sees gives no resistivity, as the deposit
+    evidence reads it; without the floor the layer keeps that column."""
 
     import pyvista as pv
 
@@ -58,7 +59,7 @@ def test_the_view_reads_the_resistivity_as_the_deposit_evidence_does_by_default(
     bodies = [_body(600_012.5), _body(600_162.5)]
     read_properties(bodies, [], [("ip-run", run)])
     quantities = [{item["quantity"] for item in record["properties"]} for record, _ in bodies]
-    assert quantities == [{"chargeability", "resistivity"}] * 2
+    assert quantities == [{"chargeability"}, {"chargeability", "resistivity"}]
     scope = run / "inversion" / "IP_3D"
     metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
     model = inventory_volumes.ip_volume_models(path, metadata)[0]

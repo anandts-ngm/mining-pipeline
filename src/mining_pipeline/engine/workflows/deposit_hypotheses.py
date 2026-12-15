@@ -15,6 +15,7 @@ import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,6 +32,7 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     Ownership,
     ReadingRule,
     Target,
+    standard_setting,
 )
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.products import sheet_package
@@ -83,13 +85,19 @@ class PopulationChoice(BaseModel):
         return self
 
 
+def _standard(name: str) -> Any:
+    return Field(default_factory=partial(standard_setting, name))
+
+
 class EvidenceSettings(BaseModel):
-    """How the deposit evidence is read where the method of record and the changes of the
-    external review of 10 December 2026 differ. Each change is a scientific-method change, off
-    by default until the owner approves it: the processing standard gives each setting's value
-    and basis, and a run that turns one on names it under ``standard_exceptions`` with its
-    reason. The deposit hypotheses and the deposit maps take the same settings, and each run
-    records them in its facts (``evidence_settings``).
+    """How the deposit evidence is read where the method before the external review of
+    10 December 2026 and the audit of 13 December 2026, and their changes, differ. Each change
+    is a scientific-method change: the processing standard gives each setting's value and basis,
+    and a run that sets one otherwise names it under ``standard_exceptions`` with its reason. The
+    owner's decision of 15 December 2026 switched on all of them but ``accepted_failures_set_aside``,
+    ``exact_coverage``, ``geology_support_weight`` and ``suite_group``. Every field's default is
+    the standard's value (:func:`_standard`). The deposit hypotheses and the deposit maps take the
+    same settings, and each run records them in its facts (``evidence_settings``).
 
     - ``ownership`` (fixes 6 and 8): how a place two models of the same readings interpret is
       read (``evidence_inputs.Ownership``): by every model that interprets it (``off``), or by
@@ -112,7 +120,7 @@ class EvidenceSettings(BaseModel):
     - ``morphology_group`` (fix 7): a body's shape, size and depth count as one dependency group
       (``evidence_contract.MORPHOLOGY``).
 
-    The audit of 13 December 2026 added three more, each off by default in the same way:
+    The audit of 13 December 2026 added more:
 
     - ``rock_identified_tails`` (CHEM-02): each rock-chip percentile drawn only where its
       population's results identify it, each level's share taken over the chips known at that
@@ -138,19 +146,19 @@ class EvidenceSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    ownership: Ownership = "off"
-    ground_weighting: bool = False
-    ip_partial_coverage: bool = False
-    resistivity_without_chargeability: bool = False
-    resistivity_sensitivity_floor: bool = False
-    acquisition_group: bool = False
-    morphology_group: bool = False
-    rock_identified_tails: bool = False
-    pxrf_explained_weight: bool = False
-    accepted_failures_set_aside: bool = False
-    exact_coverage: bool = False
-    geology_support_weight: bool = False
-    suite_group: bool = False
+    ownership: Ownership = _standard("ownership")
+    ground_weighting: bool = _standard("ground_weighting")
+    ip_partial_coverage: bool = _standard("ip_partial_coverage")
+    resistivity_without_chargeability: bool = _standard("resistivity_without_chargeability")
+    resistivity_sensitivity_floor: bool = _standard("resistivity_sensitivity_floor")
+    acquisition_group: bool = _standard("acquisition_group")
+    morphology_group: bool = _standard("morphology_group")
+    rock_identified_tails: bool = _standard("rock_identified_tails")
+    pxrf_explained_weight: bool = _standard("pxrf_explained_weight")
+    accepted_failures_set_aside: bool = _standard("accepted_failures_set_aside")
+    exact_coverage: bool = _standard("exact_coverage")
+    geology_support_weight: bool = _standard("geology_support_weight")
+    suite_group: bool = _standard("suite_group")
 
     def reading_rule(self) -> ReadingRule:
         """How the readers count cells and rock chips under these settings."""
@@ -268,7 +276,7 @@ def read_magnetics(
     tags: Sequence[str],
     notes: list[str],
     *,
-    settings: EvidenceSettings = EvidenceSettings(),
+    settings: EvidenceSettings | None = None,
 ):
     """The declared magnetic models of ``runs`` (``tags``: SCALAR, MVI) on the body inventory's
     lattice, their base bodies and a record of each model read or withheld.
@@ -278,6 +286,8 @@ def read_magnetics(
     survey interpret the same place it is owned by one where ``settings.ownership`` names a rule
     (``evidence_ownership.one_per_place``); each model's record counts the places another owns,
     by owner and by the key of the rule that gave them."""
+
+    settings = settings or EvidenceSettings()
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation import inventory_volumes
@@ -373,7 +383,7 @@ def read_ip(
     epsg: int,
     notes: list[str],
     *,
-    settings: EvidenceSettings = EvidenceSettings(),
+    settings: EvidenceSettings | None = None,
 ):
     """Each chargeability fit of the joint 3-D runs on the inventory's lattice and each 2.5-D
     line's cells, each joint model's resistivity as a layer of its own, the 3-D models' bodies
@@ -387,6 +397,8 @@ def read_ip(
     a joint 3-D model and a 2.5-D section of one of its lines interpret the same place, it is
     owned by one where ``settings.ownership`` names a rule (``evidence_ownership.one_per_place``),
     as are places two joint models of the same lines share."""
+
+    settings = settings or EvidenceSettings()
 
     from mining_pipeline.core.interpretation import body_inventory as inventory
     from mining_pipeline.core.interpretation import inventory_volumes
@@ -521,7 +533,7 @@ def read_samples(
     cuts,
     notes: list[str],
     *,
-    settings: EvidenceSettings = EvidenceSettings(),
+    settings: EvidenceSettings | None = None,
 ) -> SurfaceSamples:
     """The soils judged against their fences and the rock chips against their own percentiles,
     each result at its element's reliability, the pXRF results of samples a laboratory population
@@ -532,6 +544,8 @@ def read_samples(
     chips are judged (``rock_identified_tails``) and whether a result resting on an accepted
     failure is set aside after it was judged against its population's own levels
     (``accepted_failures_set_aside``)."""
+
+    settings = settings or EvidenceSettings()
 
     from mining_pipeline.core.geochemistry.runs import read_assay_run, read_pxrf_run
     from mining_pipeline.core.interpretation.deposit_sources import (

@@ -211,17 +211,16 @@ def element_reliability(r: float, r_low: float, rule: GateRule) -> float | None:
     return float(norm.cdf((z - float(np.arctanh(rule.minimum_r))) / se))
 
 
-def element_weight(
-    r: float, r_low: float, rule: GateRule, *, explained: bool = False
-) -> float | None:
+def element_weight(r: float, r_low: float, rule: GateRule, *, explained: bool) -> float | None:
     """The fraction of a laboratory result a result of a pXRF element that passes the gate
     counts as in deposit evidence.
 
-    The method of record is :func:`element_reliability`, the chance the element's correlation
-    reaches the gate's r, which grows with the number of pairs at a fixed r: the precision of
-    r, which the gate has already used to admit the element, is used again as a weight.
-    ``explained`` (the audit's CHEM-04, off by default: ``EvidenceSettings.pxrf_explained_weight``)
-    takes r2 instead, the share of the variance of the laboratory results the readings follow on
+    Without ``explained``, the method before 15 December 2026, it is
+    :func:`element_reliability`, the chance the element's correlation reaches the gate's r,
+    which grows with the number of pairs at a fixed r: the precision of r, which the gate has
+    already used to admit the element, is used again as a weight. ``explained`` (the audit's
+    CHEM-04, ``EvidenceSettings.pxrf_explained_weight``, whose default is the processing
+    standard's, on since 15 December 2026; the caller always says which) takes r2 instead, the share of the variance of the laboratory results the readings follow on
     the scale the gate fitted, the reliability of a measure against a reference in classical
     test theory (Lord and Novick 1968, ch. 3), whatever the number of pairs. That one result
     counts as that share of a laboratory result is a judgement. A bias between the instrument

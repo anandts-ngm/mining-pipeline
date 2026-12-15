@@ -53,6 +53,7 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     Geology,
     SystemRaster,
     Target,
+    standard_setting,
 )
 
 __all__ = [
@@ -167,7 +168,7 @@ def shell_levels(scope: Path) -> dict[str, float]:
 
 
 def resistivity_keep(
-    model, metadata: Mapping[str, Any], *, sensitivity_floor: bool = False
+    model, metadata: Mapping[str, Any], *, sensitivity_floor: bool | None = None
 ) -> np.ndarray:
     """The model cells a joint 3-D run's resistivity is interpreted in: a finite resistivity not
     held at a bound, inside the run's judged resistivity DOI, its core and its depth core, and,
@@ -177,7 +178,12 @@ def resistivity_keep(
     chargeability fits, and so are its DOI and its sensitivity.
 
     ``sensitivity_floor`` is the deposit specifications' ``resistivity_sensitivity_floor``
-    (fix 5's condition, a scientific-method change), off until the owner approves it."""
+    (fix 5's condition), the processing standard's value where it is not given
+    (``evidence_inputs.standard_setting``), so a reader that names no specification, as the 3-D
+    view's body characteristics do, reads as a deposit run under the standard does."""
+
+    if sensitivity_floor is None:
+        sensitivity_floor = bool(standard_setting("resistivity_sensitivity_floor"))
 
     from mining_pipeline.core.interpretation.inventory_volumes import sensitivity_admits
     from mining_pipeline.core.ip.model_support import recorded_doi_threshold
@@ -211,7 +217,7 @@ def ip_volume_cells(
     source: str,
     *,
     record: Mapping[str, Any] | None = None,
-    sensitivity_floor: bool = False,
+    sensitivity_floor: bool | None = None,
 ) -> Cells:
     """A joint 3-D model's lattice cells of one chargeability fit with chargeability and
     resistivity, the fit's chargeable threshold, and the resistivity dividing conductive from
@@ -256,7 +262,7 @@ def ip_volume_cells(
     )
 
 
-def resistivity_layer(model, metadata: Mapping[str, Any], *, sensitivity_floor: bool = False):
+def resistivity_layer(model, metadata: Mapping[str, Any], *, sensitivity_floor: bool | None = None):
     """A joint 3-D model's resistivity as a model of its own, painted as the body inventory
     paints a model, with the model cells it is interpreted in: ``model`` (any of the model's
     chargeability fits, ``inventory_volumes.ip_volume_models``; they share the one resistivity) on
@@ -287,7 +293,7 @@ def resistivity_cells(
     shells: Mapping[str, float],
     source: str,
     *,
-    sensitivity_floor: bool = False,
+    sensitivity_floor: bool | None = None,
 ) -> Cells | None:
     """A joint 3-D model's resistivity as a layer of evidence of its own, one per model.
 
@@ -764,7 +770,7 @@ def judged_rocks(
     cuts: Mapping[str, float],
     reliability: Mapping[str, Mapping[str, float]] | None = None,
     *,
-    tails: bool = False,
+    tails: bool,
 ):
     """Every rock-chip result judged against its own population's moderate and strong
     percentiles (``rock_moderate_percentile``, ``rock_strong_percentile``).
@@ -780,8 +786,9 @@ def judged_rocks(
     :func:`judged_samples` and ``accepted_failure``, whether the result rests on a batch whose
     failed control was accepted (``runs.Population``; false where the values do not say).
 
-    ``tails`` (CHEM-02's alternative, off by default: ``EvidenceSettings.rock_identified_tails``)
-    draws a percentile only where its population's results identify it
+    ``tails`` (CHEM-02, ``EvidenceSettings.rock_identified_tails``, whose default is the
+    processing standard's, on since 15 December 2026; the caller always says which) draws a
+    percentile only where its population's results identify it
     (:func:`_identified_percentile`), so a percentile that lies among results below detection
     or over range is not drawn and judges no chip, which ``percentile_note`` says; a result
     below a detection limit at or under a drawn percentile is below it; and ``moderate_tail``

@@ -430,7 +430,7 @@ def magnetic_level(
     cuts: Mapping[str, float],
     cache: dict | None = None,
     *,
-    rule: ReadingRule = ReadingRule(),
+    rule: ReadingRule | None = None,
 ):
     """``direct``, ``halo``, ``adjacent`` or ``absent`` from the magnetic models' interpreted
     cells under the target (``deposit_models`` evidence ``magnetic`` states the rule).
@@ -457,6 +457,8 @@ def magnetic_level(
     ground, in three dimensions (``proximity.halo``). ``cache`` keeps each run's levels and its
     high and halo cells between targets, since none of them depends on the target.
     """
+
+    rule = rule or ReadingRule()
 
     direct_q, low_q = cuts["direct_from_percentile"], cuts["halo_below_percentile"]
     cache = {} if cache is None else cache
@@ -670,7 +672,7 @@ class MagneticBackground:
 
 
 def magnetic_background(
-    cells: Cells, cuts: Mapping[str, float], rule: ReadingRule = ReadingRule()
+    cells: Cells, cuts: Mapping[str, float], rule: ReadingRule | None = None
 ) -> MagneticBackground:
     """The high and low levels of one magnetic run, the declared percentiles of its
     interpretable core, and which of those cells are high and which are halo ground
@@ -683,6 +685,8 @@ def magnetic_background(
     With ``rule.ground_weighting`` the percentiles are taken by volume
     (``section_products.weighted_percentile``, each a cell's own value, so refining the mesh
     moves none); without it, the method of record, over the cells (``numpy.percentile``)."""
+
+    rule = rule or ReadingRule()
 
     from mining_pipeline.core.ip.section_products import weighted_percentile
 
@@ -713,7 +717,7 @@ def ip_level(
     cuts: Mapping[str, float],
     *,
     adjacency: bool = True,
-    rule: ReadingRule = ReadingRule(),
+    rule: ReadingRule | None = None,
 ):
     """The chargeability level from the IP models' cells under the target, each cell judged by
     its own fit's chargeable threshold (``deposit_models`` evidence ``ip`` states the rule).
@@ -748,6 +752,8 @@ def ip_level(
     near it says nothing. The observation then allows both levels, and the scorer sums them:
     one minus the model's chargeable levels, the catalogue's own rows with no new number.
     """
+
+    rule = rule or ReadingRule()
 
     from mining_pipeline.core.ip.section_products import weighted_percentile
 
@@ -910,7 +916,7 @@ def resistivity_level(
     models: Sequence[Cells],
     cuts: Mapping[str, float],
     *,
-    rule: ReadingRule = ReadingRule(),
+    rule: ReadingRule | None = None,
 ):
     """Conductive, resistive or neutral from the joint 3-D models' resistivity and the shells
     their runs drew (``deposit_models`` evidence ``resistivity`` states the rule).
@@ -923,6 +929,8 @@ def resistivity_level(
     pooled by the share of the target's plan each sees; without it, the method of record, every
     cell counts once (:class:`ReadingRule`). A place two models of the same lines interpret is
     read once where a rule gives it to one (``evidence_ownership.one_per_place``)."""
+
+    rule = rule or ReadingRule()
 
     from mining_pipeline.core.ip.section_products import weighted_percentile
 

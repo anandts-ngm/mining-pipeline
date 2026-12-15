@@ -129,11 +129,11 @@ class Population:
 
         return self.values[~self.values.element.isin(set(self.excluded))]
 
-    def reliability(self, *, explained: bool = False) -> dict[str, float | None]:
+    def reliability(self, *, explained: bool) -> dict[str, float | None]:
         """Each element the gate passes, with the fraction of a laboratory result a result of
-        it counts as in deposit evidence (``pxrf_accuracy.element_weight``: by default the
-        chance its correlation reaches the gate's, ``None`` where its gate records no interval;
-        its r2 where ``explained``). Empty for a laboratory population, whose results are the
+        it counts as in deposit evidence (``pxrf_accuracy.element_weight``: its r2 where
+        ``explained``, the deposit evidence's ``pxrf_explained_weight``; else the chance its
+        correlation reaches the gate's, ``None`` where its gate records no interval). Empty for a laboratory population, whose results are the
         reference and count whole."""
 
         from mining_pipeline.core.geochemistry.pxrf_accuracy import element_weight, standard_rule

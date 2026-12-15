@@ -61,13 +61,24 @@ def _compiled(models=None, evidence_cuts=None):
 
 
 CUTS = _compiled()
-#: The external review's changes of 10 December 2026 to how the evidence is read, each a
-#: setting off by default (``deposit_hypotheses.EvidenceSettings``): every cell counted by its
-#: size (``ground_weighting``), the IP with no half-plan gate (``ip_partial_coverage``), and the
+#: The reading rule before the owner's decision of 15 December 2026, every setting off, named
+#: explicitly by a test of that method now that the standard's rule reads otherwise; each change
+#: below is that rule with one setting, or the review's pair, on.
+BEFORE = evidence_inputs.ReadingRule(
+    ground_weighting=False,
+    ip_partial_coverage=False,
+    resistivity_sensitivity_floor=False,
+    rock_identified_tails=False,
+    exact_coverage=False,
+    geology_support_weight=False,
+)
+#: The external review's changes of 10 December 2026 to how the evidence is read
+#: (``deposit_hypotheses.EvidenceSettings``): every cell counted by its size
+#: (``ground_weighting``), the IP with no half-plan gate (``ip_partial_coverage``), and the
 #: acquisition and morphology dependency groups.
-GROUND = evidence_inputs.ReadingRule(ground_weighting=True)
-PARTIAL = evidence_inputs.ReadingRule(ip_partial_coverage=True)
-REVIEWED_RULE = evidence_inputs.ReadingRule(ground_weighting=True, ip_partial_coverage=True)
+GROUND = replace(BEFORE, ground_weighting=True)
+PARTIAL = replace(BEFORE, ip_partial_coverage=True)
+REVIEWED_RULE = replace(BEFORE, ground_weighting=True, ip_partial_coverage=True)
 REVIEWED = replace(
     CUTS, dependence=frozenset({evidence_contract.ACQUISITION, evidence_contract.MORPHOLOGY})
 )
@@ -154,13 +165,15 @@ def test_the_magnetic_level_is_read_against_the_runs_own_percentiles(value, leve
     )
 
 
-def test_by_default_a_magnetic_runs_levels_are_the_percentiles_of_its_cells():
-    """The method of record (``ground_weighting`` off): a run's levels are numpy's
-    percentiles of its interpreted cells, linear between ranks, and the target's high share is
-    the share of its cells."""
+def test_without_ground_weighting_a_magnetic_runs_levels_are_the_percentiles_of_its_cells():
+    """The method before 15 December 2026 (``ground_weighting`` off): a run's levels are
+    numpy's percentiles of its interpreted cells, linear between ranks, and the target's high
+    share is the share of its cells."""
 
     cells = _cells(_with_body(450, 550, 450, 550))
-    found = geophysical_levels.magnetic_level(AREA, [cells], CUTS.kind_cuts("magnetic"))
+    found = geophysical_levels.magnetic_level(
+        AREA, [cells], CUTS.kind_cuts("magnetic"), rule=BEFORE
+    )
     assert found.levels == ("direct",)
     (record,) = found.measure["models"]
     supported = cells.value[cells.supported]
@@ -387,8 +400,9 @@ def test_ip_fits_speak_for_the_share_of_a_targets_plan_they_see():
     assert found.levels == ("not_chargeable",)
     assert found.measure["covered_share"] == pytest.approx(2 / 8)
     assert found.support.weight == pytest.approx(2 / 8)
-    # The method of record: a fit seeing less than half the plan does not speak for it.
-    gated = geophysical_levels.ip_level(AREA, [strip], CUTS.kind_cuts("ip"))
+    # The method before 15 December 2026: a fit seeing less than half the plan does not speak
+    # for it.
+    gated = geophysical_levels.ip_level(AREA, [strip], CUTS.kind_cuts("ip"), rule=BEFORE)
     assert gated.levels is None and "less than the 50 % needed" in gated.reason
     assert gated.measure["covered_share"] == pytest.approx(2 / 8)
     whole = geophysical_levels.ip_level(AREA, [_ip(_hot, lambda *a: 100.0)], CUTS.kind_cuts("ip"))
@@ -882,7 +896,7 @@ def test_a_pxrf_interval_gives_way_to_the_laboratory_composite_of_its_trench():
     pxrf = _population("Zn", [480.0, 520.0, 900.0])
     pxrf["sample_id"] = ["NK26-CH001-01", "nk26-ch001-02", "NK26-CH009-01"]
     judged = sources.judged_rocks(
-        [("assay/channel", lab, _fences()), ("pxrf/channel", pxrf, _fences())], cuts
+        [("assay/channel", lab, _fences()), ("pxrf/channel", pxrf, _fences())], cuts, tails=False
     )
     units = {"NK26-CH001-01": "NK26-CH001", "NK26-CH001-02": "NK26-CH001"}
     kept, left = sources.prefer_laboratory(judged, ["assay/channel"], units)
@@ -903,7 +917,7 @@ def test_the_levels_table_records_each_populations_fences_and_why_an_element_is_
     fences = _fences(("Au", "FAE303", np.nan, "below detection"), ("Ag", "IC40A", 0.5, ""))
     judged_soils = sources.judged_samples([("assay/soil", soils, fences)], cuts)
     chips = _population("Au", np.arange(1.0, 41.0))
-    judged_chips = sources.judged_rocks([("assay/rock_chip", chips, _fences())], cuts)
+    judged_chips = sources.judged_rocks([("assay/rock_chip", chips, _fences())], cuts, tails=False)
     levels = sources.judged_levels(
         judged_soils,
         judged_chips,
@@ -953,11 +967,11 @@ def _chips():
 
 def test_rock_chips_count_only_at_their_own_populations_higher_percentiles():
     cuts = CUTS.kind_cuts("geochemistry")
-    judged = sources.judged_rocks([("assay/rock_chip", _chips(), _fences())], cuts)
+    judged = sources.judged_rocks([("assay/rock_chip", _chips(), _fences())], cuts, tails=False)
     gold = judged[judged.element == "Au"]
     assert gold.moderate_ppm.iloc[0] == pytest.approx(np.percentile(np.arange(1.0, 41.0), 75))
     assert gold.strong_ppm.iloc[0] == pytest.approx(np.percentile(np.arange(1.0, 41.0), 90))
-    found = evidence.rock_levels(AREA.footprint, judged, {"gold": ["Au", "Bi"]}, cuts)
+    found = evidence.rock_levels(AREA.footprint, judged, {"gold": ["Au", "Bi"]}, cuts, rule=BEFORE)
     # Four of the area's ten chips reach the 90th percentile, twice the tenth it leaves above
     # it; none of its bismuth reaches even the 75th.
     assert found["gold"].levels == ("strong",)
@@ -968,19 +982,19 @@ def test_rock_chips_count_only_at_their_own_populations_higher_percentiles():
     # Ten chips against k = 1 / (1 - 0.9) = 10: the suite counts as half of one observation.
     support = found["gold"].support
     assert support is not None and support.weight == pytest.approx(0.5)
-    quiet = evidence.rock_levels(AREA.footprint, judged, {"bismuth": ["Bi"]}, cuts)
+    quiet = evidence.rock_levels(AREA.footprint, judged, {"bismuth": ["Bi"]}, cuts, rule=BEFORE)
     assert quiet["bismuth"].levels == ("absent",)
 
 
 def test_a_rock_chip_population_too_small_for_its_percentiles_judges_nothing():
     cuts = CUTS.kind_cuts("geochemistry")
     few = _population("Au", [1.0, 2.0, 30.0, 40.0, 0.0], censored=(4,), limit=0.5)
-    judged = sources.judged_rocks([("assay/rock_chip", few, _fences())], cuts)
+    judged = sources.judged_rocks([("assay/rock_chip", few, _fences())], cuts, tails=False)
     assert judged.strong.isna().all() and judged.strong_ppm.isna().all()
     found = evidence.rock_levels(AREA.footprint, judged, {"gold": ["Au"]}, cuts)
     assert found["gold"].levels is None
     many = _population("Au", np.arange(1.0, 21.0), censored=(0, 1), limit=0.5)
-    flags = sources.judged_rocks([("assay/rock_chip", many, _fences())], cuts).strong
+    flags = sources.judged_rocks([("assay/rock_chip", many, _fences())], cuts, tails=False).strong
     # A result below a detection limit under the percentile is below it.
     assert not pd.isna(flags.iloc[0]) and not bool(flags.iloc[0])
 
@@ -1060,7 +1074,7 @@ def test_an_over_range_chip_is_judged_by_what_its_ceiling_settles():
     values = [1.0, *np.arange(2.0, 21.0)]
     low = _population("Au", values)
     low["over_range"] = [True, *([False] * 19)]
-    judged = sources.judged_rocks([("assay/rock_chip", low, _fences())], cuts)
+    judged = sources.judged_rocks([("assay/rock_chip", low, _fences())], cuts, tails=False)
     strong = judged.strong_ppm.iloc[0]
     assert strong == pytest.approx(np.percentile(values, 90))
     assert pd.isna(judged.moderate.iloc[0]) and pd.isna(judged.strong.iloc[0])
@@ -1068,22 +1082,21 @@ def test_an_over_range_chip_is_judged_by_what_its_ceiling_settles():
 
     high = _population("Au", [*np.arange(1.0, 20.0), 50.0])
     high["over_range"] = [*([False] * 19), True]
-    judged = sources.judged_rocks([("assay/rock_chip", high, _fences())], cuts)
+    judged = sources.judged_rocks([("assay/rock_chip", high, _fences())], cuts, tails=False)
     assert bool(judged.strong.iloc[-1]) and bool(judged.moderate.iloc[-1])
 
     tied = [*np.arange(1.0, 18.0), 18.0, 18.0, 20.0]
     at = _population("Au", tied)
     at["over_range"] = [*([False] * 18), True, False]
-    judged = sources.judged_rocks([("assay/rock_chip", at, _fences())], cuts)
+    judged = sources.judged_rocks([("assay/rock_chip", at, _fences())], cuts, tails=False)
     assert judged.strong_ppm.iloc[0] == pytest.approx(18.0)
     assert bool(judged.strong.iloc[18]), "over a ceiling at the percentile reaches it"
 
 
-#: CHEM-02's alternative, off by default (``EvidenceSettings.rock_identified_tails``): each
-#: rock-chip percentile drawn only where its population's results identify it, each level's
-#: share taken over the chips known at that level, against the share of the population at or
-#: above it, ties included.
-TAILS = evidence_inputs.ReadingRule(rock_identified_tails=True)
+#: CHEM-02 (``EvidenceSettings.rock_identified_tails``): each rock-chip percentile drawn only
+#: where its population's results identify it, each level's share taken over the chips known at
+#: that level, against the share of the population at or above it, ties included.
+TAILS = replace(BEFORE, rock_identified_tails=True)
 
 
 def _audit_silver():
@@ -1099,7 +1112,7 @@ def _audit_silver():
 
 def test_a_uniform_rock_population_is_no_anomaly_under_identified_tails():
     """CHEM-02: every chip of a uniform population lies at its percentiles, so the inclusive
-    comparison flags all of them and the method of record reads a strong suite from a medium
+    comparison flags all of them and the earlier method reads a strong suite from a medium
     with no contrast at all. Measured against the share of its own population at or above
     each level, ties included, the target holds no more than background and is absent."""
 
@@ -1108,11 +1121,10 @@ def test_a_uniform_rock_population_is_no_anomaly_under_identified_tails():
         [_population("Au", [5.0] * 20), _population("Bi", [5.0] * 20)], ignore_index=True
     )
     suites = {"gold": ["Au", "Bi"]}
-    recorded = sources.judged_rocks([("assay/rock_chip", flat, _fences())], cuts)
-    assert recorded.strong.all(), "the method of record flags every chip"
-    assert evidence.rock_levels(AREA.footprint, recorded, suites, cuts)["gold"].levels == (
-        "strong",
-    )
+    recorded = sources.judged_rocks([("assay/rock_chip", flat, _fences())], cuts, tails=False)
+    assert recorded.strong.all(), "the earlier method flags every chip"
+    found = evidence.rock_levels(AREA.footprint, recorded, suites, cuts, rule=BEFORE)
+    assert found["gold"].levels == ("strong",)
 
     judged = sources.judged_rocks([("assay/rock_chip", flat, _fences())], cuts, tails=True)
     assert judged.strong.all() and (judged.strong_tail == 1.0).all()
@@ -1126,7 +1138,7 @@ def test_a_uniform_rock_population_is_no_anomaly_under_identified_tails():
 def test_a_percentile_set_by_results_below_detection_is_not_drawn_and_counts_no_chip():
     """CHEM-02, the audit's silver: the 75th percentile lies among the chips below 2 ppm, so it
     could be anywhere from 0 to 2 ppm and is not identified, while the 90th lies among the
-    detections. The method of record leaves every chip below the limit out of both levels
+    detections. The earlier method leaves every chip below the limit out of both levels
     (unknown at the 75th) and reads 17 of 34 at the 90th; read per level, those chips are known
     to lie under the 90th and count in its share, which is then the population's own."""
 
@@ -1134,9 +1146,11 @@ def test_a_percentile_set_by_results_below_detection_is_not_drawn_and_counts_no_
     silver = _audit_silver()
     suites = {"silver": ["Ag"]}
     single = {**cuts, "minimum_elements": 1}
-    recorded = sources.judged_rocks([("assay/rock_chip_2025", silver, _fences())], cuts)
+    recorded = sources.judged_rocks(
+        [("assay/rock_chip_2025", silver, _fences())], cuts, tails=False
+    )
     assert recorded.moderate_ppm.iloc[0] == 2.0 and recorded.moderate.isna().sum() == 123
-    found = evidence.rock_levels(AREA.footprint, recorded, suites, single)["silver"]
+    found = evidence.rock_levels(AREA.footprint, recorded, suites, single, rule=BEFORE)["silver"]
     above = int(recorded.strong.fillna(False).sum())
     assert found.measure["elements"]["Ag"]["strong_share"] == pytest.approx(above / 34)
     assert found.levels == ("strong",)
@@ -1460,7 +1474,7 @@ def test_ip_and_resistivity_read_from_one_survey_count_once_whatever_the_ip_read
     assert evidence_contract.weights(REVIEWED, same) == pytest.approx(
         {"ip": 0.5, "resistivity": 0.5}
     )
-    # The method of record: the IP reading no split, the two count apart.
+    # Without the acquisition group: the IP reading no split, the two count apart.
     assert evidence_contract.dependency_group("ip", same) == "ip"
     assert evidence_contract.weights(CUTS, same) == pytest.approx({"ip": 1.0, "resistivity": 1.0})
     # Another survey's line: independent evidence, each counted whole.
@@ -1945,9 +1959,10 @@ def test_a_joint_models_resistivity_is_read_only_where_its_dc_fit_sees_the_groun
     west = np.asarray(model.centres)[:, 0] < 600_025.0
     keep = sources.resistivity_keep(model, metadata, sensitivity_floor=True)
     assert not keep[west].any() and keep[~west].all()
-    # The method of record reads the resistivity inside its DOI and core whatever its
-    # sensitivity.
-    assert sources.resistivity_keep(model, metadata).all()
+    # The method before 15 December 2026 reads the resistivity inside its DOI and core whatever
+    # its sensitivity; the standard's floor is the default.
+    assert sources.resistivity_keep(model, metadata, sensitivity_floor=False).all()
+    assert (sources.resistivity_keep(model, metadata) == keep).all()
     # The chargeability is judged by its own fit's sensitivity and is read there.
     painted = inventory.painted(model)
     assert painted.keep is not None and painted.keep[west].all()
@@ -1961,12 +1976,14 @@ def test_a_joint_models_resistivity_is_read_only_where_its_dc_fit_sees_the_groun
         "area:strip", evidence_inputs.AREA, "strip", "strip",
         box(600_000, 5_000_000, 600_020, 5_000_200), 0.0, 200.0,
     )  # fmt: skip
-    floored = evidence_inputs.ReadingRule(resistivity_sensitivity_floor=True)
+    floored = replace(BEFORE, resistivity_sensitivity_floor=True)
     found = geophysical_levels.resistivity_level(
         strip, [layer], CUTS.kind_cuts("resistivity"), rule=floored
     )
     assert found.levels is None and "sensitivity floor" in found.reason
-    unfloored = geophysical_levels.resistivity_level(strip, [layer], CUTS.kind_cuts("resistivity"))
+    unfloored = geophysical_levels.resistivity_level(
+        strip, [layer], CUTS.kind_cuts("resistivity"), rule=BEFORE
+    )
     assert unfloored.reason == "no joint 3-D model's resistivity DOI reaches the ground under it"
 
 
@@ -2305,10 +2322,11 @@ def test_refining_a_mesh_changes_no_share_of_ground():
         geophysical_levels.magnetic_level(AREA, [magnetic], cuts, rule=GROUND),
         geophysical_levels.magnetic_level(AREA, [_refined(magnetic)], cuts, rule=GROUND),
     )
-    # The method of record counts cells: the refined section's eight cells to the 3-D model's
-    # one move the pooled share, the defect ground_weighting corrects.
-    by_count = geophysical_levels.ip_level(AREA, [coarse, _refined(line)], CUTS.kind_cuts("ip"))
-    plain = geophysical_levels.ip_level(AREA, [coarse, line], CUTS.kind_cuts("ip"))
+    # The method before 15 December 2026 counts cells: the refined section's eight cells to the
+    # 3-D model's one move the pooled share, the defect ground_weighting corrects.
+    cuts = CUTS.kind_cuts("ip")
+    by_count = geophysical_levels.ip_level(AREA, [coarse, _refined(line)], cuts, rule=BEFORE)
+    plain = geophysical_levels.ip_level(AREA, [coarse, line], cuts, rule=BEFORE)
     assert by_count.measure["chargeable_share"] != plain.measure["chargeable_share"]
 
 
@@ -2351,8 +2369,10 @@ def test_a_section_and_a_3d_model_over_the_same_ground_pool_by_plan_never_area_w
         item.size for item in support.values()
     )
     assert abs(pooled - by_support) > 0.05 and abs(pooled - by_count) > 0.05
-    # The method of record pools the two as one population of cells: by count.
-    plain = geophysical_levels.ip_level(AREA, evidence_ownership.one_per_place([model, line]), cuts)
+    # The method before 15 December 2026 pools the two as one population of cells: by count.
+    plain = geophysical_levels.ip_level(
+        AREA, evidence_ownership.one_per_place([model, line]), cuts, rule=BEFORE
+    )
     assert plain.measure["chargeable_share"] == pytest.approx(by_count)
     # Refining either model's mesh, or both, over the same support changes no contribution to
     # the scores: the same reading, weight and posterior.
@@ -2465,7 +2485,7 @@ def test_no_rule_gives_a_place_to_a_model_that_does_not_interpret_it():
 
 
 def test_with_ownership_off_every_model_reads_every_place_it_interprets():
-    """The method of record (``ownership`` off): no model gives up a place to another, so a
+    """The method before 15 December 2026 (``ownership`` off): no model gives up a place to another, so a
     section of a line the 3-D model inverted is read beside the model as before the rule."""
 
     model = _ip(_hot, lambda *a: 100.0, readings=("L",))
@@ -2615,15 +2635,15 @@ def test_the_ip_counts_as_the_share_of_the_plan_it_sees_without_a_step():
             rule=rule,
         )
         for cut in (575.0, 600.0)
-        for rule in (PARTIAL, evidence_inputs.ReadingRule())
+        for rule in (PARTIAL, BEFORE)
     }
     assert found[(575.0, PARTIAL)].observed and found[(600.0, PARTIAL)].observed
     assert found[(575.0, PARTIAL)].levels == found[(600.0, PARTIAL)].levels
     assert found[(575.0, PARTIAL)].support.weight == pytest.approx(0.48)
     assert found[(600.0, PARTIAL)].support.weight == pytest.approx(0.50)
-    # The method of record steps from nothing to a half at minimum_coverage.
-    assert not found[(575.0, evidence_inputs.ReadingRule())].observed
-    assert found[(600.0, evidence_inputs.ReadingRule())] == found[(600.0, PARTIAL)]
+    # The method before 15 December 2026 steps from nothing to a half at minimum_coverage.
+    assert not found[(575.0, BEFORE)].observed
+    assert found[(600.0, BEFORE)] == found[(600.0, PARTIAL)]
 
 
 def test_a_bodys_shape_size_and_depth_share_one_weight():
@@ -2649,7 +2669,7 @@ def test_a_bodys_shape_size_and_depth_share_one_weight():
     assert weights["size"] == weights["depth"] == pytest.approx(0.5)
     scored = evidence_contract.score(compiled, observations)
     assert scored["group_shares"]["shape"] == pytest.approx(1 / 3)
-    # The method of record: each is a group of its own and counts whole.
+    # Without the morphology group: each is a group of its own and counts whole.
     apart = evidence_contract.weights(_compiled(), observations)
     assert {name: apart[name] for name in names} == {"shape": 1.0, "size": 1.0, "depth": 1.0}
     assert evidence_contract.dependency_group("shape", observations) == "shape"

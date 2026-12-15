@@ -3,6 +3,7 @@ finished runs, through the registered operation."""
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -289,15 +290,23 @@ def test_an_areas_observations_are_read_back_and_score_exactly_as_the_run_scored
 
 
 def _with_settings(spec: Path, **settings) -> None:
-    """Turn on the evidence settings ``settings`` in the specification ``spec``, each named
-    under ``standard_exceptions`` as a run departing from the standard must."""
+    """Set the evidence settings ``settings`` in the specification ``spec``: one the standard
+    sets otherwise named under ``standard_exceptions`` as a run departing from the standard
+    must, and one at the standard's value left to it, since a restatement is refused."""
 
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    standard = operation_standard("interpretation.deposit-hypotheses")
     native = json.loads(spec.read_text(encoding="utf-8"))
-    native.update(settings)
-    native["standard_exceptions"] = {
-        **native.get("standard_exceptions", {}),
-        **dict.fromkeys(settings, "The owner's comparison of 10 December 2026."),
-    }
+    exceptions = dict(native.get("standard_exceptions", {}))
+    for name, value in settings.items():
+        if value == standard[name]:
+            native.pop(name, None)
+            exceptions.pop(name, None)
+        else:
+            native[name] = value
+            exceptions[name] = "The method before the owner's decision of 15 December 2026."
+    native["standard_exceptions"] = exceptions
     spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
 
 
@@ -314,8 +323,7 @@ def test_a_model_its_run_judged_diagnostic_only_gives_no_evidence(tmp_path):
     del native["geochemistry"]
     spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
     for setting in (False, True):
-        if setting:
-            _with_settings(spec, resistivity_without_chargeability=True)
+        _with_settings(spec, resistivity_without_chargeability=setting)
         out = tmp_path / f"out-{setting}"
         result = execute(spec, out, ip_volume_runs=[run])
 
@@ -334,7 +342,7 @@ def test_a_model_its_run_judged_diagnostic_only_gives_no_evidence(tmp_path):
             # Each judged by its own fit and DOI: the DC fit fails both.
             assert resistivity["decision_use"] == "diagnostic_only"
         else:
-            # The method of record admits the resistivity with its model's fits.
+            # The method before 15 December 2026 admits the resistivity with its model's fits.
             assert "decision_use" not in resistivity
 
 
@@ -352,8 +360,7 @@ def test_a_withheld_chargeability_fit_is_not_read_and_its_models_resistivity_is(
     spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
     statuses = {}
     for setting in (False, True):
-        if setting:
-            _with_settings(spec, resistivity_without_chargeability=True)
+        _with_settings(spec, resistivity_without_chargeability=setting)
         out = tmp_path / f"out-{setting}"
         execute(spec, out, ip_volume_runs=[run])
 
@@ -369,7 +376,8 @@ def test_a_withheld_chargeability_fit_is_not_read_and_its_models_resistivity_is(
         assert (fit["read"], fit["decision_use"]) == (False, "diagnostic_only")
         assert resistivity["read"] is setting
     # With the setting the resistivity stands on the DC fit, which reached its target, and its
-    # own DOI; the method of record admits it only with a chargeability fit of its model.
+    # own DOI; the method before 15 December 2026 admits it only with a chargeability fit of its
+    # model.
     assert statuses == {False: "not observed", True: "observed"}
     assert resistivity["decision_use"] == "eligible"
 
@@ -385,9 +393,9 @@ def test_the_ownership_rule_is_chosen_in_the_specification_and_recorded(tmp_path
     from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
 
     facts = {}
-    for ownership in (None, "provisional", "reversed"):
+    for ownership in (None, "off", "reversed"):
         if ownership is not None:
-            # A run that departs from the standard (off: every model reads every place) says
+            # A run that departs from the standard (provisional: one model reads a place) says
             # why.
             native["ownership"] = ownership
             native["standard_exceptions"] = {"ownership": "The sensitivity to the rule."}
@@ -398,7 +406,11 @@ def test_the_ownership_rule_is_chosen_in_the_specification_and_recorded(tmp_path
         settings = json.loads(path.read_text(encoding="utf-8"))["inputs"]["evidence_settings"]
         facts[ownership] = settings["ownership"]
         assert set(settings) == set(EvidenceSettings.model_fields)
-    assert facts == {None: "off", "provisional": "provisional", "reversed": "reversed"}
+    assert facts == {None: "provisional", "off": "off", "reversed": "reversed"}
+    native["ownership"] = "provisional"
+    spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ValueError, match="restates"):
+        execute(spec, tmp_path / "out-restated", ip_volume_runs=[run])
     native["ownership"] = "finest cell"
     spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(ValueError, match="ownership"):
@@ -551,23 +563,70 @@ def test_a_specification_with_maps_needs_the_table_classing_their_units(tmp_path
         execute(tmp_path / "deposit_hypotheses.json", tmp_path / "out")
 
 
-def test_the_reviewed_evidence_settings_are_off_in_the_standard_of_both_operations():
-    """The external review's changes of 10 December 2026 stay off until the owner approves
-    them: the processing standard lays every evidence setting off under both operations that
-    read the evidence, with a basis for each, and a specification that names none reads by the
-    method of record."""
+#: The evidence settings as the owner's decision of 15 December 2026 set them: the external
+#: review's set and CHEM-02 and CHEM-04 on, the rest off.
+DECIDED_20261215 = {
+    "ownership": "provisional",
+    "ground_weighting": True,
+    "ip_partial_coverage": True,
+    "resistivity_without_chargeability": True,
+    "resistivity_sensitivity_floor": True,
+    "acquisition_group": True,
+    "morphology_group": True,
+    "rock_identified_tails": True,
+    "pxrf_explained_weight": True,
+    "accepted_failures_set_aside": False,
+    "exact_coverage": False,
+    "geology_support_weight": False,
+    "suite_group": False,
+}
 
+
+def test_the_evidence_settings_are_the_owners_of_15_december_in_one_default_for_both_operations():
+    """The processing standard holds the evidence settings the owner decided on 15 December
+    2026, the same under both operations that read the evidence, each with a basis; every
+    default in the code (the settings, the reading rule, the resistivity's floor) is the
+    standard's, so a specification that names none reads as the standard says."""
+
+    from mining_pipeline.core.interpretation import deposit_sources
+    from mining_pipeline.core.interpretation.evidence_inputs import ReadingRule
     from mining_pipeline.core.processing_standard import operation_standard, processing_standard
     from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
 
-    off = EvidenceSettings().evidence_settings()
-    assert off["ownership"] == "off"
-    assert not any(value for name, value in off.items() if name != "ownership")
+    assert set(EvidenceSettings.model_fields) == set(DECIDED_20261215)
+    assert EvidenceSettings().evidence_settings() == DECIDED_20261215
     sections = processing_standard()["operations"]
     for operation in ("interpretation.deposit-hypotheses", "interpretation.deposit-maps"):
         standard = operation_standard(operation)
-        assert {name: standard[name] for name in off} == off
-        assert set(off) <= set(sections[operation]["basis"])
+        assert {name: standard[name] for name in DECIDED_20261215} == DECIDED_20261215
+        assert set(DECIDED_20261215) <= set(sections[operation]["basis"])
+    basis = sections["interpretation.deposit-hypotheses"]["basis"]
+    undecided = {"exact_coverage", "geology_support_weight", "suite_group"}
+    for name in set(DECIDED_20261215) - undecided:
+        assert "15 December 2026" in basis[name], name
+    assert "provisional" in basis["ownership"].lower()
+    assert ReadingRule() == EvidenceSettings().reading_rule()
+    assert (
+        inspect.signature(deposit_sources.resistivity_keep).parameters["sensitivity_floor"].default
+        is None
+    )
+
+
+@pytest.mark.parametrize("name", [n for n, v in DECIDED_20261215.items() if v is True])
+def test_a_specification_turning_a_decided_setting_off_says_why_and_one_restating_it_is_refused(
+    name,
+):
+    from mining_pipeline.core.processing_standard import standard_specification
+
+    for operation in ("interpretation.deposit-hypotheses", "interpretation.deposit-maps"):
+        with pytest.raises(ValueError, match="standard_exceptions"):
+            standard_specification(operation, {name: False})
+        with pytest.raises(ValueError, match="restates"):
+            standard_specification(operation, {name: True})
+        reason = {"standard_exceptions": {name: "An ablation of the setting."}}
+        laid = standard_specification(operation, {name: False, **reason})
+        assert laid[name] is False
+        assert standard_specification(operation, {})[name] is True
 
 
 def test_a_run_is_scored_again_with_the_dependency_groups_its_specification_applied(tmp_path):

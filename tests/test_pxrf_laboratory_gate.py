@@ -524,7 +524,7 @@ def _gated(rows: list[dict], population: str = "soil") -> tuple[set[str], dict[s
         key=f"pxrf/{population}", name=population, method="pXRF", run_id="run", values=values,
         fences=frame, controls=frame, duplicates=frame, gate=_gate(gates, population, values),
     )  # fmt: skip
-    return set(held.excluded), held.reliability()
+    return set(held.excluded), held.reliability(explained=False)
 
 
 def _row(element, passes, *, population="soil", r=0.9, low=0.8):
@@ -553,17 +553,17 @@ def test_an_element_the_gate_gives_no_single_positive_verdict_counts_for_nothing
 
 
 def test_the_explained_weight_does_not_grow_with_the_pairs_at_a_fixed_correlation():
-    """CHEM-04: the method of record weighs a pXRF result by the chance its element's
-    correlation reaches the gate's r, which at a fixed r = 0.75 rises from 0.61 on ten pairs to
-    0.97 on three hundred, so more pairs of the same relation make each result count more. The
-    alternative (``EvidenceSettings.pxrf_explained_weight``, off by default) weighs it by r2,
+    """CHEM-04: the method before 15 December 2026 weighs a pXRF result by the chance its
+    element's correlation reaches the gate's r, which at a fixed r = 0.75 rises from 0.61 on ten
+    pairs to 0.97 on three hundred, so more pairs of the same relation make each result count
+    more. The method since (``EvidenceSettings.pxrf_explained_weight``) weighs it by r2,
     the share of the laboratory's variance its readings follow: the same at any number of
     pairs, and the pairs' precision is left to the gate that admits the element."""
 
     def weights(r: float, pairs: int) -> tuple[float | None, float | None]:
         low, _high = gate._interval(r, pairs)
         return (
-            gate.element_weight(r, low, RULE),
+            gate.element_weight(r, low, RULE, explained=False),
             gate.element_weight(r, low, RULE, explained=True),
         )
 
@@ -573,7 +573,7 @@ def test_the_explained_weight_does_not_grow_with_the_pairs_at_a_fixed_correlatio
     assert gate.element_weight(1.0, 0.9, RULE, explained=True) == 1.0
     assert gate.element_weight(float("nan"), 0.5, RULE, explained=True) is None
     # Without an interval the gate's weight is unknown; r2 needs none.
-    assert gate.element_weight(0.8, -1.0, RULE) is None
+    assert gate.element_weight(0.8, -1.0, RULE, explained=False) is None
     assert gate.element_weight(0.8, -1.0, RULE, explained=True) == pytest.approx(0.64)
 
 
@@ -592,7 +592,7 @@ def test_a_population_gives_the_weight_its_setting_names():
         key="pxrf/soil", name="soil", method="pXRF", run_id="run", values=values,
         fences=frame, controls=frame, duplicates=frame, gate=_gate(gates, "soil", values),
     )  # fmt: skip
-    recorded = held.reliability()
+    recorded = held.reliability(explained=False)
     assert set(recorded) == {"Cu", "Zn"} and recorded["Zn"] is None
     explained = held.reliability(explained=True)
     assert explained == {"Cu": pytest.approx(0.81), "Zn": pytest.approx(0.5625)}
