@@ -677,6 +677,69 @@ def test_a_target_holds_a_deposit_at_the_base_rate_over_its_ground_moved_by_its_
     assert value.existence_given_type(0.5, 0.0) == 0.0
 
 
+def test_a_base_rate_above_the_type_s_prior_is_flagged_as_capped():
+    """Audit ECO-01: a deposit implies its system, so the chance of a deposit cannot exceed the
+    type's prior on the same ground. Where the base rate does, the chance given the type is
+    capped at one and ground with no evidence holds a deposit at the prior, not at the base
+    rate: the two chances conflict, and the capped rows are flagged, not hidden."""
+
+    import math
+
+    # Below, at and above the prior; with no evidence the weight is the prior.
+    for chance, prior, capped in ((0.02, 0.1, False), (0.1, 0.1, False), (0.5, 0.1, True)):
+        assert value.existence_capped(chance, prior) is capped
+        assert value.existence_ratio(chance, prior) == pytest.approx(chance / prior)
+        held = prior * value.existence_given_type(chance, prior)
+        assert (held == pytest.approx(chance)) is not capped
+    assert value.existence_ratio(0.5, 0.0) == math.inf and value.existence_capped(0.5, 0.0)
+    assert math.isnan(value.existence_ratio(0.0, 0.0)) and not value.existence_capped(0.0, 0.0)
+
+
+def test_the_value_run_flags_every_type_whose_base_rate_exceeds_its_prior(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_value import execute
+
+    spec, run = _value_inputs(tmp_path)
+    economics = tmp_path / "mine_economics.json"
+    economics.write_text(json.dumps(certain(economics_document())), encoding="utf-8")
+    execute(spec, tmp_path / "out", hypotheses_run=run)
+    folder = tmp_path / "out" / "package"
+    kinds = pd.read_csv(folder / "tables" / "target_types.csv")
+    deposits = kinds[kinds.type != "barren_lithology"]
+    for rate in ("low", "high"):
+        ratio = deposits[f"deposit_chance_over_prior_{rate}"]
+        assert ratio.to_numpy() == pytest.approx(
+            (deposits[f"deposit_chance_{rate}"] / deposits["prior"]).to_numpy()
+        )
+        # Every density is a thousand a km2 here, so every type's base rate is near one.
+        assert deposits[f"existence_capped_{rate}"].all()
+        assert (deposits[f"existence_given_type_{rate}"] == 1.0).all()
+    areas = pd.read_csv(folder / "tables" / "area_values.csv").set_index("target")
+    assert set(str(areas.loc["Vein ground", "types_capped_low"]).split("; ")) == {
+        "intrusion_related_gold",
+        "polymetallic_vein",
+        "porphyry_cu_mo",
+    }
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    assert facts["existence"]["capped"]["low"] == {"type_rows": len(deposits), "targets": 3}
+    summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "exceeds the type's prior" in summary
+
+
+def test_the_declared_densities_cap_no_type_in_the_test_fixture(tmp_path):
+    from mining_pipeline.engine.workflows.deposit_value import execute
+
+    spec, run = _value_inputs(tmp_path)
+    execute(spec, tmp_path / "out", hypotheses_run=run)
+    folder = tmp_path / "out" / "package"
+    kinds = pd.read_csv(folder / "tables" / "target_types.csv")
+    deposits = kinds[kinds.type != "barren_lithology"]
+    assert not deposits["existence_capped_low"].any()
+    areas = pd.read_csv(folder / "tables" / "area_values.csv")
+    assert areas["types_capped_low"].isna().all()
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    assert facts["existence"]["capped"]["low"] == {"type_rows": 0, "targets": 0}
+
+
 def test_each_type_weighs_its_weight_times_its_chance_and_the_rule_reads_the_value_with_it():
     library = grade_tonnage_from(deposit_runs.grade_tonnage_document())
     economics = MineEconomics.model_validate(economics_document())
@@ -715,7 +778,7 @@ def test_each_type_weighs_its_weight_times_its_chance_and_the_rule_reads_the_val
     assert rule(conditional) == "go"
     assert rule.judge(judged) == (
         "undecided",
-        "P(economic) at or above the go floor 0.25, mean below the minimum",
+        "P(economic) given a deposit at or above the go floor 0.25, mean below the minimum",
     )
     certainly = value.target_value(weights, types, worthless, method, dict.fromkeys(chances, 1.0))
     assert certainly["value_mean_usd"] == pytest.approx(conditional["value_mean_usd"])
@@ -761,13 +824,58 @@ def test_a_go_needs_the_resource_floor_and_its_margin_and_the_band_below_stays_u
     }
     assert reasons[0.3] == (
         "go",
-        "P(economic) at or above the go floor 0.25, mean at least the minimum",
+        "P(economic) given a deposit at or above the go floor 0.25, mean at least the minimum",
     )
-    assert reasons[0.15] == ("undecided", "P(economic) in the exploration band, 0.1 to below 0.25")
-    assert reasons[0.05] == ("no-go", "P(economic) below the exploration floor 0.1")
+    assert reasons[0.15] == (
+        "undecided",
+        "P(economic) given a deposit in the exploration band, 0.1 to below 0.25",
+    )
+    assert reasons[0.05] == ("no-go", "P(economic) given a deposit below the exploration floor 0.1")
     described = rule.describe()
     assert described["go_floor"] == 0.25 and described["exploration_band"] == [0.1, 0.25]
     assert set(described["states"]) == {"go", "undecided", "no-go"}
+
+
+def test_the_decision_names_its_conditional_event_and_the_chance_of_a_deposit_beside_it(
+    tmp_path,
+):
+    """Audit ECO-02: the go rule's probability floor reads P(economic) given that a deposit of
+    the explaining type is there, over the relative weights; it is not the chance of an
+    economic discovery. That chance, the same share with each type's weight times its chance of
+    holding a deposit, is written beside the decision and read by no rule."""
+
+    from mining_pipeline.engine.workflows.deposit_value import execute
+
+    rule = value.Decision(0.2, 0.05, 0.1, 1e8)
+    described = rule.describe()
+    assert "given a deposit" in described["states"]["go"]
+    assert "not the chance of an economic discovery" in described["probability"]
+    spec, run = _value_inputs(tmp_path)
+    execute(spec, tmp_path / "out", hypotheses_run=run)
+    folder = tmp_path / "out" / "package"
+    areas = pd.read_csv(folder / "tables" / "area_values.csv")
+    # The chance of an economic deposit of record is the one at the base rate decided by, and it
+    # never exceeds the conditional share the floor reads.
+    assert (areas["p_economic_deposit"] == areas["p_economic_deposit_low"]).all()
+    assert (areas["p_economic_deposit"] <= areas["p_economic_low"]).all()
+    # The decision is the rule's on the conditional share and the mean with the chance of a
+    # deposit, whatever the chance of an economic deposit is.
+    for row in areas.to_dict("records"):
+        judged = rule.judge(
+            {
+                "p_economic_low": row["p_economic_low"],
+                "weight_not_valued": row["weight_not_valued"],
+                "value_mean_usd": row["value_mean_usd"],
+            }
+        )
+        assert (row["decision"], row["decision_basis"]) == judged
+        assert row["decision_basis"].startswith("P(economic) given a deposit")
+    summary = (folder / f"{STEM}_Summary.md").read_text(encoding="utf-8")
+    assert "P(economic) given a deposit" in summary
+    assert "chance of an economic deposit" in summary
+    facts = json.loads((folder / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+    assert "not the chance of an economic discovery" in facts["existence"]["decision"]
+    assert all("p_economic_deposit" in area for area in facts["areas"])
 
 
 def _value_inputs(tmp_path: Path, further=()):

@@ -78,13 +78,17 @@ from mining_pipeline.core.economics.grade_tonnage import (
 from mining_pipeline.core.economics.mine_economics import MineEconomics
 
 __all__ = [
+    "P_GIVEN_DEPOSIT",
+    "P_GIVEN_DEPOSIT_MEANING",
     "Decision",
     "DepositDraws",
     "TypeValue",
     "decision_row",
     "draw_deposits",
+    "existence_capped",
     "existence_chance",
     "existence_given_type",
+    "existence_ratio",
     "reach_area_km2",
     "target_value",
     "type_models",
@@ -521,6 +525,29 @@ def existence_given_type(chance: float, prior: float) -> float:
     return min(1.0, float(chance) / float(prior))
 
 
+def existence_ratio(chance: float, prior: float) -> float:
+    """The base rate ``chance`` over the type's ``prior`` before :func:`existence_given_type`
+    caps it at one: infinite where a type of no prior could hold a deposit, undefined (NaN) where
+    neither can."""
+
+    chance, prior = float(chance), float(prior)
+    if prior > 0.0:
+        return chance / prior
+    return math.inf if chance > 0.0 else math.nan
+
+
+def existence_capped(chance: float, prior: float) -> bool:
+    """Whether the base rate ``chance`` exceeds the type's ``prior`` (audit ECO-01, 14 December
+    2026). Every deposit lies in a system of its type, so on the same ground the chance of a
+    deposit cannot exceed the chance of a system: where the declared density says it does, the
+    two chances conflict, :func:`existence_given_type` is capped at one, and ground with no
+    evidence holds a deposit of the type at the prior rather than at the base rate. The cap
+    hides that conflict and the value's sensitivity to the density, so every capped row is
+    flagged where it is written."""
+
+    return float(chance) > float(prior)
+
+
 def target_value(
     weights: Mapping[str, float],
     types: Mapping[str, TypeValue],
@@ -603,6 +630,25 @@ def decision_row(
     }
 
 
+#: The share the go rule's probability floors read, as its decisions name it (audit ECO-02,
+#: 14 December 2026): the lower P(economic) of the conditional value.
+P_GIVEN_DEPOSIT = "P(economic) given a deposit"
+#: What that share is and is not, with both events and both denominators.
+P_GIVEN_DEPOSIT_MEANING = (
+    "The go rule's probability floors read P(economic) given a deposit: the share of the "
+    "target's relative weight on deposit types whose deposit would pay, counting the types not "
+    "valued as not paying, as if each type that explains the target brought a deposit of its "
+    "grade-tonnage population with it. Its event is that a deposit of the explaining type "
+    "would pay, and its denominator is the whole relative weight. It is not the chance of an "
+    "economic discovery: that is the chance of an economic deposit (p_economic_deposit), the "
+    "same share with each type's weight multiplied by its chance of holding a deposit at the "
+    "target, whose denominator is the same weight but whose event also needs a deposit to be "
+    "there. The chance of an economic deposit is written beside every decision at each base "
+    "rate and is read by no rule; the rule reads the chance of a deposit only through the mean "
+    "value it compares with its minimum."
+)
+
+
 @dataclass(frozen=True)
 class Decision:
     """The go/no-go rule (``mine_economics.GoRule``) on a target's lower P(economic) (the share of
@@ -635,22 +681,24 @@ class Decision:
         )
 
     def judge(self, row: Mapping[str, float]) -> tuple[str, str]:
-        """The decision on one target and the condition that decided it."""
+        """The decision on one target and the condition that decided it, naming the share it
+        reads as :data:`P_GIVEN_DEPOSIT`."""
 
         low = row["p_economic_low"]
         go, explore = f"{self.go_floor:g}", f"{self.exploration_floor:g}"
+        share = P_GIVEN_DEPOSIT
         if low >= self.go_floor:
             if row["value_mean_usd"] >= self.minimum_value_usd:
-                return "go", f"P(economic) at or above the go floor {go}, mean at least the minimum"
-            return "undecided", f"P(economic) at or above the go floor {go}, mean below the minimum"
+                return "go", f"{share} at or above the go floor {go}, mean at least the minimum"
+            return "undecided", f"{share} at or above the go floor {go}, mean below the minimum"
         if low >= self.exploration_floor:
-            return "undecided", f"P(economic) in the exploration band, {explore} to below {go}"
+            return "undecided", f"{share} in the exploration band, {explore} to below {go}"
         if row["weight_not_valued"] >= self.exploration_floor:
             return "undecided", (
-                f"P(economic) below the exploration floor {explore}, but the types not valued "
+                f"{share} below the exploration floor {explore}, but the types not valued "
                 "hold at least that share of the relative weight"
             )
-        return "no-go", f"P(economic) below the exploration floor {explore}"
+        return "no-go", f"{share} below the exploration floor {explore}"
 
     def __call__(self, row: Mapping[str, float]) -> str:
         return self.judge(row)[0]
@@ -661,18 +709,20 @@ class Decision:
 
         go, explore = f"{self.go_floor:g}", f"{self.exploration_floor:g}"
         minimum = f"USD {self.minimum_value_usd / 1e6:,.0f} M"
+        share = P_GIVEN_DEPOSIT
         return {
             "go_floor": self.go_floor,
             "exploration_band": [self.exploration_floor, self.go_floor],
+            "probability": P_GIVEN_DEPOSIT_MEANING,
             "states": {
-                "go": f"P(economic) at least {go} (the resource floor {self.resource_floor:g} "
+                "go": f"{share} at least {go} (the resource floor {self.resource_floor:g} "
                 f"plus a margin of {self.margin:g}) and a mean value of at least {minimum}: a "
                 "target for drilling a resource",
-                "undecided": f"P(economic) in the exploration band, at least {explore} and "
+                "undecided": f"{share} in the exploration band, at least {explore} and "
                 f"below {go}; or at least {go} with a mean below {minimum}; or below {explore} "
                 f"while the types not valued hold at least {explore} of the relative weight: "
                 "explored further, not drilled for a resource",
-                "no-go": f"P(economic) below {explore}, the types not valued holding less than "
+                "no-go": f"{share} below {explore}, the types not valued holding less than "
                 f"{explore} of the relative weight",
             },
         }

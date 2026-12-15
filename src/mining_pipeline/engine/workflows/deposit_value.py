@@ -108,7 +108,8 @@ def _existence(outline, weights, priors, worthless, economics) -> dict[str, dict
     given, under each base rate (``mine_economics.BASE_RATES``): the ground the deposit's
     counted location may lie in (the outline grown by the type's reach), the type's published
     deposit density over it (``existence_chance``) and that given the type explains the target
-    (``existence_given_type``, over the licence's ``priors``)."""
+    (``existence_given_type``, over the licence's ``priors``), with the base rate over the prior
+    before its cap and whether the cap applies (``existence_ratio``, ``existence_capped``)."""
 
     from mining_pipeline.core.economics import deposit_value as value
     from mining_pipeline.core.economics.mine_economics import BASE_RATES
@@ -129,6 +130,8 @@ def _existence(outline, weights, priors, worthless, economics) -> dict[str, dict
                 "reach_area_km2": ground,
                 "deposit_chance": chance,
                 "given_type": value.existence_given_type(chance, priors[key]),
+                "ratio_to_prior": value.existence_ratio(chance, priors[key]),
+                "capped": value.existence_capped(chance, priors[key]),
             }
     return found
 
