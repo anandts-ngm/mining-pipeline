@@ -112,27 +112,18 @@ def test_crm_uses_the_certified_asymmetric_window():
         ("right", "right", "indeterminate"),
     ],
 )
-def test_fractionation_respects_both_censor_directions(numerator_state, denominator_state, bound):
-    results = pd.DataFrame(
-        [
-            {
-                "sample_id": "S1",
-                "analyte": element,
-                "element": element,
-                "method": "IC40A",
-                "value_ppm": value,
-                "censored": state == "left",
-                "over_limit": state == "right",
-                "not_analysed": False,
-            }
-            for element, value, state in [
-                ("Nb", 5.0, numerator_state),
-                ("Ta", 1.0, denominator_state),
-            ]
-        ]
+def test_a_ratio_respects_both_censor_directions(numerator_state, denominator_state, bound):
+    states = {"Nb": numerator_state, "Ta": denominator_state}
+    index = pd.Index(["S1"], name="sample_id")
+    wide = fractionation.wide_values(
+        pd.DataFrame({"Nb": [5.0], "Ta": [1.0]}, index=index),
+        pd.DataFrame({name: [state == "left"] for name, state in states.items()}, index=index),
+        over_limit=pd.DataFrame(
+            {name: [state == "right"] for name, state in states.items()}, index=index
+        ),
     )
-    table = fractionation.fractionation_table(results)
-    row = table.loc["S1"]
+    ratio = fractionation.AffinityRatio("Nb_Ta", "Nb", "Ta", "Sn-W", "below", 8.0, "test")
+    row = fractionation.ratio_table(wide, [ratio]).loc["S1"]
     assert bool(row.Nb_Ta_measured) == (bound is None)
     if bound is None:
         assert pd.isna(row.Nb_Ta_bound)
@@ -142,9 +133,11 @@ def test_fractionation_respects_both_censor_directions(numerator_state, denomina
         assert pd.isna(row.Nb_Ta)
     else:
         assert row.Nb_Ta == 5.0
-    screen = fractionation.screen_pegmatites(results)
-    assert screen.summary["Nb_Ta"]["fertile_count"] == int(bound is None)
-    assert screen.indicator_max_ppm["Nb"] == (5.0 if numerator_state == "exact" else None)
+    # Only a measured ratio votes: a bound says which way the true ratio lies, not on which side
+    # of the level.
+    screen = fractionation.screen_intrusion_affinity(wide, [ratio])
+    assert screen.summary["Nb_Ta"]["measured"] == int(bound is None)
+    assert screen.table.loc["S1", "affinity"] == ("Sn-W" if bound is None else "indeterminate")
 
 
 def test_missing_and_bounded_crm_insertions_remain_identifiable():
@@ -164,7 +157,7 @@ def test_missing_and_bounded_crm_insertions_remain_identifiable():
     assert assessment.verdict.tolist() == ["UNASSESSABLE"] * 3
 
 
-def test_fractionation_needs_a_declared_method_between_a_screen_and_its_reassay():
+def test_a_screen_and_its_reassay_need_a_declared_method_without_their_ranges():
     results = pd.DataFrame(
         {
             "sample_id": ["S1"] * 3,
@@ -177,12 +170,13 @@ def test_fractionation_needs_a_declared_method_between_a_screen_and_its_reassay(
             "not_analysed": [False] * 3,
         }
     )
-    screen = fractionation.screen_pegmatites(results)
-    assert "Nb_Ta" not in screen.table
-    assert "Nb_Ta" not in screen.summary
+    # Without each result's range a re-assay cannot be told from a disagreement, so niobium is
+    # left unresolved rather than taken from either method.
+    chosen = assay_lab.selected_assays(results)
+    assert set(chosen.element) == {"Ta"}
 
 
-def test_fractionation_missing_analyte_cannot_borrow_a_qualifier_from_another_row():
+def test_a_missing_analyte_cannot_borrow_a_qualifier_from_another_row():
     results = pd.DataFrame(
         {
             "sample_id": ["S1"] * 3,
@@ -195,9 +189,8 @@ def test_fractionation_missing_analyte_cannot_borrow_a_qualifier_from_another_ro
             "not_analysed": [True, False, False],
         }
     )
-    screen = fractionation.screen_pegmatites(results)
-    assert screen.table.loc["S1", "Nb_Ta_bound"] == "upper"
-    assert not screen.table.loc["S1", "Nb_Ta_measured"]
+    chosen = assay_lab.selected_assays(results).set_index("element")
+    assert chosen.loc["Nb", "value_ppm"] == 5.0 and bool(chosen.loc["Nb", "censored"])
 
 
 def test_vanta_scales_a_reported_percent_detection_limit(tmp_path):

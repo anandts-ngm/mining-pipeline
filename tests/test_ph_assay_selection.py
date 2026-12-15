@@ -1,6 +1,6 @@
-"""The fractionation screen reads one value per sample by the canonical assay-selection rule.
+"""One value per sample and element by the canonical assay-selection rule.
 
-Given the laboratory's own replicate or a second method, a screen that chose between a sample's
+Given the laboratory's own replicate or a second method, a reader that chose between a sample's
 assay rows on its own would publish a different concentration than the selection rule gives.
 """
 
@@ -10,7 +10,6 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.geochemistry import assay_lab
-from mining_pipeline.core.interpretation import fractionation
 
 
 def _results(rows):
@@ -36,7 +35,7 @@ def _element_value(frame, sample, element):
     return chosen["value_ppm"].get((sample, element))
 
 
-def test_a_laboratory_replicate_never_becomes_the_value_in_the_screen():
+def test_a_laboratory_replicate_never_becomes_the_value():
     frame = _results(
         [
             ("S1", "Li", "Li", "IC40A", 40.0, False),
@@ -44,13 +43,10 @@ def test_a_laboratory_replicate_never_becomes_the_value_in_the_screen():
         ]
     )
 
-    table = fractionation.fractionation_table(frame)
-
     assert _element_value(frame, "S1", "Li") == pytest.approx(40.0)
-    assert table.loc["S1", "Li_ppm"] == pytest.approx(40.0)
 
 
-def test_two_methods_without_a_declared_preference_are_unresolved_in_the_screen():
+def test_two_methods_without_a_declared_preference_are_unresolved():
     frame = _results(
         [
             ("S1", "Sn", "Sn", "IC40A", 5.0, False),
@@ -60,12 +56,9 @@ def test_two_methods_without_a_declared_preference_are_unresolved_in_the_screen(
         ]
     )
 
-    table = fractionation.fractionation_table(frame)
-
     assert _element_value(frame, "S1", "Sn") is None
-    assert pd.isna(table.loc["S1", "Sn_ppm"])
     assert _element_value(frame, "S1", "Li") == pytest.approx(12.0)
-    assert table.loc["S1", "Li_ppm"] == pytest.approx(12.0)
+    assert _element_value(frame, "S2", "Sn") == pytest.approx(3.0)
 
 
 def test_the_selected_row_keeps_its_own_censoring():
@@ -78,12 +71,9 @@ def test_the_selected_row_keeps_its_own_censoring():
 
     resolved = assay_lab.selected_assays(frame)
     chosen = resolved[resolved["element"].eq("Ta")].iloc[0]
-    table = fractionation.fractionation_table(frame)
 
     assert chosen["value_ppm"] == pytest.approx(0.05)
     assert bool(chosen["censored"])
-    assert bool(table.loc["S1", "Ta_censored"])
-    assert table.loc["S1", "Ta_ppm"] == pytest.approx(0.05)
 
 
 def _ranged(rows):
