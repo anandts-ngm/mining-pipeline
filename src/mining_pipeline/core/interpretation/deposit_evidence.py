@@ -532,6 +532,11 @@ def geology_levels(
     (``Geology.governing``: each detail area's maps where they cover, the licence maps
     elsewhere), the host classes from its classed rock and the intrusions from its intrusive
     units, so both kinds read the same polygons wherever the footprint lies.
+
+    Each observation records how much of the footprint the maps draw (``mapped_share``), draw
+    as classed rock (``classified_share``) and draw as cover (``cover_share``): the shares are
+    of what is drawn, so a sliver of mapped rock reads as the whole footprint's host, and these
+    say how much of it that is (audit HYP-06; they change no level or weight).
     """
 
     found: dict[str, Observation] = {}
@@ -541,6 +546,13 @@ def geology_levels(
     rock = rock.iloc[np.sort(rock.sindex.query(footprint, predicate="intersects"))]
     clipped = rock.geometry.intersection(footprint).area.to_numpy(float)
     total = float(clipped.sum())
+    covered = footprint.intersection(geology.coverage)
+    plan = float(footprint.area)
+    drawn = {
+        "mapped_share": covered.area / plan if plan > 0 else 0.0,
+        "classified_share": total / plan if plan > 0 else 0.0,
+        "cover_share": max(covered.area - total, 0.0) / plan if plan > 0 else 0.0,
+    }
     if total <= 0:
         found["host_rock"] = unobserved("no mapped rock other than cover lies under it")
     else:
@@ -556,10 +568,9 @@ def geology_levels(
         found["host_rock"] = Observation(
             allowed,
             ", ".join(f"{name} {100 * share:.0f} %" for name, share in sorted(shares.items())),
-            {"shares": shares, "maps": maps},
+            {"shares": shares, "maps": maps, **drawn},
             source=tuple(maps),
         )
-    covered = footprint.intersection(geology.coverage)
     if covered.area <= 0:
         found["intrusion_proximity"] = unobserved("no declared map covers it")
         return found
@@ -570,7 +581,7 @@ def geology_levels(
     found["intrusion_proximity"] = Observation(
         allowed,
         ", ".join(f"{level} {100 * share:.0f} %" for level, share in bands.items() if share > 0),
-        {"shares": bands},
+        {"shares": bands, **drawn},
     )
     return found
 

@@ -1487,7 +1487,10 @@ def test_ip_and_resistivity_read_from_one_survey_count_once_whatever_the_ip_read
         ),
     }
     assert read["ip"].scored and read["resistivity"].scored
-    assert read["ip"].readings == ("sha256:T2-hash",)
+    # The east fit reads the area, and the west fit's chargeable cells beside it make it
+    # adjacent: both lines' readings are what the level rests on (audit HYP-09).
+    assert read["ip"].levels == ("adjacent_chargeable",)
+    assert read["ip"].readings == ("sha256:T1-hash", "sha256:T2-hash")
     group = evidence_contract.dependency_group("ip", read, REVIEWED.dependence)
     assert group == evidence_contract.ELECTRICAL
 
@@ -2749,3 +2752,63 @@ def test_a_place_goes_to_the_first_model_that_judges_the_target_whoever_abstains
         [_block("a", [0.0], [1.0]), _block("x", [0.0], [2.0], readings=("other",))]
     )
     assert all(cells.owned({"a", "x"})[0] for cells in apart)
+
+
+def test_a_model_beside_the_target_that_makes_it_adjacent_is_named_among_its_sources():
+    """Audit HYP-09: model A interprets the ground under the area, its high ground far west of
+    it; model B interprets only the ground east of it, where a magnetic body lies 200 m away.
+    The area is adjacent through B alone: B is named among the observation's sources with its
+    readings and its cells nearby, and without B the area is absent."""
+
+    def west_high(x, y, d):
+        return 0.004 * (1000.0 - x) / 1000.0
+
+    a = replace(
+        _cells(west_high, supported=lambda x, y, d: x < 650), source="A", readings=("a.xyz",)
+    )
+    b = replace(
+        _cells(_with_body(800, 850), supported=lambda x, y, d: x > 700),
+        source="B",
+        readings=("b.xyz",),
+    )
+    cuts = CUTS.kind_cuts("magnetic")
+    both = geophysical_levels.magnetic_level(AREA, [a, b], cuts, rule=GROUND)
+    assert both.levels == ("adjacent",)
+    assert both.source == ("A", "B") and both.readings == ("a.xyz", "b.xyz")
+    nearby = both.measure["nearby_models"]
+    assert [item["model"] for item in nearby] == ["B"] and nearby[0]["cells"] > 0
+    alone = geophysical_levels.magnetic_level(AREA, [a], cuts, rule=GROUND)
+    assert alone.levels == ("absent",) and alone.source == ("A",)
+
+
+def test_the_geology_says_how_much_of_a_footprint_its_maps_draw():
+    """Audit HYP-06: the host shares are of the rock drawn, so a sliver reads as the whole
+    footprint's host. Each observation records the footprint's share drawn by the maps, drawn
+    as classed rock and drawn as cover, for a footprint wholly mapped, one with only a sliver
+    on the map, one under cover and one off every map; the levels stay those of what is
+    drawn."""
+
+    from mining_pipeline.core.interpretation import evidence_inputs
+
+    geology = _geology(with_area_map=False)
+    cuts = (CUTS.kind_cuts("intrusion_proximity"), CUTS.kind_cuts("host_rock"))
+    whole = evidence.geology_levels(box(400, 400, 600, 600), geology, *cuts)
+    assert {key: whole["host_rock"].measure[key] for key in DRAWN} == pytest.approx(
+        {"mapped_share": 1.0, "classified_share": 1.0, "cover_share": 0.0}
+    )
+    # A footprint reaching 10 m onto the map: one twentieth of it drawn, all volcanic.
+    edge = geology.units.geometry.union_all().bounds
+    sliver = box(edge[2] - 10, 400, edge[2] + 190, 600)
+    found = evidence.geology_levels(sliver, geology, *cuts)
+    assert found["host_rock"].levels == ("volcanic",)
+    assert found["host_rock"].measure["mapped_share"] == pytest.approx(0.05)
+    assert found["intrusion_proximity"].measure["classified_share"] == pytest.approx(0.05)
+    under = evidence.geology_levels(box(400, 920, 600, 1000), geology, *cuts)
+    assert under["host_rock"].levels is None
+    assert under["intrusion_proximity"].measure["cover_share"] == pytest.approx(1.0)
+    off = evidence.geology_levels(box(2000, 2000, 2100, 2100), geology, *cuts)
+    assert off["intrusion_proximity"].levels is None
+    assert isinstance(geology, evidence_inputs.Geology)
+
+
+DRAWN = ("mapped_share", "classified_share", "cover_share")

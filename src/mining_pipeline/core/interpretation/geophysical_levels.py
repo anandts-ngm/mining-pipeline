@@ -309,6 +309,39 @@ def _readings(
     return scored, unscored
 
 
+def _nearby(
+    reads, target: Target, flag: Callable[[Cells], np.ndarray], judging, cuts
+) -> list[dict[str, Any]]:
+    """Each model with cells ``flag`` marks within ``adjacent_within_m`` of the target, with how
+    many and the readings it was fitted to: the models that supply an ``adjacent`` level,
+    whether or not any of their cells lies under the target (audit HYP-09)."""
+
+    found = []
+    for cells, _ in reads:
+        count = int(
+            _near(
+                cells, target, flag(cells) & cells.owned(judging), cuts["adjacent_within_m"]
+            ).sum()
+        )
+        if count:
+            found.append({"model": cells.source, "cells": count, "readings": list(cells.readings)})
+    return found
+
+
+def _with_nearby(
+    named: tuple[str, ...], nearby: Sequence[dict[str, Any]], key: str = "readings"
+) -> tuple[str, ...]:
+    """``named`` (the scored models, or their readings) with those of the models that supplied
+    an adjacent level (:func:`_nearby`): a model counted beside the target is one of the
+    sources of what it supplied, so its readings group it with every other reading of them."""
+
+    extra = [
+        value for item in nearby for value in (item[key] if key == "readings" else [item[key]])
+    ]
+    found = tuple(dict.fromkeys([*named, *extra]))
+    return tuple(sorted(found)) if key == "readings" else found
+
+
 def _read_from(parts: Sequence[_Part]) -> tuple[str, ...]:
     """The readings the scored models were fitted to, each once (``Observation.readings``)."""
 
@@ -425,10 +458,8 @@ def magnetic_level(
 
     scored, unscored = _readings(reads, build)
     judging = {cells.source for cells, _ in reads}
-    near_high = 0
-    for cells, _ in reads:
-        high = backgrounds[cells.source][0].high & cells.owned(judging)
-        near_high += int(_near(cells, target, high, cuts["adjacent_within_m"]).sum())
+    nearby = _nearby(reads, target, lambda cells: backgrounds[cells.source][0].high, judging, cuts)
+    near_high = sum(item["cells"] for item in nearby)
     if not scored:
         if apart:
             return _none_judges("magnetic model", apart, "share_of_run", "models_not_judging", rule)
@@ -467,10 +498,11 @@ def magnetic_level(
     sources = tuple(part.cells.source for part in scored)
     representation = _representation(scored, unscored, concentrated)
 
-    def judged(level: str, reason: str) -> Observation:
+    def judged(level: str, reason: str, beside: Sequence[dict[str, Any]] = ()) -> Observation:
         return Observation(
-            (level,), reason, measure, support=support, source=sources,
-            representation=representation, readings=_read_from(scored),
+            (level,), reason, measure, support=support,
+            source=_with_nearby(sources, beside, "model"),
+            representation=representation, readings=_with_nearby(_read_from(scored), beside),
         )  # fmt: skip
 
     if direct_ratio >= cuts["direct_from_ratio"]:
@@ -491,12 +523,14 @@ def magnetic_level(
             f"{100 * expected_halo:.0f} % of the same runs' ground outside it",
         )
     measure["cells_reaching_direct_nearby"] = near_high
+    measure["nearby_models"] = nearby
     if near_high:
         return judged(
             "adjacent",
             f"{near_high} cells at or above their run's P{direct_q:g} lie within "
             f"{cuts['adjacent_within_m']:g} m; neither high ground nor low ground beside it is "
             f"concentrated under it (ratios {direct_ratio:.1f} and {halo_ratio:.1f})",
+            nearby,
         )
     return judged(
         "absent",
@@ -706,10 +740,8 @@ def ip_level(
 
     scored, unscored = _readings(reads, build)
     judging = {cells.source for cells, _ in reads}
-    near = 0
-    for cells, _ in reads:
-        flag = fits[cells.source][1] & cells.owned(judging)
-        near += int(_near(cells, target, flag, cuts["adjacent_within_m"]).sum())
+    nearby = _nearby(reads, target, lambda cells: fits[cells.source][1], judging, cuts)
+    near = sum(item["cells"] for item in nearby)
     if not scored:
         if apart:
             return _none_judges("IP fit", apart, "share_of_fit", "fits_not_judging", rule)
@@ -756,10 +788,12 @@ def ip_level(
         lambda parts: "chargeable" if chargeable(parts)[3] else "not chargeable",
     )
 
-    def judged(levels: tuple[str, ...], reason: str) -> Observation:
+    def judged(
+        levels: tuple[str, ...], reason: str, beside: Sequence[dict[str, Any]] = ()
+    ) -> Observation:
         return Observation(
-            levels, reason, measure, support=support, source=sources,
-            representation=representation, readings=_read_from(scored),
+            levels, reason, measure, support=support, source=_with_nearby(sources, beside, "model"),
+            representation=representation, readings=_with_nearby(_read_from(scored), beside),
         )  # fmt: skip
 
     against = (
@@ -802,6 +836,7 @@ def ip_level(
             f"model's resistivity DOI is {median:.2f} times their model's split",
         )
     measure["chargeable_cells_nearby"] = near
+    measure["nearby_fits"] = nearby
     if not adjacency:
         return judged(
             ("adjacent_chargeable", "not_chargeable"),
@@ -813,6 +848,7 @@ def ip_level(
             ("adjacent_chargeable",),
             f"{near} chargeable cells within {cuts['adjacent_within_m']:g} m; under it {against}, "
             "not concentrated enough to call it chargeable",
+            nearby,
         )
     return judged(
         ("not_chargeable",),
