@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -142,6 +143,41 @@ def test_the_population_stays_fixed_when_a_hard_place_is_dropped(settings):
     assert found["verdict"] != "better"
 
 
+def test_an_abstention_both_methods_share_is_not_counted_wrong_a_second_time(settings):
+    # Audit VAL-09: ten places, both methods abstain at P0 (each scored on its fallback), and
+    # the candidate newly abstains at P9. Only P9 may be counted wrong.
+    labels = [True] * 5 + [False] * 5
+    scores = [0.0, 4.0, 3.5, 3.0, 2.5, -1.0, -1.5, -2.0, -2.5, -3.0]
+    shared = [True] + [False] * 9
+    base = places(scores, labels, abstained=shared)
+    candidate = base.copy()
+    candidate.loc[9, ["score", "abstained"]] = [0.0, True]
+    judged = card.pessimistic(candidate, candidate["abstained"].to_numpy(bool) & ~np.array(shared))
+    assert judged.loc[0, "score"] == 0.0 and judged.loc[9, "score"] == np.inf
+    found = card.compare(metric(settings, "roc_auc"), base, candidate, settings, Tolerance())
+    assert found["abstentions_counted_wrong"] == 1
+    # The baseline ranks P0 (a positive at 0) above every negative; so does the candidate once
+    # its shared abstention keeps its fallback, and P9 (a negative) counted above every
+    # positive costs it 5 of the 25 pairs.
+    assert found["baseline"]["value"] == pytest.approx(1.0)
+    assert found["difference"] == pytest.approx(-5 / 25)
+    # Nothing newly dropped: nothing is counted wrong.
+    found = card.compare(metric(settings, "roc_auc"), base, base.copy(), settings, Tolerance())
+    assert found["abstentions_counted_wrong"] == 0 and found["difference"] == pytest.approx(0.0)
+
+
+def test_a_logged_level_given_a_chance_above_one_is_refused(settings):
+    # Audit VAL-17: an observed-event chance is no categorical row, and one above one is no
+    # chance at all.
+    units = pd.DataFrame({"p_observed": [0.5, 1.25], "group": ["P0", "P1"]})
+    with pytest.raises(ValueError):
+        metric(settings, "log_loss").compute(units)
+    units = pd.DataFrame({"p_observed": [0.5, 0.25], "group": ["P0", "P1"]})
+    assert metric(settings, "log_loss").compute(units) == pytest.approx(
+        -(np.log(0.5) + np.log(0.25)) / 2
+    )
+
+
 def test_a_candidate_within_the_tolerance_is_unchanged_and_other_labels_are_refused(settings):
     labels = [True, True, True, False, False, False]
     base = places([3, 2, 1, -1, -2, -3], labels)
@@ -275,3 +311,131 @@ def test_a_check_unit_the_candidate_lacks_falls_back_and_a_renumbered_body_does_
     assert fixed["unit"].tolist() == base.units["unit"].tolist()
     assert fixed["abstained"].tolist() == [False, True]
     assert fixed["p_observed"].tolist() == [0.5, 0.3]
+
+
+# ---- the scorecard's guards (audit VAL-08) ----------------------------------------------------
+def _level_units(prefix: str, role: str, p: float) -> list[dict]:
+    return [
+        {"unit": f"{prefix}{k} · ip · licence priors", "group": f"{prefix}{k}",
+         "holes": f"{prefix}{k}", "role": role, "observed": "inside", "label_source": "recent",
+         "p_observed": p, "p_mode": p, "mode_observed": float(k % 2), "abstained": False,
+         "retrospective": True, "started": "2026-01-01"}
+        for k in range(6)
+    ]  # fmt: skip
+
+
+def _scored_with(monkeypatch, tmp_path, *, frozen_method=None, fail=False):
+    from mining_pipeline.engine.storage import run_scorecard as rs
+
+    name = "logged levels · licence priors"
+    base = pd.DataFrame(
+        _level_units("D", "development", 0.6) + _level_units("I", "independent", 0.6)
+    )
+    # The candidate changes only its predictions of the independent holes.
+    changed = base.copy()
+    changed.loc[changed["role"] == "independent", ["p_observed", "p_mode"]] = 0.1
+    _, digest = card.load_settings()
+    content = {
+        "declaration": {
+            "schema": "mining-pipeline.hypotheses-benchmark.v1", "name": "t", "licence": "t",
+            "baseline": {"approved": "test"},
+            "roles": {"default": "development", "basis": "test",
+                      "holes": {f"I{k}": "independent" for k in range(6)}},
+            "independent": {"frozen_method": frozen_method},
+        },
+        "tolerance": {"absolute": 1e-9, "relative": 1e-9},
+        "record": {"check": {"leading": {"D0": "a", "I0": "a"}, "falsified": {"uniform": []}}},
+        "series": [{"source": "deposit check", "name": name, "label_kind": "logged_level",
+                    "prediction_kind": "level_probability", "provenance": {"sources": []},
+                    "has_cost": False, "units": base.to_dict("records")}],
+        "baseline": {}, "frozen_at": "2026-12-01T00:00:00+00:00",
+        "settings": {"sha256": digest},
+    }  # fmt: skip
+    candidate = card.Series("deposit check", name, "logged_level", "level_probability", changed)
+    record = {"check": {"leading": {"D0": "a", "I0": "b"}, "falsified": {"uniform": ["b"]}}}
+
+    def side_series(*_args, **_kwargs):
+        if fail:
+            raise RuntimeError("the candidate's runs could not be read")
+        return [candidate], record
+
+    monkeypatch.setattr(rs, "read_frozen", lambda path: content)
+    monkeypatch.setattr(rs, "_read", lambda path, workflow, base=None: path and object())
+    monkeypatch.setattr(
+        rs,
+        "identity",
+        lambda run: {
+            "run_id": "c",
+            "workflow": rs.HYPOTHESES,
+            "finished_at": "2025-12-01T00:00:00+00:00",
+        },
+    )
+    monkeypatch.setattr(rs, "_leakage", lambda side: [])
+    monkeypatch.setattr(rs, "_side_series", side_series)
+    frozen = tmp_path / "frozen.json"
+    return rs.score(frozen, hypotheses=tmp_path, check=tmp_path), frozen
+
+
+def test_a_refused_dataset_enters_no_part_of_the_scorecard(monkeypatch, tmp_path):
+    result, frozen = _scored_with(monkeypatch, tmp_path)
+    independent = [row for row in result["rows"] if row["role"] == "independent"]
+    assert independent and all(row["status"] == "refused" for row in independent)
+    # The independent holes' changed predictions reach no regression, calibration or change.
+    assert result["regression"]["numerical"] == []
+    assert result["regression"]["interpretive"] == []
+    assert result["regression"]["datasets_left_out"] == ["independent"]
+    for table in result["calibration"]:
+        assert sum(row["units"] for row in table["table"]) == 6
+    assert not Path(str(frozen) + ".looks.json").exists()
+
+
+def test_a_reading_of_the_independent_dataset_is_logged_before_its_labels_are_read(
+    monkeypatch, tmp_path
+):
+    from mining_pipeline.engine.storage import run_scorecard as rs
+
+    method = rs._method([{"run_id": "c", "workflow": rs.HYPOTHESES,
+                          "finished_at": "2025-12-01T00:00:00+00:00"}])  # fmt: skip
+    with pytest.raises(RuntimeError):
+        _scored_with(monkeypatch, tmp_path, frozen_method=method, fail=True)
+    looks = json.loads((tmp_path / "frozen.json.looks.json").read_text("utf-8"))
+    assert [look["method"] for look in looks] == [method]
+    assert not (tmp_path / "frozen.json.looks.lock").exists()
+
+
+def test_a_prospective_series_is_dated_by_its_own_prediction_run():
+    from mining_pipeline.engine.storage import run_scorecard as rs
+
+    units = pd.DataFrame([{"unit": "P0", "group": "P0", "holes": "H0", "role": "prospective",
+                           "started": "2026-02-01"}])  # fmt: skip
+    maps = card.Series("deposit maps", "m · s", "core_pxrf_cut", "log10_bayes_factor", units)
+    identities = {
+        "maps": {"finished_at": "2026-03-01T00:00:00+00:00"},
+        "hypotheses": {"finished_at": "2026-01-01T00:00:00+00:00"},
+    }
+    guards = rs._role_guards(maps, frozen_method=None, method="m", looks=[],
+                             identities=identities, lineage=[])  # fmt: skip
+    assert "postdates its label" in said(guards["prospective"])
+    # A prediction whose lineage reaches its labels is refused in every dataset.
+    development = card.Series("deposit maps", "m · s", "core_pxrf_cut", "log10_bayes_factor",
+                              units.assign(role="development"))  # fmt: skip
+    guards = rs._role_guards(development, frozen_method=None, method="m", looks=[],
+                             identities=identities, lineage=["run: read its labels"])  # fmt: skip
+    assert "read the run its labels come from" in said(guards["development"])
+
+
+def test_the_method_digest_changes_with_every_part_that_changes_a_prediction():
+    from mining_pipeline.engine.storage import run_scorecard as rs
+
+    item = {"workflow": rs.HYPOTHESES, "workflow_code_sha256": "c",
+            "methodology_contract_sha256": "m", "native_specification_sha256": "s",
+            "bound_configuration_sha256": {"deposit_models/a.json": "1"},
+            "run_id": "r1", "finished_at": "2026-01-01"}  # fmt: skip
+    method = rs._method([item])
+    assert rs._method([{**item, "run_id": "r2", "finished_at": "2026-02-01"}]) == method
+    for part, value in (
+        ("methodology_contract_sha256", "m2"),
+        ("native_specification_sha256", "s2"),
+        ("bound_configuration_sha256", {"deposit_models/a.json": "1", "other/a.json": "2"}),
+    ):
+        assert rs._method([{**item, part: value}]) != method

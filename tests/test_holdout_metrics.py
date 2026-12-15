@@ -251,3 +251,83 @@ def test_each_source_s_own_evidence_is_read_at_the_same_draws_and_ranked_alone(
     (record,) = skill["sources"]
     assert record["target_mass"]["roc_auc_pooled"] == pytest.approx(0.5)
     assert record["reading"]["roc_auc_within_hole"] == pytest.approx(0.25)
+
+
+def test_a_bin_takes_an_outcome_only_from_an_interval_it_shares_length_with():
+    # Audit VAL-02: [10, 14) touches the bin [0, 10) only at its edge, which is no length.
+    from mining_pipeline.core.drilling.validation import binned_outcomes
+
+    observed, analysed = binned_outcomes([[10.0, 14.0]], [1.0], [5.0, 15.0], step=10.0)
+    assert np.isnan(observed[0]) and observed[1] == 1.0
+    assert analysed.tolist() == [False, True]
+    # Touching the upper edge of a bin gives it nothing either; a positive overlap does.
+    observed, analysed = binned_outcomes([[0.0, 10.0]], [1.0], [5.0, 15.0], step=10.0)
+    assert observed[0] == 1.0 and np.isnan(observed[1])
+    observed, analysed = binned_outcomes([[9.5, 10.5]], [1.0], [5.0, 15.0], step=10.0)
+    assert observed.tolist() == [1.0, 1.0]
+
+
+def test_a_composite_reaching_past_the_end_of_its_hole_marks_no_bin_beyond_it():
+    # Audit VAL-04: a nominal 8-12 m composite of a hole drilled to 10 m.
+    from mining_pipeline.core.drilling.validation import binned_outcomes
+
+    observed, analysed = binned_outcomes([[8.0, 12.0]], [1.0], [5.0, 15.0], step=10.0, end_m=10.0)
+    assert observed[0] == 1.0 and np.isnan(observed[1])
+    assert analysed.tolist() == [True, False]
+
+
+@pytest.mark.parametrize(
+    "probabilities, observed",
+    [
+        ([[0.0, 1.0]], [-1]),  # a missing class must not select the last column
+        ([[0.0, 1.0]], [2]),
+        ([[0.0, 1.0]], [0.5]),
+        ([[np.nan, 1.0]], [1]),
+        ([[-0.25, 1.25]], [1]),
+        ([[0.5, 0.4]], [1]),
+    ],
+)
+def test_the_scoring_rules_refuse_an_impossible_forecast_or_label(probabilities, observed):
+    # Audit VAL-17.
+    from mining_pipeline.core.drilling import validation
+
+    with pytest.raises(ValueError):
+        validation.brier_score(probabilities, observed)
+    with pytest.raises(ValueError):
+        validation.log_score(probabilities, observed)
+    with pytest.raises(ValueError):
+        validation.top_k_accuracy(probabilities, observed, 1)
+
+
+def test_the_log_score_refuses_a_floor_that_is_not_a_small_chance():
+    from mining_pipeline.core.drilling import validation
+
+    for floor in (0.0, -1e-6, 1.0, np.nan):
+        with pytest.raises(ValueError):
+            validation.log_score([[0.5, 0.5]], [0], floor=floor)
+
+
+def test_top_k_refuses_a_k_no_ranking_has():
+    from mining_pipeline.core.drilling import validation
+
+    for k in (0, 3):
+        with pytest.raises(ValueError):
+            validation.top_k_accuracy([[0.5, 0.5]], [0], k)
+
+
+def test_the_observed_event_log_score_reads_a_chance_and_refuses_one_above_one():
+    from mining_pipeline.core.drilling import validation
+
+    assert validation.event_log_score([0.5, 1.0]) == pytest.approx(np.log(2) / 2)
+    for bad in ([1.25], [-0.1], [np.nan]):
+        with pytest.raises(ValueError):
+            validation.event_log_score(bad)
+
+
+def test_f1_counts_a_prediction_disjoint_from_the_truth_as_zero_and_leaves_both_empty_open():
+    from mining_pipeline.core.drilling import validation
+
+    disjoint = validation.precision_recall_f1([True, False], [False, True])
+    assert disjoint == {"precision": 0.0, "recall": 0.0, "f1": 0.0}
+    empty = validation.precision_recall_f1([False, False], [False, False])
+    assert empty == {"precision": None, "recall": None, "f1": None}
