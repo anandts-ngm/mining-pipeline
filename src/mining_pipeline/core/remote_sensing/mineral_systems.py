@@ -309,6 +309,11 @@ class MineralSystemsSpec(Contract):
     #: method of record, all of its dates', or ``cell``, an alternative the owner has not
     #: approved, only those of the dates that see the cell (``mineral_features.Combination``).
     acquisition_lineage: Literal["reading", "cell"] = "reading"
+    #: The cells a system's map, its chance test and the deposit evidence count as covered
+    #: (audit SAT-02): ``any_group``, the method of record, wherever any of its groups is
+    #: observed, or ``testable``, an alternative the owner has not approved, only where at least
+    #: its minimum of groups could count once (:func:`covered_cells`).
+    system_coverage: Literal["any_group", "testable"] = "any_group"
     #: The processing standard's values this specification changes, each with its reason.
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
@@ -333,6 +338,8 @@ class MineralSystemsSpec(Contract):
             found["site_radius_m"] = self.site_radius_m
         if self.acquisition_lineage != "reading":
             found["acquisition_lineage"] = self.acquisition_lineage
+        if self.system_coverage != "any_group":
+            found["system_coverage"] = self.system_coverage
         return found
 
 
@@ -876,10 +883,13 @@ def system_support(system: System, maps: dict[str, GroupMap], grid: Grid):
 #: What each share of :func:`support_states` measures, which the record repeats.
 SUPPORT_STATES_BASIS = (
     "Shares of the area: any_group_observed where any of the system's groups has a value (the "
-    "coverage the system raster and the chance test use); groups_observable where at least the "
-    "system's minimum of groups has a value; testable where at least that many groups could "
-    "count once each were every observing reading anomalous (capacity/<system>.tif, "
-    "mineral_features.capacity_support). Only a testable cell can show the system; elsewhere "
+    "coverage the system raster and the chance test use under the method of record); "
+    "groups_observable where at least the system's minimum of groups has a value; testable where "
+    "at least that many groups could count once each were the cell to hold every group's "
+    "response, each group answered by any reading that could answer it there (the first that "
+    "observes the cell and detects anything in the area, or one before it that detects nothing) "
+    "(capacity/<system>.tif, mineral_features.capacity_support; the "
+    "coverage under system_coverage testable). Only a testable cell can show the system; elsewhere "
     "its absence is untested, and even a testable cell without it is not shown to lack it, "
     "since a group anomalous only relative to the area may be present below its floor."
 )
@@ -904,6 +914,19 @@ def support_states(system: System, maps: dict[str, GroupMap], grid: Grid, observ
         "basis": SUPPORT_STATES_BASIS,
     }
     return np.where(seen, capacity, 255).astype(np.uint8), states
+
+
+def covered_cells(system: System, raster: np.ndarray, capacity: np.ndarray, rule: str):
+    """The cells a system's coverage is counted over: those its raster observes (any of its
+    groups has a value), or, under the ``testable`` rule (audit SAT-02), only those where at
+    least its minimum of groups could count once (``capacity``, :func:`support_states`). A cell
+    that shows the system is always testable, so the rule moves only the denominator of a
+    coverage, never a cell that reaches the minimum."""
+
+    seen = raster != 255
+    if rule == "testable":
+        return seen & (capacity != 255) & (capacity >= system.minimum_groups)
+    return seen
 
 
 def area_limits(grid: Grid, spec: MineralSystemsSpec) -> Limits:
@@ -1218,9 +1241,13 @@ def map_mineral_systems(
     summary_systems = {}
     frames = {}
     candidate_areas = {}
+    coverage = {}
     for name in systems:
         system = library.systems[name]
         raster, observable = system_support(system, maps, grid)
+        capacity, states = support_states(system, maps, grid, observable)
+        coverage[name] = covered_cells(system, raster, capacity, spec.system_coverage)
+        raster = np.where(coverage[name], raster, 255).astype(np.uint8)
         path = write_index_raster(
             raster,
             grid.profile,
@@ -1228,7 +1255,12 @@ def map_mineral_systems(
             description=f"{system.label}: groups anomalous of {len(system.groups)}",
             metadata={
                 "classes": "number of the system's groups anomalous, each feature and "
-                "acquisition counted once; 255 none observed"
+                "acquisition counted once; 255 "
+                + (
+                    "fewer than its minimum of groups could count once (not testable)"
+                    if spec.system_coverage == "testable"
+                    else "none observed"
+                )
             },
         )
         rasters.append(
@@ -1241,7 +1273,6 @@ def map_mineral_systems(
                 "minimum_groups": system.minimum_groups,
             }
         )
-        capacity, states = support_states(system, maps, grid, observable)
         states["capacity_path"] = (
             write_index_raster(
                 capacity,
@@ -1249,8 +1280,8 @@ def map_mineral_systems(
                 output / "capacity" / f"{name}.tif",
                 description=f"{system.label}: groups that could count once each",
                 metadata={
-                    "classes": "most of the system's groups that could count once each were "
-                    "every observing reading anomalous; 255 none observed"
+                    "classes": "most of the system's groups that could count once each, "
+                    "any reading that could answer it at the cell; 255 none observed"
                 },
             )
             .relative_to(output)
@@ -1294,8 +1325,9 @@ def map_mineral_systems(
     from mining_pipeline.core.remote_sensing.mineral_systems_null import permutation_null
 
     null = permutation_null(
-        library, systems, ranked_systems(library, systems), maps, grid, ranking, limits
-    )
+        library, systems, ranked_systems(library, systems), maps, grid, ranking, limits,
+        coverage if spec.system_coverage == "testable" else None,
+    )  # fmt: skip
     for name in systems:
         summary_systems[name]["coverage"] = null.systems[name]
     for column, key in (

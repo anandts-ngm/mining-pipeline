@@ -65,6 +65,8 @@ __all__ = ["NullTest", "permutation_null", "trend_null"]
 
 #: What a system's coverage record says where the test could not be made.
 NOT_OBSERVED = "none of the system's groups is observed in the area"
+#: What it says where the coverage is counted over testable cells and none is.
+NOT_TESTABLE = "no cell of the area can show the system's minimum of groups"
 
 
 @dataclass
@@ -263,18 +265,31 @@ def permutation_null(
     grid: Any,
     zone_frame,
     limits: Limits,
+    coverage: dict[str, np.ndarray] | None = None,
 ) -> NullTest:
     """Each system's coverage and each ranked zone's best share against ``library.null.draws``
     surrogate sets drawn from ``library.null.seed``; ``ranked`` are the systems the zones are
     ranked against, ``zone_frame`` the ranking frame and ``limits`` the least candidate area, as
     the mapping drew them. ``library`` and ``grid`` are the mapping's ``Library`` and ``Grid``,
-    taken as they come: the mapping calls this module, which therefore does not import it."""
+    taken as they come: the mapping calls this module, which therefore does not import it.
+
+    ``coverage`` gives the cells each system's coverage is counted over, as the mapping counts
+    them (``mineral_systems.covered_cells``); without it, every cell where any of the system's
+    groups is observed, the method of record. The surrogates keep every reading's footprint, so
+    the cells are the same on every surrogate set, and a coverage and its null share one
+    denominator."""
 
     model = library.null
     rng = np.random.default_rng(model.seed)
     shape = (grid.height, grid.width)
     dates = {group: [_dates(r) for r in m.readings] for group, m in maps.items()}
-    observed = {name: _observed(library.systems[name].groups, maps, grid) for name in systems}
+    observed = {
+        name: _observed(library.systems[name].groups, maps, grid)
+        if coverage is None
+        else coverage[name] & grid.inside
+        for name in systems
+    }
+    reason = NOT_OBSERVED if coverage is None else NOT_TESTABLE
     declared = {name: library.systems[name].groups for name in ranked}
     null_coverage = {name: np.full(model.draws, np.nan) for name in systems}
     pooled: list[float] = []
@@ -307,7 +322,7 @@ def permutation_null(
         )
         record: dict[str, Any] = {
             "coverage": None if value is None else round(value, 4),
-            "not_tested": NOT_OBSERVED if value is None else None,
+            "not_tested": reason if value is None else None,
         } | _position(value, null_coverage[name])
         median = record["null_median"]
         record["coverage_over_chance"] = (

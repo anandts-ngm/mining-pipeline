@@ -917,6 +917,7 @@ def system_rasters(folder: Path, epsg: int, systems: Sequence[str]) -> dict[str,
     folder = Path(folder)
     summary = json.loads((folder / "Mineral_Systems.json").read_text(encoding="utf-8"))
     mapped = summary.get("systems") or {}
+    testable = (summary.get("method_alternatives") or {}).get("system_coverage") == "testable"
     found: dict[str, SystemRaster] = {}
     for system in systems:
         path = folder / "systems" / f"{system}.tif"
@@ -937,6 +938,7 @@ def system_rasters(folder: Path, epsg: int, systems: Sequence[str]) -> dict[str,
             minimum_groups=minimum,
             run_share=run_share,
             source=str(path),
+            coverage="testable" if testable else "observed",
         )
     return found
 

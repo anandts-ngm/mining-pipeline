@@ -494,7 +494,7 @@ def mineral_system_levels(
         cells = int(observed.sum())
         if cells < cuts["minimum_cells"]:
             found[system] = unobserved(
-                f"{cells} observed cells of the mineral-systems run inside; "
+                f"{cells} {raster.coverage} cells of the mineral-systems run inside; "
                 f"{cuts['minimum_cells']:g} needed"
             )
             continue

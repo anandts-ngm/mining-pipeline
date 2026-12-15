@@ -58,11 +58,12 @@ OPERATION = ScientificOperation(
             "minimum_valid_pixels",
             "structures",
             "silica_trend",
-            # The alternatives of audit SAT-03, SAT-05 and SAT-06, off by default.
+            # The alternatives of audit SAT-02, SAT-03, SAT-05 and SAT-06, off by default.
             "pixel_support",
             "indicator_priority",
             "site_radius_m",
             "acquisition_lineage",
+            "system_coverage",
             # The package's settings, which a specification written before the package became
             # an operation of its own still holds; the mapping leaves them aside
             # (``mineral_systems.PACKAGE_SETTINGS``).

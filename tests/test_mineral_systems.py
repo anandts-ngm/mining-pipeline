@@ -1535,6 +1535,43 @@ def test_a_cell_counts_as_tested_only_where_enough_independent_groups_could_resp
     assert capacity_support(list("abc"), maps, shape).tolist() == [[1, 1, 3]]
 
 
+def test_the_capacity_never_falls_below_what_the_mapping_shows():
+    """SAT-02: the capacity took each group's first observing reading as the one that would
+    answer, but a reading that detects nothing in the area passes every cell on to the next. Here
+    group a's first reading (feature X) detects nothing, so its second (feature Y) answers and
+    the cell shows a and b (X) apart: two groups, where the capacity counted one, so a cell that
+    shows the system would have been called untestable. Any observing reading up to the first
+    that detects something may answer."""
+
+    from mining_pipeline.core.remote_sensing.mineral_features import (
+        GroupMap,
+        Reading,
+        capacity_support,
+        feature_support,
+    )
+
+    shape = (1, 3)
+    seen = np.ones(shape, bool)
+    hit = np.array([[True, False, False]])
+    maps = {
+        "a": GroupMap.of(
+            shape,
+            [Reading(("X",), [seen], [np.zeros(shape, bool)]), Reading(("Y",), [seen], [hit])],
+        ),
+        "b": GroupMap.of(shape, [Reading(("X",), [seen], [hit])]),
+    }
+    shown = feature_support(["a", "b"], maps, shape)
+    capacity = capacity_support(["a", "b"], maps, shape)
+    assert shown.tolist() == [[2, 0, 0]]
+    assert capacity.tolist() == [[2, 2, 2]]
+    assert (capacity >= shown).all()
+    # A first reading that does detect something in the area answers wherever it observes, so
+    # the second can never answer there: a and b share feature X and count once.
+    maps["a"] = GroupMap.of(shape, [Reading(("X",), [seen], [hit]), Reading(("Y",), [seen], [hit])])
+    assert capacity_support(["a", "b"], maps, shape).tolist() == [[1, 1, 1]]
+    assert feature_support(["a", "b"], maps, shape).tolist() == [[1, 0, 0]]
+
+
 @pytest.mark.parametrize(
     ("moments", "lengths_m"),
     [("cell_centres", (333.6, 315.9)), ("cell_areas", (300.0, 300.0))],

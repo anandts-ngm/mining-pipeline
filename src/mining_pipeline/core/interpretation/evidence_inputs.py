@@ -228,8 +228,11 @@ class Cells:
 @dataclass(frozen=True)
 class SystemRaster:
     """A mineral-systems run's raster of one system: the groups anomalous in each cell (255 where
-    none is observed), its grid, the run's minimum number of groups for the system and the share
-    of the run's observed cells that reach it."""
+    the run does not count the cell as covered), its grid, the run's minimum number of groups for
+    the system and the share of the run's covered cells that reach it. ``coverage`` names what a
+    covered cell is: ``observed`` (any of the system's groups is), the method of record, or
+    ``testable`` (at least its minimum of groups could count once), where the run was made under
+    the alternative of audit SAT-02 (``mineral_systems.covered_cells``)."""
 
     system: str
     counts: np.ndarray
@@ -237,6 +240,7 @@ class SystemRaster:
     minimum_groups: int
     run_share: float
     source: str
+    coverage: str = "observed"
 
 
 #: A system raster's value where no group is observed.

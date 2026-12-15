@@ -347,22 +347,31 @@ def feature_support(groups: list[str], maps: dict[str, GroupMap], shape) -> np.n
 
 def capacity_support(groups: list[str], maps: dict[str, GroupMap], shape) -> np.ndarray:
     """Per cell, the most of ``groups`` that could count once each (:func:`feature_support`)
-    were every reading that observes the cell anomalous there: each group answered by its first
-    reading that observes the cell, as :meth:`GroupMap.of` would let it answer had it detected
-    anything. A system needing more groups than this cannot be met at the cell whatever the
-    ground holds, so its absence there is untested, not a non-response."""
+    were the ground at the cell to hold every group's response: each group answered by any of
+    the readings that could answer it there. :meth:`GroupMap.of` gives a cell to the first
+    reading that observes it and detects anything in the area (or, under the site rule, near
+    the cell), so a reading after that one never answers at the cell, while one before it that
+    detects nothing would answer were the cell's response strong enough to pass its floor, and
+    otherwise passes the cell on. The count is therefore never below what the mapping shows at
+    the cell (:func:`feature_support` of the groups as mapped), and a system needing more groups
+    than this cannot be met there whatever the ground holds: its absence there is untested, not
+    a non-response."""
 
     possible = {}
     for group in groups:
-        taken = np.zeros(shape, bool)
+        observed, claimed = np.zeros(shape, bool), np.zeros(shape, bool)
         responses: dict[Response, np.ndarray] = {}
-        by_cell = maps[group].combination.cell_lineage
+        combination = maps[group].combination
         for reading in maps[group].readings:
-            cells = reading.observed & ~taken
-            taken |= reading.observed
-            for response, part, _ in reading.parts(cells, by_cell):
+            observed |= reading.observed
+            for response, part, _ in reading.parts(
+                reading.observed & ~claimed, combination.cell_lineage
+            ):
                 responses[response] = responses.get(response, False) | part
-        possible[group] = GroupMap(taken, taken, responses)
+            cells = reading.agreed()
+            if cells.any():
+                claimed |= combination.capable(reading.observed, cells)
+        possible[group] = GroupMap(observed, observed, responses)
     return feature_support(groups, possible, shape)
 
 

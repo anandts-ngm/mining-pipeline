@@ -1,6 +1,6 @@
-"""The mineral-system mapping's alternatives to its method of record (audit SAT-03, SAT-05 and
-SAT-06), each off unless a specification turns it on: what each changes, and that the method of
-record is what runs by default."""
+"""The mineral-system mapping's alternatives to its method of record (audit SAT-02, SAT-03,
+SAT-05 and SAT-06), each off unless a specification turns it on: what each changes, and that the
+method of record is what runs by default."""
 
 from __future__ import annotations
 
@@ -34,7 +34,10 @@ def test_the_method_of_record_runs_unless_a_specification_turns_an_alternative_o
     grid = mineral_inputs.area_grid(_area(), spec.epsg, spec.resolution_m)
     assert spec.combination(grid) == Combination() and spec.alternatives() == {}
     standard = operation_standard("interpretation.mineral-systems")
-    for key in ("pixel_support", "indicator_priority", "site_radius_m", "acquisition_lineage"):
+    for key in (
+        "pixel_support", "indicator_priority", "site_radius_m", "acquisition_lineage",
+        "system_coverage",
+    ):  # fmt: skip
         assert standard[key] == ms.MineralSystemsSpec.model_fields[key].default, key
     site = _spec(indicator_priority="site", site_radius_m=150.0, acquisition_lineage="cell")
     assert site.combination(grid) == Combination(150.0 / CELL, True)
@@ -299,3 +302,115 @@ def test_a_cell_two_dates_see_names_both_and_takes_the_coarser_pixel_only_there(
     assert set(GroupMap.of(shape, [clipped], Combination(cell_lineage=True)).responses) == {
         ("f1", A)
     }
+
+
+# ---- SAT-02: the cells a system's coverage counts ----------------------------------------------
+def test_testable_coverage_moves_only_the_denominator_and_the_ground_left_untested(tmp_path):
+    """The white-mica, kaolinite and chlorite indices are read on the west 80 columns only, so
+    east of them porphyry's ferric and silica groups are observed but its three groups can
+    never be met. Counted over testable cells, the system raster leaves that ground out, the
+    coverage and its null rise by one factor, the share of observed to testable cells, and the
+    deposit evidence reads only testable cells; the candidates, the p-value and the support
+    states stay as the method of record has them."""
+
+    from rasterio import open as open_raster
+    from shapely.geometry import box
+
+    from mining_pipeline.core.interpretation.deposit_evidence import mineral_system_levels
+    from mining_pipeline.core.interpretation.deposit_sources import system_rasters
+    from tests.test_mineral_systems import EPSG, X0, Y1, _scene
+
+    products = _scene(tmp_path)
+    west = 80
+    for product in products:
+        if product.key.startswith("SWIR_"):
+            with open_raster(product.path) as source:
+                values, transform = source.read(1), source.transform
+            values[:, west:] = np.nan
+            write_raster(product.path, values, crs=EPSG, transform=transform, nodata=np.nan)
+    library = ms.load_library(LIBRARY)
+    library = library.model_copy(update={"null": library.null.model_copy(update={"draws": 99})})
+    runs = {}
+    for rule in ("any_group", "testable"):
+        summary = ms.map_mineral_systems(
+            _spec(systems=["porphyry"], system_coverage=rule), library, _area(), products,
+            tmp_path / rule, read_vector=None,
+        )  # fmt: skip
+        with open_raster(tmp_path / rule / "systems" / "porphyry.tif") as source:
+            runs[rule] = (summary, source.read(1))
+    (before, raster_before), (after, raster_after) = runs["any_group"], runs["testable"]
+    assert "method_alternatives" not in before
+    assert after["method_alternatives"] == {"system_coverage": "testable"}
+    assert (raster_after[:, west:] == 255).all() and (raster_before[:, west:] != 255).all()
+    assert np.array_equal(raster_after[:, :west], raster_before[:, :west])
+    old, new = (s["systems"]["porphyry"] for s in (before, after))
+    assert new["support_states"] == old["support_states"]
+    assert new["top_candidates"] == old["top_candidates"] and new["candidates"] >= 1
+    factor = (raster_before != 255).sum() / (raster_after != 255).sum()
+    assert factor >= SIZE / west
+    for key in ("coverage", "null_median", "null_p95"):
+        assert new["coverage"][key] == pytest.approx(old["coverage"][key] * factor, abs=1e-3)
+    for key in ("p_value", "null_percentile"):
+        assert new["coverage"][key] == old["coverage"][key], key
+    # The ratio is taken to the null median as recorded, to four decimals, so it moves by that
+    # rounding alone.
+    ratio = old["coverage"]["coverage_over_chance"]
+    assert new["coverage"]["coverage_over_chance"] == pytest.approx(ratio, rel=0.01)
+    east = box(X0 + 85 * CELL, Y1 - 95 * CELL, X0 + 98 * CELL, Y1 - 75 * CELL)
+    cuts = {"minimum_cells": 1, "expressed_from_ratio": 2.0, "weak_from_ratio": 1.0}
+    read = {rule: system_rasters(tmp_path / rule, EPSG, ["porphyry"])["porphyry"] for rule in runs}
+    assert (read["any_group"].coverage, read["testable"].coverage) == ("observed", "testable")
+    assert read["testable"].run_share == pytest.approx(read["any_group"].run_share * factor)
+    observed = mineral_system_levels(east, {"porphyry": read["any_group"]}, cuts)["porphyry"]
+    untested = mineral_system_levels(east, {"porphyry": read["testable"]}, cuts)["porphyry"]
+    assert observed.levels == ("not_expressed",)
+    assert untested.levels is None and "0 testable cells" in untested.reason
+
+
+def test_a_system_no_cell_can_show_is_untested_and_leaves_the_adjusted_family(tmp_path):
+    """With no shortwave-infrared index anywhere, porphyry's three groups can be met nowhere,
+    while the iron-formation system's ferric and silica groups meet over the block. The method
+    of record still tests porphyry, at a coverage of nought, and counts its p-value among those
+    the false-discovery adjustment is made over; counted over testable cells porphyry is not
+    tested, says why, and leaves the family, so the iron-formation system is adjusted over one
+    test instead of two (filtering on a property of the survey, not of the result: Bourgon et
+    al. 2010). Its own coverage, null and p-value do not move."""
+
+    from rasterio import open as open_raster
+    from scipy.stats import false_discovery_control
+
+    from tests.test_mineral_systems import EPSG, _scene
+
+    products = _scene(tmp_path)
+    for product in products:
+        swir, quartz = product.key.startswith("SWIR_"), product.key == "TIR_Quartz_Index"
+        if swir or quartz:
+            with open_raster(product.path) as source:
+                values, transform = source.read(1), source.transform
+            if swir:
+                values[:] = np.nan
+            else:
+                values[20:35, 20:35] = 3.0
+            write_raster(product.path, values, crs=EPSG, transform=transform, nodata=np.nan)
+    library = ms.load_library(LIBRARY)
+    library = library.model_copy(update={"null": library.null.model_copy(update={"draws": 99})})
+    records = {}
+    for rule in ("any_group", "testable"):
+        summary = ms.map_mineral_systems(
+            _spec(systems=["porphyry", "bif"], system_coverage=rule), library, _area(),
+            products, tmp_path / rule, read_vector=None,
+        )  # fmt: skip
+        records[rule] = {name: s["coverage"] for name, s in summary["systems"].items()}
+    before, after = records["any_group"], records["testable"]
+    assert before["porphyry"]["coverage"] == 0.0 and before["porphyry"]["p_value"] == 1.0
+    assert after["porphyry"]["coverage"] is None and after["porphyry"]["p_value"] is None
+    assert after["porphyry"]["not_tested"] == null.NOT_TESTABLE
+    assert after["porphyry"]["p_value_adjusted"] is None
+    bif_before, bif_after = before["bif"], after["bif"]
+    for key in ("coverage", "null_median", "null_p95", "p_value", "null_percentile"):
+        assert bif_after[key] == bif_before[key], key
+    assert bif_before["p_value"] < 0.5
+    assert bif_after["p_value_adjusted"] == bif_after["p_value"]
+    family = [bif_before["p_value"], before["porphyry"]["p_value"]]
+    assert bif_before["p_value_adjusted"] == pytest.approx(false_discovery_control(family)[0])
+    assert bif_before["p_value_adjusted"] > bif_after["p_value_adjusted"]
