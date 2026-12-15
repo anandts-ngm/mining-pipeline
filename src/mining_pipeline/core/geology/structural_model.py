@@ -71,7 +71,7 @@ class ModelStructure:
         """The model's scenarios (``settings`` its ``ModelSettings``), the faults' attitudes each
         takes attached by id."""
 
-        from mining_pipeline.core.geology.geological_model import Scenario
+        from mining_pipeline.core.geology.model_scenarios import Scenario
 
         scenarios = tuple(scenarios)
         if self.folds is not None:

@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 from mining_pipeline.core.datasets import paths
+from mining_pipeline.core.datasets.paths import comparison_key
 from mining_pipeline.core.datasets.run_records import RunStorageError, validate_run_id
+from mining_pipeline.engine.input_snapshot import InputSnapshotEntry
 from mining_pipeline.engine.storage.run_manifest import RunManifest, load_run_manifest
 from mining_pipeline.engine.storage.run_storage import (
     EXECUTION_LOCK_NAME,
@@ -75,6 +78,43 @@ def run_holding(path: Path) -> RunFolder | None:
             return None
         return RunFolder(folder.parent, folder.name)
     return None
+
+
+def runs_read_by_path(entries: Iterable[InputSnapshotEntry]) -> list[RunLayout]:
+    """The runs, in any runs root, holding a file an input snapshot lists (``run_holding``).
+
+    Only a folder that is a runs root (``is_runs_root``) holds runs, so a delivery's copied run
+    records, laid out like runs, are not taken for runs.
+    """
+
+    return [layout for layout, _ in phases_read_by_path(entries)]
+
+
+def phases_read_by_path(
+    entries: Iterable[InputSnapshotEntry],
+) -> list[tuple[RunLayout, frozenset[str]]]:
+    """Each run ``runs_read_by_path`` finds, with the ids of the sealed phases whose files the
+    snapshot lists."""
+
+    by_folder: dict[str, RunLayout | None] = {}
+    found: dict[str, tuple[RunLayout, set[str]]] = {}
+    for entry in entries:
+        text = entry.resolved_path or entry.configured_path
+        if not text or comparison_key(text) is None:
+            continue
+        folder = os.path.dirname(os.path.abspath(text))
+        key = cast(str, comparison_key(folder))
+        if key not in by_folder:
+            run = run_holding(Path(text))
+            by_folder[key] = run.layout if run is not None and is_runs_root(run.runs_root) else None
+        bound = by_folder[key]
+        if bound is None:
+            continue
+        _, phases = found.setdefault(cast(str, comparison_key(str(bound.run_dir))), (bound, set()))
+        inside = Path(os.path.abspath(text)).relative_to(os.path.abspath(bound.run_dir)).parts
+        if len(inside) > 2 and inside[0] == "phases":
+            phases.add(inside[1])
+    return [(layout, frozenset(phases)) for layout, phases in found.values()]
 
 
 def _child_folders(folder: Path) -> list[Path]:

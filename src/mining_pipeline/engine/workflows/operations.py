@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
@@ -22,7 +23,12 @@ from mining_pipeline.core.processing_standard import (
     standard_specification,
 )
 from mining_pipeline.core.qaqc import Decision, QAQCReport
-from mining_pipeline.engine.input_snapshot import InputCandidate, InputStatus
+from mining_pipeline.engine.input_snapshot import (
+    InputCandidate,
+    InputSnapshot,
+    InputSnapshotError,
+    InputStatus,
+)
 from mining_pipeline.engine.phase_registry import ScientificOperation, operation_spec
 from mining_pipeline.engine.run_context import PhaseResult, RunContext
 from mining_pipeline.engine.workflows.operation_support import (
@@ -30,7 +36,19 @@ from mining_pipeline.engine.workflows.operation_support import (
     input_paths,
     resolve_path,
 )
-from mining_pipeline.strict_json import JSON_UNSUPPORTED, dump_json, json_facts, load_json
+from mining_pipeline.engine.workflows.qualifications import (
+    disposition_item,
+    domain_qualifications,
+    inherited_qualifications,
+)
+from mining_pipeline.strict_json import (
+    JSON_UNSUPPORTED,
+    StrictJSONError,
+    dump_json,
+    json_facts,
+    load_json,
+    parse_json,
+)
 
 
 class Invocation(BaseModel):
@@ -39,6 +57,12 @@ class Invocation(BaseModel):
     inputs: dict[str, Any] = Field(default_factory=dict)
     parameters: dict[str, Any] = Field(default_factory=dict)
     source_spec: Path | None = None
+    #: A disposition of each qualification the results inherit, keyed ``<run id>/<phase id>``,
+    #: for the use this run serves. Given, the run's QA/QC fails until every inherited
+    #: qualification has one (``qualifications.disposition_item``); absent, as by default, the
+    #: inherited qualifications are recorded and gate nothing. Asking for dispositions is a
+    #: decision rule the owner has not adopted (REP-10).
+    inherited_dispositions: dict[str, str] | None = None
 
 
 def _resolved_inputs(inputs, parent):
@@ -157,58 +181,25 @@ def _sealed_run_folder(value, runs_root: Path, parent: Path) -> tuple[Path, dict
     }
 
 
-def _domain_qualifications(value, key: str = "") -> list[str]:
-    """Provisional, diagnostic-only and unqualified-fit states recorded in a domain result."""
-
-    from mining_pipeline.core.model_support import DIAGNOSTIC_ONLY, ModelSupport
-
-    if isinstance(value, Mapping):
-        return [
-            note
-            for name, item in value.items()
-            for note in _domain_qualifications(item, f"{key}.{name}".strip("."))
-        ]
-    if isinstance(value, list | tuple):
-        return [
-            note
-            for index, item in enumerate(value)
-            for note in _domain_qualifications(item, f"{key}[{index}]")
-        ]
-    if not isinstance(value, str):
-        return []
-    leaf = key.rsplit(".", 1)[-1].split("[", 1)[0]
-    in_fit = ".fit_status" in f".{key}" or leaf.endswith("fit_status")
-    if leaf in {"status", "evidence_status", "campaign_status"} and (
-        "PROVISIONAL" in value.upper() or "NON_SCORING" in value.upper()
-    ):
-        return [f"{key} = {value}"]
-    if leaf == "decision_use" and value == DIAGNOSTIC_ONLY:
-        return [f"{key} = {value}"]
-    if in_fit:
-        # ModelSupport owns which fit statuses contradict decision use; asking it about an
-        # otherwise eligible record keeps one definition of an unqualified fit.
-        probe = ModelSupport.from_fields(
-            {
-                "fit_status": value,
-                "doi_state": "recorded",
-                "decision_use": "eligible",
-                "decision_basis": "probe",
-            }
-        )
-        if not probe.eligible:
-            return [f"{key} = {value}"]
-    return []
-
-
 class OperationPhase:
-    """One invocation of a registered operation, sealed under its owning phase id."""
+    """One invocation of a registered operation, sealed under its owning phase id.
+
+    The invocation and its native specification are each read once, as bytes: the operation
+    parses those bytes, binds their digest and copies them into the run, and
+    :meth:`check_declarations` refuses a run whose input snapshot hashed other bytes, so what
+    the run computed with, what it records and what it seals are one file (the audit of
+    13cc647d, REP-07).
+    """
 
     mode = "build"
 
-    def __init__(self, operation: ScientificOperation, spec_path: Path, invocation: Invocation):
+    def __init__(self, operation: ScientificOperation, spec_path: Path, declared: bytes):
         self.operation = operation
         self.id, self.name = operation.phase_id, operation.name
-        self.spec_path, self.invocation = spec_path, invocation
+        self.spec_path = spec_path
+        self._declared = {"invocation": (spec_path, declared)}
+        invocation = Invocation.model_validate(parse_json(declared, label=f"JSON {spec_path}"))
+        self.invocation = invocation
         self.inputs = dict(invocation.inputs)
         unknown = set(self.inputs) - set(operation.input_keys)
         if unknown:
@@ -226,6 +217,8 @@ class OperationPhase:
             raise ValueError(
                 f"{operation.id} requires source_spec pointing to its native scientific specification"
             )
+        if self.source_spec is not None:
+            self._declared["native_spec"] = (self.source_spec, _read_bytes(self.source_spec))
         self._native: dict[str, Any] | None = None
         if operation.native_keys is not None and self.source_spec is not None:
             native = self.native_specification()
@@ -241,7 +234,7 @@ class OperationPhase:
         self.binding = {
             "id": operation.id,
             "spec": str(spec_path),
-            "spec_sha256": sha256_file(spec_path),
+            "spec_sha256": hashlib.sha256(declared).hexdigest(),
         }
         # The adapter imports what the operation calls, so the static closure of these two
         # modules is the operation's code.
@@ -252,6 +245,7 @@ class OperationPhase:
         self._result_facts: object = None
         self.sealed_run_inputs: dict[str, dict | list[dict | None]] = {}
         self.methodology_reads = MethodologyReads(operation.id)
+        self.inherited: list[dict[str, Any]] = []
 
     def bind_context(self, config, register):
         with noting_reads(self.methodology_reads):
@@ -306,7 +300,7 @@ class OperationPhase:
         if self.source_spec is None:
             raise ValueError(f"{self.operation.id} has no native specification")
         if self._native is None:
-            native = load_json(self.source_spec)
+            native = parse_json(self._declared["native_spec"][1], label=f"JSON {self.source_spec}")
             if not isinstance(native, dict):
                 raise ValueError("native scientific specification must contain an object")
             self._native = standard_specification(self.operation.id, cast(dict[str, Any], native))
@@ -320,6 +314,35 @@ class OperationPhase:
         if self.operation.native_sources is not None:
             return list(self.operation.native_sources(self, spec, native_path.parent))
         return declared_paths(spec, lambda value: resolve_path(value, native_path.parent))
+
+    def inherit(self, snapshot: InputSnapshot, reader) -> list[dict[str, Any]]:
+        """Derive and keep the qualifications this run's results inherit from every run it
+        binds or reads a file of (``qualifications.inherited_qualifications``)."""
+
+        self.inherited = inherited_qualifications(
+            self.sealed_run_inputs, snapshot.entries, reader=reader
+        )
+        return self.inherited
+
+    def judge_inheritance(self, report: QAQCReport) -> None:
+        """Add the dispositions check to ``report`` where the invocation asks for one."""
+
+        dispositions = self.invocation.inherited_dispositions
+        if dispositions is not None:
+            report.items.append(disposition_item(self.inherited, dispositions))
+
+    def check_declarations(self, snapshot: InputSnapshot) -> None:
+        """Refuse a run whose input snapshot hashed an invocation or native specification other
+        than the bytes this operation read: the file changed between the two reads."""
+
+        for role, (path, declared) in self._declared.items():
+            entries = [entry for entry in snapshot.entries if role in entry.source_keys]
+            read = hashlib.sha256(declared).hexdigest()
+            if len(entries) != 1 or entries[0].sha256 != read:
+                raise InputSnapshotError(
+                    f"the {role.replace('_', ' ')} {path} changed after the operation read it; "
+                    "run again on a file that is not being edited"
+                )
 
     def input_candidates(self) -> tuple[InputCandidate, ...]:
         """The run's inputs. Every methodology file the operation has read so far must be among
@@ -404,12 +427,12 @@ class OperationPhase:
         self._written = tuple(path for path in outputs if not self._unchanged_copy(path))
         self._completed = True
         invocation_copy = output / "Operation_Invocation.json"
-        atomic_bytes(invocation_copy, self.spec_path.read_bytes())
+        atomic_bytes(invocation_copy, self._declared["invocation"][1])
         outputs.append(invocation_copy)
         native = None
         if self.source_spec is not None:
             native_copy = output / "Operation_Native_Spec.json"
-            atomic_bytes(native_copy, self.source_spec.read_bytes())
+            atomic_bytes(native_copy, self._declared["native_spec"][1])
             outputs.append(native_copy)
             native = {
                 "path": str(self.source_spec),
@@ -480,7 +503,7 @@ class OperationPhase:
                 decision=Decision.PASS if matches else Decision.FAIL,
                 note=f"{len(matches)} written file(s) match.",
             )
-        notes = list(dict.fromkeys(_domain_qualifications(self._result_facts)))
+        notes = list(dict.fromkeys(domain_qualifications(self._result_facts)))
         if notes:
             shown = "; ".join(notes[:12])
             if len(notes) > 12:
@@ -495,8 +518,13 @@ class OperationPhase:
         return report
 
 
+def _read_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise StrictJSONError(f"cannot read JSON {path}: {exc}") from exc
+
+
 def resolve_operation(workflow_id: str, spec_path: Path) -> OperationPhase:
     path = Path(spec_path).expanduser().resolve(strict=True)
-    return OperationPhase(
-        operation_spec(workflow_id), path, Invocation.model_validate(load_json(path))
-    )
+    return OperationPhase(operation_spec(workflow_id), path, _read_bytes(path))

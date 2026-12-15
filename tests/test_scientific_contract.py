@@ -296,18 +296,18 @@ def test_parameter_json_rejects_nonfinite_duplicate_or_nonobject_values(paramete
         )
 
 
-def test_existing_v1_portable_payload_is_unchanged_and_needs_no_raw_source(portable_data, tmp_path):
+def test_a_portable_payload_is_unchanged_and_needs_no_raw_source(portable_data, tmp_path):
     before = {
         path.name: path.read_bytes() for path in portable_data.directory.iterdir() if path.is_file()
     }
     copied = tmp_path / "portable"
     shutil.copytree(portable_data.directory, copied)
     (tmp_path / "observations.csv").unlink()
-    from mining_pipeline.core.datasets.normalized_data import load_dataset
+    from mining_pipeline.core.datasets.normalized_data import CONTRACT_VERSION, load_dataset
 
     loaded = load_dataset(copied, family="independent_observations")
     contract = contract_from_normalized(loaded, declaration())
-    assert loaded.manifest["version"] == 1
+    assert loaded.manifest["version"] == CONTRACT_VERSION
     assert contract.provenance.source_id == loaded.manifest["dependency"]["source_id"]
     payload = next(item for item in contract.provenance.payloads if item.name == "records")
     assert payload.path == loaded.manifest["tables"]["records"]["file"]

@@ -89,7 +89,7 @@ def structures(run: Path) -> list[tuple[str, Path, str | None]]:
     run's attribution measured."""
 
     from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC, run_file
-    from mining_pipeline.core.remote_sensing.mineral_systems import Structure
+    from mining_pipeline.core.remote_sensing.silica_trends import Structure
     from mining_pipeline.strict_json import load_json
 
     record = Path(run) / NATIVE_SPEC

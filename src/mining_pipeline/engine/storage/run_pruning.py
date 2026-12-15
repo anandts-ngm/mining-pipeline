@@ -321,6 +321,8 @@ class PrunePlan:
     known_roots: list[Path]
     chain_logs: list[Path]
     state: _State
+    #: The scanned configurations, invocations, registers and graphs that name each run.
+    named: dict[RunFolder, list[Path]] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         kept = [entry for entry in self.runs.values() if entry.keep]
@@ -748,12 +750,15 @@ def plan_prune(
             known.learn(text, folders=True)
         elif "/" in text or "\\" in text:
             known.learn(os.path.join(path.parent, text), folders=True)
+    named: dict[RunFolder, list[Path]] = {}
     for path, text in texts:
         relative = None if paths.comparison_key(text) else os.path.join(path.parent, text)
-        for hit in (known.at(text), known.at(relative) if relative else None):
+        hits = [known.at(text), known.at(relative) if relative else None]
+        for hit in [*hits, *known.by_id.get(text, ())]:
             if hit is not None:
                 seeds.append((hit, f"named by {path}"))
-        seeds.extend((run, f"named by {path}") for run in known.by_id.get(text, ()))
+                if path not in named.setdefault(hit, []):
+                    named[hit].append(path)
     for runs_root in runs_roots:
         lock = read_execution_lock(runs_root)
         if lock is None:
@@ -849,6 +854,7 @@ def plan_prune(
             logs,
             known_roots,
         ),
+        named=named,
     )
 
 

@@ -12,14 +12,14 @@ Each finding is verified against current main and resolved in its own worktree, 
 
 | Group | Findings | Status |
 |---|---|---|
-| Retention and run safety (REP) | 17 | 8 merged (af8f61cb: retention fails closed, record checks, no deletion through links); 8 in progress; 1 waits on the owner (REP-17) |
+| Retention and run safety (REP) | 17 | merged: 14 corrected and 2 exact optimisations (retention fails closed, record checks, no deletion through links, checkpoints bound to their request, caches computed once and handed out as copies, datasets bound to their tables, declarations read once, inherited qualifications recorded, `runs impact`); REP-17 waits on the owner |
 | Field release, trench siting, GIS and the view (REL, TRN, GIS, VIEW) | 15 | merged: 14 corrected (the release check refuses a set mixing designs), TRN-02 needs surveyed ground |
 | Data, chemistry and terrain (CFG, INT, CHEM, DEM) | 24 | merged: 21 corrected (assay acceptances bound to their jobs, results resting on an accepted failure counted, collar heights against the drawn ground; the licence configs updated to match, no value changed); CHEM-02 and CHEM-04 built behind settings that are off, awaiting the owner; CHEM-01 needs the geologist's sample reconciliation |
 | Geophysics (IP, MAG, RAD) | 26 | merged: 20 corrected (IP-01 first; electrode heights, class names, trade-off acceptance at the iteration cap, magnetic records and declaration scopes, radiometric bins); MAG-05 and RAD-03 built behind settings that are off; IP-03, MAG-01, MAG-03 and RAD-04 described for the owner; no inversion needs refitting |
-| Satellite and structure (SAT, STR) | 29 | 24 corrected and merged (STR-09 field risk first; structural readings, unit descriptions by mapped area, satellite records and legends); SAT-04 built behind a setting that is off; SAT-03, 05, 06 and the SAT-01 early refusal in progress; STR-07 waits on the owner |
-| Numerics, geometry, statistics, performance and documents (NUM, GEO, STAT, PER, DOC) | 22 | 16 corrected and merged (shell and section geometry, body brackets, plane attitudes, diagnostics named as such; the catalogue's size and nearness wording); NUM-01, GEO-01 and GEO-06 built behind settings that are off; GEO-04, GEO-08 and the over-budget modules in progress; PER-01 waits on REP-01 |
-| Evidence and drilling (HYP, MAP, DRL, ML, RNK) | 31 | in progress |
-| Validation and economics (VAL, ECO) | 23 | next, as capacity frees |
+| Satellite and structure (SAT, STR) | 29 | merged: 24 corrected (STR-09 field risk first; structural readings, unit descriptions by mapped area, satellite records and legends; a drill specification listing an unmapped assemblage is refused before a run exists); SAT-03 to SAT-06 built behind settings that are off; STR-07 waits on the owner |
+| Numerics, geometry, statistics, performance and documents (NUM, GEO, STAT, PER, DOC) | 22 | merged: 15 corrected and DOC-02 already resolved (shell and section geometry, body brackets, plane attitudes, one line-direction average, diagnostics named as such; the catalogue's size and nearness wording); NUM-01, GEO-01 and GEO-06 built behind settings that are off (the exact nearness changes no delivered level); GEO-04's per-hole record needs a new data flow, the owner's choice; PER-01 and PER-02 wait on the owner |
+| Evidence and drilling (HYP, MAP, DRL, ML, RNK) | 31 | 11 corrected and merged (conflict, halo, host-rock, hole spacing, grade statements, map leads, tie and prior records, ranking flags, log majorities); ML-03 and the rest in progress |
+| Validation and economics (VAL, ECO) | 23 | in progress |
 
 When every group is merged and the full suite passes, the code is committed, pushed and published to GitHub and GitLab (the owner's word of 14 December 2026).
 
@@ -45,7 +45,7 @@ The choices are to leave it marked incomplete, to delete it as superseded, or to
 
 ### 5. A glossary of terms
 
-*Stage 1 merged (43133ef1: 64 draft terms, loader and coverage test); stage 2 built: the view's hover meanings, label links and Glossary panel, and each package's "Terms used" page. Each view and package shows it from its next build, the owner's operation.* The owner's decision of 14 December 2026.
+*Stage 1 merged (43133ef1: 64 draft terms, loader and coverage test); stage 2 merged: the view's hover meanings, label links and Glossary panel, and each package's "Terms used" page. Each view and package shows it from its next build, the owner's operation.* The owner's decision of 14 December 2026.
 
 One source, in English and Mongolian, covers the terms the 3-D view and the packages show: for each, what it is, why it matters and what it does not mean.
 - Stage 1: the content, its loader and a test that keeps the glossary in step with the screen.

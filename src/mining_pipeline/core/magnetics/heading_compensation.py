@@ -122,15 +122,16 @@ def apply(frame, declaration: dict[str, Any] | None):
 
 
 def _axis_deg(azimuths: np.ndarray, weights: np.ndarray) -> float:
-    """The lines' common axis, from 0 to 180 degrees (east of north first)."""
+    """The lines' common axis, from 0 to 180 degrees (east of north first), by
+    ``orientation_statistics.axial_mean``. A block whose lines cancel exactly, or have no
+    length, has no axis to split its two directions by, and is refused."""
 
-    doubled = np.radians(2.0 * azimuths)
-    angle = math.degrees(
-        math.atan2(
-            float(np.sum(weights * np.sin(doubled))), float(np.sum(weights * np.cos(doubled)))
-        )
-    )
-    return (angle / 2.0) % 180.0
+    from mining_pipeline.core.geology.orientation_statistics import axial_mean
+
+    mean, _ = axial_mean(azimuths, weights, angle_from="sums")
+    if math.isnan(mean):
+        raise ValueError("the block's line directions cancel or have no length: no axis")
+    return mean
 
 
 def adjacent_line_difference(observations, lines, column: str) -> list[dict[str, Any]]:

@@ -329,8 +329,8 @@ def chain_status_command(chain: Path = _CHAIN) -> None:
 
 runs_app = typer.Typer(
     no_args_is_help=True,
-    help="Find the runs under work roots, their locks, and prune them; compare two runs; score "
-    "deposit-hypotheses runs against a frozen benchmark.",
+    help="Find the runs under work roots, their locks, and prune them; list what a changed run "
+    "reaches; compare two runs; score deposit-hypotheses runs against a frozen benchmark.",
 )
 app.add_typer(runs_app, name="runs")
 _ROOTS = typer.Argument(
@@ -393,6 +393,52 @@ def runs_prune(
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
     _echo(report)
+
+
+@runs_app.command("impact")
+def runs_impact(
+    roots: list[Path] = _ROOTS,
+    changed: list[str] = typer.Option(
+        ..., "--run", help="A changed run, by run id or run folder; repeated."
+    ),
+    specs: list[Path] | None = typer.Option(
+        None,
+        "--specs",
+        exists=True,
+        help="A configuration, invocation, register or graph, or a folder of them, to read for "
+        "what names each reader; repeated. The current folder's config/ is always read.",
+    ),
+    dispositions: Path | None = typer.Option(
+        None,
+        "--dispositions",
+        exists=True,
+        dir_okay=False,
+        help="A JSON object of each reader's disposition, keyed by run id or run folder; the "
+        "command then fails while a reader has none.",
+    ),
+) -> None:
+    """List every run, in any work root under the roots or reached from them, that reads a
+    changed run directly or through others, with the configurations, registers and graphs that
+    name it. Read-only: nothing is run, refreshed or deleted."""
+
+    from mining_pipeline.engine.storage.run_impact import plan_impact
+    from mining_pipeline.strict_json import load_json
+
+    try:
+        given: dict[str, str] | None = None
+        if dispositions is not None:
+            read = load_json(dispositions, label="dispositions")
+            if not isinstance(read, dict) or not all(isinstance(v, str) for v in read.values()):
+                raise ValueError("dispositions must be a JSON object of texts")
+            given = {str(key): str(value) for key, value in read.items()}
+        configuration = Path("config").absolute()
+        sources = [*(specs or ()), *([configuration] if configuration.is_dir() else [])]
+        report = plan_impact(changed, roots, specifications=sources, dispositions=given)
+    except (ValueError, OSError, RuntimeError) as exc:
+        _abort(exc)
+    _echo(report)
+    if report.get("without_disposition") or report.get("dispositions_naming_no_reader"):
+        raise typer.Exit(1)
 
 
 @runs_app.command("locks")

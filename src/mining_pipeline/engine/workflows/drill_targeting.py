@@ -1333,20 +1333,29 @@ def hole_source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
 
 def satellite_source_paths(spec: dict[str, Any], resolve) -> list[Path]:
     """The mineral-systems record and rasters the satellite source reads, in the run and in
-    every sensitivity variant that overrides it."""
+    every sensitivity variant that overrides it. A block, the run's or a variant's, whose
+    assemblage its mineral-systems record does not map is refused here, before a run exists
+    (``SatelliteSource.files``), not when the stage or the variant comes to read it."""
 
     from mining_pipeline.core.remote_sensing.assemblage_support import SatelliteSource
 
-    declared = [spec.get("targets", {}).get("sources", {}).get("satellite")]
+    declared = [(None, spec.get("targets", {}).get("sources", {}).get("satellite"))]
     for variant in spec.get("sensitivity", {}).get("variants", []):
         if "satellite" in variant_rebuilds(variant["overrides"]):
             changed = _with_overrides(spec, variant["overrides"])
-            declared.append(changed.get("targets", {}).get("sources", {}).get("satellite"))
+            block = changed.get("targets", {}).get("sources", {}).get("satellite")
+            declared.append((variant["name"], block))
     found: list[Path] = []
-    for item in declared:
-        if item is not None:
+    for name, item in declared:
+        if item is None:
+            continue
+        try:
             block = SatelliteSource.model_validate(item)
             found.extend(block.files(resolve(block.folder)))
+        except ValueError as error:
+            if name is None:
+                raise
+            raise ValueError(f"sensitivity variant {name!r} cannot run: {error}") from error
     return found
 
 

@@ -25,7 +25,10 @@ bit as computing it again:
 What the tests are computed from is not kept: a line's or a model's sensitivity and a
 background's factorised covariance are large, and are rebuilt where a test must be computed
 again. Entries are dropped, least recently used first, once together they hold more than the
-cache's byte limit; a dropped result is simply computed again.
+cache's byte limit; a dropped result is simply computed again. A kept result's arrays are
+read-only and each caller is handed its own containers around them (``shared_results.freeze``
+and ``handed``), so no caller changes what another reads; callers asking :meth:`remember` for
+one key at once compute it once (``shared_results.SingleFlight``).
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from typing import Any, TypeVar
 import numpy as np
 
 from mining_pipeline.core.datasets.fingerprints import sha256_file
+from mining_pipeline.core.datasets.shared_results import SingleFlight, freeze, handed
 
 __all__ = ["BODY_TEST_CACHE_BYTES", "BodyTestCache", "digest", "files_digest"]
 
@@ -95,6 +99,7 @@ class BodyTestCache:
         self.limit_bytes = int(limit_bytes)
         self._entries: OrderedDict[tuple, tuple[Any, int]] = OrderedDict()
         self._lock = threading.Lock()
+        self._flight = SingleFlight()
         self.counts: dict[str, dict[str, int]] = {}
 
     def _count(self, key: tuple, outcome: str) -> None:
@@ -102,7 +107,7 @@ class BodyTestCache:
         kind[outcome] += 1
 
     def get(self, key: tuple) -> Any | None:
-        """The result kept under ``key``, or ``None``."""
+        """The caller's copy of the result kept under ``key``, or ``None``."""
 
         with self._lock:
             found = self._entries.get(key)
@@ -110,11 +115,12 @@ class BodyTestCache:
                 return None
             self._entries.move_to_end(key)
             self._count(key, "reused")
-            return found[0]
+        return handed(found[0])
 
     def keep(self, key: tuple, value: Value) -> Value:
-        """Keep ``value``, just computed, under ``key`` and hand it back."""
+        """Keep ``value``, just computed, under ``key`` and hand back the caller's copy."""
 
+        freeze(value)
         with self._lock:
             self._entries[key] = (value, _nbytes(value))
             self._entries.move_to_end(key)
@@ -125,10 +131,22 @@ class BodyTestCache:
             while total > self.limit_bytes and self._entries:
                 _, (_, size) = self._entries.popitem(last=False)
                 total -= size
-        return value
+        return handed(value)
 
     def remember(self, key: tuple, make: Callable[[], Value]) -> Value:
         """The result kept under ``key``, or ``make()`` kept there."""
 
         found = self.get(key)
-        return self.keep(key, make()) if found is None else found
+        if found is not None:
+            return found
+        computed: list[bool] = []
+
+        def compute() -> Value:
+            computed.append(True)
+            return self.keep(key, make())
+
+        result = self._flight.run(key, compute)
+        if not computed:
+            with self._lock:
+                self._count(key, "reused")
+        return handed(result)

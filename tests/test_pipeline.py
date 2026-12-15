@@ -128,6 +128,39 @@ def test_an_unknown_operation_creates_no_run_dir(literal):
     assert not list(config.runs_root.glob("*")), "orphan run dir created for an unknown operation"
 
 
+@pytest.mark.parametrize("edited", ["invocation", "native_spec"])
+def test_a_declaration_edited_after_its_read_is_refused_before_the_run(
+    project, monkeypatch, edited
+):
+    """The operation read one file and the snapshot hashed another, so the run computed with
+    bytes it never sealed (REP-07): an edit between the two reads is refused."""
+
+    config, register, work = project
+    native = work / "native.json"
+    native.write_text(json.dumps({"cutoff": 1}), encoding="utf-8")
+    spec = literal_operation(monkeypatch, work)
+    document = {**json.loads(spec.read_text("utf-8")), "source_spec": native.name}
+    spec.write_text(json.dumps(document), encoding="utf-8")
+    assert not _run(config, register, spec).as_dict()["error"]
+    environment = pipeline_module.execution_environment
+
+    def edit_then_describe(*args, **kwargs):
+        if edited == "invocation":
+            # Formatting alone: the meaning is the same, the sealed bytes would not be.
+            spec.write_text(json.dumps(document, indent=2), encoding="utf-8")
+        else:
+            native.write_text(json.dumps({"cutoff": 2}), encoding="utf-8")
+        return environment(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_module, "execution_environment", edit_then_describe)
+    result = _run(config, register, spec, run_id="edited-declaration")
+
+    stored = result.as_dict()
+    assert "changed after the operation read it" in stored["error"]
+    assert stored["phases"][0]["status"] == "error"
+    assert not (config.runs_root / "edited-declaration" / "phases" / "02").exists()
+
+
 def test_uninventoried_inputs_leave_a_complete_inspectable_failure_record(literal, monkeypatch):
     def unreadable(self):  # noqa: ARG001
         raise OSError("synthetic unreadable input folder")

@@ -134,7 +134,8 @@ def test_an_assemblage_counts_the_same_whether_named_or_listed(tmp_path):
     pair = _block(folder, system=None, groups=["sericite", "kaolinite"])
     with pytest.raises(ValueError, match="no system .* maps; .*declare the assemblage as a system"):
         assemblage_columns(pair, folder, COLUMNS, epsg=EPSG)
-    assert pair.files(folder) == [folder / "Mineral_Systems.json"]
+    with pytest.raises(ValueError, match="no system .* maps"):
+        pair.files(folder)
 
 
 def test_a_block_its_folder_cannot_answer_is_refused(tmp_path):
@@ -489,3 +490,53 @@ def test_a_variant_that_could_not_run_is_refused_before_the_run_starts(tmp_path)
         drill_holdout.check_variants(ctx({"grid.cell_m": 50.0}))
     drill_holdout.check_variants(ctx({"targets.sources.satellite": None}))
     assert not (tmp_path / "run").exists()
+
+
+def test_a_listed_assemblage_no_system_maps_is_refused_before_a_run_exists(tmp_path):
+    """SAT-01: the files a specification binds are read before a run exists, and a satellite
+    block, the run's own or a sensitivity variant's, whose listed groups are the groups of no
+    mapped system is refused there, not hours later when its stage or variant runs. A folder
+    without its record is left to the missing-input check."""
+
+    folder = _mineral_systems(tmp_path / "ms", ANOMALOUS)
+    block = {
+        "folder": "ms",
+        "system": "porphyry",
+        "decay_lengths_m": [0.0],
+        "reliability": 0.2,
+        "fit_prior_count": 10,
+        "basis": "test",
+    }
+    listed = {key: value for key, value in block.items() if key != "system"}
+
+    def spec(satellite, variant):
+        return {
+            "targets": {"sources": {"satellite": satellite}},
+            "sensitivity": {
+                "variants": [
+                    {"name": "no_satellite", "overrides": {"targets.sources.satellite": None}},
+                    {"name": "with_satellite", "overrides": {"targets.sources.satellite": variant}},
+                ]
+            },
+        }
+
+    def bind(declared):
+        return drill_targeting.satellite_source_paths(declared, lambda value: tmp_path / value)
+
+    unmapped = {**listed, "groups": ["sericite", "ferric_oxide"]}
+    with pytest.raises(ValueError, match="'with_satellite' cannot run: .*no system .* maps"):
+        bind(spec(None, unmapped))
+    with pytest.raises(ValueError, match="'with_satellite' cannot run: .*no system .* maps"):
+        bind(spec(block, unmapped))
+    with pytest.raises(ValueError, match="no system .* maps") as refused:
+        bind(spec(unmapped, None))
+    assert "sensitivity variant" not in str(refused.value)
+    # The mapped set, in any order, binds the system's own raster.
+    mapped = {**listed, "groups": ["ferric_oxide", "kaolinite", "sericite"]}
+    assert bind(spec(None, mapped)) == [
+        folder / "Mineral_Systems.json",
+        folder / "systems" / "porphyry.tif",
+    ]
+    # A missing record is reported by the missing-input check, not here.
+    elsewhere = {**unmapped, "folder": "nowhere"}
+    assert bind(spec(None, elsewhere)) == [tmp_path / "nowhere" / "Mineral_Systems.json"]

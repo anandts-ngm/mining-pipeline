@@ -60,6 +60,7 @@ __all__ = [
     "Shape",
     "axial_histogram",
     "axial_mean",
+    "axial_mean_of_doubled",
     "axial_sets",
     "bingham_uniformity",
     "fisher_mean",
@@ -481,23 +482,49 @@ def signed_axial_difference(azimuth, reference) -> np.ndarray:
     return (np.asarray(azimuth, float) - float(reference) + 90.0) % 180.0 - 90.0
 
 
-def axial_mean(azimuths, weights=None) -> tuple[float, float]:
+#: Where :func:`axial_mean_of_doubled` takes its angle from: the weighted mean vector (the sums
+#: over the total weight) or the weighted sums themselves. The two are the same angle up to one
+#: rounding of the last bit. The structural statistics took it from the means and the survey
+#: lines, the heading compensation, the flight axis and the table's line axes from the sums
+#: before they shared this function, and each keeps its own so that no recorded number moves;
+#: taking every one from the sums would move about one value in eight in its last bit (audit
+#: finding GEO-08), a change of rounding for the owner to approve.
+ANGLE_FROM = ("means", "sums")
+
+
+def axial_mean(azimuths, weights=None, *, angle_from: str = "means") -> tuple[float, float]:
     """The mean of axial azimuths (0-180) and its mean resultant length (0-1), on doubled
     angles; ``weights`` (lengths, say) weight each azimuth. Where the azimuths cancel (equal
     lengths at right angles, say: a resultant no longer than :data:`EXACT_TIE`) they have no
     mean, and the mean is NaN rather than the angle rounding would give."""
 
-    azimuth = np.radians(2.0 * np.asarray(azimuths, float))
-    weight = np.ones_like(azimuth) if weights is None else np.asarray(weights, float)
+    return axial_mean_of_doubled(
+        np.radians(2.0 * np.asarray(azimuths, float)), weights, angle_from=angle_from
+    )
+
+
+def axial_mean_of_doubled(
+    doubled, weights=None, *, angle_from: str = "means"
+) -> tuple[float, float]:
+    """:func:`axial_mean` of axes given as their doubled angles in radians, for a caller that
+    measured its directions in radians: the mean in degrees (0-180) and the mean resultant
+    length; NaN without weight or where the directions cancel."""
+
+    if angle_from not in ANGLE_FROM:
+        raise ValueError(f"angle_from is one of {ANGLE_FROM}, not {angle_from!r}")
+    doubled = np.asarray(doubled, float)
+    weight = np.ones_like(doubled) if weights is None else np.asarray(weights, float)
     total = float(weight.sum())
-    if not azimuth.size or total <= 0:
+    if not doubled.size or total <= 0:
         return math.nan, math.nan
-    east = float((weight * np.sin(azimuth)).sum()) / total
-    north = float((weight * np.cos(azimuth)).sum()) / total
+    east_sum = float((weight * np.sin(doubled)).sum())
+    north_sum = float((weight * np.cos(doubled)).sum())
+    east, north = east_sum / total, north_sum / total
     resultant = math.hypot(east, north)
     if resultant <= EXACT_TIE:
         return math.nan, resultant
-    return (math.degrees(math.atan2(east, north)) / 2.0) % 180.0, resultant
+    angle = math.atan2(east, north) if angle_from == "means" else math.atan2(east_sum, north_sum)
+    return (math.degrees(angle) / 2.0) % 180.0, resultant
 
 
 def axial_histogram(azimuths, weights=None, *, bin_deg: float) -> tuple[np.ndarray, np.ndarray]:

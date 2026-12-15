@@ -37,7 +37,6 @@ from mining_pipeline.core.execution_policy import (
 from mining_pipeline.engine.input_snapshot import (
     InputHashCache,
     InputSnapshot,
-    InputSnapshotEntry,
 )
 from mining_pipeline.engine.storage.run_storage import (
     POLICY_BOUND_RUN_MANIFEST_FORMAT_VERSIONS,
@@ -582,7 +581,7 @@ def load_run_manifest(
     return manifest
 
 
-def _run_folder_records(inputs: object) -> Iterator[dict[str, Any]]:
+def run_folder_records(inputs: object) -> Iterator[dict[str, Any]]:
     """Each run record of an operation's ``sealed_run_inputs``; an external delivery has none."""
 
     for value in inputs.values() if isinstance(inputs, dict) else ():
@@ -597,22 +596,23 @@ def bound_run_folders(phases: object) -> Iterator[tuple[object, object]]:
     for phase in phases if isinstance(phases, list) else ():
         facts = phase.get("facts") if isinstance(phase, dict) else None
         inputs = facts.get("sealed_run_inputs") if isinstance(facts, dict) else None
-        for record in _run_folder_records(inputs):
+        for record in run_folder_records(inputs):
             yield record.get("run_id"), record.get("runs_root")
 
 
 def record_consumer(
     consumer: RunLayout,
     sealed_run_inputs: Mapping[str, object],
-    snapshot: InputSnapshot | None = None,
+    read_by_path: Iterable[RunLayout] = (),
 ) -> None:
     """Leave a note in each run that ``consumer`` binds or reads a file of, naming ``consumer``.
 
     ``run_consumers`` reads the manifests of one runs root only, so without the note a run bound
     from another work root could not know it is bound. That holds for a run folder the operation
-    binds and equally for a file in another run that a configuration or native specification
-    names by its path alone, which the input ``snapshot`` lists: `runs prune` of one work root
-    would otherwise delete a run another work root reads. The consumer writes its notes before
+    binds and equally for a run holding a file that a configuration or native specification
+    names by its path alone (``read_by_path``, ``run_inventory.runs_read_by_path`` of the input
+    snapshot): `runs prune` of one work root would otherwise delete a run another work root
+    reads. The consumer writes its notes before
     it executes and then checks that each bound manifest still has the bytes it bound: a bound run
     in another work root is resumed under that root's lock, not the consumer's, and could have
     been rewritten between the binding and the note.
@@ -632,40 +632,14 @@ def record_consumer(
                 f"cannot note in bound run {bound.run_dir} that run {consumer.run_id} binds it"
             ) from exc
 
-    for record in _run_folder_records(dict(sealed_run_inputs)):
+    for record in run_folder_records(dict(sealed_run_inputs)):
         bound = RunLayout(Path(str(record["runs_root"])), str(record["run_id"]))
         leave_note(bound)
         if sha256_file(bound.manifest_path) != record["manifest_sha256"]:
             raise RunStorageError(f"bound run {bound.run_dir} changed after it was bound")
-    for bound in runs_read_by_path(snapshot.entries if snapshot is not None else ()):
+    for bound in read_by_path:
         if logical_path(bound.run_dir) != logical_path(consumer.run_dir):
             leave_note(bound)
-
-
-def runs_read_by_path(entries: Iterable[InputSnapshotEntry]) -> list[RunLayout]:
-    """The runs, in any runs root, holding a file an input snapshot lists (``run_holding``).
-
-    Only a folder that is a runs root (``is_runs_root``) holds runs, so a delivery's copied run
-    records, laid out like runs, are not taken for runs.
-    """
-
-    from mining_pipeline.engine.storage.run_inventory import is_runs_root, run_holding
-
-    by_folder: dict[str, RunLayout | None] = {}
-    found: dict[str, RunLayout] = {}
-    for entry in entries:
-        text = entry.resolved_path or entry.configured_path
-        if not text or comparison_key(text) is None:
-            continue
-        folder = os.path.dirname(os.path.abspath(text))
-        key = cast(str, comparison_key(folder))
-        if key not in by_folder:
-            run = run_holding(Path(text))
-            by_folder[key] = run.layout if run is not None and is_runs_root(run.runs_root) else None
-        bound = by_folder[key]
-        if bound is not None:
-            found.setdefault(cast(str, comparison_key(str(bound.run_dir))), bound)
-    return list(found.values())
 
 
 def _reads_by_path(manifest: dict[str, Any], run_dir: Path) -> bool:

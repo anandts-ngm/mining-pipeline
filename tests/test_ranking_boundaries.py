@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from mining_pipeline.core.geology.geological_model import grow_by_one_cell
+from mining_pipeline.core.interpretation import section_geometry as sg
 from mining_pipeline.core.interpretation import target_geometry
 from mining_pipeline.core.remote_sensing import sentinel
 
@@ -18,7 +19,7 @@ from mining_pipeline.core.remote_sensing import sentinel
 @pytest.mark.parametrize("axis", [0, 1, 2])
 def test_section_overlap_uses_bounded_cell_edges(axis):
     body = target_geometry.VolumeTarget("B1", "synthetic", "susceptibility", "SI")
-    zone = target_geometry.SectionTarget(
+    zone = sg.SectionTarget(
         "S1", "synthetic", "L1", "chargeability", "mV/V", ground_elevation_m=5.0
     )
     mask = np.zeros((2, 2, 2), dtype=bool)
@@ -28,7 +29,7 @@ def test_section_overlap_uses_bounded_cell_edges(axis):
     cells = pd.DataFrame(points, columns=["easting", "northing", "elevation_m"])
     cells["along_m"] = np.arange(9, dtype=float)
 
-    overlaps = target_geometry.overlaps_with_sections(
+    overlaps = sg.overlaps_with_sections(
         [body],
         [zone],
         masks={"B1": mask},

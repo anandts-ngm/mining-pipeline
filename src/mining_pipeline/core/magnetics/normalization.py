@@ -124,11 +124,16 @@ def _read_source(path, export):
     if path.suffix.casefold() == ".parquet":
         import pyarrow.parquet as parquet
 
+        from mining_pipeline.core.datasets.normalized_data import READABLE_VERSIONS
+
         frame = pd.read_parquet(path)
         shared = (parquet.read_schema(path).metadata or {}).get(b"mining_pipeline.normalized_data")
         if shared is not None:
             contract = json.loads(shared)
-            if contract.get("version") != 1 or contract.get("family") != "magnetic_observations":
+            if (
+                contract.get("version") not in READABLE_VERSIONS
+                or contract.get("family") != "magnetic_observations"
+            ):
                 raise MagneticCampaignError("unsupported normalized magnetic dataset")
             frame = frame.drop(columns=["_source_id", "_source_record"])
             frame.attrs["magnetic_contract"] = contract["metadata"]

@@ -26,9 +26,16 @@ from mining_pipeline.core.datasets.atomic import atomic_bytes as _atomic_bytes
 from mining_pipeline.core.datasets.code_identity import CODE_IDENTITY_ALGORITHM
 from mining_pipeline.core.datasets.environment_identity import computation_identity
 from mining_pipeline.core.datasets.fingerprints import sha256_file, sha256_value
+from mining_pipeline.core.datasets.shared_results import producing
 
 _KEY = b"mining_pipeline.normalized_data"
-_VERSION = 1
+#: Version 2 binds the whole table inventory (each table's name, rows, columns and attributes)
+#: into every table file, so a manifest that lost a table, such as the rejected records, or
+#: whose attributes changed is refused, not reused (the audit of 13cc647d, REP-06). A version 1
+#: dataset in the cache is normalized again from its source; one handed over without its source
+#: (a portable package) is still read, with the checks version 1 had.
+CONTRACT_VERSION = 2
+READABLE_VERSIONS = (1, CONTRACT_VERSION)
 _RESERVED = {"_source_id", "_source_record"}
 _PACKAGE = "mining_pipeline"
 #: The spreadsheet engines pandas reads workbooks through. The execution environment every run
@@ -117,12 +124,20 @@ def load_dataset(directory: Path, *, family: str | None = None) -> NormalizedDat
     """Read a portable package without requiring its original acquisition files."""
     directory = Path(directory)
     manifest = json.loads((directory / "dataset.json").read_text(encoding="utf8"))
-    if manifest.get("version") != _VERSION or (family and manifest.get("family") != family):
+    if manifest.get("version") not in READABLE_VERSIONS or (
+        family and manifest.get("family") != family
+    ):
         raise ValueError("unsupported normalized dataset contract")
     contract = {k: manifest[k] for k in ("version", "family", "dependency", "metadata")}
     tables = {}
     if not manifest.get("tables"):
         raise ValueError("normalized dataset contains no tables")
+    inventory = _inventory(
+        {
+            name: (item["rows"], item["columns"], item.get("attrs", {}))
+            for name, item in manifest["tables"].items()
+        }
+    )
     for name, item in manifest["tables"].items():
         filename = item["file"]
         if not re.fullmatch(r"[a-f0-9]{64}\.parquet", filename):
@@ -132,7 +147,10 @@ def load_dataset(directory: Path, *, family: str | None = None) -> NormalizedDat
             raise ValueError(f"normalized table failed integrity verification: {name}")
         arrow = pq.read_table(path)
         embedded = json.loads((arrow.schema.metadata or {}).get(_KEY, b"{}"))
-        if embedded != dict(contract, table=name):
+        bound = dict(contract, table=name)
+        if manifest["version"] != 1:
+            bound["inventory"] = inventory
+        if embedded != bound:
             raise ValueError(f"normalized table contract differs from manifest: {name}")
         frame = arrow.to_pandas()
         require_columns(frame, _RESERVED, name)
@@ -145,6 +163,20 @@ def load_dataset(directory: Path, *, family: str | None = None) -> NormalizedDat
         frame.attrs = item.get("attrs", {})
         tables[name] = frame
     return NormalizedData(manifest["family"], tables, manifest["metadata"], manifest, directory)
+
+
+def _inventory(tables: Mapping[str, tuple[int, list, dict]]) -> dict:
+    """What every table file asserts about the whole dataset: each table's name, rows, columns
+    and attributes, as JSON reads them back."""
+
+    return json.loads(
+        _json(
+            {
+                name: {"rows": int(rows), "columns": list(columns), "attrs": attrs}
+                for name, (rows, columns, attrs) in sorted(tables.items())
+            }
+        )
+    )
 
 
 def normalize(
@@ -200,22 +232,43 @@ def normalize(
         **reader_identity(reader_modules(reader, validator)),
     }
     folder = (cache_root or cache_directory()) / family / sha256_value(dependency)
-    try:
-        data = load_dataset(folder, family=family)
-        if data.manifest["dependency"] != dependency:
-            raise ValueError("normalized cache dependency mismatch")
-        validate(data)
-        if components() != source_components:
-            raise ValueError(f"source changed while reading normalized cache: {source}")
+
+    def cached() -> NormalizedData | None:
+        try:
+            data = load_dataset(folder, family=family)
+            if data.manifest["version"] != CONTRACT_VERSION:
+                raise ValueError("normalized cache of an earlier contract")
+            if data.manifest["dependency"] != dependency:
+                raise ValueError("normalized cache dependency mismatch")
+            validate(data)
+            if components() != source_components:
+                raise ValueError(f"source changed while reading normalized cache: {source}")
+        except OSError, ValueError, KeyError, TypeError, pa.ArrowException:
+            return None
         data.cache_reused = True
         return data
-    except OSError, ValueError, KeyError, TypeError, pa.ArrowException:
-        pass
+
+    found = cached()
+    if found is not None:
+        return found
+    # Two readers of one source at once normalize it once: the second waits for the first and
+    # reads what it published (REP-03).
+    with producing(folder):
+        found = cached()
+        return (
+            found
+            if found is not None
+            else _publish(source, family, reader, validate, dependency, folder, digest, components)
+        )
+
+
+def _publish(source, family, reader, validate, dependency, folder, digest, components):
+    source_components = dependency["components"]
     tables, metadata = reader()
     if components() != source_components:
         raise ValueError(f"source changed during normalization: {source}")
     contract = {
-        "version": _VERSION,
+        "version": CONTRACT_VERSION,
         "family": family,
         "dependency": dependency,
         "metadata": metadata,
@@ -229,13 +282,19 @@ def normalize(
         frame = frame.reset_index(drop=True).copy()
         frame["_source_id"] = digest
         frame["_source_record"] = range(1, len(frame) + 1)
-        arrow = pa.Table.from_pandas(frame, preserve_index=False)
-        arrow = arrow.replace_schema_metadata(
-            {**(arrow.schema.metadata or {}), _KEY: _json(dict(contract, table=name))}
+        arrows[name] = pa.Table.from_pandas(frame, preserve_index=False)
+        canonical[name] = arrows[name].to_pandas()
+        canonical[name].attrs = json.loads(_json(frame.attrs))
+    inventory = _inventory(
+        {name: (len(frame), list(frame.columns), frame.attrs) for name, frame in canonical.items()}
+    )
+    for name, arrow in arrows.items():
+        arrows[name] = arrow.replace_schema_metadata(
+            {
+                **(arrow.schema.metadata or {}),
+                _KEY: _json(dict(contract, table=name, inventory=inventory)),
+            }
         )
-        arrows[name] = arrow
-        canonical[name] = arrow.to_pandas()
-        canonical[name].attrs = frame.attrs
     data = NormalizedData(family, canonical, metadata, manifest, folder)
     validate(data)
     folder.mkdir(parents=True, exist_ok=True)

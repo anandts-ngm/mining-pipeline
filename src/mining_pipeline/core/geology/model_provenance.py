@@ -66,6 +66,7 @@ def implementation_identity() -> dict:
         name: sha256_file(directory / name)
         for name in (
             "geological_model.py",
+            "model_scenarios.py",
             "chronostratigraphy.py",
             "model_provenance.py",
             "gempy_solve.py",

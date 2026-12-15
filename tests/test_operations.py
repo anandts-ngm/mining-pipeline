@@ -167,6 +167,45 @@ def test_native_specification_paths_resolve_against_the_specification(project):
     }
 
 
+def test_an_operation_computes_with_records_and_copies_the_bytes_it_read(project, monkeypatch):
+    """Files edited after the operation read them change nothing it computes, binds or copies
+    (REP-07); the input snapshot refuses the edit before a run starts."""
+
+    import hashlib
+
+    from tests.helpers.runs import LITERAL_WORKFLOW, register_literal_operation
+
+    cfg, register, work = project
+    seen = []
+
+    def record(operation, ctx, output):
+        seen.append(dict(operation.native_specification()))
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "result.txt").write_text("done", encoding="utf8")
+        return {}
+
+    register_literal_operation(monkeypatch, run=record)
+    native = work / "native.json"
+    native.write_text(json.dumps({"cutoff": 1}), encoding="utf8")
+    spec = work / "operation.json"
+    spec.write_text(json.dumps({"source_spec": native.name}), encoding="utf8")
+    declared = {path: path.read_bytes() for path in (spec, native)}
+    operation = resolve_operation(LITERAL_WORKFLOW, spec)
+    operation.bind_context(cfg, register)
+    spec.write_text(json.dumps({"source_spec": native.name, "parameters": {}}), encoding="utf8")
+    native.write_text(json.dumps({"cutoff": 2}), encoding="utf8")
+
+    result = operation.run(_context(cfg, register, operation))
+
+    output = {path.name: path for path in result.outputs}
+    assert seen == [{"cutoff": 1}]
+    assert output["Operation_Invocation.json"].read_bytes() == declared[spec]
+    assert output["Operation_Native_Spec.json"].read_bytes() == declared[native]
+    recorded = json.loads(output["Operation_Spec.json"].read_text(encoding="utf8"))
+    assert recorded["spec_sha256"] == hashlib.sha256(declared[spec]).hexdigest()
+    assert recorded["native_source"]["specification"] == {"cutoff": 1}
+
+
 def test_a_trenches_run_takes_the_previous_runs_stages_but_its_variants(project, monkeypatch):
     """A run of the trenches stage alone trenches an earlier run again from the layer it stored:
     every stage folder of it but its sensitivity variants is copied in as an input, and no

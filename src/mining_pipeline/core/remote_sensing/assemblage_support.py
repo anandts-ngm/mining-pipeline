@@ -79,13 +79,18 @@ class SatelliteSource(Contract):
         return [folder / "systems" / f"{system}.tif"]
 
     def files(self, folder: Path) -> list[Path]:
-        """Every file the block reads in the mineral-systems folder: the record, and the
-        system's raster where the block names a system or the record maps the listed groups."""
+        """Every file the block reads in the mineral-systems folder: the record and its
+        assemblage's raster. A block whose assemblage the record does not map (a system it does
+        not map, groups that are the groups of no system it maps, a ``minimum_groups`` above the
+        assemblage's groups) is refused here, so a specification binding it is refused before a
+        run exists. A folder without the record gives the record alone, which the caller then
+        reports missing."""
 
-        try:
-            return [folder / SUMMARY_FILE, *self.rasters(folder)]
-        except OSError, ValueError:
-            return [folder / SUMMARY_FILE]
+        record = Path(folder) / SUMMARY_FILE
+        if not record.is_file():
+            return [record]
+        _declared_groups(self, _summary(folder), record)
+        return [record, *self.rasters(folder)]
 
 
 def _summary(folder: Path) -> dict[str, Any]:

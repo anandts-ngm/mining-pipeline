@@ -124,7 +124,7 @@ def inventory_row(item: Mapping[str, Any], hypothesis_keys: Sequence[str]) -> di
         "plane_spread_deg_p50": _number(attitude.get("plane_spread_deg_p50")),
         "plane_spread_deg_p90": _number(attitude.get("plane_spread_deg_p90")),
         "attitude_basis": attitude.get("basis"),
-        # A 2.5-D zone has no volume (``target_geometry.SECTION_BLIND``), so no cells are counted.
+        # A 2.5-D zone has no volume (``section_geometry.SECTION_BLIND``), so no cells are counted.
         "cells": record.get("cell_count") if body.kind == "3-D volume" else None,
         "cell_m": _number(body.cell) if body.kind == "3-D volume" else None,
     }

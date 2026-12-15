@@ -250,14 +250,18 @@ def _mean_axis(bearings: Sequence[float]) -> float:
     """The mean of axes (0-180 degrees): their doubled angles averaged as directions and
     halved, so lines at 179 and 1 degrees average to 0, not to 90."""
 
-    doubled = np.radians(2.0 * np.asarray(bearings, float))
-    return float(np.degrees(np.arctan2(np.sin(doubled).sum(), np.cos(doubled).sum())) / 2 % 180)
+    from mining_pipeline.core.geology.orientation_statistics import axial_mean
+
+    return float(axial_mean(bearings, angle_from="sums")[0])
 
 
 def _axis_words(bearing: float) -> str:
     """An axis in whole degrees both ways along it: ``090-270 degrees (grid)``; an axis a
-    hair short of 180 degrees reads as north, ``000-180``."""
+    hair short of 180 degrees reads as north, ``000-180``. Lines whose directions cancel have
+    no common axis (NaN)."""
 
+    if np.isnan(bearing):
+        return "no common axis"
     axis = round(bearing) % 180
     return f"{axis:03d}-{axis + 180:03d} degrees (grid)"
 

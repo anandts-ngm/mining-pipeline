@@ -49,14 +49,22 @@ __all__ = [
 
 
 def dominant_axis(lines) -> float:
-    """The length-weighted axis of the lines' azimuths, in degrees from north in [0, 180)."""
+    """The length-weighted axis of the lines' azimuths, in degrees from north in [0, 180)
+    (``orientation_statistics.axial_mean``). Lines whose directions cancel exactly, or that
+    have no length, have no axis, and an angle set by rounding would decide which of them are
+    production lines and which ties, so they are refused."""
 
-    angles = np.radians(lines["azimuth_deg"].to_numpy(float) % 180.0) * 2.0
-    weights = lines["length_m"].to_numpy(float)
-    value = math.atan2(
-        float(np.sum(weights * np.sin(angles))), float(np.sum(weights * np.cos(angles)))
+    from mining_pipeline.core.geology.orientation_statistics import axial_mean
+
+    # Folding first keeps the doubled angles bit for bit those this function used before.
+    mean, _ = axial_mean(
+        lines["azimuth_deg"].to_numpy(float) % 180.0,
+        lines["length_m"].to_numpy(float),
+        angle_from="sums",
     )
-    return float(math.degrees(value) / 2.0 % 180.0)
+    if math.isnan(mean):
+        raise ValueError("the lines' directions cancel or they have no length: no dominant axis")
+    return float(mean)
 
 
 def cluster_axial_angles(values, *, gap_deg: float = 25.0) -> tuple[float, ...]:

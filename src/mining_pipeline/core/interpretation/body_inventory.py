@@ -56,6 +56,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.interpretation import section_geometry as sg
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.interpretation.body_dimensions import ANOMALY_STATEMENT, of_cells
 from mining_pipeline.core.interpretation.body_stability import (
@@ -926,7 +927,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
         axis=1,
     )
     wanted = [*columns, "easting", "northing", "depth_m", "_row", "resistivity_ohm_m"]
-    painted, along_axis, elevation_axis, pixel = tg.paint_section(frame, wanted)
+    painted, along_axis, elevation_axis, pixel = sg.paint_section(frame, wanted)
     min_cells = max(1, int(round(MIN_SECTION_AREA_M2 / pixel**2)))
     coinciding = _coinciding(variants, section.threshold_mv_v)
     facts: dict[str, Any] = {
@@ -971,11 +972,11 @@ def section_inventory(section: SectionModel) -> ModelBodies:
             "cell": pixel,
         },
     )
-    masks = tg.section_regions(base_plane, section.threshold_mv_v, min_cells)
+    masks = sg.section_regions(base_plane, section.threshold_mv_v, min_cells)
     peaks = [_peak(base_plane, mask) for mask in masks]
     ids = [f"{section.line_id}-IP{rank:02d}" for rank in range(1, len(masks) + 1)]
     base_measures = [
-        tg.measure_section(mask, painted, along_axis, elevation_axis, pixel, "_v0", None)
+        sg.measure_section(mask, painted, along_axis, elevation_axis, pixel, "_v0", None)
         for mask in masks
     ]
     elevations = np.broadcast_to(elevation_axis[:, None], base_plane.shape)
@@ -1009,7 +1010,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
             if not region:
                 measured_variants[index].append(marked_absent(entry))
                 continue
-            measured = tg.measure_section(
+            measured = sg.measure_section(
                 labels == region, painted, along_axis, elevation_axis, pixel, f"_v{number}", None
             )
             compared = compared_region(labels, sizes, region, mask, min_cells, centroid)
@@ -1087,7 +1088,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
             "supporting_lines": [section.line_id],
             "depth_caveat": tg.ELECTRICAL_DEPTH_CAVEAT,
             "not_estimable": "length_m, strike_deg, dip_deg, true_thickness_m, volume_m3",
-            "not_estimable_reason": tg.SECTION_BLIND,
+            "not_estimable_reason": sg.SECTION_BLIND,
             "depth_to_top_meaning": tg.DEPTH_TO_TOP_MEANING,
             "acquisition_ids": (f"IP:{section.line_id}",),
             **section.support.fields(),
@@ -1117,7 +1118,7 @@ def section_inventory(section: SectionModel) -> ModelBodies:
                     "base_open_fraction": open_fraction,
                     "shape_class": "2.5-D zone: shape off the line is not estimable",
                     "apparent_dip_deg": measured["apparent_dip_deg"],
-                    "basis": tg.SECTION_BLIND,
+                    "basis": sg.SECTION_BLIND,
                 },
                 rows=rows,
                 along=np.broadcast_to(along_axis[None, :], mask.shape)[mask],

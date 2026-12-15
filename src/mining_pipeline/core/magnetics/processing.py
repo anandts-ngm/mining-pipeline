@@ -299,17 +299,20 @@ def _survey_axis(
         weights.append(distance[keep])
     if not angles or not any(values.size for values in angles):
         raise NoProductionSpeedError("GPS carries no observations in the production speed range")
-    values = np.concatenate(angles)
-    sample_weights = np.concatenate(weights)
-    doubled = 2.0 * values
-    axis = (
-        math.atan2(
-            float(np.sum(sample_weights * np.sin(doubled))),
-            float(np.sum(sample_weights * np.cos(doubled))),
-        )
-        / 2.0
-    )
-    return float(math.degrees(axis) % 180.0)
+    return _flight_axis(np.concatenate(angles), np.concatenate(weights))
+
+
+def _flight_axis(radians: np.ndarray, weights: np.ndarray) -> float:
+    """The weighted axis of flight steps whose directions are ``radians`` east of north, in
+    degrees in [0, 180) (``orientation_statistics.axial_mean_of_doubled``); steps whose
+    directions cancel exactly have none, and the flight is refused."""
+
+    from mining_pipeline.core.geology.orientation_statistics import axial_mean_of_doubled
+
+    mean, _ = axial_mean_of_doubled(2.0 * radians, weights, angle_from="sums")
+    if math.isnan(mean):
+        raise MagneticProcessingError("the production steps' directions cancel: no survey axis")
+    return float(mean)
 
 
 def _between(values: np.ndarray, lower: float, upper: float) -> np.ndarray:

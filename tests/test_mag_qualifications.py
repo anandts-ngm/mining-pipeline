@@ -14,6 +14,7 @@ import rasterio
 from affine import Affine
 from shapely.geometry import LineString, box
 
+from mining_pipeline.core.interpretation import section_geometry as sg
 from mining_pipeline.core.interpretation import target_geometry as tg
 from mining_pipeline.core.magnetics import anomalies, interpretation
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
@@ -196,7 +197,7 @@ def test_a_body_states_what_its_depth_to_top_means():
     meaning = found[0].depth_to_top_meaning
     assert "crosses the threshold" in meaning and "0 m" in meaning and "not that rock" in meaning
     assert (
-        tg.SectionTarget(
+        sg.SectionTarget(
             target_id="L1-IP01", source="s", line_id="L1", quantity="q", unit="u"
         ).depth_to_top_meaning
         == meaning
@@ -213,7 +214,7 @@ def test_a_body_states_what_its_depth_to_top_means():
 )
 def test_an_ip3d_body_says_whether_it_rests_on_a_measured_line(agreeing, line_y, relation):
     lines = {"T1": LineString([(600_000.0, line_y), (600_300.0, line_y)])}
-    found, distance, note = tg.ip_line_relation(
+    found, distance, note = sg.ip_line_relation(
         (600_100.0, 5_000_100.0), agreeing_lines=agreeing, lines=lines, reach_m=75.0
     )
     assert found == relation

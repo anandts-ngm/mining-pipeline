@@ -349,6 +349,91 @@ def attribute_ground_evidence(domains, observations, samples, structures):
     return domains
 
 
+def _read_canonical(name, item, path, epsg, native_grids, target=None):
+    """One ASTER product of the mapping, by its stem ``name``, read only once its scientific
+    contract (``item``'s), its payload hash and its CRS check out, on its own grid or resampled
+    to ``target``'s. The products of one telescope read on their own grid must share it
+    (``native_grids``, by region, filled as they are read)."""
+    if "scientific_contract" not in item:
+        raise ScientificPrerequisiteError(
+            "Geological mapping requires current canonical spectral products; regenerate legacy untyped rasters"
+        )
+    contract = ScientificDatasetContract.model_validate_json(
+        json.dumps(item["scientific_contract"])
+    )
+    if contract.fingerprint() != item.get("scientific_contract_sha256"):
+        raise ValueError("Geological mapping spectral contract changed")
+    quantity = (
+        "surface_reflectance"
+        if name.endswith("Surface_Reflectance")
+        else "toa_reflectance"
+        if name.endswith("TOA_Reflectance")
+        else "spectral_index"
+    )
+    region = (
+        "TIR"
+        if name.startswith("TIR_")
+        else "SWIR"
+        if name.startswith("SWIR_") or name.startswith(("ASTER_B4_", "ASTER_B6_"))
+        else "VNIR"
+    )
+    require_spectral_processing(
+        contract,
+        output_quantities=(quantity,),
+        regions=(region,),
+        input_quantities=("at_sensor_radiance",)
+        if region == "TIR"
+        else ("toa_reflectance", "surface_reflectance"),
+        screened=True,
+    )
+    digest = sha256_file(path)
+    if not any(
+        asset.path == path.name and asset.sha256 == digest for asset in contract.provenance.payloads
+    ):
+        raise ValueError("Geological mapping raster differs from its canonical payload")
+    with rasterio.open(path) as ds:
+        if (
+            ds.crs is None
+            or CRS(ds.crs) != CRS.from_user_input(contract.spatial.processing_crs)
+            or CRS(ds.crs) != CRS.from_epsg(epsg)
+        ):
+            raise ValueError(
+                "Geological mapping raster CRS differs from the canonical processing CRS"
+            )
+        if target is None:
+            grid = (ds.crs, ds.transform, ds.width, ds.height)
+            if native_grids.setdefault(region, grid) != grid:
+                raise ValueError("Geological mapping native telescope products must share a grid")
+        values, profile = ds.read(1, masked=True).astype("float32").filled(np.nan), ds.profile
+    if sha256_file(path) != digest:
+        raise ValueError("Geological mapping canonical raster changed while reading")
+    return (resample(values, profile, target), target) if target else (values, profile)
+
+
+def _supplied_traces(items, aoi, epsg, resolve, fingerprint):
+    """The geological traces the specification supplies (its ``structures``), each layer
+    fingerprinted, classified, flattened to 2-D and clipped to the area, with the file it came
+    from and what it is; an empty frame where it supplies none."""
+
+    supplied = []
+    for item in items:
+        path = resolve(item["path"])
+        fingerprint(path, "supplied mapped geological traces")
+        frame = to_target_crs(read_layer_as_written(path, item.get("layer")), epsg)
+        if frame.empty:
+            raise ValueError(f"configured geological trace layer is empty: {path}")
+        frame = _classified_traces(frame, item, path)
+        frame.geometry = frame.geometry.map(force_2d)
+        frame = frame[frame.intersects(aoi)].copy()
+        frame.geometry = frame.geometry.intersection(aoi)
+        frame["source_kind"] = item.get("description", "Supplied geological trace")
+        frame["source_file"] = path.name
+        supplied.append(frame)
+    if supplied:
+        return gpd.GeoDataFrame(pd.concat(supplied, ignore_index=True), crs=epsg)  # ty: ignore[no-matching-overload]
+    return gpd.GeoDataFrame(pd.DataFrame({"geometry": []}), geometry="geometry", crs=epsg)  # ty: ignore[no-matching-overload]
+
+
 def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, anomaly_samples=None):
     """General mapping from calibrated ASTER products and optional geological source records."""
     output = Path(output)
@@ -358,65 +443,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     native_grids = {}
 
     def read(name, target=None):
-        item = declarations[name]
-        if "scientific_contract" not in item:
-            raise ScientificPrerequisiteError(
-                "Geological mapping requires current canonical spectral products; regenerate legacy untyped rasters"
-            )
-        contract = ScientificDatasetContract.model_validate_json(
-            json.dumps(item["scientific_contract"])
-        )
-        if contract.fingerprint() != item.get("scientific_contract_sha256"):
-            raise ValueError("Geological mapping spectral contract changed")
-        quantity = (
-            "surface_reflectance"
-            if name.endswith("Surface_Reflectance")
-            else "toa_reflectance"
-            if name.endswith("TOA_Reflectance")
-            else "spectral_index"
-        )
-        region = (
-            "TIR"
-            if name.startswith("TIR_")
-            else "SWIR"
-            if name.startswith("SWIR_") or name.startswith(("ASTER_B4_", "ASTER_B6_"))
-            else "VNIR"
-        )
-        require_spectral_processing(
-            contract,
-            output_quantities=(quantity,),
-            regions=(region,),
-            input_quantities=("at_sensor_radiance",)
-            if region == "TIR"
-            else ("toa_reflectance", "surface_reflectance"),
-            screened=True,
-        )
-        path = paths[name]
-        digest = sha256_file(path)
-        if not any(
-            asset.path == path.name and asset.sha256 == digest
-            for asset in contract.provenance.payloads
-        ):
-            raise ValueError("Geological mapping raster differs from its canonical payload")
-        with rasterio.open(paths[name]) as ds:
-            if (
-                ds.crs is None
-                or CRS(ds.crs) != CRS.from_user_input(contract.spatial.processing_crs)
-                or CRS(ds.crs) != CRS.from_epsg(epsg)
-            ):
-                raise ValueError(
-                    "Geological mapping raster CRS differs from the canonical processing CRS"
-                )
-            if target is None:
-                grid = (ds.crs, ds.transform, ds.width, ds.height)
-                if native_grids.setdefault(region, grid) != grid:
-                    raise ValueError(
-                        "Geological mapping native telescope products must share a grid"
-                    )
-            values, profile = ds.read(1, masked=True).astype("float32").filled(np.nan), ds.profile
-        if sha256_file(path) != digest:
-            raise ValueError("Geological mapping canonical raster changed while reading")
-        return (resample(values, profile, target), target) if target else (values, profile)
+        return _read_canonical(name, declarations[name], paths[name], epsg, native_grids, target)
 
     percentile = float(spec.get("response_percentile", 90))
     lith_percentile = float(spec.get("lithology_percentile", 75))
@@ -494,24 +521,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     observations, observation_meta = read_observations(
         spec.get("observations", []), resolve=resolve, fingerprint=fingerprint, epsg=epsg, aoi=aoi
     )
-    supplied = []
-    for item in spec.get("structures", []):
-        path = resolve(item["path"])
-        fingerprint(path, "supplied mapped geological traces")
-        frame = to_target_crs(read_layer_as_written(path, item.get("layer")), epsg)
-        if frame.empty:
-            raise ValueError(f"configured geological trace layer is empty: {path}")
-        frame = _classified_traces(frame, item, path)
-        frame.geometry = frame.geometry.map(force_2d)
-        frame = frame[frame.intersects(aoi)].copy()
-        frame.geometry = frame.geometry.intersection(aoi)
-        frame["source_kind"] = item.get("description", "Supplied geological trace")
-        frame["source_file"] = path.name
-        supplied.append(frame)
-    if supplied:
-        mapped = gpd.GeoDataFrame(pd.concat(supplied, ignore_index=True), crs=epsg)  # ty: ignore[no-matching-overload]
-    else:
-        mapped = gpd.GeoDataFrame(pd.DataFrame({"geometry": []}), geometry="geometry", crs=epsg)  # ty: ignore[no-matching-overload]
+    mapped = _supplied_traces(spec.get("structures", []), aoi, epsg, resolve, fingerprint)
     all_traces = gpd.GeoDataFrame(pd.concat([structures, mapped], ignore_index=True), crs=epsg)  # ty: ignore[no-matching-overload]
     # Optical anomalies occupy at least 25% of a thermal cell; require complete valid coverage.
     thermal_valid = valid & (resample(optical_valid.astype("float32"), optical, thermal) >= 0.999)

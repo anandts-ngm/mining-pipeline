@@ -954,6 +954,73 @@ def test_a_cache_holds_no_more_than_its_bound():
     assert (cache.fitted, cache.reused, cache.dropped) == (4, 0, 4)
 
 
+def test_a_kept_fit_cannot_be_changed_by_one_caller_for_the_next():
+    """A caller that wrote into a fit's arrays changed every later caller's model (REP-04)."""
+
+    from mining_pipeline.core.drilling.grade_cache import GradeFitCache
+
+    cache = GradeFitCache()
+    evidence, settings = _evidence(), _settings(QUICK)
+    first = cache.fit(settings, evidence, terrain=_terrain, seed=3)
+    point = _on_vein(470.0, 425.0)[None]
+    expected = first.models["Ag"].predict(point).mean.copy()
+    with pytest.raises(ValueError, match="read-only"):
+        first.models["Ag"].scores[0] = 99.0
+    with pytest.raises(ValueError, match="read-only"):
+        first.models["Ag"].xyz[0, 0] += 1.0
+    first.summary.clear()
+    first.models["Ag"].variograms["changed"] = 1
+    kept = first.product("table", lambda: pd.DataFrame({"x": np.arange(3.0)}))
+    kept.loc[0, "x"] = 99.0
+    array = first.product("array", lambda: np.arange(3.0))
+    with pytest.raises(ValueError, match="read-only"):
+        array[0] = 99.0
+
+    again = cache.fit(settings, evidence, terrain=_terrain, seed=3)
+
+    assert again.summary and "changed" not in again.models["Ag"].variograms
+    assert np.array_equal(again.models["Ag"].predict(point).mean, expected)
+    assert again.product("table", _never_made)["x"].tolist() == [0.0, 1.0, 2.0]
+
+
+def _never_made():
+    raise AssertionError("a kept product was made again")
+
+
+def test_callers_asking_for_one_fit_at_once_fit_it_once(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from mining_pipeline.core.drilling import grade_cache
+
+    fitted, start = [], threading.Barrier(3)
+    original = grade_cache.fit_composites
+
+    def counted(*args, **kwargs):
+        fitted.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(grade_cache, "fit_composites", counted)
+    cache = grade_cache.GradeFitCache()
+    evidence, settings = _evidence(), _settings(QUICK)
+
+    def ask(_):
+        start.wait(timeout=30)
+        return cache.fit(settings, evidence, terrain=_terrain, seed=3)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        fits = list(pool.map(ask, range(3)))
+
+    serial = grade_cache.GradeFitCache().fit(settings, evidence, terrain=_terrain, seed=3)
+    point = _on_vein(470.0, 425.0)[None]
+    assert len(fitted) == 2 and (cache.fitted, cache.reused) == (1, 2)
+    for fit in fits:
+        assert fit.key == serial.key
+        assert np.array_equal(
+            fit.models["Ag"].predict(point).mean, serial.models["Ag"].predict(point).mean
+        )
+
+
 def test_sensitivity_variants_reuse_the_grade_fit_unless_they_change_it(tmp_path):
     from mining_pipeline.engine.workflows import drill_targeting
 

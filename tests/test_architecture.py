@@ -151,7 +151,7 @@ LARGE_MODULES = {
     "engine/workflows/magnetics.py": 1650,
     "products/inversion_figures.py": 2150,
     "products/magnetics.py": 1850,
-    "products/qgis_project.py": 1900,
+    "products/qgis_project.py": 1650,
 }
 
 #: Functions and methods over the 300-line default, pinned the same way.

@@ -11,10 +11,8 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from mining_pipeline.products import color_ramps
+from mining_pipeline.products.qgis_3d import Point3DColorRule, Point3DStyle, Polygon3DStyle
 from mining_pipeline.products.qgis_project import (
-    Point3DColorRule,
-    Point3DStyle,
-    Polygon3DStyle,
     QgzExtent,
     QgzLayer,
     RasterStyle,
