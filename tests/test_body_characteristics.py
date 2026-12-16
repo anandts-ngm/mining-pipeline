@@ -449,7 +449,7 @@ assert.deepEqual(['Centroid coordinates (X, Y, Z)','Depth to top','Depth to bott
  'True thickness','Plunge and trend','Volume','Morphology','Magnetic susceptibility','Chargeability','Resistivity','Continuity','Tabular','Pipe-like','Lenticular','Irregular',
  'Geophysical anomaly body','Interpreted geological body','Model shell piece','horizontal','shallow dipping','moderately inclined','steeply inclined','very steep','vertical'].map(word=>t(word)),
  ['Төвийн координат (X, Y, Z)','Дээд хил хүртэлх гүн','Доод хил хүртэлх гүн','Суналын азимут','Уналын өнцөг','Уналын чиглэл','Суналын дагуух урт','Уналын дагуух урт',
-  'Жинхэнэ зузаан','Шугаман тэнхлэгийн налуу ба чиглэл','Эзлэхүүн','Хэлбэр','Соронзон мэдрэх чадвар','Цэнэгжих чадвар','Хувийн цахилгаан эсэргүүцэл','Үргэлжлэл',
+  'Жинхэнэ зузаан','Шугаман тэнхлэгийн налуу ба чиглэл','Эзлэхүүн','Хэлбэр','Соронзон мэдрэх чадвар','Цэнэглэгдэх чадвар','Хувийн цахилгаан эсэргүүцэл','Үргэлжлэл',
   'Хавтан хэлбэртэй','Хоолой хэлбэртэй','Мэшил хэлбэртэй','Жигд бус хэлбэртэй','Геофизикийн гажлын биет','Геологийн тайллын биет','Загварын бүрхүүлийн хэсэг',
   'хэвтээ','бага уналтай','налуу','их уналтай','эгц уналтай','босоо']);
 const data=/reference_pair|sensitivity_doi_index|sensitivity|block_GROUND_B01:SCALAR|IP_3D:IP3D|ip-r1|mag-r4|mV\/V|SI|JORC|P90|P10/g;
