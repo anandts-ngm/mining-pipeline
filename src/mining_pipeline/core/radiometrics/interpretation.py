@@ -28,7 +28,12 @@ import math
 import numpy as np
 import pandas as pd
 
-from mining_pipeline.core.radiometrics.gridding import Frame, Grids, unlevelled_layers
+from mining_pipeline.core.radiometrics.gridding import (
+    Frame,
+    Grids,
+    counting_cross_variance,
+    unlevelled_layers,
+)
 
 #: Percentiles each ternary channel is stretched between.
 TERNARY_PERCENTILES = (2.0, 98.0)
@@ -41,8 +46,12 @@ def _relative_kriging(layers: dict[str, np.ndarray]) -> np.ndarray:
         return layers["kriging_sigma"] / layers["estimate"]
 
 
-def potassium_deviation(grids: Grids) -> tuple[dict[str, np.ndarray], dict]:
-    """``K_d`` and its sigma for comparing places, and how ``K_s`` was predicted."""
+def potassium_deviation(
+    grids: Grids, counting_correlation=None
+) -> tuple[dict[str, np.ndarray], dict]:
+    """``K_d`` and its sigma for comparing places, and how ``K_s`` was predicted; the sigma
+    carries the nuclides' counting correlation where it is declared
+    (``gridding.counting_cross_variance``)."""
 
     k, eth = unlevelled_layers(grids, "k_pct"), unlevelled_layers(grids, "eth_ppm")
     usable = (k["estimate"] > 0) & (eth["estimate"] > 0)
@@ -53,6 +62,11 @@ def potassium_deviation(grids: Grids) -> tuple[dict[str, np.ndarray], dict]:
     with np.errstate(divide="ignore", invalid="ignore"):
         deviation = k["estimate"] / (factor * eth["estimate"]) - 1.0
         relative = np.hypot(_relative_kriging(k), _relative_kriging(eth))
+        if counting_correlation is not None:
+            cross = counting_cross_variance(
+                (("k_pct", k, 1.0), ("eth_ppm", eth, -1.0)), counting_correlation
+            )
+            relative = np.sqrt(np.maximum(relative**2 + cross, 0.0))
     estimate = np.where(usable, deviation, np.nan)
     sigma = np.where(usable, (1.0 + deviation) * relative, np.nan)
     return {"estimate": estimate, "sigma": sigma}, {
@@ -63,8 +77,9 @@ def potassium_deviation(grids: Grids) -> tuple[dict[str, np.ndarray], dict]:
     }
 
 
-def f_parameter(grids: Grids) -> dict[str, np.ndarray]:
-    """``F = K * eU / eTh`` and its relative sigma for comparing places."""
+def f_parameter(grids: Grids, counting_correlation=None) -> dict[str, np.ndarray]:
+    """``F = K * eU / eTh`` and its relative sigma for comparing places, carrying the nuclides'
+    counting correlation where it is declared (``gridding.counting_cross_variance``)."""
 
     k, eu, eth = (unlevelled_layers(grids, name) for name in ("k_pct", "eu_ppm", "eth_ppm"))
     usable = (k["estimate"] > 0) & (eu["estimate"] > 0) & (eth["estimate"] > 0)
@@ -73,6 +88,12 @@ def f_parameter(grids: Grids) -> dict[str, np.ndarray]:
         relative = np.sqrt(
             _relative_kriging(k) ** 2 + _relative_kriging(eu) ** 2 + _relative_kriging(eth) ** 2
         )
+        if counting_correlation is not None:
+            cross = counting_cross_variance(
+                (("k_pct", k, 1.0), ("eu_ppm", eu, 1.0), ("eth_ppm", eth, -1.0)),
+                counting_correlation,
+            )
+            relative = np.sqrt(np.maximum(relative**2 + cross, 0.0))
     return {
         "estimate": np.where(usable, estimate, np.nan),
         "relative_sigma": np.where(usable, relative, np.nan),

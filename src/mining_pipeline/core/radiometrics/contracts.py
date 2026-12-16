@@ -7,6 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Window = tuple[float, float]
+#: The quantities the ratios, the potassium deviation and the F-parameter are formed from.
+RATIO_NUCLIDES = frozenset({"k_pct", "eu_ppm", "eth_ppm"})
 
 
 class RadiometricSettings(BaseModel):
@@ -129,6 +131,15 @@ class RadiometricSettings(BaseModel):
     #: its signal is weak, so it is context for disturbed ground, not a gridded quantity.
     cs137_cell_m: float = Field(default=100.0, gt=0)
     cs137_min_records: int = Field(default=5, ge=2)
+    #: The correlation of two nuclides' counting errors in one record, keyed ``"a/b"`` by two of
+    #: the ratio quantities (``k_pct``, ``eu_ppm``, ``eth_ppm``), for the sigmas of the ratios,
+    #: the potassium deviation and the F-parameter (``gridding.counting_cross_variance``,
+    #: audit of 13cc647d, RAD-04). Unset, the method of record, those sigmas treat the nuclides'
+    #: errors as independent. A change of uncertainty representation (C), off until the owner
+    #: has compared it with the held-out lines' ratio errors. A survey's value is measured: the
+    #: recovered operator's counting covariance (``fsa_operator.OperatorFit.covariance``) gave
+    #: a median eU/eTh correlation of -0.65 on Artsat's held-out recordings.
+    ratio_counting_correlation: dict[str, float] | None = None
     #: Activity per unit concentration: IAEA-TECDOC-1363 (313/12.35/4.06) or mDOS (316/12.4/4.07).
     unit_factors: Literal["iaea_tecdoc_1363", "mdos"] = "iaea_tecdoc_1363"
     #: Invert the accepted line readings for ground-surface concentrations over the registered
@@ -196,6 +207,19 @@ class RadiometricSettings(BaseModel):
     def _inversion_folds(self):
         if self.inversion_folds == 1:
             raise ValueError("inversion_folds must be 0 (no check) or at least 2")
+        return self
+
+    @model_validator(mode="after")
+    def _counting_correlation(self):
+        for pair, value in (self.ratio_counting_correlation or {}).items():
+            names = pair.split("/")
+            if len(names) != 2 or names[0] == names[1] or not set(names) <= RATIO_NUCLIDES:
+                raise ValueError(
+                    f"ratio_counting_correlation key {pair!r} must name two of "
+                    f"{', '.join(sorted(RATIO_NUCLIDES))} as 'a/b'"
+                )
+            if not -1.0 <= value <= 1.0:
+                raise ValueError(f"the counting correlation of {pair} must lie in [-1, 1]")
         return self
 
     @model_validator(mode="after")

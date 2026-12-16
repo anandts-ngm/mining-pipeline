@@ -463,7 +463,41 @@ def unlevelled_layers(grids: Grids, quantity: str) -> dict[str, np.ndarray]:
     return grids.layers.get(f"{quantity}_unlevelled", grids.layers[quantity])
 
 
-def ratios(grids: Grids) -> dict[str, dict[str, np.ndarray]]:
+def counting_cross_variance(parts, correlation) -> np.ndarray | float:
+    """The cross terms the nuclides' correlated counting errors add to the relative variance of
+    a product of powers of grids, ``Q = prod X_i^p_i``: by the delta method
+    ``(sigma_Q/Q)^2 = sum p_i^2 r_i^2 + 2 sum_{i<j} p_i p_j rho_ij c_i c_j``, ``r_i`` each grid's
+    relative kriging sigma and ``c_i`` its relative counting sigma (``counting_sigma``, the part
+    of ``kriging_sigma`` the records' counting errors make). This returns the second sum, 0
+    where ``correlation`` is None (the errors taken as independent).
+
+    ``parts`` are ``(quantity, layers, power)``; ``correlation`` maps ``"a/b"`` (either order)
+    to the records' counting correlation of ``a`` and ``b``
+    (``RadiometricSettings.ratio_counting_correlation``), and a pair the product needs must be
+    in it. Each grid is kriged with its own weights, so ``rho c_A c_B`` is the covariance of the
+    two counting parts only where the weights and the records' sigma ratio agree; otherwise it
+    bounds that covariance in size (Cauchy-Schwarz), which makes a negative correlation widen
+    a ratio's sigma by at most this much.
+    """
+
+    if correlation is None:
+        return 0.0
+    total: np.ndarray | float = 0.0
+    for first in range(len(parts)):
+        for second in range(first + 1, len(parts)):
+            (a, top, p), (b, bottom, q) = parts[first], parts[second]
+            rho = correlation.get(f"{a}/{b}", correlation.get(f"{b}/{a}"))
+            if rho is None:
+                raise ValueError(f"the counting correlation of {a}/{b} is not declared")
+            with np.errstate(divide="ignore", invalid="ignore"):
+                shares = (top["counting_sigma"] / top["estimate"]) * (
+                    bottom["counting_sigma"] / bottom["estimate"]
+                )
+            total = total + 2.0 * p * q * float(rho) * shares
+    return total
+
+
+def ratios(grids: Grids, counting_correlation=None) -> dict[str, dict[str, np.ndarray]]:
     """Each ratio's estimate and relative sigma, from the unlevelled grids.
 
     Both grids come from the same block at every cell (``Grids.owner``). The relative sigma
@@ -473,7 +507,9 @@ def ratios(grids: Grids) -> dict[str, dict[str, np.ndarray]]:
     cancels between places. The level sigmas are left out too, because a level factor shared by
     a flight's quantities cancels in the ratio. The onboard analysis correlates the nuclides'
     counting errors (on the 2026 Artsat survey U with Th about -0.65 and K with U -0.41), which
-    widens eU/eTh and eU/K beyond it.
+    widens eU/eTh and eU/K beyond it: with ``counting_correlation`` declared
+    (``RadiometricSettings.ratio_counting_correlation``) the sigma carries it
+    (:func:`counting_cross_variance`).
     """
 
     out = {}
@@ -485,6 +521,11 @@ def ratios(grids: Grids) -> dict[str, dict[str, np.ndarray]]:
             relative = np.sqrt(
                 sum((part["kriging_sigma"] / part["estimate"]) ** 2 for part in (top, bottom))
             )
+            if counting_correlation is not None:
+                cross = counting_cross_variance(
+                    ((numerator, top, 1.0), (denominator, bottom, -1.0)), counting_correlation
+                )
+                relative = np.sqrt(np.maximum(relative**2 + cross, 0.0))
         out[name] = {"estimate": estimate, "relative_sigma": np.where(usable, relative, np.nan)}
     return out
 

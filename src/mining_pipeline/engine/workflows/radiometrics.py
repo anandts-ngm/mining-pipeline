@@ -164,6 +164,23 @@ def _grid_tags(report: dict, settings: RadiometricSettings) -> dict[str, dict]:
         "values": "onboard values at flight height, not height-normalised; calibration "
         "unverified; context for disturbed ground only",
     }
+    if settings.ratio_counting_correlation is not None:
+        declared = ", ".join(
+            f"{pair} {value:g}"
+            for pair, value in sorted(settings.ratio_counting_correlation.items())
+        )
+        for name, key in (
+            *((ratio, "relative_sigma") for ratio in gridding.RATIOS),
+            ("k_deviation", "sigma"),
+            ("f_parameter", "relative_sigma"),
+        ):
+            tags[name][key] = (
+                "the grids' relative kriging sigmas with the cross terms of the nuclides' "
+                f"declared counting correlation ({declared}) on their counting sigmas, by the "
+                "delta method; each grid has its own kriging weights, so the cross terms bound "
+                "the counting covariance in size rather than equal it; for comparing places "
+                "(gridding.counting_cross_variance)"
+            )
     for name in (
         "eu_ppm",
         "eu_ppm_unlevelled",
@@ -188,8 +205,9 @@ def _interpretation_products(
     """Write the potassium deviation, the F-parameter, the ternary image and the Cs-137 context,
     and return their sheets and a summary for the grids report."""
 
-    deviation, deviation_facts = interpretation.potassium_deviation(grids)
-    f_parameter = interpretation.f_parameter(grids)
+    correlation = settings.ratio_counting_correlation
+    deviation, deviation_facts = interpretation.potassium_deviation(grids, correlation)
+    f_parameter = interpretation.f_parameter(grids, correlation)
     image, limits = interpretation.ternary(grids)
     cs_frame, cs_layers, cs_summary = interpretation.cs137_context(
         records, grids.frame, settings.cs137_cell_m, settings.cs137_min_records
@@ -675,7 +693,9 @@ def process_campaign(
     tags = _grid_tags(report, settings)
     write_grids(output_dir, data_prefix, grids, target_epsg, tags)
     agreement = gridding.block_agreement(levelled, survey, settings)
-    ratio_grids = gridding.ratios(grids) if grids.layers else {}
+    ratio_grids = (
+        gridding.ratios(grids, settings.ratio_counting_correlation) if grids.layers else {}
+    )
     sheets: list[Path] = []
     interpreted: dict = {}
     if grids.layers:
