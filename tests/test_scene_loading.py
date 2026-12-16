@@ -23,7 +23,7 @@ import pytest
 from mining_pipeline.core.datasets.scene_transport import read_scene_payload
 from mining_pipeline.engine.publication.headless import command
 from mining_pipeline.engine.publication.web_site import LicenceState, WebSite, site_front
-from mining_pipeline.products import scene_browser
+from mining_pipeline.products import glossary, scene_browser
 from mining_pipeline.products.scene_assets import write_scene_document
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import (
@@ -80,27 +80,30 @@ def test_a_page_gives_its_size_and_tells_the_load_bar_how_far_each_part_of_its_d
     )
     assert head and int(head[1]) == len(data)
     # The scene's JSON in parts of at most PART characters, the first the element of id scene,
-    # each later one continuing it, then the drill logs' the same way.
+    # each later one continuing it, then the drill logs' the same way, then the records every page
+    # carries whole, whatever its licence: the two styles and the glossary.
     elements = _data_elements(page)
     kinds = [(kind, name) for kind, name, _, _ in elements]
     scenes = kinds.index(("id", "drill-log-data"))
     assert scenes >= 3
+    whole = [("id", "drillhole-style"), ("id", "scene-style"), ("id", "glossary-data")]
     assert kinds == [
         ("id", "scene"),
         *[("data-continues", "scene")] * (scenes - 1),
         ("id", "drill-log-data"),
-        *[("data-continues", "drill-log-data")] * (len(kinds) - scenes - 3),
-        ("id", "drillhole-style"),
-        ("id", "scene-style"),
+        *[("data-continues", "drill-log-data")] * (len(kinds) - scenes - 1 - len(whole)),
+        *whole,
     ]
-    assert all(end - start <= PART for _, _, start, end in elements[:-2])
+    parts = elements[: -len(whole)]
+    assert all(end - start <= PART for _, _, start, end in parts)
     # Each part of the scene and the drill logs is followed by the share of the page's bytes
-    # before it, to four decimals; the two style records after them, a few hundred bytes each,
-    # by the view being prepared, before the viewer's own script.
+    # before it, to four decimals; the records after them, each smaller than a part of the size
+    # the pipeline cuts at (the next test), by the view being prepared, before the viewer's own
+    # script.
     # A part shorter than a ten-thousandth of the page (the scene's last, a few characters, say)
     # may give the same four decimals as the one before it, so the bytes read are what must grow.
     shares, reached = [], []
-    for _, _, _, end in elements[:-2]:
+    for _, _, _, end in parts:
         after = page[end + len("</script>\n") :]
         read = re.match(r"<script>SceneLoading\.read\((\d\.\d{4})\)</script>\n", after)
         assert read, after[:80]
@@ -110,8 +113,8 @@ def test_a_page_gives_its_size_and_tells_the_load_bar_how_far_each_part_of_its_d
         reached.append(before)
     assert shares == sorted(shares) and shares[-1] < 1
     assert reached == sorted(reached) and len(set(reached)) == len(reached)
-    style_end = elements[-1][3] + len("</script>\n")
-    assert page[style_end:].startswith("<script>SceneLoading.prepare()</script>\n<script>\n")
+    whole_end = elements[-1][3] + len("</script>\n")
+    assert page[whole_end:].startswith("<script>SceneLoading.prepare()</script>\n<script>\n")
     # The bar and the scripts it needs come before the data, with the licence's names.
     bar, early = page.index('<div id="page-load"'), page.index("const SceneLoading")
     assert bar < early < elements[0][2] and page.index("<canvas") > early
@@ -127,12 +130,19 @@ def test_a_page_gives_its_size_and_tells_the_load_bar_how_far_each_part_of_its_d
 
 def test_a_page_without_a_project_or_much_data_still_has_its_bar_and_one_part_each():
     page = render_scene_html({})
-    assert [(kind, name) for kind, name, _, _ in _data_elements(page)] == [
+    elements = _data_elements(page)
+    assert [(kind, name) for kind, name, _, _ in elements] == [
         ("id", "scene"),
         ("id", "drill-log-data"),
         ("id", "drillhole-style"),
         ("id", "scene-style"),
+        ("id", "glossary-data"),
     ]
+    # The glossary is written whole, not cut into parts the load bar counts: smaller than one
+    # part of the data, the bar waits no longer on it than on any part.
+    _, _, start, end = elements[-1]
+    assert json.loads(page[start:end]) == glossary.payload()
+    assert end - start < scene_browser.DATA_PART_CHARS
     assert '<div id="page-load" data-names="{}">' in page
     size = re.search(r'name="mining-pipeline:page-bytes" content="(\d+)"', page)
     assert size and int(size[1]) == len(page.encode("utf8"))
