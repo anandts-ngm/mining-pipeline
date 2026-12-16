@@ -9,6 +9,7 @@ from mining_pipeline.engine.workflows.operation_support import (
     native_path,
     refuse_parameters,
 )
+from mining_pipeline.products.model_names import PAGE_METHODOLOGY
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -75,6 +76,7 @@ OPERATION = ScientificOperation(
     bind=_bind,
     native_sources=_sources,
     extra_inputs=_extra_inputs,
+    methodology=PAGE_METHODOLOGY,
     required_outputs=(
         "package/*_Mineral_Systems.pdf",
         "package/*_Mineral_Systems_Facts.json",

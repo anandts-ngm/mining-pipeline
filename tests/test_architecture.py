@@ -313,18 +313,23 @@ def _runtime_imports(path: Path, modules: set[str]) -> set[str]:
     return found | ((parents - own) & modules)
 
 
-def test_no_new_import_cycles() -> None:
-    """Two modules that import each other, even inside functions, are one module in two files:
-    neither can be understood, tested or moved alone. New cycles are refused; the known ones
-    may only be untangled."""
+def runtime_import_graph() -> dict[str, set[str]]:
+    """Each package module, by its dotted name, with the package modules it imports when it runs
+    (:func:`_runtime_imports`)."""
 
     paths = {}
     for name, path in _modules().items():
         dotted = "mining_pipeline." + name.removesuffix(".py").replace("/", ".")
         paths[dotted.removesuffix(".__init__")] = path
-    graph = {
-        module: _runtime_imports(path, set(paths)) - {module} for module, path in paths.items()
-    }
+    return {module: _runtime_imports(path, set(paths)) - {module} for module, path in paths.items()}
+
+
+def test_no_new_import_cycles() -> None:
+    """Two modules that import each other, even inside functions, are one module in two files:
+    neither can be understood, tested or moved alone. New cycles are refused; the known ones
+    may only be untangled."""
+
+    graph = runtime_import_graph()
     index: dict[str, int] = {}
     low: dict[str, int] = {}
     stack: list[str] = []

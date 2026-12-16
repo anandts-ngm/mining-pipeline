@@ -9,6 +9,7 @@ from mining_pipeline.engine.workflows.operation_support import (
     native_path,
     refuse_parameters,
 )
+from mining_pipeline.products.model_names import PAGE_METHODOLOGY
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -153,6 +154,7 @@ OPERATION = ScientificOperation(
         }
     ),  # fmt: skip
     native_sources=_sources,
+    methodology=PAGE_METHODOLOGY,
     required_outputs=("*_3D_View.html", "*.omf", "Scene_Facts.json"),
     extra_inputs=_extra_inputs,
 )

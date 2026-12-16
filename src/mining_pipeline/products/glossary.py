@@ -480,10 +480,21 @@ def read(path: Path) -> Glossary:
     return Glossary(groups=groups, terms=terms)
 
 
-@cache
 def load() -> Glossary:
-    """The glossary shipped with the pipeline (:data:`GLOSSARY`)."""
+    """The glossary shipped with the pipeline (:data:`GLOSSARY`), read once in a process. Each
+    call notes the methodology it was read with (``model_names.PAGE_METHODOLOGY``), so every run
+    that draws it binds those files, not only the first in the process."""
 
+    from mining_pipeline.core.methodology import note_read
+    from mining_pipeline.products.model_names import PAGE_METHODOLOGY
+
+    for name in PAGE_METHODOLOGY:
+        note_read(name)
+    return _load()
+
+
+@cache
+def _load() -> Glossary:
     return read(GLOSSARY)
 
 

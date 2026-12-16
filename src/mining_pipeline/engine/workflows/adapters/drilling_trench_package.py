@@ -11,6 +11,7 @@ from mining_pipeline.engine.workflows.operation_support import (
     invocation_parameters,
     native_path,
 )
+from mining_pipeline.products.model_names import PAGE_METHODOLOGY
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -86,6 +87,7 @@ OPERATION = ScientificOperation(
     native_keys=NATIVE_KEYS,
     native_sources=_sources,
     extra_inputs=_extra_inputs,
+    methodology=PAGE_METHODOLOGY,
     required_outputs=(
         "package/*_Trench_Package.pdf",
         "package/*_Trench_Package_Facts.json",

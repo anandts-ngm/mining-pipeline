@@ -89,6 +89,15 @@ def _note(filename: str) -> None:
         _reads.note(filename)
 
 
+def note_read(filename: str) -> None:
+    """Note a read of ``filename`` whose content a cache already holds. A loader that keeps what
+    it read for the life of the process reads the file only for the first run that asks, so it
+    notes the file again each time it hands the content out, and a run that uses it binds the
+    file whichever run read it first."""
+
+    _note(filename)
+
+
 class DemProcessingProfile(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 

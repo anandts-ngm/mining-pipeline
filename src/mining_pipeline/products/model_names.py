@@ -14,7 +14,14 @@ stays light.
 
 from __future__ import annotations
 
-__all__ = ["MODEL_MONGOLIAN", "SHORT_NAMES", "SHORT_NAMES_MN", "short_label"]
+__all__ = ["MODEL_MONGOLIAN", "PAGE_METHODOLOGY", "SHORT_NAMES", "SHORT_NAMES_MN", "short_label"]
+
+#: The methodology files every page the pipeline draws reads: the deposit catalogue, from which
+#: the glossary each package's pages and each 3-D page carry (``products.glossary``) takes each
+#: model's label, and the mineral-systems library the catalogue is read with. An operation that
+#: writes such pages binds them (``ScientificOperation.methodology``), else its run is refused
+#: as it reads them.
+PAGE_METHODOLOGY = ("deposit_models.json", "mineral_systems.json")
 
 #: Each catalogue model's short name, by its key. A model the table lacks is named by its label's
 #: head (:func:`short_label`).
