@@ -172,13 +172,14 @@ def _prior_weights(link, compiled, hypotheses, weights, readings):
     (``deposit_type_link.evidence_prior``): as the run scored them, with the observations that
     share survey files with the calculation's sources recorded, or, with ``prior_evidence``
     ``leave_sources_out``, scored again without them under the licence and catalogue the run
-    was scored with (refused under another catalogue). A run that recorded no observations of
-    the target keeps its weights, and its record says the sharing could not be checked."""
+    was scored with (refused under another catalogue), or with ``declared`` the licence's
+    declared priors under that catalogue. A run that recorded no observations of the target
+    keeps its weights, and its record says the sharing could not be checked."""
 
     from mining_pipeline.core.interpretation.deposit_type_link import evidence_prior
 
     kind, name = link.target.kind, link.target.name
-    leave = link.prior_evidence == "leave_sources_out"
+    leave = link.prior_evidence != "all"
     if leave:
         version = str((hypotheses.facts.get("catalogue") or {}).get("version"))
         if compiled.catalogue.version != version:
@@ -199,7 +200,7 @@ def _prior_weights(link, compiled, hypotheses, weights, readings):
         weights,
         linked_kinds=[source.kind for source in link.sources.values()],
         readings=readings,
-        leave_out=leave,
+        reading=link.prior_evidence,
     )
 
 

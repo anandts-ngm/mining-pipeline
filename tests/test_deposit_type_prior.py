@@ -49,7 +49,7 @@ def test_the_prior_names_the_observations_that_read_the_calculations_survey_file
         recorded,
         linked_kinds=["magnetic"],
         readings=readings,
-        leave_out=False,
+        reading="all",
     )
     # The method of record keeps the weights as scored and records what they share.
     assert weights == recorded
@@ -61,7 +61,7 @@ def test_the_prior_names_the_observations_that_read_the_calculations_survey_file
         "magnetic": Observation(None, "not observed", readings=("sha256:walked",)),
     }
     _, record = evidence_prior(
-        compiled, aside, recorded, linked_kinds=[], readings=readings, leave_out=False
+        compiled, aside, recorded, linked_kinds=[], readings=readings, reading="all"
     )
     assert record["shares_readings_with_sources"] == {}
 
@@ -77,7 +77,7 @@ def test_leaving_the_sources_out_scores_the_target_again_without_what_they_read(
         recorded,
         linked_kinds=["magnetic"],
         readings=readings,
-        leave_out=True,
+        reading="leave_sources_out",
     )
     # The linked kind is left out by its family, though its readings name no file the
     # calculation reads; the IP and the resistivity by the line they share.
@@ -94,7 +94,7 @@ def test_leaving_the_sources_out_scores_the_target_again_without_what_they_read(
         score(compiled, plain)["probabilities"],
         linked_kinds=["magnetic"],
         readings=readings,
-        leave_out=True,
+        reading="leave_sources_out",
     )
     assert record["left_out"] == [] and again == pytest.approx(
         score(compiled, plain)["probabilities"]
@@ -111,7 +111,46 @@ def test_leaving_the_sources_out_scores_the_target_again_without_what_they_read(
             other,
             linked_kinds=["magnetic"],
             readings=readings,
-            leave_out=True,
+            reading="leave_sources_out",
+        )
+
+
+def test_the_declared_prior_is_the_licences_alone_and_every_prior_says_the_barren_weight(
+    tmp_path,
+):
+    """DRL-08's comparison, off by default: ``declared`` reads the licence's declared priors,
+    which no evidence the calculation reads has shaped, beside the weights as scored; each
+    reading records the barren model's weight it leaves the types, whether or not the link
+    includes the barren model, so a decision whether to drill at all can see it."""
+
+    compiled = load_licence(_licence(tmp_path))
+    observations = _observed()
+    recorded = score(compiled, observations)["probabilities"]
+    readings = {"magnetics": ("sha256:walked",), "ip": ()}
+    found = {
+        reading: evidence_prior(
+            compiled,
+            observations,
+            recorded,
+            linked_kinds=["magnetic"],
+            readings=readings,
+            reading=reading,
+        )
+        for reading in ("all", "leave_sources_out", "declared")
+    }
+    weights, record = found["declared"]
+    priors = compiled.model.priors
+    total = sum(priors.values())
+    assert weights == pytest.approx({model: value / total for model, value in priors.items()})
+    assert record["weights_scored"] == recorded
+    barren = compiled.barren
+    for reading, (weights, record) in found.items():
+        assert record["barren"] == barren
+        assert record["barren_weight"] == pytest.approx(weights.get(barren, 0.0)), reading
+        assert record["barren_weight_scored"] == pytest.approx(recorded[barren])
+    with pytest.raises(ValueError, match="prior_evidence"):
+        evidence_prior(
+            compiled, observations, recorded, linked_kinds=[], readings=readings, reading="x"
         )
 
 
@@ -145,6 +184,13 @@ def test_a_linked_calculation_reads_its_prior_by_the_setting_and_says_what_it_sh
     assert expected != pytest.approx(recorded)
     assert plain.record()["prior_evidence"]["prior_evidence"] == "all"
     assert left.record()["prior_evidence"]["left_out"] == ["magnetic"]
+    # The declared priors, the review's elicited comparison, under the same sources.
+    declared, _ = resolved(prior_evidence="declared")
+    assert dict(zip(declared.types.names, declared.types.prior, strict=True)) == pytest.approx(
+        type_prior(score(compiled, {})["probabilities"], barren, include_barren=False)
+    )
+    assert declared.record()["prior_evidence"]["barren"] == barren
+    assert declared.types.linked.keys() == plain.types.linked.keys()
     # The test's survey files are none of the run's, so nothing is shared and nothing noted.
     assert plain.record()["prior_evidence"]["shares_readings_with_sources"] == {}
     assert not any("deposit-type prior" in note for note in ctx.notes)

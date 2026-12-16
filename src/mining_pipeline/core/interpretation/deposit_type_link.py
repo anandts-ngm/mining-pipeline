@@ -39,7 +39,11 @@ the magnetics and the IP among them, which the calculation's own sources then re
 run records which of the target's observations share a survey file with a source of the
 calculation (:func:`evidence_prior`). With ``prior_evidence`` ``leave_sources_out`` the target is
 scored again without them and without every observation of a linked source's kind, so the type
-mixture does not recycle the evidence that also scores the target (audit DRL-08).
+mixture does not recycle the evidence that also scores the target (audit DRL-08); with
+``declared`` the prior is the licence's declared deposit-model priors alone, elicited apart from
+any of the target's evidence, the comparison the review of 16 December 2026 asked for under the
+same sources. Every reading records the barren model's weight beside it, included in the types
+or not, so a decision whether to drill at all sees it.
 """
 
 from __future__ import annotations
@@ -153,8 +157,9 @@ class DepositTypeLink(Contract):
     ``off`` the value run is named but not read, and the calculation is geological alone.
     ``rejuvenation`` says when the types are renewed after the holes falsify the leading ones;
     without it they never are. ``prior_evidence`` (:data:`PRIOR_EVIDENCE`) says whether the
-    prior is the target's weights as scored (``all``) or scored again without the evidence the
-    calculation's sources read (``leave_sources_out``, :func:`evidence_prior`).
+    prior is the target's weights as scored (``all``), scored again without the evidence the
+    calculation's sources read (``leave_sources_out``), or the licence's declared priors alone
+    (``declared``, :func:`evidence_prior`).
     """
 
     hypotheses: str = Field(min_length=1)
@@ -166,7 +171,7 @@ class DepositTypeLink(Contract):
     economics: Literal["on", "off"]
     basis: str = Field(min_length=1)
     rejuvenation: Rejuvenation | None = None
-    prior_evidence: Literal["all", "leave_sources_out"] = "all"
+    prior_evidence: Literal["all", "leave_sources_out", "declared"] = "all"
 
 
 @dataclass(frozen=True)
@@ -360,8 +365,8 @@ def rejuvenation(link: LinkedTypes, verdicts: Mapping[str, str]) -> dict[str, An
 #: How the prior over deposit types is read from the linked target's evidence
 #: (``targets.deposit_types.prior_evidence``): ``all``, its weights as its run scored them, the
 #: method of record; ``leave_sources_out``, scored again without the evidence the calculation's
-#: own sources read (:func:`evidence_prior`).
-PRIOR_EVIDENCE = ("all", "leave_sources_out")
+#: own sources read; ``declared``, the licence's declared priors alone (:func:`evidence_prior`).
+PRIOR_EVIDENCE = ("all", "leave_sources_out", "declared")
 
 
 def evidence_prior(
@@ -371,7 +376,7 @@ def evidence_prior(
     *,
     linked_kinds: Sequence[str],
     readings: Mapping[str, Sequence[str]],
-    leave_out: bool,
+    reading: str,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """The linked target's weights over the deposit models the prior is read from, and how.
 
@@ -384,12 +389,16 @@ def evidence_prior(
     likelihood then read the same measurements, and Dempster's rule needs distinct bodies of
     evidence (Shafer 1976).
 
-    Without ``leave_out`` the prior is ``recorded`` as it stands. With it the target is scored
-    again (``evidence_contract.score``) without those observations and without every
-    observation of a linked kind's family (``evidence_contract.without``), whose readings an
-    older run may not record; the rest keep their dependency groups, renormalised over what is
-    left. A run whose observations, scored again whole, do not give its recorded weights to
-    within 1e-9 is refused: its prior could not then be told apart from the rescoring.
+    ``reading`` is the link's ``prior_evidence`` (:data:`PRIOR_EVIDENCE`). Under ``all`` the
+    prior is ``recorded`` as it stands. Under ``leave_sources_out`` the target is scored again
+    (``evidence_contract.score``) without those observations and without every observation of a
+    linked kind's family (``evidence_contract.without``), whose readings an older run may not
+    record; the rest keep their dependency groups, renormalised over what is left. A run whose
+    observations, scored again whole, do not give its recorded weights to within 1e-9 is
+    refused: its prior could not then be told apart from the rescoring. Under ``declared`` it is
+    the licence's declared priors (scored on no observation), which no evidence the
+    calculation reads has shaped. The record gives the barren model's weight in the prior read
+    (``barren_weight``) and in the weights as scored.
     """
 
     from mining_pipeline.core.interpretation.evidence_contract import family_of, score, without
@@ -402,13 +411,28 @@ def evidence_prior(
     }
     shared = {name: sources for name, sources in shared.items() if sources}
     families = sorted({family_of(kind) for kind in linked_kinds})
+    if reading not in PRIOR_EVIDENCE:
+        raise ValueError(f"prior_evidence must be one of {PRIOR_EVIDENCE}, not {reading!r}")
+    barren = str(compiled.barren)
     record: dict[str, Any] = {
-        "prior_evidence": "leave_sources_out" if leave_out else "all",
+        "prior_evidence": reading,
         "shares_readings_with_sources": shared,
         "linked_families": families,
+        "barren": barren,
+        "barren_weight_scored": float(recorded.get(barren, 0.0)),
     }
-    if not leave_out:
-        return dict(recorded), record
+    if reading == "all":
+        return dict(recorded), {**record, "barren_weight": record["barren_weight_scored"]}
+    if reading == "declared":
+        declared = {
+            model: float(weight) for model, weight in score(compiled, {})["probabilities"].items()
+        }
+        record.update(
+            weights_scored=dict(recorded),
+            weights_declared=declared,
+            barren_weight=declared.get(barren, 0.0),
+        )
+        return declared, record
     whole = score(compiled, observations)["probabilities"]
     differs = sorted(
         model
@@ -429,6 +453,7 @@ def evidence_prior(
         left_out=sorted(set(observations) - set(kept)),
         weights_scored=dict(recorded),
         weights_left_out={model: float(weight) for model, weight in left.items()},
+        barren_weight=float(left.get(barren, 0.0)),
     )
     return {model: float(weight) for model, weight in left.items()}, record
 
