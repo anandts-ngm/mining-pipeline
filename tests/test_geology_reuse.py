@@ -494,6 +494,7 @@ def test_every_stage_after_the_geology_reads_the_geology_this_run_made_or_checke
             "magnetics": {"scopes": []},
             "posterior": {},
             "physical_floor": False,
+            "negative_support": "value",
             "cell_states": {"ip": {}, "magnetics": {}},
         },
         "shared_evidence": lambda *_: None,
