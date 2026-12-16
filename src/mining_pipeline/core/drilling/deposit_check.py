@@ -66,6 +66,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field
 
+from mining_pipeline.core.drilling.drillholes import OVERLAP_TOLERANCE_M
 from mining_pipeline.core.geochemistry.pxrf_campaign.contracts import Contract
 from mining_pipeline.core.interpretation.deposit_evidence import (
     conditioned,
@@ -83,6 +84,8 @@ from mining_pipeline.core.interpretation.evidence_contract import (
     HOLE_PRESENT,
     HOLE_UNSEEN,
     Observation,
+    Reliability,
+    Support,
     score,
     support_ratios,
 )
@@ -174,9 +177,23 @@ class Verdicts(Contract):
 class CheckSettings(Contract):
     """What the check reads from the database run and how it judges it.
 
-    ``logged_rock_only``, off by default (audit ML-02, a change of method awaiting the owner's
-    approval), reads a hole's host rock from its log alone: core nobody logged gives no host,
-    where the method of record reads it from the class its chemistry was read as."""
+    Four alternatives are off by default, each a change of method awaiting the owner's approval
+    (the processing standard's ``drilling.deposit-check`` gives their basis):
+
+    - ``logged_rock_only`` (audit ML-02) reads a hole's host rock from its log alone: core
+      nobody logged gives no host, where the method of record reads it from the class its
+      chemistry was read as.
+    - ``logged_support`` (audit VAL-14) counts a hole's logged magnetite and sulphides as the
+      share of the drilled hole the log rates for them (:func:`_response`), the rest of the hole
+      being neutral, where the method of record counts them as one whole observation however
+      few metres the log rates.
+    - ``interval_availability`` (audit VAL-15) takes an alteration group as observed in an
+      interval only where the log writes it there (:func:`system_intervals`), where the method
+      of record takes a blank as absent wherever the hole's log writes the group elsewhere.
+    - ``checked_logs_only`` (audit VAL-13) sets aside what a log no geologist has checked says
+      of the hole (``log_review``), so it neither counts nor replaces the surface's reading of
+      the same evidence; the method of record reads every log, and records its status beside
+      what it read either way."""
 
     rock_units: RockUnits
     magnetite: FeatureProxy
@@ -185,6 +202,9 @@ class CheckSettings(Contract):
     geochemistry: CoreGeochemistry
     verdicts: Verdicts
     logged_rock_only: bool = False
+    logged_support: bool = False
+    interval_availability: bool = False
+    checked_logs_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -368,8 +388,22 @@ def _proxy(features: pd.DataFrame, proxy: FeatureProxy) -> tuple[float, float] |
 
 
 def _response(
-    features: pd.DataFrame, proxy: FeatureProxy, present: tuple[str, ...], kind: str
+    features: pd.DataFrame,
+    proxy: FeatureProxy,
+    present: tuple[str, ...],
+    kind: str,
+    drilled_m: float | None = None,
 ) -> Observation:
+    """The level the hole's logged proxy features show, judged on the metres the log rates.
+
+    The share is of the metres the log rates for one of the features, not of the hole: core the
+    log leaves unrated counts neither way, so without ``drilled_m`` a few rated metres decide a
+    long hole as one whole observation (audit VAL-14), and the words say so. With
+    ``drilled_m`` (the check's ``logged_support``) the observation counts as the share of the
+    drilled hole the log rates, at most one, and the unrated rest of the hole is neutral: the
+    rule by which a level read from model cells counts as the share of a target's plan the
+    cells see (``geophysical_levels``; a power prior, Ibrahim and Chen 2000)."""
+
     found = _proxy(features, proxy)
     if found is None:
         return Observation(None, f"the log writes none of {', '.join(proxy.features)}")
@@ -380,15 +414,34 @@ def _response(
         if share >= proxy.minimum_share
         else tuple(level for level in LEVELS[kind] if level not in present)
     )
-    # The share is of the metres the log rates for one of the features, not of the hole: core
-    # the log leaves unrated counts neither way, so a few rated metres can decide a long hole
-    # (audit VAL-14), and the words say so.
-    return Observation(
-        levels,
+    words = (
         f"{', '.join(proxy.features)} at intensity {proxy.level} or more over {reached:.0f} of "
         f"the {logged:.0f} m the log rates for {'it' if len(proxy.features) == 1 else 'them'} "
-        f"({100 * share:.0f} %; core left unrated is not counted)",
-        {"metres": reached, "logged_m": logged, "share": share},
+        f"({100 * share:.0f} %; core left unrated is not counted)"
+    )
+    measure = {"metres": reached, "logged_m": logged, "share": share}
+    if drilled_m is None:
+        return Observation(levels, words, measure)
+    # The rated metres are a sum of interval lengths, which can fall short of the drilled length
+    # in their last places (Nergui Undur's DTDH2605: 200.39999999999998 of 200.4 m); such a log
+    # rates the whole hole.
+    rated = 1.0 if logged >= drilled_m - OVERLAP_TOLERANCE_M else logged / drilled_m
+    if rated <= 0.0 or logged <= 0.0:
+        return Observation(None, f"the log rates none of the hole's {drilled_m:.0f} m", measure)
+    return Observation(
+        levels,
+        f"{words}; the log rates {100 * rated:.1f} % of the {drilled_m:.0f} m drilled, and it "
+        "counts as that share of one observation",
+        {**measure, "drilled_m": drilled_m, "rated_share": rated},
+        support=Support(
+            count=logged,
+            unit="logged metres",
+            weight=rated,
+            basis=(
+                f"the log rates {logged:.1f} of the hole's {drilled_m:.1f} m for "
+                f"{', '.join(proxy.features)}, and the rest of the hole says nothing either way"
+            ),
+        ),
     )
 
 
@@ -396,15 +449,24 @@ def system_intervals(
     features: pd.DataFrame,
     alteration: AlterationGroups,
     systems: Mapping[str, tuple[tuple[str, ...], int]],
+    *,
+    per_interval: bool = False,
 ) -> pd.DataFrame:
     """Per hole, logged interval and system: whether the interval reaches the system's minimum
-    groups (true, false, or missing where a group the log never writes could decide it)."""
+    groups (true, false, or missing where a group not observed could decide it).
+
+    A group is observed in an interval where the hole's log writes it anywhere: a blank cell of
+    a written column then reads as absent, which holds only where the log's template makes a
+    blank mean inspected and absent (audit VAL-15). ``per_interval`` (the check's
+    ``interval_availability``, off by default) observes a group only in the intervals where
+    the log writes one of its features, so a blank stays unknown."""
 
     group_of = {f: g for g, names in alteration.groups.items() for f in names}
     rows = features[features["feature"].isin(group_of)].assign(
         group=lambda frame: frame["feature"].map(group_of)
     )
-    written = rows.groupby("hole_id")["group"].agg(lambda groups: set(groups)).to_dict()
+    by = ["hole_id", "from_m", "to_m"] if per_interval else ["hole_id"]
+    written = rows.groupby(by)["group"].agg(lambda groups: set(groups)).to_dict()
     shown = (
         rows[rows["intensity"] >= alteration.level]
         .groupby(["hole_id", "from_m", "to_m"])["group"]
@@ -416,7 +478,8 @@ def system_intervals(
         present = shown.get((hole, start, end), set())
         for system, (groups, minimum) in systems.items():
             have = len(present & set(groups))
-            unknown = len(set(groups) - written.get(hole, set()))
+            seen = written.get((hole, start, end) if per_interval else hole, set())
+            unknown = len(set(groups) - seen)
             reaches = True if have >= minimum else (False if have + unknown < minimum else None)
             out.append((hole, start, end, system, reaches))
     return pd.DataFrame(out, columns=["hole_id", "from_m", "to_m", "system", "reaches"])
@@ -489,6 +552,38 @@ def judge_readings(readings: pd.DataFrame, table: pd.DataFrame, population: str)
     return readings.assign(population=population, fence_ppm=fence, anomalous=anomalous)
 
 
+def _reviewed(
+    found: dict[str, Observation], rocks: pd.DataFrame, status: str, gate: bool
+) -> dict[str, Observation]:
+    """``found`` with the log's review ``status`` beside each observation read from the log:
+    the logged mineral intensities and alteration, and the host rock and intrusion proximity
+    where any of their metres are the log's codes. With ``gate`` (the check's
+    ``checked_logs_only``) each of them is set aside unless the log is checked: recorded with
+    its levels, never scored, so it replaces no surface reading either (``drilled_update``)."""
+
+    from mining_pipeline.core.drilling.log_review import CHECKED
+
+    from_log = {"magnetic", "ip"} | {name for name in found if name.startswith("mineral_system:")}
+    if (rocks["code_source"] == LOGGED).any():
+        from_log |= {"host_rock", "intrusion_proximity"}
+    aside = Reliability(
+        None,
+        f"set aside: read from a geology log whose review status is {status}, and only a log a "
+        "geologist has checked counts (audit VAL-13, an alternative off by default)",
+    )
+    out = dict(found)
+    for name in from_log & set(found):
+        item = found[name]
+        if not item.observed:
+            continue
+        out[name] = replace(
+            item,
+            measure={**item.measure, "log_review": status},
+            reliability=aside if gate and status != CHECKED else item.reliability,
+        )
+    return out
+
+
 def hole_evidence(
     hole: str,
     *,
@@ -499,29 +594,50 @@ def hole_evidence(
     settings: CheckSettings,
     compiled: CompiledHypotheses,
     unusable: Collection[str] | None = None,
+    drilled_m: float | None = None,
+    log_review: str | None = None,
 ) -> HoleEvidence:
     """Every kind of evidence the compiled hypotheses score, as ``hole`` shows it.
 
     ``unusable`` names the elements left out of every suite: by default the core pXRF's
     (``settings.geochemistry.unusable``). A historical hole's laboratory assays are not the
-    pXRF's, so it is read with none (``historical_check``)."""
+    pXRF's, so it is read with none (``historical_check``). ``drilled_m`` is the hole's drilled
+    length, which ``settings.logged_support`` weighs the logged minerals by; ``log_review`` its
+    log's review status (``log_review.STATES``), recorded beside what the log shows and, under
+    ``settings.checked_logs_only``, setting aside what an unchecked log shows. ``None`` for a
+    hole whose log has no review record (a historical hole)."""
 
     found: dict[str, Observation] = {
         kind: Observation(None, why) for kind, why in HOLE_UNSEEN.items()
     }
-    found.update(_geology(rocks[rocks["hole_id"] == hole], compiled))
+    mine = rocks[rocks["hole_id"] == hole]
+    found.update(_geology(mine, compiled))
     own = features[features["hole_id"] == hole]
+    length = drilled_m if settings.logged_support else None
     if own.empty:
         for kind in ("magnetic", "ip"):
             found[kind] = Observation(None, "the hole has no logged mineral intensities")
+    elif settings.logged_support and not (
+        length is not None and math.isfinite(length) and length > 0
+    ):
+        for kind in ("magnetic", "ip"):
+            found[kind] = Observation(
+                None,
+                "the hole's drilled length is unknown, so what share of it the log rates "
+                "cannot be measured",
+            )
     else:
-        found["magnetic"] = _response(own, settings.magnetite, HOLE_PRESENT["magnetic"], "magnetic")
-        found["ip"] = _response(own, settings.sulphides, HOLE_PRESENT["ip"], "ip")
+        found["magnetic"] = _response(
+            own, settings.magnetite, HOLE_PRESENT["magnetic"], "magnetic", length
+        )
+        found["ip"] = _response(own, settings.sulphides, HOLE_PRESENT["ip"], "ip", length)
     if own.empty:
         for system in compiled.systems:
             found[f"mineral_system:{system}"] = Observation(None, "no logged alteration")
     else:
         found.update(_systems(intervals, hole, compiled, settings.alteration.minimum_intervals))
+    if log_review is not None:
+        found = _reviewed(found, mine, log_review, settings.checked_logs_only)
     readings = judged[judged["hole_id"] == hole]
     shares = readings.groupby("element")["anomalous"].agg(lambda values: values.notna().mean())
     enough = set(shares.index[shares >= settings.geochemistry.minimum_judged_share])

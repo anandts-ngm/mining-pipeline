@@ -252,6 +252,8 @@ class HoleDatabase:
     #: The declared assemblages (name, label and rules) and the basis for their rules.
     log_assemblage_rules: list[dict] = field(default_factory=list)
     log_assemblage_basis: str = ""
+    #: Each logged hole's review status (``log_review.review_table``).
+    log_review: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def read_database(
@@ -264,6 +266,7 @@ def read_database(
     """
 
     from mining_pipeline.core.datasets.fingerprints import sha256_file
+    from mining_pipeline.core.drilling.log_review import review_table
     from mining_pipeline.core.drilling.register_readers import sample_depth
 
     plan = DatabaseSpec.model_validate(spec)
@@ -275,6 +278,7 @@ def read_database(
         )
     notes: list[str] = []
     declarations = [plan.declaration(hole) for hole in plan.holes]
+    log_review = review_table(declarations)
     ids = [str(hole["hole_id"]) for hole in declarations]
     if len(set(ids)) != len(ids):
         raise ValueError(f"the database lists a hole more than once: {ids}")
@@ -435,6 +439,7 @@ def read_database(
         log_assemblage_basis=plan.log_features.assemblage_basis
         if plan.log_features is not None
         else "",
+        log_review=log_review,
     )
 
 

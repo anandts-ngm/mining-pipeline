@@ -37,6 +37,7 @@ TABLES = (
     "pXRF_Rock_Class_Test",
     "pXRF_Rock_Class_Untrained_Codes",
     "Logged_Rock_Intervals",
+    "Log_Review",
 )
 #: The table of each labelled hole's logged rock (``rock_classes.logged_intervals``); a run
 #: written before 15 December 2026 has none.

@@ -26,6 +26,7 @@ import pandas as pd
 from mining_pipeline.core.datasets.values import optional_finite
 from mining_pipeline.core.drilling.database_run import LOGGED_ROCK
 from mining_pipeline.core.drilling.database_run import SUMMARY as DATABASE_SUMMARY
+from mining_pipeline.core.drilling.log_review import REVIEW_TABLE
 from mining_pipeline.strict_json import finite_or_none, write_json
 
 __all__ = [
@@ -177,6 +178,7 @@ def write_database(database, output: Path, *, prefix: str, project: str) -> dict
         "pXRF_Reference_Scale": core.series,
         "pXRF_Composites": composites,
         "Sources": database.sources,
+        REVIEW_TABLE: database.log_review,
     }
     rock = database.rock_classes
     if rock is not None:

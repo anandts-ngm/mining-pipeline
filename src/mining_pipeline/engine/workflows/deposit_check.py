@@ -34,7 +34,9 @@ from mining_pipeline.core.drilling.deposit_check import CheckSettings
 from mining_pipeline.core.drilling.historical_check import HistoricalHoles
 from mining_pipeline.products.sheet_package import ProvenanceRegister
 
-__all__ = ["DepositCheckSpec", "execute", "reference_readings", "source_paths"]
+__all__ = ["OPERATION", "DepositCheckSpec", "execute", "reference_readings", "source_paths"]
+
+OPERATION = "drilling.deposit-check"
 
 
 class DepositCheckSpec(CheckSettings):
@@ -49,9 +51,22 @@ class DepositCheckSpec(CheckSettings):
     historical: HistoricalHoles | None = None
     archive_root: str | None = None
     provenance: tuple[ProvenanceRegister, ...] = ()
+    # The processing standard's values this licence changes, each with its reason
+    # (``processing_standard.lay_standard``).
+    standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
 
-def _rocks(database, collars: pd.DataFrame, spec: DepositCheckSpec) -> pd.DataFrame:
+def _drilled(collars: pd.DataFrame) -> dict[str, float]:
+    """Each hole's drilled length where its collar records one."""
+
+    return {
+        str(hole): float(length)
+        for hole, length in zip(collars.hole_id, collars.length_m, strict=True)
+        if pd.notna(length)
+    }
+
+
+def _rocks(database, depths: dict[str, float], spec: DepositCheckSpec) -> pd.DataFrame:
     """Each hole's rock (``deposit_check.classify_rocks``): its log first where the database run
     wrote one (``Logged_Rock_Intervals``), the classes of its chemistry composites elsewhere,
     every stretch clipped to its hole's drilled depth."""
@@ -66,11 +81,6 @@ def _rocks(database, collars: pd.DataFrame, spec: DepositCheckSpec) -> pd.DataFr
         return pd.DataFrame(columns=list(check.ROCK_COLUMNS))
     if logged is not None and not len(logged):
         logged = pd.DataFrame(columns=["hole_id", "from_m", "to_m", "code", "conflict"])
-    depths = {
-        str(hole): float(length)
-        for hole, length in zip(collars.hole_id, collars.length_m, strict=True)
-        if pd.notna(length)
-    }
     return check.classify_rocks(
         classes.assign(hole_id=classes.hole_id.astype(str)) if len(classes) else classes,
         spec.rock_units,
@@ -171,16 +181,17 @@ def execute(
         judged_assays,
         read_historical,
     )
+    from mining_pipeline.core.drilling.log_review import REVIEW_TABLE, statuses
     from mining_pipeline.core.interpretation.deposit_models import load_licence
+    from mining_pipeline.core.processing_standard import read_specification
     from mining_pipeline.core.remote_sensing.mineral_systems import load_library
     from mining_pipeline.engine.workflows.package_layers import package_lineage
     from mining_pipeline.products import deposit_check as product
     from mining_pipeline.products.deposit_hypotheses import read_results
-    from mining_pipeline.strict_json import load_json
 
     spec_path = Path(spec_path).resolve()
     base = spec_path.parent
-    spec = DepositCheckSpec.model_validate(load_json(spec_path))
+    spec = DepositCheckSpec.model_validate(read_specification(spec_path, OPERATION))
     compiled = load_licence(beside(spec.hypotheses, base))
     catalogue = Path(compiled.paths["catalogue"])
     library = load_library(beside(compiled.catalogue.mineral_systems, catalogue.parent))
@@ -214,7 +225,8 @@ def execute(
             f"finish date and they predate the database run's holes); then {order_basis}"
         )
     holes = list(collars.hole_id)
-    rocks = _rocks(database, collars, spec)
+    depths = _drilled(collars)
+    rocks = _rocks(database, depths, spec)
     features = database.table("Log_Features")
     features = (
         features.assign(hole_id=features.hole_id.astype(str))
@@ -225,7 +237,9 @@ def execute(
         key: (tuple(library.systems[key].groups), library.systems[key].minimum_groups)
         for key in compiled.systems
     }
-    intervals = check.system_intervals(features, spec.alteration, systems)
+    intervals = check.system_intervals(
+        features, spec.alteration, systems, per_interval=spec.interval_availability
+    )
     suites = {element for elements in compiled.suites.values() for element in elements}
     readings, reference = reference_readings(database, set(spec.geochemistry.unusable))
     readings = readings[readings["element"].isin(suites)] if len(readings) else readings
@@ -245,6 +259,8 @@ def execute(
         old_fences, old_judged = judged_assays(assays, spec.historical.fences)
         fences = pd.concat([fences, old_fences], ignore_index=True)
         judged = pd.concat([judged, old_judged], ignore_index=True)
+    # A run written before the review table existed holds none: every log it read is unknown.
+    reviews = statuses(database.table(REVIEW_TABLE), holes)
     evidence = {
         hole: check.hole_evidence(
             hole,
@@ -255,6 +271,8 @@ def execute(
             settings=spec,
             compiled=compiled,
             unusable=() if hole in old else None,
+            drilled_m=depths.get(hole),
+            log_review=None if hole in old else reviews[hole],
         )
         for hole in holes
     }

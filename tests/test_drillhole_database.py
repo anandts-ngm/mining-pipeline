@@ -537,6 +537,11 @@ def test_the_database_writes_every_table_on_its_trace_and_a_log_scene_draws_it(
     result = drill_database.execute(spec, output, prefix="T")
     assert result["holes"] == ["H1", "H2"]
     assert result["converted_elements"] == ["Cu", "Fe"]
+    # H1's log declares no review, so the run records it as unknown; H2 has no log.
+    review = pd.read_csv(output / "csv" / "Log_Review.csv")
+    assert review[["hole_id", "file", "status"]].to_numpy().tolist() == [
+        ["H1", "log.xlsx", "unknown"]
+    ]
     collars = pd.read_csv(output / "csv" / "Collars.csv").set_index("hole_id")
     # A collar the sheet gives no Z for stands on the terrain, and says so.
     assert collars.loc["H1", "elevation_m"] == 900.0
@@ -1172,3 +1177,48 @@ def test_every_cell_of_the_summary_table_ends_clear_of_the_next_column(monkeypat
             assert clear_pt >= 3.0, (text.get_text(), clear_pt)
     cells = {text.get_text() for text in texts}
     assert "Bruker\xa0219.4; Vanta\xa0801119\xa021;\nVanta\xa0804716\xa019.1" in cells
+
+
+def test_each_log_s_review_is_read_from_its_declaration_and_unknown_where_none_is_made():
+    from mining_pipeline.core.drilling.log_review import review_table, statuses
+
+    holes = [
+        {
+            "hole_id": "A",
+            "geology_log": {
+                "path": "C:/logs/A.xlsx",
+                "review": {
+                    "status": "checked",
+                    "by": "a geologist",
+                    "on": "2026-11-02",
+                    "basis": "checked against the core",
+                },
+            },
+        },
+        {
+            "hole_id": "B",
+            "geology_log": {
+                "path": "logs\\B.xlsx",
+                "review": {"status": "unchecked", "basis": "a typed transcription"},
+            },
+        },
+        {"hole_id": "C", "geology_log": {"path": "C.xlsx"}},
+        {"hole_id": "D"},
+    ]
+    table = review_table(holes)
+    assert table[["hole_id", "file", "status"]].to_numpy().tolist() == [
+        ["A", "A.xlsx", "checked"],
+        ["B", "B.xlsx", "unchecked"],
+        ["C", "C.xlsx", "unknown"],
+    ]
+    assert table.loc[0, "reviewed_by"] == "a geologist"
+    assert statuses(table, ["A", "B", "C", "E"]) == {
+        "A": "checked", "B": "unchecked", "C": "unknown", "E": "unknown"
+    }  # fmt: skip
+    assert statuses(None, ["A"]) == {"A": "unknown"}
+    with pytest.raises(ValueError, match="status"):
+        review_table(
+            [{"hole_id": "A", "geology_log": {"path": "a", "review": {"status": "approved"}}}]
+        )
+    with pytest.raises(ValueError, match="not one of"):
+        statuses(table.assign(status="approved"), ["A"])

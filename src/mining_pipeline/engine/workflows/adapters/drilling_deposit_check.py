@@ -55,9 +55,13 @@ OPERATION = ScientificOperation(
             "geochemistry",
             "verdicts",
             "logged_rock_only",
+            "logged_support",
+            "interval_availability",
+            "checked_logs_only",
             "historical",
             "archive_root",
             "provenance",
+            "standard_exceptions",
         }
     ),
     native_sources=_sources,

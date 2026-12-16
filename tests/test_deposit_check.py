@@ -1103,3 +1103,209 @@ def test_a_logged_share_says_it_is_of_the_rated_metres_not_of_the_hole():
     assert found.levels == HOLE_PRESENT["magnetic"]
     assert "over 2 of the 3 m the log rates for it" in found.reason
     assert "core left unrated is not counted" in found.reason
+
+
+@pytest.mark.parametrize(
+    ("ratings", "drilled_m", "weight"),
+    [
+        # 3.5 rated metres of a 503 m hole: one magnetite-rich stretch decides it.
+        ([(100.0, 103.5, 3)], 503.0, 3.5 / 503.0),
+        # A hole rated over its whole length counts as one whole observation.
+        ([(0.0, 250.0, 3), (250.0, 503.0, 0)], 503.0, 1.0),
+        # Rated metres past the drilled length (a nominal last interval) count no more than one.
+        ([(0.0, 260.0, 3), (260.0, 520.0, 0)], 503.0, 1.0),
+        # Interval lengths that sum short of the drilled length only in their last places
+        # (Nergui Undur's DTDH2605, 200.39999999999998 of 200.4 m) rate the whole hole.
+        (
+            [(0.0, 17.0, 3), (17.0, 34.0, 3), (34.0, 42.7, 0), (42.7, 182.6, 0), (182.6, 200.4, 0)],
+            200.4,
+            1.0,
+        ),
+    ],
+)
+def test_a_short_log_counts_as_the_share_of_the_hole_it_rates(ratings, drilled_m, weight):
+    """Audit VAL-14: the level is judged on the metres the log rates, as before; with the
+    hole's drilled length (``logged_support``) the observation counts as the share of the hole
+    the log rates, the unrated rest neutral, and the method of record counts it whole."""
+
+    from mining_pipeline.core.drilling.deposit_check import HOLE_PRESENT, FeatureProxy, _response
+
+    features = pd.DataFrame(
+        [
+            {
+                "hole_id": "H",
+                "from_m": low,
+                "to_m": high,
+                "feature": "magnetite",
+                "intensity": level,
+            }
+            for low, high, level in ratings
+        ]
+    )
+    proxy = FeatureProxy(features=("magnetite",), level=2, minimum_share=0.1, basis="test")
+    whole = _response(features, proxy, HOLE_PRESENT["magnetic"], "magnetic")
+    rated = _response(features, proxy, HOLE_PRESENT["magnetic"], "magnetic", drilled_m)
+    assert rated.levels == whole.levels == HOLE_PRESENT["magnetic"]
+    assert whole.support is None and whole.weight == 1.0
+    assert rated.support is not None and rated.support.unit == "logged metres"
+    assert rated.weight == pytest.approx(weight)
+    assert rated.measure["rated_share"] == pytest.approx(weight)
+    if weight == 1.0:
+        assert rated.weight == rated.measure["rated_share"] == 1.0
+    assert "counts as that share of one observation" in rated.reason
+
+
+def test_a_short_log_weighs_a_hole_by_the_share_it_rates_and_a_hole_of_no_length_reads_none(
+    tmp_path,
+):
+    """Audit VAL-14 through the check: with ``logged_support`` a hole's logged minerals carry
+    the share of its drilled length the log rates, and a hole whose length is unknown shows
+    neither; off, the method of record's numbers are unchanged."""
+
+    from mining_pipeline.engine.workflows.deposit_check import execute
+
+    database = deposit_runs.database_run(tmp_path / "database")
+    spec = _specification(tmp_path)
+    collars = pd.read_csv(database / "csv" / "Collars.csv")
+    # SKARN's log rates 100 m of a hole drilled to 400 m; GRANITE's length is not recorded.
+    collars.loc[collars.hole_id == "SKARN", "length_m"] = 400.0
+    collars.loc[collars.hole_id == "GRANITE", "length_m"] = float("nan")
+    collars.to_csv(database / "csv" / "Collars.csv", index=False)
+    execute(spec, tmp_path / "record", database_run=database)
+    document = json.loads(spec.read_text(encoding="utf-8")) | {
+        "logged_support": True,
+        "standard_exceptions": {"logged_support": "test: the alternative off by default"},
+    }
+    supported = tmp_path / "supported.json"
+    supported.write_text(json.dumps(document), encoding="utf-8")
+    execute(supported, tmp_path / "support", database_run=database)
+    before = _table(tmp_path / "record" / "package", "observations").set_index(
+        ["hole_id", "evidence"]
+    )
+    after = _table(tmp_path / "support" / "package", "observations").set_index(
+        ["hole_id", "evidence"]
+    )
+    assert before.loc[("SKARN", "magnetic"), "levels"] == after.loc[("SKARN", "magnetic"), "levels"]
+    measure = json.loads(str(after.loc[("SKARN", "magnetic"), "measure"]))
+    assert measure["rated_share"] == pytest.approx(0.25)
+    assert after.loc[("GRANITE", "magnetic"), "status"] == "not observed"
+    assert "drilled length is unknown" in str(after.loc[("GRANITE", "magnetic"), "reason"])
+    assert before.loc[("GRANITE", "magnetic"), "status"] == "observed"
+    weights = {
+        name: _table(tmp_path / name / "package", "hole_rankings")
+        .query("hole_id == 'SKARN'")
+        .set_index("model")["relative_weight"]
+        for name in ("record", "support")
+    }
+    # A quarter of an observation moves the skarn hole's weights less than a whole one does.
+    assert weights["support"]["fe_zn_skarn"] < weights["record"]["fe_zn_skarn"]
+
+
+def _alteration(rows):
+    return pd.DataFrame(
+        [
+            {"hole_id": "H", "from_m": low, "to_m": high, "feature": feature, "intensity": level}
+            for low, high, feature, level in rows
+        ]
+    )
+
+
+def test_a_blank_reads_as_absent_only_where_its_interval_writes_the_group(tmp_path):
+    """Audit VAL-15: sericite is rated at 0-10 m and chlorite only at 80-90 m, and the system
+    needs both. The method of record reads the 0-10 m blank as no chlorite, since the log
+    writes it elsewhere; ``per_interval`` leaves that interval undecided. A chlorite rated none
+    at 0-10 m is a negative either way, and splitting an interval gains no decision."""
+
+    from mining_pipeline.core.drilling.deposit_check import AlterationGroups, system_intervals
+
+    groups = AlterationGroups(
+        groups={"sericite": ("sericite",), "chlorite_epidote": ("chlorite",)},
+        level=2,
+        minimum_intervals=1,
+        basis="test",
+    )
+    systems = {"phyllic": (("sericite", "chlorite_epidote"), 2)}
+
+    def reaches(rows, per_interval):
+        found = system_intervals(_alteration(rows), groups, systems, per_interval=per_interval)
+        return {(low, high): value for _h, low, high, _s, value in found.itertuples(index=False)}
+
+    blank = [(0.0, 10.0, "sericite", 3), (80.0, 90.0, "chlorite", 3)]
+    assert reaches(blank, False) == {(0.0, 10.0): False, (80.0, 90.0): False}
+    assert reaches(blank, True) == {(0.0, 10.0): None, (80.0, 90.0): None}
+    rated = [*blank, (0.0, 10.0, "chlorite", 0)]
+    assert reaches(rated, False)[(0.0, 10.0)] is False
+    assert reaches(rated, True)[(0.0, 10.0)] is False
+    split = [(0.0, 5.0, "sericite", 3), (5.0, 10.0, "sericite", 3), (80.0, 90.0, "chlorite", 3)]
+    assert reaches(split, True) == {(0.0, 5.0): None, (5.0, 10.0): None, (80.0, 90.0): None}
+
+
+def test_a_log_no_geologist_checked_is_named_beside_its_evidence_and_set_aside_on_request(
+    tmp_path,
+):
+    """Audit VAL-13: every log's review status is recorded beside what it shows, unknown where
+    the database run records none, and the method of record scores alike whatever the status.
+    With ``checked_logs_only`` what an unchecked log shows is set aside: kept with its levels,
+    never scored, and so never handed to the drilled update in place of the surface's reading;
+    a hole with no log is untouched."""
+
+    from mining_pipeline.engine.workflows.deposit_check import execute
+    from mining_pipeline.products.deposit_check import read_results
+
+    database = deposit_runs.database_run(tmp_path / "database")
+    spec = _specification(tmp_path)
+    execute(spec, tmp_path / "unknown", database_run=database)
+    pd.DataFrame(
+        {
+            "hole_id": ["SKARN", "GRANITE"],
+            "file": ["skarn.xlsx", "granite.xlsx"],
+            "status": ["checked", "unchecked"],
+            "reviewed_by": ["a geologist", None],
+            "reviewed_on": ["2026-11-02", None],
+            "basis": ["checked against the core", "typed from the logsheet, not checked"],
+        }
+    ).to_csv(database / "csv" / "Log_Review.csv", index=False)
+    execute(spec, tmp_path / "recorded", database_run=database)
+    document = json.loads(spec.read_text(encoding="utf-8")) | {
+        "checked_logs_only": True,
+        "standard_exceptions": {"checked_logs_only": "test: the alternative off by default"},
+    }
+    gated_spec = tmp_path / "gated.json"
+    gated_spec.write_text(json.dumps(document), encoding="utf-8")
+    execute(gated_spec, tmp_path / "gated", database_run=database)
+
+    def seen(name):
+        return _table(tmp_path / name / "package", "observations").set_index(
+            ["hole_id", "evidence"]
+        )
+
+    def review(table, key):
+        return json.loads(str(table.loc[key, "measure"])).get("log_review")
+
+    unknown, recorded, gated = seen("unknown"), seen("recorded"), seen("gated")
+    assert review(unknown, ("SKARN", "magnetic")) == "unknown"
+    assert review(recorded, ("SKARN", "magnetic")) == "checked"
+    assert review(recorded, ("GRANITE", "mineral_system:skarn")) == "unchecked"
+    assert review(recorded, ("BLIND", "host_rock")) is None
+    assert recorded["status"].equals(unknown["status"])
+    rankings = {
+        name: _table(tmp_path / name / "package", "hole_rankings")
+        for name in ("unknown", "recorded", "gated")
+    }
+    pd.testing.assert_frame_equal(rankings["unknown"], rankings["recorded"])
+    from_log = ["magnetic", "ip", "host_rock", "intrusion_proximity", "mineral_system:skarn"]
+    for kind in from_log:
+        assert gated.loc[("GRANITE", kind), "status"] == "set aside"
+        assert gated.loc[("GRANITE", kind), "levels"] == recorded.loc[("GRANITE", kind), "levels"]
+        assert gated.loc[("SKARN", kind), "status"] == recorded.loc[("SKARN", kind), "status"]
+    assert gated.loc[("GRANITE", "geochemistry:fe_zn_skarn"), "status"] == "observed"
+    blind = rankings["gated"].query("hole_id == 'BLIND'").reset_index(drop=True)
+    pd.testing.assert_frame_equal(
+        blind, rankings["recorded"].query("hole_id == 'BLIND'").reset_index(drop=True)
+    )
+    (tmp_path / "gated" / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "drilling.deposit-check"}), encoding="utf-8"
+    )
+    handed = read_results(tmp_path / "gated").observations("GRANITE")
+    assert not set(from_log) & set(handed)
+    assert "geochemistry:fe_zn_skarn" in handed
