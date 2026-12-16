@@ -926,6 +926,30 @@ def support_states(system: System, maps: dict[str, GroupMap], grid: Grid, observ
     return np.where(seen, capacity, 255).astype(np.uint8), states
 
 
+#: Each cell's support for a system (``support/<system>.tif``, :func:`support_state`): the
+#: three states :data:`SUPPORT_STATES_BASIS` measures, kept apart cell by cell. Only a testable
+#: cell can show the system or fail to; the others say why its absence there is untested.
+SUPPORT_STATE_CLASSES = {
+    1: "a group observed, fewer than the system's minimum of groups observed",
+    2: "the minimum of groups observed, but fewer could count once each (not testable)",
+    3: "testable: at least the minimum of groups could count once each",
+    255: "none of the system's groups observed",
+}
+
+
+def support_state(system: System, capacity: np.ndarray, observable: np.ndarray) -> np.ndarray:
+    """:data:`SUPPORT_STATE_CLASSES` of each cell, from the system's capacity raster
+    (:func:`support_states`, 255 where none of its groups is observed) and how many of its
+    groups observe each cell. A group counts in the capacity only where it is observed, so the
+    states nest: every testable cell has its minimum of groups observed."""
+
+    seen = capacity != 255
+    state = np.where(seen, 1, 255)
+    state = np.where(seen & (observable >= system.minimum_groups), 2, state)
+    state = np.where(seen & (capacity >= system.minimum_groups), 3, state)
+    return state.astype(np.uint8)
+
+
 def covered_cells(system: System, raster: np.ndarray, capacity: np.ndarray, rule: str):
     """The cells a system's coverage is counted over: those its raster observes (any of its
     groups has a value), or, under the ``testable`` rule (audit SAT-02), only those where at
@@ -1292,6 +1316,21 @@ def map_mineral_systems(
                 metadata={
                     "classes": "most of the system's groups that could count once each, "
                     "any reading that could answer it at the cell; 255 none observed"
+                },
+            )
+            .relative_to(output)
+            .as_posix()
+        )
+        states["support_state_path"] = (
+            write_index_raster(
+                support_state(system, capacity, observable),
+                grid.profile,
+                output / "support" / f"{name}.tif",
+                description=f"{system.label}: where it is observed, observable and testable",
+                metadata={
+                    "classes": "; ".join(
+                        f"{code} {meaning}" for code, meaning in SUPPORT_STATE_CLASSES.items()
+                    )
                 },
             )
             .relative_to(output)

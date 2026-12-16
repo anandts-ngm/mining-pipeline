@@ -34,3 +34,9 @@ MINERALIZATION_SUPPLIED_TRACES = {
     **MINERALIZATION,
     2: ("Coincident responses near a supplied mapped trace", "#bd3b59"),
 }
+#: The coincidence classes where only a supplied trace its specification declares mapped on the
+#: ground sets code 2 (``near_trace_origin`` ``field``, review of 16 December 2026, SAT-15).
+MINERALIZATION_FIELD_TRACES = {
+    **MINERALIZATION,
+    2: ("Coincident responses near a field-mapped trace", "#bd3b59"),
+}

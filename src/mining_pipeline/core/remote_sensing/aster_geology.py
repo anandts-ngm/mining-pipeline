@@ -28,6 +28,7 @@ from mining_pipeline.core.geology.geology_legend import (
     ALTERATION,
     LITHOLOGY,
     MINERALIZATION,
+    MINERALIZATION_FIELD_TRACES,
     MINERALIZATION_SUPPLIED_TRACES,
 )
 from mining_pipeline.core.lineaments import _drop_small_blobs, _skeleton_polylines
@@ -104,7 +105,14 @@ def supported_minimum(size, share=FILTER_MEASURED_SHARE):
 #: record, an edge traced in the same ASTER scene or a supplied trace; ``supplied``, a supplied
 #: trace only, since an edge traced from the readings the responses come from does not
 #: corroborate them.
-NEAR_TRACE_ORIGINS = ("any", "supplied")
+#: ``field`` (review of 16 December 2026, SAT-15): a supplied trace whose specification declares
+#: it mapped on the ground only (:data:`TRACE_LINEAGES`), since a supplied map may itself be an
+#: interpretation of imagery, perhaps of this scene.
+NEAR_TRACE_ORIGINS = ("any", "supplied", "field")
+#: What a supplied trace layer was drawn from, as its ``structures`` item declares it
+#: (``lineage``): ``field``, mapped on the ground; ``imagery``, interpreted from imagery, this
+#: scene's or another's; ``unknown`` where the item declares nothing.
+TRACE_LINEAGES = ("field", "imagery", "unknown")
 
 
 def window_median(values, size, rule="filled", share=FILTER_MEASURED_SHARE):
@@ -200,7 +208,14 @@ def _alternatives(rule, origin, share=FILTER_MEASURED_SHARE):
             }.get(rule, "")
             + " (audit SAT-16); not the method of record, a comparison the owner has not approved"
         )
-    if origin != "any":
+    if origin == "field":
+        found["near_trace_origin"] = (
+            "field: only a supplied trace its specification declares mapped on the ground sets "
+            "the coincidence class near a trace, not an edge traced in the same ASTER scene nor "
+            "a supplied interpretation of imagery or of unknown lineage (review of 16 December "
+            "2026, SAT-15); not the method of record, a comparison the owner has not approved"
+        )
+    elif origin != "any":
         found["near_trace_origin"] = (
             "supplied: only a supplied mapped trace sets the coincidence class near a trace, not "
             "an edge traced in the same ASTER scene (audit SAT-15); not the method of record, a "
@@ -563,6 +578,13 @@ def _supplied_traces(items, aoi, epsg, resolve, fingerprint):
         frame.geometry = frame.geometry.intersection(aoi)
         frame["source_kind"] = item.get("description", "Supplied geological trace")
         frame["source_file"] = path.name
+        lineage = item.get("lineage", "unknown")
+        if lineage not in TRACE_LINEAGES:
+            raise ValueError(
+                f"the lineage of supplied traces {path.name} is one of {TRACE_LINEAGES}, "
+                f"not {lineage!r}"
+            )
+        frame["trace_lineage"] = lineage
         supplied.append(frame)
     if supplied:
         return gpd.GeoDataFrame(pd.concat(supplied, ignore_index=True), crs=epsg)  # ty: ignore[no-matching-overload]
@@ -668,8 +690,17 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     near_edge, near_mapped = (
         _near(traces, distance, q.shape, thermal["transform"]) for traces in (structures, mapped)
     )
-    near_trace = near_mapped if origin == "supplied" else near_edge | near_mapped
-    coincidence_legend = MINERALIZATION_SUPPLIED_TRACES if origin == "supplied" else MINERALIZATION
+    field_mapped = (
+        mapped[mapped["trace_lineage"] == "field"] if "trace_lineage" in mapped else mapped.iloc[:0]
+    )
+    near_trace = {
+        "supplied": near_mapped,
+        "field": _near(field_mapped, distance, q.shape, thermal["transform"]),
+    }.get(origin, near_edge | near_mapped)
+    coincidence_legend = {
+        "supplied": MINERALIZATION_SUPPLIED_TRACES,
+        "field": MINERALIZATION_FIELD_TRACES,
+    }.get(origin, MINERALIZATION)
     trace_context = np.where(
         thermal_valid, near_edge.astype("uint8") + 2 * near_mapped.astype("uint8"), 255
     ).astype("uint8")
@@ -798,6 +829,10 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
             "same_scene_edge_only": int((trace_context == 1).sum()),
             "supplied_only": int((trace_context == 2).sum()),
             "both": int((trace_context == 3).sum()),
+        },
+        "supplied_trace_lineage": {
+            lineage: int((mapped.get("trace_lineage", pd.Series(dtype=str)) == lineage).sum())
+            for lineage in TRACE_LINEAGES
         },
         "trace_context_basis": "An edge traced in the same ASTER scene comes from the same readings as the responses it lies beside, so it places them but does not corroborate them. A supplied trace keeps the provenance its map records, which may itself be an image interpretation.",
         "filter_support": {

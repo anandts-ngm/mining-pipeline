@@ -705,3 +705,56 @@ def test_the_supported_rule_leaves_unsupported_windows_unmapped_in_the_mapping(
     assert record["filter_support"]["measured_share_above"] == 0.5
     with pytest.raises(ValueError, match="filter_measured_share"):
         _mapping(tmp_path, mapping_rasters, monkeypatch, "bad", filter_measured_share=1.0)
+
+
+def test_under_the_field_rule_only_a_trace_declared_mapped_on_the_ground_lifts_a_coincidence(
+    tmp_path, mapping_rasters, monkeypatch
+):
+    """SAT-15 (review of 16 December 2026): a supplied trace may itself be an interpretation of
+    imagery, so under near_trace_origin field only a supplied layer whose lineage is declared
+    field sets code 2; the same layer of undeclared lineage sets none, and the record counts
+    the supplied traces by lineage."""
+
+    _, _, record = _mapping(tmp_path, mapping_rasters, monkeypatch, "lineage_record")
+    assert record["supplied_trace_lineage"] == {"field": 0, "imagery": 0, "unknown": 1}
+    supplied, _, _ = _mapping(
+        tmp_path, mapping_rasters, monkeypatch, "supplied_rule", near_trace_origin="supplied"
+    )
+    undeclared, frames, record = _mapping(
+        tmp_path, mapping_rasters, monkeypatch, "field_rule", near_trace_origin="field"
+    )
+    assert "field" in record["method_alternatives"]["near_trace_origin"]
+    assert (supplied["ASTER_Spectral_Coincidence"] == 2).any()
+    assert not (undeclared["ASTER_Spectral_Coincidence"] == 2).any()
+
+    from mining_pipeline.core.remote_sensing import aster_geology
+
+    real = aster_geology._supplied_traces
+
+    def declared(items, *args):
+        return real([{**item, "lineage": "field"} for item in items], *args)
+
+    monkeypatch.setattr(aster_geology, "_supplied_traces", declared)
+    field, frames, record = _mapping(
+        tmp_path, mapping_rasters, monkeypatch, "field_declared", near_trace_origin="field"
+    )
+    assert record["supplied_trace_lineage"]["field"] == 1
+    assert np.array_equal(
+        field["ASTER_Spectral_Coincidence"], supplied["ASTER_Spectral_Coincidence"]
+    )
+    labels = dict(
+        zip(
+            frames["aster_spectral_coincidence"].class_id,
+            frames["aster_spectral_coincidence"].interpretation,
+            strict=True,
+        )
+    )
+    assert labels[2] == "Coincident responses near a field-mapped trace"
+
+    monkeypatch.setattr(
+        aster_geology,
+        "_supplied_traces",
+        lambda items, *args: real([{**item, "lineage": "photo"} for item in items], *args),
+    )
+    with pytest.raises(ValueError, match="lineage"):
+        _mapping(tmp_path, mapping_rasters, monkeypatch, "bad_lineage")

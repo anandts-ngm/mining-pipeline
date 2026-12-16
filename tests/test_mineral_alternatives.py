@@ -226,6 +226,34 @@ def test_under_the_site_rule_a_near_detection_answers_and_its_disagreement_is_re
     assert near.answered is not None and not near.answered[35, 35] and near.observed[35, 35]
 
 
+def test_distant_missing_support_changes_fixed_local_pixels_only_under_the_area_rule():
+    """SAT-05 (review of 16 December 2026), missing support at fixed local pixels: the specific
+    indicator's one detection lies far from a patch the broad indicator calls anomalous. Under
+    the method of record, losing the specific indicator's readings over that distant ground (a
+    cloud, a scene edge) turns the patch from overruled to anomalous, so the answer at the
+    patch depends on what was or was not measured far away. Under the site rule it does not."""
+
+    everywhere = np.ones(SHAPE, bool)
+    clouded = everywhere.copy()
+    clouded[30:, 30:] = False
+    secondary = np.zeros(SHAPE, bool)
+    secondary[5:8, 5:8] = True
+    primary = np.zeros(SHAPE, bool)
+    primary[35, 35] = True
+
+    def patch(seen, combination):
+        readings = [
+            Reading(("specific",), [seen], [primary & seen]),
+            Reading(("broad",), [everywhere], [secondary]),
+        ]
+        return GroupMap.of(SHAPE, readings, combination).anomalous[5:8, 5:8]
+
+    area = Combination()
+    assert not patch(everywhere, area).any() and patch(clouded, area).all()
+    site = Combination(site_radius_cells=5.0)
+    assert patch(everywhere, site).all() and patch(clouded, site).all()
+
+
 def test_an_indicator_that_detects_nothing_answers_nowhere_under_either_rule():
     """All of its values below its floor (or no noise to set one): it cannot say the group is
     absent, so the next indicator decides, by either rule."""
@@ -392,6 +420,60 @@ def test_testable_coverage_moves_only_the_denominator_and_the_ground_left_untest
     untested = mineral_system_levels(east, {"porphyry": read["testable"]}, cuts)["porphyry"]
     assert observed.levels == ("not_expressed",)
     assert untested.levels is None and "0 testable cells" in untested.reason
+    # The rule changes the label only: a mineral-system level is set aside from every score
+    # (evidence_contract.SATELLITE_SET_ASIDE), and an untested one is not observed, so neither
+    # is scored.
+    assert (observed.status, untested.status) == ("set aside", "not observed")
+    assert not observed.scored and not untested.scored
+    assert (tmp_path / "testable" / new["support_states"]["support_state_path"]).exists()
+
+
+def test_one_observed_three_dependent_and_three_distinct_responses_are_three_support_states():
+    """SAT-02 (review of 16 December 2026): a system that needs three groups, on three strips
+    of ground. West, one of its groups is observed: it is observed (any group) but not
+    observable. Middle, all three are observed but read one feature of one acquisition, so they
+    count once: observable, not testable. East, three distinct features: testable, the only
+    ground where its absence could tell against it. The support raster keeps the three apart,
+    and the shares agree with it."""
+
+    from mining_pipeline.core.remote_sensing.mineral_inputs import Grid
+
+    shape = (4, 9)
+    strips = [np.zeros(shape, bool) for _ in range(3)]
+    for index, strip in enumerate(strips):
+        strip[:, 3 * index : 3 * index + 3] = True
+    west, middle, east = strips
+    nothing = np.zeros(shape, bool)
+
+    def group(*readings):
+        return GroupMap.of(
+            shape, [Reading((feature,), [seen], [nothing]) for feature, seen in readings]
+        )
+
+    maps = {
+        "g1": group(("f1", west | middle | east)),
+        "g2": group(("f1", middle), ("f2", east)),
+        "g3": group(("f1", middle), ("f3", east)),
+    }
+    system = ms.System(
+        label="Three-group system", groups=["g1", "g2", "g3"], minimum_groups=3,
+        minimum_groups_basis="test", basis="test",
+    )  # fmt: skip
+    grid = Grid(None, from_origin(0, 4, 1, 1), 9, 4, np.ones(shape, bool))
+    raster, observable = ms.system_support(system, maps, grid)
+    capacity, states = ms.support_states(system, maps, grid, observable)
+    state = ms.support_state(system, capacity, observable)
+
+    assert (state[west] == 1).all() and (state[middle] == 2).all() and (state[east] == 3).all()
+    assert (capacity[middle] == 1).all() and (capacity[east] == 3).all()
+    assert states["any_group_observed"] == 1.0
+    assert states["groups_observable"] == pytest.approx(6 / 9, abs=1e-4)
+    assert states["testable"] == pytest.approx(3 / 9, abs=1e-4)
+    # Nothing is anomalous: the method of record counts all three strips as observed ground
+    # without the system; counted over testable cells only the east strip is.
+    assert (raster != 255).all()
+    assert ms.covered_cells(system, raster, capacity, "testable").sum() == east.sum()
+    assert ms.covered_cells(system, raster, capacity, "any_group").sum() == state.size
 
 
 def test_a_system_no_cell_can_show_is_untested_and_leaves_the_adjusted_family(tmp_path):
