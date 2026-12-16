@@ -1,8 +1,9 @@
 """The 3-D view's toolbar and panels: the controls grouped (the view, the tools, the language,
-the documents and About), icon buttons named by their tooltips, every control still doing what it
-did, the page opening as it did, a tooltip for the keyboard as well as the mouse, the snapshot's
-title band in Blueprint's colours, and the panels' text readable over the brightest ground. The
-action bar that opens the panels has its own tests (test_scene_action_bar.py)."""
+the documents, the Glossary and About), icon buttons named by their tooltips, every control still
+doing what it did, the page opening as it did, a tooltip for the keyboard as well as the mouse,
+the snapshot's title band in Blueprint's colours, and the panels' text readable over the
+brightest ground. The action bar that opens the panels has its own tests
+(test_scene_action_bar.py)."""
 
 from __future__ import annotations
 
@@ -54,6 +55,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
    shot.onload=()=>{const c=document.createElement('canvas');c.width=shot.width;c.height=shot.height;const ctx=c.getContext('2d');ctx.drawImage(shot,0,0);result.band=[...ctx.getImageData(shot.width-60,8,1,1).data].slice(0,3);};shot.src=this.href;};
   document.getElementById('tool-snapshot').click();
   const about=document.getElementById('about');document.getElementById('about-open').click();result.about=about.open;about.close();
+  const glossary=document.getElementById('glossary');document.getElementById('glossary-open').click();
+  result.glossary=[glossary.open,glossary.querySelectorAll('details.glossary-term').length>0];glossary.close();
   camera.rotate(120,-40);window.dispatchEvent(new KeyboardEvent('keydown',{key:'r'}));result.keyReset=pose();
   // The tooltip: at once for the keyboard's focus, under its control and inside the window.
   const reset=document.getElementById('view-reset');reset.focus();
@@ -126,7 +129,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
             "tool-snapshot-size",
         ],
         ["en", "mn"],
-        ["copy-link", "link-views", "documents-open", "about-open"],
+        ["copy-link", "link-views", "documents-open", "glossary-open", "about-open"],
     ]
     # From disk the page has no documents to offer, so their button stays hidden.
     assert result["names"] == [
@@ -146,6 +149,7 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
         "MN",
         "Copy a link to this view",
         "Link views: views of this coordinate system open in this browser follow one another's camera",
+        "Glossary: what the view's words mean",
         "About this view",
     ]
     assert result["tips"] is True
@@ -175,6 +179,8 @@ def test_the_toolbar_groups_its_controls_and_every_one_still_works(tmp_path):
     # Blueprint's dark gray 1, #1c2127, not the near-black of before.
     assert result["band"] == [28, 33, 39], result.get("band")
     assert result["about"] is True
+    # The Glossary opens beside About, listing its terms.
+    assert result["glossary"] == [True, True]
     tip, below, inside, visible, outline = result["focusTip"]
     assert tip == ["Back to the opening view", "R"] and below and inside
     assert visible is True and outline == "solid"
