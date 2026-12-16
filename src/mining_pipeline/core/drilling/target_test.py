@@ -121,13 +121,15 @@ RULE_WORDS = (
 )
 #: How a sum below the null is judged (``holdout.falsification``; the processing standard gives
 #: the choice with its reason). ``point``: falsified wherever the sum is negative, whatever its
-#: spread over resampled holes. ``interval``: falsified only where the sum is at or below zero in
-#: at least 1 - SIGNIFICANCE of the resamples, the beating rule's level turned the other way, so
-#: a small negative sum among few dependent holes is not distinguished from the null either way.
+#: spread over resampled holes. ``interval``: falsified only where the sum is below zero, by
+#: more than :data:`ZERO_NATS`, in at least 1 - SIGNIFICANCE of the resamples, the beating
+#: rule's level turned the other way, so a small negative sum among few dependent holes is not
+#: distinguished from the null either way, and a sum that ties the null is never a loss.
 FALSIFICATION_RULES = ("point", "interval")
 INTERVAL_RULE_WORDS = (
-    "Falsified where the sum over holes resampled with replacement is at or below zero in at "
-    f"least {1 - SIGNIFICANCE:.0%} of resamples; beats the null where it is at or below zero in "
+    "Falsified where the sum over holes resampled with replacement is below zero in at least "
+    f"{1 - SIGNIFICANCE:.0%} of resamples, a sum within a rounding of zero being a tie, not a "
+    f"loss; beats the null where it is at or below zero in "
     f"at most {SIGNIFICANCE:.0%} of them (Efron and Tibshirani 1993; the level a judgement, the "
     "back-test's, the same both ways); otherwise not distinguished from the null, however the "
     "sum itself falls. A predictive shortfall on few dependent holes is evidence against the "
@@ -273,7 +275,12 @@ def summed_verdict(
     sums = values[rng.integers(0, len(values), (int(draws), len(values)))].sum(axis=1)
     low, high = np.percentile(sums, BAND, method="nearest")
     share = float(np.mean(sums <= ZERO_NATS))
-    below = total < -ZERO_NATS if falsification == "point" else share >= 1.0 - SIGNIFICANCE
+    # A resample whose sum is within ZERO_NATS of zero ties the null: it is evidence neither
+    # way, so the interval rule falsifies only on resamples that fall short of the null by
+    # more than that, as beating it asks for resamples above it by more than that. Counting
+    # ties as losses would falsify a model that reads every hole exactly as the null does.
+    lost = float(np.mean(sums < -ZERO_NATS))
+    below = total < -ZERO_NATS if falsification == "point" else lost >= 1.0 - SIGNIFICANCE
     if below:
         verdict = FALSIFIED
     elif share <= SIGNIFICANCE:
@@ -285,6 +292,7 @@ def summed_verdict(
         "log_bayes_factor": total,
         "interval": [float(low), float(high)],
         "share_of_resamples_at_or_below_null": share,
+        "share_of_resamples_below_null": lost,
         "resamples": int(draws),
         "verdict": verdict,
     }

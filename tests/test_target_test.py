@@ -174,6 +174,41 @@ def test_a_negative_sum_within_its_spread_is_falsified_only_by_the_point_rule():
         summed_verdict(clear, draws=10, rng=np.random.default_rng(3), falsification="loose")
 
 
+@pytest.mark.parametrize("rule", ["point", "interval"])
+@pytest.mark.parametrize(
+    "factors",
+    [
+        [0.0, 0.0],  # a model reading every hole exactly as the null does
+        [1e-12, 1e-12],  # a gain within the rounding of zero
+        [-1e-12, -1e-12],  # a loss within it
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [5e-11, -5e-11, 5e-11, -5e-11],  # symmetric near-zero differences
+    ],
+)
+def test_a_tie_with_the_null_is_neither_falsified_nor_a_win(factors, rule):
+    # Audit VAL-07: the interval rule counted a resample at or below zero as a loss, so a model
+    # tying the null in every resample was falsified ([0, 0] and [1e-12, 1e-12]).
+    found = summed_verdict(factors, draws=2000, rng=np.random.default_rng(6), falsification=rule)
+    assert found["verdict"] == NOT_DISTINGUISHED
+    assert found["share_of_resamples_below_null"] == 0.0
+
+
+def test_the_interval_rule_falsifies_on_losses_beyond_the_rounding_and_not_on_ties():
+    # A shortfall just beyond the tolerance in every hole is a loss in every resample.
+    found = summed_verdict(
+        [-1e-8, -1e-8], draws=2000, rng=np.random.default_rng(6), falsification="interval"
+    )
+    assert found["verdict"] == FALSIFIED and found["share_of_resamples_below_null"] == 1.0
+    # One clear loss among holes that tie the null: the resamples without the losing hole tie,
+    # and the rule asks for a loss in 95 % of them.
+    mixed = summed_verdict(
+        [-1.0, 0.0, 0.0], draws=2000, rng=np.random.default_rng(6), falsification="interval"
+    )
+    assert mixed["verdict"] == NOT_DISTINGUISHED
+    # 1 - (2/3)^3 of the resamples draw the losing hole.
+    assert 0.6 < mixed["share_of_resamples_below_null"] < 0.8
+
+
 def test_the_interval_rule_judges_the_spread_over_holes_and_says_which_rule_judged():
     # The target on barren ground is read at the chance off target (its lift floored), so its
     # sum, -0.74 nats, lies well inside its spread over resampled holes (-4.6 to +3.1, at or
