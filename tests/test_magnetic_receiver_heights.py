@@ -208,7 +208,7 @@ def test_a_fit_uses_a_bin_hiding_an_unplaceable_reading_only_under_a_declared_di
         {"inversion_unplaceable_readings": "accepted", "inversion_unplaceable_readings_basis": " "},
     ):
         with pytest.raises(MagneticCampaignError, match="unplaceable"):
-            CampaignSettings(target_epsg=32649, **wrong)
+            CampaignSettings(target_epsg=32649, **wrong)  # ty: ignore[invalid-argument-type]
     declared = CampaignSettings(
         target_epsg=32649,
         inversion_unplaceable_readings="accepted",
