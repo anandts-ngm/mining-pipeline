@@ -29,8 +29,8 @@ def test_a_decimal_tick_just_below_its_binary_float_keeps_its_microsecond(parse)
 def test_every_tick_round_trips_through_its_declared_precision(parse, digits):
     step = 10 ** (6 - digits)
     for tick in range(0, 10**digits, max(1, 10**digits // 2000)):
-        token = f"235959.{tick:0{digits}d}"
-        assert parse(DAY, token, PATH).microsecond == tick * step, token
+        stamp = f"235959.{tick:0{digits}d}"
+        assert parse(DAY, stamp, PATH).microsecond == tick * step, stamp
 
 
 @pytest.mark.parametrize("parse", PARSERS)
@@ -41,13 +41,13 @@ def test_digits_past_the_microsecond_are_dropped_and_a_bare_time_is_whole(parse)
 
 
 @pytest.mark.parametrize("parse", PARSERS)
-@pytest.mark.parametrize("token", ("12000a.5", "120000.5x", "250000.0", "1200000.0", "12:00:00"))
-def test_malformed_times_are_refused(parse, token):
-    if parse is _gsm_timestamp and token == "1200000.0":
+@pytest.mark.parametrize("stamp", ("12000a.5", "120000.5x", "250000.0", "1200000.0", "12:00:00"))
+def test_malformed_times_are_refused(parse, stamp):
+    if parse is _gsm_timestamp and stamp == "1200000.0":
         # The base format's redundant leading zero: 0120000 is 12:00:00, not malformed.
         pytest.skip("the base format accepts one redundant leading zero")
     with pytest.raises(MagneticCampaignError):
-        parse(DAY, token, PATH)
+        parse(DAY, stamp, PATH)
 
 
 def test_the_base_format_keeps_its_redundant_leading_zero():
