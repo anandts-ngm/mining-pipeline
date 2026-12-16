@@ -614,11 +614,13 @@
     "remote-sensing.process": {
       "specification": {
         "profile": "essentials",
-        "vegetation_ndvi": 0.3
+        "vegetation_ndvi": 0.3,
+        "index_support": "common"
       },
       "basis": {
         "profile": "Only the products the evidence and its screening need are processed; full hyperspectral cubes and inspection rasters are asked for scene by scene.",
-        "vegetation_ndvi": "Owner's decision of 11 November 2026: one NDVI vegetation cut-off, 0.3, everywhere. A Sentinel-2 pixel above it is vegetation, not exposed ground, and is left out of the geological products."
+        "vegetation_ndvi": "Owner's decision of 11 November 2026: one NDVI vegetation cut-off, 0.3, everywhere. A Sentinel-2 pixel above it is vegetation, not exposed ground, and is left out of the geological products.",
+        "index_support": "common, the method of record: a Sentinel-2 geological index is masked where any band read for the scene lacks clear, bare, resampled support (core.remote_sensing.sentinel), including bands its formula does not use, so selecting an unrelated SWIR product can remove pixels from the B04/B02 ratio (audit SAT-11; the audit's replay of the four primary scenes lost none). Each index records its own bands' support beside the common mask's (own_band_support_pixels, common_mask_support_pixels), a record that changes no pixel. own_bands, an alternative the owner has not approved (a scientific-method change, AGENTS.md class D): each index is masked by its own formula's bands and the exposure bands only, so its footprint is the same whatever else is selected, and the usable-pixel mask is the common comparison mask. Judgement: a common mask suits comparing indices on one footprint, an index's own support suits reading the index alone; no published source chooses between them. Built on 16 December 2026 under the review of 16 December 2026; the owner's decision of 15 December 2026 had left SAT-11 unbuilt because no in-scope product depends on it, and it stays off until the owner approves it on a before-and-after comparison; a specification that turns it on names it under standard_exceptions."
       }
     },
     "interpretation.geological-mapping": {

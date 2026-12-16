@@ -246,6 +246,7 @@ def _optical(scene: dict, spec: dict, output: Path, base: Path, *, aoi=None) -> 
             ),
             products=selected,
             vegetation_ndvi=vegetation_ndvi,
+            index_support=spec.get("index_support", "common"),
         )
         return {
             "products": [

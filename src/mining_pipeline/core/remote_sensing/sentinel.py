@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from zipfile import BadZipFile, ZipFile
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -74,6 +74,28 @@ ESSENTIAL_PRODUCTS = (
     "UsablePixelMask",
 )
 _EXPOSURE_BANDS = ("B03", "B04", "B08", "SCL")
+#: How a geological index's footprint is masked (``process_safe_archive``'s ``index_support``).
+#: ``common``, the method of record: by the clear, resampled support of every band read for the
+#: scene, so the products selected beside an index can change its footprint (audit SAT-11).
+#: ``own_bands``: by its own formula's bands and the exposure bands only, so an index is the same
+#: whatever else is selected; the usable-pixel mask keeps the common comparison mask.
+INDEX_SUPPORTS = ("common", "own_bands")
+INDEX_SUPPORT_BASIS = {
+    "common": (
+        "A screened product is masked where any band read for the scene lacks clear, bare, "
+        "resampled support, including bands its formula does not use, so the products selected "
+        "with it can change its footprint; support_mask_bands names those bands, and "
+        "own_band_support_pixels beside common_mask_support_pixels says how many pixels the "
+        "other bands removed."
+    ),
+    "own_bands": (
+        "A geological index is masked where its own formula's bands or the exposure bands "
+        "(B03, B04, B08 and the scene classification) lack clear, bare, resampled support, so "
+        "its footprint does not depend on the other products selected; support_mask_bands names "
+        "those bands. The usable-pixel mask is the common comparison mask: every band read for "
+        "the scene."
+    ),
+}
 
 
 def select_products(
@@ -210,6 +232,9 @@ class SentinelProcessingRecord(BaseModel):
     #: Each grid delivered, by its cell in metres: its affine transform, size and the valid and
     #: usable pixels inside the area on it.
     grids: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    #: Which bands' support masks a geological index (``INDEX_SUPPORTS``); each grid's
+    #: ``support_comparison`` gives every index's own-band support beside the common mask's.
+    index_support: Literal["common", "own_bands"] = "common"
     product_grid_basis: str = PRODUCT_GRID_BASIS
     resampling_support_basis: str = "unrecorded"
     acquisition_time: str = "unrecorded"
@@ -629,8 +654,34 @@ def _normalized_difference(first, second):
     return _safe_ratio(first - second, first + second)
 
 
+class PixelCounts(NamedTuple):
+    """The pixels of one grid inside the area: ``valid`` (classified, both indices finite),
+    ``usable`` (clear exposed ground under the common mask), ``clear`` (no cloud or shadow),
+    ``exposed`` (clear exposed ground before any band's resampled support) and, per geological
+    index, its own bands' support beside the common mask's (``support_comparison``)."""
+
+    valid: int
+    usable: int
+    clear: int
+    exposed: int
+    support_comparison: dict[str, dict[str, int]]
+
+
+def _band_supported(mask, by_band, bands):
+    out = mask.copy()
+    if by_band is not None:
+        for band in bands:
+            if band != "SCL":
+                out &= by_band[band]
+    return out
+
+
 def _build_products(
-    arrays: Mapping[str, Any], inside, selected=PRODUCT_KEYS, vegetation_ndvi=VEGETATION_NDVI
+    arrays: Mapping[str, Any],
+    inside,
+    selected=PRODUCT_KEYS,
+    vegetation_ndvi=VEGETATION_NDVI,
+    index_support="common",
 ):
     import numpy as np
 
@@ -647,7 +698,8 @@ def _build_products(
     cloud_shadow = valid & np.isin(scl, (1, 2, 3, 8, 9, 10, 11))
     vegetation = valid & ((ndvi > vegetation_ndvi) | (scl == 4))
     water = valid & ((ndwi > 0.2) | (scl == 6))
-    usable = valid & ~cloud_shadow & ~vegetation & ~water
+    exposed = valid & ~cloud_shadow & ~vegetation & ~water
+    usable = exposed.copy()
     if "ResamplingSupport" in arrays:
         usable &= arrays["ResamplingSupport"]
 
@@ -700,13 +752,21 @@ def _build_products(
     products: dict[str, tuple[Any, tuple[str, ...], bool]] = {
         name: builders[name]() for name in selected
     }
+    by_band = arrays.get("ResamplingSupportByBand")
+    comparison: dict[str, dict[str, int]] = {}
     for name in selected:
         if name not in GEOLOGICAL_INDEX_PRODUCTS and name != "UsablePixelMask":
             continue
-        qualified = usable.copy()
-        for band in _product_inputs(name, arrays.get("ResamplingSupportByBand", _EXPOSURE_BANDS)):
-            if band != "SCL" and "ResamplingSupportByBand" in arrays:
-                qualified &= arrays["ResamplingSupportByBand"][band]
+        common = _band_supported(usable, by_band, _product_inputs(name, by_band or ()))
+        qualified = common
+        if name in GEOLOGICAL_INDEX_PRODUCTS:
+            own = _band_supported(exposed, by_band, _product_inputs(name, (), "own_bands"))
+            comparison[name] = {
+                "own_band_support_pixels": int(own.sum()),
+                "common_mask_support_pixels": int(common.sum()),
+            }
+            if index_support == "own_bands":
+                qualified = own
         values, descriptions, binary_output = products[name]
         products[name] = (
             binary(qualified)
@@ -715,7 +775,13 @@ def _build_products(
             descriptions,
             binary_output,
         )
-    return products, (int(valid.sum()), int(usable.sum()), int((valid & ~cloud_shadow).sum()))
+    return products, PixelCounts(
+        int(valid.sum()),
+        int(usable.sum()),
+        int((valid & ~cloud_shadow).sum()),
+        int(exposed.sum()),
+        comparison,
+    )
 
 
 def _write_product(
@@ -786,27 +852,30 @@ def _write_product(
         )
 
 
-def _support_mask_bands(product: str, read: Iterable[str]) -> list[str] | None:
-    """The spectral bands whose clear, resampled support masks a screened product: every band
-    read for the scene, not only its formula's, since the usable mask takes them all
-    (``_read_aligned``'s ``ResamplingSupport``). None for a product the mask does not reach."""
+def _support_mask_bands(
+    product: str, read: Iterable[str], index_support: str = "common"
+) -> list[str] | None:
+    """The spectral bands whose clear, resampled support masks a screened product: under the
+    common mask every band read for the scene, not only its formula's (``_read_aligned``'s
+    ``ResamplingSupport``); under ``own_bands`` a geological index's own formula and exposure
+    bands. None for a product the mask does not reach."""
 
     if product not in GEOLOGICAL_INDEX_PRODUCTS and product != "UsablePixelMask":
         return None
-    return sorted(band for band in read if band != "SCL")
+    return sorted(band for band in _product_inputs(product, read, index_support) if band != "SCL")
 
 
-#: Why a screened product names its support-mask bands, which its tags repeat.
-SUPPORT_MASK_BASIS = (
-    "A screened product is masked where any band read for the scene lacks clear, bare, "
-    "resampled support, including bands its formula does not use, so the products selected "
-    "with it can change its footprint; support_mask_bands names those bands."
-)
+def _product_inputs(
+    product: str, available=REQUIRED_BANDS, index_support: str = "common"
+) -> tuple[str, ...]:
+    """The bands a product is made from: its formula's, and for the usable-pixel mask (always)
+    and a geological index under the common mask every band read (``available``), whose support
+    masks it."""
 
-
-def _product_inputs(product: str, available=REQUIRED_BANDS) -> tuple[str, ...]:
     inputs = _PRODUCT_INPUTS[product]
-    if product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask":
+    if product == "UsablePixelMask" or (
+        product in GEOLOGICAL_INDEX_PRODUCTS and index_support == "common"
+    ):
         inputs = tuple(
             dict.fromkeys((*inputs, *(band for band in REQUIRED_BANDS if band in available)))
         )
@@ -852,6 +921,7 @@ def _spectral_processing(
     product: str,
     source_grids,
     vegetation_ndvi=VEGETATION_NDVI,
+    index_support="common",
 ):
     screened = product in GEOLOGICAL_INDEX_PRODUCTS or product == "UsablePixelMask"
     return SpectralProcessing(
@@ -884,7 +954,7 @@ def _spectral_processing(
                 source_resolution_m=_metric_source_resolution(source_grids[band]),
                 source_resolution_basis="Original source raster affine pixel spacing in projected metres; nominal MSI sensor sampling is recorded separately",
             )
-            for band in _product_inputs(product, source_grids)
+            for band in _product_inputs(product, source_grids, index_support)
         ),
         stages=(
             SpectralStage(
@@ -944,11 +1014,14 @@ def _product_contract(
     code_hashes: dict[str, str],
     software: dict[str, str],
     vegetation_ndvi: float = VEGETATION_NDVI,
+    index_support: str = "common",
 ) -> ScientificDatasetContract:
-    inputs = _product_inputs(product, source_grids)
+    inputs = _product_inputs(product, source_grids, index_support)
     grids = {band: source_grids[band] for band in inputs}
     source_crs = {grid.get("crs_wkt") for grid in grids.values()}
-    processing = _spectral_processing(source, source_hash, product, source_grids, vegetation_ndvi)
+    processing = _spectral_processing(
+        source, source_hash, product, source_grids, vegetation_ndvi, index_support
+    )
     effective_support = max(
         max(float(_PREFERRED_RESOLUTION[band][:-1]), *_metric_source_resolution(grids[band]))
         for band in inputs
@@ -1009,10 +1082,16 @@ def _product_contract(
                     "delivered_resolution_m": float(target_resolution_m),
                     **(
                         {}
-                        if (masked := _support_mask_bands(product, source.band_members)) is None
+                        if (
+                            masked := _support_mask_bands(
+                                product, source.band_members, index_support
+                            )
+                        )
+                        is None
                         else {
                             "support_mask_bands": masked,
-                            "support_mask_basis": SUPPORT_MASK_BASIS,
+                            "index_support": index_support,
+                            "support_mask_basis": INDEX_SUPPORT_BASIS[index_support],
                         }
                     ),
                     "access_use_terms": {
@@ -1038,15 +1117,22 @@ def process_safe_archive(
     target_resolution_m: float | None = None,
     products: Sequence[str] | None = None,
     vegetation_ndvi: float = VEGETATION_NDVI,
+    index_support: str = "common",
 ) -> SentinelProcessingResult:
     """Generate the complete deterministic Sentinel support-product set from one SAFE ZIP.
 
     Each product is delivered on its own grid (``product_resolution``): the native sampling of
     the coarsest spectral band it combines, or ``target_resolution_m`` where that is coarser.
+    ``index_support`` (``INDEX_SUPPORTS``) says which bands' support masks a geological index.
     """
 
     import numpy as np
     import rasterio
+
+    if index_support not in INDEX_SUPPORTS:
+        raise SentinelProcessingError(
+            f"index_support must be one of {', '.join(INDEX_SUPPORTS)}, not {index_support!r}"
+        )
 
     raw_path = Path(source_path).absolute()
     targets = [Path(path).absolute() for path in (*output_paths.values(), record_path)]
@@ -1071,7 +1157,7 @@ def process_safe_archive(
                 *(
                     band
                     for product in selected
-                    for band in _product_inputs(product, _EXPOSURE_BANDS)
+                    for band in _product_inputs(product, _EXPOSURE_BANDS, index_support)
                 ),
             )
         )
@@ -1108,27 +1194,26 @@ def process_safe_archive(
     made: dict[str, tuple[Any, tuple[str, ...], bool]] = {}
     transforms: dict[str, Any] = {}
     grids: dict[str, dict[str, Any]] = {}
+    comparisons: dict[str, dict[str, int]] = {}
     # One grid at a time, finest first, so only one grid's bands are held at once.
     for resolution in sorted(set(resolutions.values())):
         chosen = tuple(name for name in selected if resolutions[name] == resolution)
         arrays, transform, inside = _read_aligned(
             source, aoi, target_epsg=target_epsg, resolution_m=resolution, align_m=coarsest
         )
-        built, (valid_pixels, usable_pixels, clear_pixels) = _build_products(
-            arrays, inside, chosen, vegetation_ndvi
-        )
+        built, counts = _build_products(arrays, inside, chosen, vegetation_ndvi, index_support)
         del arrays
         geological = any(
             name in GEOLOGICAL_INDEX_PRODUCTS or name == "UsablePixelMask" for name in chosen
         )
-        if geological and not usable_pixels:
+        if geological and not (counts.exposed if index_support == "own_bands" else counts.usable):
             # Every geological product is masked to the usable pixels, so a scene whose area is
             # all cloud, shadow, vegetation or water would publish empty evidence.
             raise NoUsableData(
                 "Sentinel scene has no usable pixel inside the declared area: every pixel there "
                 "is cloud, shadow, vegetation or water"
             )
-        if not clear_pixels:
+        if not counts.clear:
             raise NoUsableData("Sentinel scene has no clear pixel inside the declared area")
         made.update(built)
         transforms.update(dict.fromkeys(chosen, transform))
@@ -1136,10 +1221,16 @@ def process_safe_archive(
             "transform": list(transform)[:6],
             "width": int(inside.shape[1]),
             "height": int(inside.shape[0]),
-            "valid_pixels": valid_pixels,
-            "usable_pixels": usable_pixels,
+            "valid_pixels": counts.valid,
+            "usable_pixels": counts.usable,
             "products": list(chosen),
+            **(
+                {"support_comparison": counts.support_comparison}
+                if counts.support_comparison
+                else {}
+            ),
         }
+        comparisons.update(counts.support_comparison)
     if raw_path.stat().st_size != source_size or sha256_file(raw_path) != source_hash:
         raise SentinelProcessingError("Sentinel source archive changed during processing")
     if set(output_paths) != set(made):
@@ -1157,7 +1248,7 @@ def process_safe_archive(
         array, descriptions, binary = made[product]
         resolution = resolutions[product]
         path = Path(output_paths[product])
-        inputs = _product_inputs(product, source_grids)
+        inputs = _product_inputs(product, source_grids, index_support)
         quantity = _product_quantity(product)
         metadata = {
             "quantity": quantity,
@@ -1193,11 +1284,15 @@ def process_safe_archive(
             "software_versions": json.dumps(software, sort_keys=True),
             "uncertainty_status": "not_quantified",
         }
-        masked = _support_mask_bands(product, source.band_members)
+        masked = _support_mask_bands(product, source.band_members, index_support)
         if masked is not None:
             metadata.update(
-                support_mask_bands=json.dumps(masked), support_mask_basis=SUPPORT_MASK_BASIS
+                support_mask_bands=json.dumps(masked),
+                index_support=index_support,
+                support_mask_basis=INDEX_SUPPORT_BASIS[index_support],
             )
+        if product in comparisons:
+            metadata.update({key: str(value) for key, value in comparisons[product].items()})
         _write_product(
             path,
             array,
@@ -1222,6 +1317,7 @@ def process_safe_archive(
             code_hashes=code_hashes,
             software=software,
             vegetation_ndvi=vegetation_ndvi,
+            index_support=index_support,
         )
         with rasterio.open(path) as dataset:
             finite_pixels = int(
@@ -1260,6 +1356,7 @@ def process_safe_archive(
         analysis_extent=_analysis_extent(aoi, target_epsg),
         valid_pixel_count=grids[min(grids, key=float)]["valid_pixels"],
         grids=grids,
+        index_support=index_support,
         resampling_support_basis="Native SCL bare/unclassified support aligned nearest to each required spectral band's actual grid, including its validity mask and DN=0 exclusion. Support propagated with the same bilinear band-to-target kernel; any rejected contributor removes geological support. Source classification and reflectance remain available for inspection.",
         acquisition_time=source.acquisition_time,
         spacecraft_name=source.spacecraft_name,

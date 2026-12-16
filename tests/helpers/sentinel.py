@@ -11,12 +11,21 @@ from rasterio.transform import from_origin
 from tests.helpers.rasters import write_raster as _write_test_raster
 
 
-def _write_band(path: Path, value: int, *, scl: bool = False, bare: int | None = None) -> Path:
+def _write_band(
+    path: Path,
+    value: int,
+    *,
+    scl: bool = False,
+    bare: int | None = None,
+    missing: tuple[int, int] | None = None,
+) -> Path:
     data = np.full((12, 12), value, dtype="uint16" if not scl else "uint8")
     if bare is not None:
         data[6:] = bare
     if scl:
         data[3, 3] = 9
+    if missing is not None:
+        data[missing] = 0
     _write_test_raster(
         path,
         width=12,
@@ -32,7 +41,15 @@ def _write_band(path: Path, value: int, *, scl: bool = False, bare: int | None =
     return path
 
 
-def _safe_zip(tmp_path: Path, *, omit: str | None = None, vegetated: bool = False) -> Path:
+def _safe_zip(
+    tmp_path: Path,
+    *,
+    omit: str | None = None,
+    vegetated: bool = False,
+    missing: dict[str, tuple[int, int]] | None = None,
+) -> Path:
+    """A synthetic SAFE archive; ``missing`` gives a band's pixel (row, column) the value 0,
+    which Sentinel-2 L2A reserves for no data."""
     archive = tmp_path / "synthetic.SAFE.zip"
     # The upper half is vegetation; the lower half is bare soil (SCL 5, NDVI 0.2), the ground the
     # geological products are read on.
@@ -69,7 +86,11 @@ def _safe_zip(tmp_path: Path, *, omit: str | None = None, vegetated: bool = Fals
                 continue
             resolution = "10m" if band in {"B02", "B03", "B04", "B08"} else "20m"
             source = _write_band(
-                tmp_path / f"{band}.tif", value, scl=band == "SCL", bare=bare.get(band)
+                tmp_path / f"{band}.tif",
+                value,
+                scl=band == "SCL",
+                bare=bare.get(band),
+                missing=(missing or {}).get(band),
             )
             bundle.write(
                 source,

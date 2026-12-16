@@ -182,3 +182,92 @@ def test_a_screened_index_names_every_band_whose_support_shaped_its_footprint(tm
     beside = masked_by(["IronOxideIndex_B04B02", "ClaySWIRIndex_B11B12"], "beside")
     assert {"B02", "B04"} <= set(alone) <= set(beside)
     assert {"B11", "B12"} <= set(beside)
+
+
+def test_an_index_s_own_band_footprint_ignores_an_unrelated_missing_band(tmp_path: Path):
+    """SAT-11 (review of 16 December 2026): under the common mask (the method of record) a
+    B12 pixel with no data removes the B04/B02 iron-oxide ratio there as soon as a SWIR product
+    is selected beside it, although no band of that ratio changed. Each index records the
+    comparison of its own bands' support with the common mask. Under ``own_bands`` (off by
+    default) the ratio's footprint is the same whatever else is selected, and the usable-pixel
+    mask keeps the common comparison mask, which shows the missing pixel."""
+
+    import json
+
+    import numpy as np
+
+    hole = (8, 8)
+    archive = _safe_zip(tmp_path, missing={"B12": hole})
+    aoi = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["AOI"]}, geometry=[box(300000, 5099880, 300120, 5100000)], crs="EPSG:32647"
+    )
+
+    def run(products, name, index_support):
+        output = tmp_path / name
+        result = sentinel.process_safe_archive(
+            archive,
+            aoi,
+            {product: output / f"{product}.tif" for product in products},
+            output / "record.json",
+            source_run_id="source-run",
+            processing_run_id=name,
+            target_epsg=32647,
+            products=products,
+            index_support=index_support,
+        )
+        read = {}
+        for product in products:
+            with rasterio.open(output / f"{product}.tif") as dataset:
+                values = dataset.read(1).astype(float)
+                values[values == dataset.nodata] = np.nan
+                read[product] = (values, dataset.tags())
+        return result.record, read
+
+    pair = ["IronOxideIndex_B04B02", "ClaySWIRIndex_B11B12", "UsablePixelMask"]
+    _, alone = run(["IronOxideIndex_B04B02"], "common-alone", "common")
+    record, beside = run(pair, "common-beside", "common")
+    iron_alone, _ = alone["IronOxideIndex_B04B02"]
+    iron_beside, tags = beside["IronOxideIndex_B04B02"]
+    assert np.isfinite(iron_alone[hole]) and np.isnan(iron_beside[hole])
+    assert tags["index_support"] == "common"
+    assert int(tags["own_band_support_pixels"]) - int(tags["common_mask_support_pixels"]) == 1
+    compared = record.grids["10"]["support_comparison"]["IronOxideIndex_B04B02"]
+    assert compared["own_band_support_pixels"] - compared["common_mask_support_pixels"] == 1
+    assert int(np.isfinite(iron_beside).sum()) == compared["common_mask_support_pixels"]
+
+    own_record, own_alone = run(["IronOxideIndex_B04B02"], "own-alone", "own_bands")
+    _, own_beside = run(pair, "own-beside", "own_bands")
+    iron_own, own_tags = own_beside["IronOxideIndex_B04B02"]
+    assert np.array_equal(own_alone["IronOxideIndex_B04B02"][0], iron_own, equal_nan=True)
+    assert np.array_equal(iron_alone, iron_own, equal_nan=True)
+    assert own_tags["index_support"] == "own_bands"
+    assert json.loads(own_tags["support_mask_bands"]) == ["B02", "B03", "B04", "B08"]
+    assert int(np.isfinite(iron_own).sum()) == int(own_tags["own_band_support_pixels"])
+    # The SWIR index still loses the pixel its own band lacks, and the common comparison mask
+    # (the usable-pixel mask) shows the pixel no product read with every band.
+    clay = own_beside["ClaySWIRIndex_B11B12"][0]
+    assert clay.shape == (6, 6) and np.isnan(clay[4, 4]) and np.isfinite(clay[4, 3])
+    assert own_beside["UsablePixelMask"][0][hole] == 0
+    assert json.loads(own_beside["UsablePixelMask"][1]["support_mask_bands"]) == sorted(
+        {"B02", "B03", "B04", "B08", "B11", "B12"}
+    )
+    assert own_record.index_support == "own_bands" and record.index_support == "common"
+
+
+def test_the_index_support_mode_is_one_of_the_named_modes(tmp_path: Path):
+    archive = _safe_zip(tmp_path)
+    aoi = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"name": ["AOI"]}, geometry=[box(300000, 5099880, 300120, 5100000)], crs="EPSG:32647"
+    )
+    with pytest.raises(sentinel.SentinelProcessingError, match="index_support"):
+        sentinel.process_safe_archive(
+            archive,
+            aoi,
+            {"IronOxideIndex_B04B02": tmp_path / "out.tif"},
+            tmp_path / "record.json",
+            source_run_id="source-run",
+            processing_run_id="x",
+            target_epsg=32647,
+            products=["IronOxideIndex_B04B02"],
+            index_support="intrinsic",
+        )
