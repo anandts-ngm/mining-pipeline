@@ -1407,7 +1407,9 @@ function marksEntry(): LegendEntry | null{
  const rows: string[]=[];
  if(plain!==undefined)rows.push(row(sw(swatchBackground(rgb(meshes[plain].colour),false)),say('Plain fill: a model shell or a deposit-hypothesis body'),
   say("A shell of susceptibility, chargeability, resistivity or conductivity, or a deposit-hypothesis body. A shell's colour says what was measured and its level on the quantity's fixed scale, which the colour bars below give; a deposit-hypothesis body's colour is named in its entry.")));
- if(striped!==undefined)rows.push(row(sw(swatchBackground(rgb(meshes[striped].colour),true)),say('Diagonal stripes: magnetisation amplitude (MVI)'),
+ // The amplitude shells shown name the stage of the inversion that made each (MAG-08).
+ const stages=[...new Set(shown.filter(i=>!!meshes[i].stripes).map(i=>SceneInspection.mviStage(S.bodies[i])))].join(', ');
+ if(striped!==undefined)rows.push(row(sw(swatchBackground(rgb(meshes[striped].colour),true)),format('Diagonal stripes: magnetisation amplitude (MVI, {0})',stages),
   say('A magnetisation amplitude (MVI) shell, its certain core and widest extent. They share the susceptibility colour scale, so the stripes tell the two apart.')));
  if(faint)rows.push(row(sw(faint,FAINT_BEYOND),say('Faint: cells beyond the depth of investigation'),
   format('Faint, at {0} %: cells beyond the depth of investigation, which the readings constrain too weakly to draw as a body',Math.round(100*FAINT_BEYOND))));

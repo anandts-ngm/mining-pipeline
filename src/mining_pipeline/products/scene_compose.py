@@ -20,6 +20,7 @@ from mining_pipeline.core.magnetics.bodies import (
 )
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 from mining_pipeline.core.terrain.scene_grid import terrain_grid
+from mining_pipeline.products.scene_models import model_stage
 
 
 def write_scene_html(
@@ -320,6 +321,13 @@ def _body_record(body: dict, index: int, *, epsg: int) -> tuple[dict, np.ndarray
         "elevation_shift_m": elevation_shift,
         "stem": stem,
         "quantity": body.get("quantity"),
+        # The MVI model's file is named for the sparse spherical stage whichever stage made it,
+        # so the page names the stage (audit of 13cc647d, MAG-08); null where none is recorded.
+        **(
+            {"model_stage": body["model_stage"] if "model_stage" in body else model_stage(body)}
+            if body.get("quantity") == "mvi_amplitude"
+            else {}
+        ),
         "unit": unit,
         "percentile": body.get("percentile"),
         "level": body.get("level"),

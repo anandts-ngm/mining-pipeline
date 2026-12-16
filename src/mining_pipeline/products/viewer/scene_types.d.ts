@@ -170,6 +170,10 @@ type SceneBody = EvidenceRecord & {
         model, left out where the view's area models show the ground). */
     drawn_within_basis?: string;
     quantity?: string;
+    /** The inversion stage that made a magnetisation-amplitude shell's MVI model
+        (``smooth_cartesian`` or ``sparse_spherical``), null where its run records none; absent
+        for another quantity and on a page written before 16 December 2026. */
+    model_stage?: string | null;
     unit?: string;
     level?: number | string | null;
     level_kind?: string;

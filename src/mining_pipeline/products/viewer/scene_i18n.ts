@@ -190,6 +190,10 @@ const SceneI18n = (() => {
         'A layer switched on could not be loaded or verified. Switch it off and on to retry.': 'Асаасан давхаргыг ачаалж эсвэл шалгаж чадсангүй. Дахин оролдохын тулд унтрааж асаана уу.',
         // Models
         'Magnetic susceptibility': 'Соронзон мэдрэх чадвар', 'Magnetisation amplitude (MVI)': 'Соронзлолын далайц (MVI)',
+        // The stage of the inversion that made an MVI model (audit of 13cc647d, MAG-08).
+        'Magnetisation amplitude (MVI, {0})': 'Соронзлолын далайц (MVI, {0})',
+        'smooth Cartesian': 'гөлгөр Декартын шат', 'sparse spherical': 'сийрэг бөмбөрцгийн шат',
+        'stage not recorded': 'шат бүртгэгдээгүй',
         'Chargeability': 'Цэнэглэгдэх чадвар', 'Resistivity': 'Хувийн цахилгаан эсэргүүцэл',
         'Conductivity': 'Цахилгаан дамжуулах чанар',
         'chargeable threshold': 'цэнэглэгдэлтийн босго', 'fixed cutoff': 'тогтмол босго',
@@ -856,7 +860,7 @@ const SceneI18n = (() => {
         'Plain fill: a model shell or a deposit-hypothesis body': 'Энгийн будаг: загварын бүрхүүл эсвэл ордын таамаглалын биет',
         "A shell of susceptibility, chargeability, resistivity or conductivity, or a deposit-hypothesis body. A shell's colour says what was measured and its level on the quantity's fixed scale, which the colour bars below give; a deposit-hypothesis body's colour is named in its entry.":
             'Соронзон мэдрэх чадвар, цэнэглэгдэх чадвар, хувийн цахилгаан эсэргүүцэл эсвэл цахилгаан дамжуулах чанарын бүрхүүл, эсвэл ордын таамаглалын биет. Бүрхүүлийн өнгө нь юуг хэмжсэнийг болон тухайн хэмжигдэхүүний тогтмол шкал дээрх түвшинг нь заах бөгөөд утгыг нь доорх өнгөний шкалууд өгнө; ордын таамаглалын биетийн өнгийг доорх тэмдэглэгээнд нь нэрлэнэ.',
-        'Diagonal stripes: magnetisation amplitude (MVI)': 'Ташуу судал: соронзлолын далайц (MVI)',
+        'Diagonal stripes: magnetisation amplitude (MVI, {0})': 'Ташуу судал: соронзлолын далайц (MVI, {0})',
         'A magnetisation amplitude (MVI) shell, its certain core and widest extent. They share the susceptibility colour scale, so the stripes tell the two apart.':
             'Соронзлолын далайцын (MVI) бүрхүүл, түүний тодорхой цөм ба хамгийн өргөн хүрээ. Тэдгээр нь соронзон мэдрэх чадвартай нэг өнгөний шкалыг хуваалцдаг тул судлаар нь хоёрыг ялгана.',
         'Faint: cells beyond the depth of investigation': 'Бүдэг: судалгааны гүнээс цаашх нүднүүд',

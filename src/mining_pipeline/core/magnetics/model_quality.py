@@ -183,6 +183,28 @@ def mvi_stage(record: Mapping) -> str:
     return "sparse_spherical"
 
 
+#: How a scope's inversion metadata describes its vector fit (its ``mvi`` entry), by stage; a
+#: record written before the metadata named the stage (``mvi_model_stage``) says it only here.
+MVI_DESCRIPTIONS = {
+    "smooth_cartesian": "Smooth Cartesian inversion cooled to the target misfit; no sparse "
+    "spherical stage",
+    "sparse_spherical": "Cartesian smooth start followed by sparse spherical inversion",
+}
+
+
+def recorded_mvi_stage(metadata: Mapping) -> str | None:
+    """The stage (:data:`MVI_STAGES`) that made a scope's MVI model, as its inversion metadata
+    records it: its ``mvi_model_stage``, else the stage its ``mvi`` description names, else
+    ``None`` (not recorded). The model's file keeps one name whichever stage made it, so a
+    reader that names the model says the stage from here (audit of 13cc647d, MAG-08)."""
+
+    stage = metadata.get("mvi_model_stage")
+    if stage in MVI_STAGES:
+        return stage
+    described = metadata.get("mvi")
+    return next((key for key, text in MVI_DESCRIPTIONS.items() if described == text), None)
+
+
 def mvi_model_stage(record: Mapping) -> Mapping:
     """The convergence record of the MVI stage that made the vector model, which its fit is
     judged on: the sparse spherical stage, or the smooth Cartesian stage where the spherical

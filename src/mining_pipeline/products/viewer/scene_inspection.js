@@ -9,6 +9,13 @@ const SceneInspection = (() => {
     const interval = (row) => finite(row.from_m) && finite(row.to_m) ? `${number(row.from_m)}–${number(row.to_m)} m` : say("Unknown");
     const QUANTITY_NAMES = { susceptibility: "Magnetic susceptibility", mvi_amplitude: "Magnetisation amplitude (MVI)", chargeability: "Chargeability", resistivity: "Resistivity", conductivity: "Conductivity" };
     const quantity = (name) => { const known = QUANTITY_NAMES[String(name || "").toLowerCase()]; return known ? say(known) : value(name).replaceAll("_", " "); };
+    // The stage of the inversion that made an MVI model. Its file keeps the sparse spherical
+    // stage's name whichever stage made it (audit of 13cc647d, MAG-08), so every name of an
+    // amplitude shell says the stage, and a page that does not record it says so.
+    const MVI_STAGE_NAMES = { smooth_cartesian: "smooth Cartesian", sparse_spherical: "sparse spherical" };
+    const mviStage = (body) => say(MVI_STAGE_NAMES[String(body.model_stage || "")] ?? "stage not recorded");
+    // A shell's quantity as its names give it: a magnetisation amplitude with its MVI stage.
+    const shellQuantity = (body) => String(body.quantity || "").toLowerCase() === "mvi_amplitude" ? format("Magnetisation amplitude (MVI, {0})", mviStage(body)) : quantity(body.quantity);
     function levelText(body) { const level = Number(body.level); if (!isFinite(level))
         return ""; const unit = body.unit || ""; return (unit === "SI" ? String(Number(level.toPrecision(2))) : level.toLocaleString("en", { maximumFractionDigits: 1 })) + (unit ? " " + unit : ""); }
     // A shell by its quantity and level, as the layer tree, legend, details and snapshot name it.
@@ -115,7 +122,7 @@ const SceneInspection = (() => {
         if (!QUANTITY_NAMES[key] || body.level == null)
             return body.name;
         const tag = body.level_kind === "absolute" ? say(key === "chargeability" ? "chargeable threshold" : "fixed cutoff") : (body.percentile != null ? `P${Math.round(body.percentile)}` : "");
-        return `${quantity(key)} ≥ ${levelText(body)}${tag ? ` (${tag})` : ""}`;
+        return `${shellQuantity(body)} ≥ ${levelText(body)}${tag ? ` (${tag})` : ""}`;
     }
     /** The level a shell is listed under in its area of the layer tree, as the key the tree
         groups by and the group's name: a fixed level by its quantity and value, which reads alike
@@ -733,7 +740,7 @@ const SceneInspection = (() => {
         const character = pieces?.characteristics?.[piece] ?? null;
         const calibration = body.quantity_calibration, pending = body.calibration_state === 'pending';
         const unit = pending ? (calibration?.source_unit || say('unit unknown')) : (body.unit || '');
-        const rows = [...(pieces ? held.map(({ key, deposit }) => ["Holds anomaly body", heldBody(deposit), { go: key }]) : []), ["Type", quantity(body.quantity)], ["Threshold", number(body.level, 6, unit)]];
+        const rows = [...(pieces ? held.map(({ key, deposit }) => ["Holds anomaly body", heldBody(deposit), { go: key }]) : []), ["Type", shellQuantity(body)], ["Threshold", number(body.level, 6, unit)]];
         if (pending)
             rows.push(["Intended physical unit", value(calibration?.unit)], ["Calibration", format("Pending: stored value × {0} + {1}; raw values retained", value(calibration?.calibration_scale), value(calibration?.calibration_offset))]);
         if (body.certainty)
@@ -1228,6 +1235,6 @@ const SceneInspection = (() => {
         return value;
     }
     const depositSource = (deposit) => say(DEPOSIT_SOURCES[deposit.method] || deposit.method);
-    return { drillDetails, historicalDetails, bodyDetails, heldBody, heldBodies, SHELL_IS, depositEssentials, drillBasis, barrenFirst, bodyName, shortName, namedDeposits, hexColour, proposedColour, quantity, finite, number, percentOf, featureDetails,
+    return { drillDetails, historicalDetails, bodyDetails, heldBody, heldBodies, SHELL_IS, depositEssentials, drillBasis, barrenFirst, bodyName, shortName, namedDeposits, hexColour, proposedColour, quantity, mviStage, finite, number, percentOf, featureDetails,
         proposedTrenchDetails, trenchDimension, vertexBounds, value, safeLink, shellName, levelGroup, depositLabel, depositLabelTerms, depositSource, evidenceWords, FILL_NAMES, TIER_TAGS, TIER_KEYS, TRENCH_CLASSES, PROPOSED_CLASSES, proposedClass, marked, install };
 })();

@@ -23,6 +23,7 @@ __all__ = [
     "ShellReading",
     "above_sensitivity_floor",
     "doi_fields",
+    "model_stage",
     "recorded_doi_level",
     "shell_model",
     "shell_reading",
@@ -89,6 +90,18 @@ def above_sensitivity_floor(shell: dict, cells) -> np.ndarray | None:
     if floor is None or name is None or name not in cells:
         return None
     return np.asarray(cells[name], dtype=float) >= floor
+
+
+def model_stage(shell: dict) -> str | None:
+    """The inversion stage that made a magnetisation-amplitude shell's MVI model
+    (``model_quality.recorded_mvi_stage``), read from the record beside the model; ``None`` for
+    another quantity, a model not at hand or a record that names none."""
+
+    from mining_pipeline.core.magnetics import bodies
+    from mining_pipeline.core.magnetics.model_quality import recorded_mvi_stage
+
+    model = shell_model(shell) if shell.get("quantity") == "mvi_amplitude" else None
+    return None if model is None else recorded_mvi_stage(bodies.scope_metadata(model.parent))
 
 
 def recorded_doi_level(model: Path, quantity: str) -> float | None:

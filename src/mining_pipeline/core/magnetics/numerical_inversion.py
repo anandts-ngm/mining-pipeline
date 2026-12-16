@@ -40,6 +40,7 @@ from mining_pipeline.core.magnetics.inversion_scopes import (
 from mining_pipeline.core.magnetics.model_quality import (
     AMPLITUDE_AT_BOUND,
     IN_CORE,
+    MVI_DESCRIPTIONS,
     MVI_STAGES,
     SUSCEPTIBILITY_AT_BOUND,
     ZERO_BOUND_TOLERANCE_SI,
@@ -834,9 +835,7 @@ def _scope_record(
         "uncertainty_median_nt": float(np.median(prepared["uncertainty"])),
         "uncertainty_max_nt": float(np.max(prepared["uncertainty"])),
         "scalar_assumption": "induced magnetization parallel to IGRF-14",
-        "mvi": "Cartesian smooth start followed by sparse spherical inversion"
-        if irls
-        else "Smooth Cartesian inversion cooled to the target misfit; no sparse spherical stage",
+        "mvi": MVI_DESCRIPTIONS["sparse_spherical" if irls else "smooth_cartesian"],
         # The stage that made the MVI model, which its file's name does not tell.
         "mvi_model_stage": None if vector is None else mvi_stage(vector["diagnostics"]),
         "depth_of_investigation": scalar["doi"],

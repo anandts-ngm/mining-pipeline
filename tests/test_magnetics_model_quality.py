@@ -419,3 +419,34 @@ def test_an_mvi_model_names_the_stage_that_made_it_in_its_file_and_its_record(tm
         _write_model(mesh, active, {"susceptibility_si": values}, tmp_path / "s.vtu", 32649)
     )
     assert "mvi_stage" not in scalar.field_data
+
+
+def test_the_stage_that_made_an_mvi_model_is_read_from_its_scope_record(tmp_path):
+    """MAG-08 (review of 16 December 2026): the MVI model's file keeps the sparse spherical
+    stage's name whichever stage made it, so its readers name the stage from the scope's
+    record: its ``mvi_model_stage``, else the stage its ``mvi`` description names (records
+    written before the stage was named), else none. The 3-D view's amplitude shells carry it."""
+
+    import json
+
+    from mining_pipeline.core.magnetics.model_quality import MVI_DESCRIPTIONS, recorded_mvi_stage
+    from mining_pipeline.products.scene_models import model_stage
+
+    assert recorded_mvi_stage({"mvi_model_stage": "smooth_cartesian"}) == "smooth_cartesian"
+    for stage, text in MVI_DESCRIPTIONS.items():
+        assert recorded_mvi_stage({"mvi": text}) == stage
+    assert recorded_mvi_stage({"mvi": "something else"}) is None
+    assert recorded_mvi_stage({"mvi_model_stage": "unknown_stage"}) is None
+    assert recorded_mvi_stage({}) is None
+
+    scope = tmp_path / "AREA-01"
+    scope.mkdir()
+    model = scope / "AREA-01_MVI_Sparse_Spherical_Model_v01.vtu"
+    model.write_bytes(b"")
+    shell = {"quantity": "mvi_amplitude", "authoritative_vtu": {"path": str(model)}}
+    assert model_stage(shell) is None
+    (scope / "AREA-01_Inversion_Metadata_v01.json").write_text(
+        json.dumps({"mvi": MVI_DESCRIPTIONS["smooth_cartesian"]}), encoding="utf-8"
+    )
+    assert model_stage(shell) == "smooth_cartesian"
+    assert model_stage({**shell, "quantity": "susceptibility"}) is None

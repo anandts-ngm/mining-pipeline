@@ -18,7 +18,7 @@ from tests.test_scene_deposit_glow import ball_cells
 #: The rows of the key in the order it lists them, by the words of each.
 ROWS = {
     "plain": "Plain fill: a model shell or a deposit-hypothesis body",
-    "stripes": "Diagonal stripes: magnetisation amplitude (MVI)",
+    "stripes": "Diagonal stripes: magnetisation amplitude (MVI, smooth Cartesian)",
     "faint": "Faint: cells beyond the depth of investigation",
     "see-through": "See-through: a shell's certain core or widest extent",
     "glow": "White glow, in three strengths: a deposit-hypothesis body's evidence",
@@ -33,7 +33,7 @@ ROWS = {
 }
 MONGOLIAN = [
     "Энгийн будаг: загварын бүрхүүл эсвэл ордын таамаглалын биет",
-    "Ташуу судал: соронзлолын далайц (MVI)",
+    "Ташуу судал: соронзлолын далайц (MVI, гөлгөр Декартын шат)",
     "Бүдэг: судалгааны гүнээс цаашх нүднүүд",
     "Нэвт харагдах: бүрхүүлийн тодорхой цөм эсвэл хамгийн өргөн хүрээ",
     "Цагаан гэрэлтэлт, гурван хүчээр: ордын таамаглалын биетийн нотолгоо",
@@ -78,6 +78,7 @@ def _marks_view() -> dict:
     scene["bodies"].insert(
         MVI,
         {**hidden, "name": "MVI amplitude 0.01", "quantity": "mvi_amplitude", "level": 0.01,
+         "model_stage": "smooth_cartesian",
          "unit": "SI", "colour": list(shell_colour("mvi_amplitude", 0.01, "SI")), "pattern": "stripes",
          "category": "magnetics", "scope": "West model", "scope_area": "West", "scope_method": "MVI",
          **shell_scale_place("mvi_amplitude", 0.01, "SI"), "cell_mask": _shell_beyond((-300.0, -250.0, -150.0))},
@@ -144,7 +145,7 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   await only(['#hud input[data-i]','#hud input[data-tx]','#hud input[data-ov]','#bnd']);
   result.all=words();
   const swatchOf=text=>rows().find(row=>row.textContent===text);
-  const striped=swatchOf('Diagonal stripes: magnetisation amplitude (MVI)').querySelector('.sw');
+  const striped=swatchOf('Diagonal stripes: magnetisation amplitude (MVI, smooth Cartesian)').querySelector('.sw');
   const treeStripes=document.querySelector('#hud input[data-i="__MVI__"]').parentElement.querySelector('.sw');
   result.stripes=[getComputedStyle(striped).backgroundImage.startsWith('repeating-linear-gradient('),striped.style.background===treeStripes.style.background];
   const opacity=text=>+getComputedStyle(swatchOf(text).querySelector('.sw')).opacity;
