@@ -189,7 +189,9 @@ def test_every_part_of_a_nested_result_is_detached_and_handed_out_afresh():
     # kept arrays rounds as one reading the producer's would.
     fresh, _ = _nested()
     contiguous = [fresh["models"]["Ag"].xyz, fresh["records"], fresh["same"][0]]
-    for original, copy in zip(contiguous, [model.xyz, kept["records"], kept["same"][0]]):
+    for original, copy in zip(
+        contiguous, [model.xyz, kept["records"], kept["same"][0]], strict=True
+    ):
         assert copy.dtype == original.dtype and copy.strides == original.strides
         assert copy.tobytes() == original.tobytes()
     assert model.xyz.flags.f_contiguous
@@ -218,7 +220,7 @@ def test_what_a_result_retains_is_counted_once_per_storage_whatever_its_views():
     # A kept array handed out and kept again is shared, not copied, and counted once more.
     again = freeze({"d": handed(kept)["a"]})
     assert again["d"] is kept["a"] and retained_bytes(again) == 8000
-    table = freeze(pd.DataFrame({"hole": ["H1" * 50] * 100}))
+    table = freeze(pd.DataFrame({"hole": pd.Series(["H1" * 50] * 100, dtype=object)}))
     assert retained_bytes(table) == table.memory_usage(deep=True, index=True).sum()
     assert retained_bytes(table) > table.memory_usage(deep=False, index=True).sum()
 

@@ -11,30 +11,34 @@ variant that changes the grade model has its own fits.
 
 Beside each fit the cache keeps what its callers compute from it and ask to keep
 (:meth:`CachedFit.product`), such as the grid's evidence, keyed by everything else that went
-into them. Entries are dropped, least recently used first, once together they hold more than
-the cache's byte limit; a dropped fit is simply fitted again. A kept fit's arrays and products'
-arrays are read-only (``shared_results.freeze``), and every model, summary and product handed
-out is the caller's own copy around them (``shared_results.handed``), so a caller can change
-nothing another caller reads, and the kriging systems a caller builds inside a model are neither
-kept by the cache nor shared. Callers asking for one fit or product at once compute it once
-(``shared_results.SingleFlight``).
+into them. A fit and its products are kept as ``shared_results.freeze`` copies them, in storage
+of their own that no one can write to, and every model, summary and product handed out is the
+caller's own copy around that storage (``shared_results.handed``), so neither the producer nor a
+caller can change what another caller reads, and the kriging systems a caller builds inside a
+model are neither kept by the cache nor shared. The cache never holds more than its byte limit,
+counted by the storage its fits and their products retain (``shared_results.retained_bytes``):
+the least recently used fits are dropped, with their products, to make room, and a dropped fit
+is simply fitted again; a fit larger than the whole limit, or a product that would take its fit
+past it, is handed over but not kept. Callers asking for one fit or product at once compute it
+once (``shared_results.SingleFlight``).
 """
 
 from __future__ import annotations
 
 import copy
-import hashlib
-import json
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-import numpy as np
-import pandas as pd
-
-from mining_pipeline.core.datasets.shared_results import SingleFlight, freeze, handed
+from mining_pipeline.core.datasets.shared_results import (
+    SingleFlight,
+    digest,
+    freeze,
+    handed,
+    retained_bytes,
+)
 from mining_pipeline.core.drilling.grade_model import (
     DRAW_STREAM,
     ElementModel,
@@ -50,39 +54,6 @@ __all__ = ["FIT_CACHE_BYTES", "CachedFit", "GradeFitCache", "digest"]
 #: description, about 25 MB, so the 28 fits of the Zuun blind-test specification, and those of
 #: a variant that changes the grade model, fit well within it.
 FIT_CACHE_BYTES = 512 * 1024 * 1024
-
-
-def digest(*parts: Any) -> str:
-    """A SHA-256 digest of arrays, tables and JSON-like values, in order."""
-
-    hasher = hashlib.sha256()
-    for part in parts:
-        if isinstance(part, pd.DataFrame):
-            hasher.update(json.dumps([str(c) for c in part.columns]).encode())
-            hasher.update(pd.util.hash_pandas_object(part, index=False).to_numpy().tobytes())
-        elif isinstance(part, np.ndarray):
-            hasher.update(str((part.dtype.str, part.shape)).encode())
-            hasher.update(np.ascontiguousarray(part).tobytes())
-        else:
-            hasher.update(json.dumps(part, sort_keys=True, default=str).encode())
-        hasher.update(b"|")
-    return hasher.hexdigest()
-
-
-def _nbytes(value: Any) -> int:
-    if isinstance(value, np.ndarray):
-        return int(value.nbytes)
-    if isinstance(value, pd.DataFrame):
-        return int(value.memory_usage(deep=False).sum())
-    if isinstance(value, dict):
-        return sum(_nbytes(v) for v in value.values())
-    if isinstance(value, list | tuple):
-        return sum(_nbytes(v) for v in value)
-    if isinstance(value, ElementModel):
-        arrays = [value.xyz, value.scores, value.error_variance, value.hole, value.score_bounds]
-        drawn = [array for draw in value.draws for array in (draw.latent, draw.structure)]
-        return sum(_nbytes(a) for a in [*arrays, *drawn]) + _nbytes(value.variograms)
-    return 0
 
 
 @dataclass
@@ -104,36 +75,35 @@ class CachedFit:
     _entry: _Entry
     _cache: GradeFitCache
 
+    def _found(self, key: Any) -> Any | None:
+        with self._cache._lock:
+            return self._entry.products.get(key)
+
     def kept(self, key: Any) -> Any:
         """The caller's copy of the product kept under ``key``, or None."""
 
-        with self._cache._lock:
-            found = self._entry.products.get(key)
+        found = self._found(key)
         return None if found is None else handed(found)
 
     def product(self, key: Any, make: Callable[[], Any]) -> Any:
         """What ``make`` computes from this fit, computed once while the fit is kept. ``key``
         must name everything besides the fit that the product depends on."""
 
-        found = self.kept(key)
-        if found is not None:
-            return found
-
         def make_and_keep() -> Any:
             made = freeze(make())
-            with self._cache._lock:
-                if key not in self._entry.products:
-                    self._entry.products[key] = made
-                    self._entry.size += _nbytes(made)
-                    self._cache._shrink()
-                return self._entry.products[key]
+            self._cache._keep_product(self, key, made)
+            return made
 
-        return handed(self._cache._flight.run((self.key, key), make_and_keep))
+        value, _ = self._cache._flight.run((self.key, key), lambda: self._found(key), make_and_keep)
+        return handed(value)
 
 
 class GradeFitCache:
-    """The grade-model fits of one drill calculation (see the module), at most ``limit_bytes``
-    of them. Hold-out folds may ask from several threads at once."""
+    """The grade-model fits of one drill calculation (see the module), holding at most
+    ``limit_bytes``. Hold-out folds may ask from several threads at once. ``held_bytes`` is what
+    the kept fits and products retain now and ``peak_bytes`` the most they have retained at
+    once; ``dropped`` counts the fits dropped to make room and ``declined`` the fits and
+    products handed over without being kept."""
 
     def __init__(self, limit_bytes: int = FIT_CACHE_BYTES) -> None:
         self.limit_bytes = int(limit_bytes)
@@ -142,16 +112,41 @@ class GradeFitCache:
         self.fitted = 0
         self.reused = 0
         self.dropped = 0
+        self.declined = 0
+        self.held_bytes = 0
+        self.peak_bytes = 0
         self._flight = SingleFlight()
 
-    def _shrink(self) -> None:
-        # Down to no fit at all: a fit larger than the whole bound is handed to its caller but
-        # not kept, since the bound is what a long calculation counts on (REP-05).
-        total = sum(entry.size for entry in self._entries.values())
-        while total > self.limit_bytes and self._entries:
-            _, dropped = self._entries.popitem(last=False)
-            total -= dropped.size
+    def _admit(self, size: int, owner: str | None = None) -> bool:
+        """Make room for ``size`` more bytes, beside the kept fit ``owner`` if one is named, by
+        dropping the least recently used other fits; or, where they would take the cache past
+        its bound even alone with ``owner``, decline them and drop nothing. The caller holds
+        the lock."""
+
+        if (self._entries[owner].size if owner is not None else 0) + size > self.limit_bytes:
+            self.declined += 1
+            return False
+        while self.held_bytes + size > self.limit_bytes:
+            oldest = next(key for key in self._entries if key != owner)
+            self.held_bytes -= self._entries.pop(oldest).size
             self.dropped += 1
+        return True
+
+    def _held(self, size: int) -> None:
+        self.held_bytes += size
+        self.peak_bytes = max(self.peak_bytes, self.held_bytes)
+
+    def _keep_product(self, fit: CachedFit, key: Any, made: Any) -> None:
+        size = retained_bytes(made)
+        with self._lock:
+            # A fit already dropped keeps nothing more: its products would be held outside the
+            # bound for as long as a caller held the fit.
+            if self._entries.get(fit.key) is not fit._entry or not self._admit(size, fit.key):
+                return
+            fit._entry.products[key] = made
+            fit._entry.size += size
+            self._entries.move_to_end(fit.key)
+            self._held(size)
 
     def fit(
         self,
@@ -174,33 +169,30 @@ class GradeFitCache:
             {"withheld": excluded, "kept": sorted({str(h) for h in data.hole_id})},
             data,
         )
-        with self._lock:
-            entry = self._entries.get(key)
-            if entry is not None:
-                self._entries.move_to_end(key)
-                self.reused += 1
 
-        fitting: list[bool] = []
+        def find() -> _Entry | None:
+            with self._lock:
+                entry = self._entries.get(key)
+                if entry is not None:
+                    self._entries.move_to_end(key)
+                return entry
 
         def make() -> _Entry:
-            fitting.append(True)
-            models, summary = fit_composites(
-                settings, data, units, exclude_holes=excluded, seed=seed
+            models, summary = freeze(
+                fit_composites(settings, data, units, exclude_holes=excluded, seed=seed)
             )
-            made = _Entry(freeze(models), summary, size=_nbytes(models))
+            made = _Entry(models, summary, size=retained_bytes((models, summary)))
             with self._lock:
-                kept = self._entries.setdefault(key, made)
-                self._entries.move_to_end(key)
                 self.fitted += 1
-                self._shrink()
-            return kept
+                if self._admit(made.size):
+                    self._entries[key] = made
+                    self._held(made.size)
+            return made
 
-        if entry is None:
-            entry = self._flight.run(key, make)
-            if not fitting:
-                # Another caller fitted it while this one waited.
-                with self._lock:
-                    self.reused += 1
+        entry, computed = self._flight.run(key, find, make)
+        if not computed:
+            with self._lock:
+                self.reused += 1
         return CachedFit(
             {element: handed(model) for element, model in entry.models.items()},
             copy.deepcopy(entry.summary),

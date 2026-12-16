@@ -152,6 +152,71 @@ def test_callers_asking_for_one_body_test_at_once_compute_it_once():
     assert all(np.array_equal(result["estimate"], np.arange(4.0)) for result in results)
 
 
+def test_a_caller_held_after_its_miss_takes_the_body_test_another_computed_meanwhile():
+    """Held between its miss and its claim, a caller recomputed what the other had just kept
+    (the review of 31c3a68f, REP-03: two computations per pair)."""
+
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
+    from tests.helpers.shared_results import paused_on_entry
+
+    cache, made = BodyTestCache(), []
+
+    def make() -> dict[str, Any]:
+        made.append(1)
+        return {"estimate": np.arange(4.0)}
+
+    second, first = paused_on_entry(lambda: cache.remember(("magnetic block", "a"), make))
+
+    assert len(made) == 1 and cache.counts == {"magnetic block": {"computed": 1, "reused": 1}}
+    assert np.array_equal(first["estimate"], second["estimate"])
+
+
+def test_a_kept_body_test_is_detached_from_storage_its_producer_or_a_caller_holds():
+    """The review of 31c3a68f (REP-04): writing into the producer's array behind a kept view
+    changed the kept value from 2 to 832, and a caller that set its copy writable again changed
+    the next caller's from 0 to 73."""
+
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
+
+    cache, raw = BodyTestCache(), np.arange(100_000.0)
+    kept = cache.remember(("magnetic block", "view"), lambda: {"estimate": raw[:4]})
+    raw[2] = 832.0
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        kept["estimate"].setflags(write=True)
+    owner = kept["estimate"].base
+    while isinstance(owner, np.ndarray):
+        with pytest.raises(ValueError, match="WRITEABLE"):
+            owner.setflags(write=True)
+        owner = owner.base
+
+    again = cache.remember(("magnetic block", "view"), lambda: pytest.fail("made again"))
+
+    assert again["estimate"].tolist() == [0.0, 1.0, 2.0, 3.0]
+
+
+def test_a_body_test_cache_bounds_the_storage_it_retains_not_the_views_it_was_handed():
+    """A 32-byte view kept its producer's 800,000-byte array under a 64-byte limit (the review
+    of 31c3a68f, REP-05)."""
+
+    from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache
+
+    cache, raw = BodyTestCache(limit_bytes=64), np.arange(100_000.0)
+    kept = cache.remember(("magnetic block", "view"), lambda: {"estimate": raw[:4]})
+    owner: Any = kept["estimate"]
+    while isinstance(owner, np.ndarray):
+        owner = owner.base
+    assert len(owner) == 32 and cache.held_bytes == 32
+    held = []
+    for name, size in [("b", 4), ("c", 2), ("d", 9), ("e", 4)]:
+        cache.remember(("magnetic block", name), lambda size=size: {"estimate": np.zeros(size)})
+        held.append(cache.held_bytes)
+    # b fits beside the view; c pushes the view out; d, 72 bytes, is handed back but not kept;
+    # e pushes b out.
+    assert held == [64, 48, 48, 48]
+    assert cache.peak_bytes == 64 and (cache.dropped, cache.declined) == (2, 1)
+    assert list(cache._entries) == [("magnetic block", "c"), ("magnetic block", "e")]
+
+
 def test_a_body_test_cache_drops_its_least_recently_used_results_past_its_limit():
     from mining_pipeline.core.interpretation.body_test_cache import BodyTestCache, digest
 
@@ -174,10 +239,11 @@ def test_a_body_test_cache_drops_its_least_recently_used_results_past_its_limit(
     cache.remember(("ip line offset", "b"), make("b"))
     assert made == ["a", "b", "c", "d", "b"]
     assert cache.counts == {"ip line offset": {"computed": 5, "reused": 2}}
-    # A result larger than the whole limit is handed back but not kept, not even alone.
+    # A result larger than the whole limit is handed back but not kept, and drops nothing kept.
     big = cache.remember(("ip line offset", "big"), lambda: {"estimate": np.zeros(4000)})
     assert big["estimate"].size == 4000
-    assert cache.get(("ip line offset", "big")) is None and not cache._entries
+    assert cache.get(("ip line offset", "big")) is None
+    assert [key[1] for key in cache._entries] == ["d", "a", "b"] and cache.held_bytes == 24000
     assert digest(np.zeros(2), 1.0) != digest(np.zeros(2, dtype=np.float32), 1.0)
     assert digest(np.zeros(2), 1.0) != digest(np.zeros((2, 1)), 1.0)
 

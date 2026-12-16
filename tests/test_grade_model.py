@@ -974,7 +974,95 @@ def test_a_cache_holds_no_more_than_its_bound():
         assert cache._entries == {} and fold.models
     assert fold.product("x", lambda: np.ones(3)).sum() == 3
     cache.fit(settings, evidence, terrain=_terrain, exclude_holes=("H1",), seed=3)
-    assert (cache.fitted, cache.reused, cache.dropped) == (4, 0, 4)
+    assert (cache.fitted, cache.reused, cache.dropped, cache.declined) == (4, 0, 0, 4)
+    assert cache.held_bytes == cache.peak_bytes == 0
+
+
+def test_a_cache_counts_every_array_and_table_a_fit_and_its_later_products_retain():
+    """A table was counted by its column pointers and the bound was checked only after a fit
+    or product was kept (REP-05); what is kept now never takes the cache past its bound."""
+
+    from mining_pipeline.core.datasets.shared_results import retained_bytes
+    from mining_pipeline.core.drilling.grade_cache import GradeFitCache
+
+    evidence, settings = _evidence(), _settings(QUICK)
+    alone = GradeFitCache()
+    alone.fit(settings, evidence, terrain=_terrain, seed=3)
+    (entry,) = alone._entries.values()
+    fit_bytes = retained_bytes((entry.models, entry.summary))
+    assert alone.held_bytes == entry.size == fit_bytes
+    hole_names = sum(len(m.hole) * 8 for m in entry.models.values())
+    assert fit_bytes > hole_names + sum(m.xyz.nbytes for m in entry.models.values())
+
+    cache = GradeFitCache(limit_bytes=fit_bytes + 1000)
+    fit = cache.fit(settings, evidence, terrain=_terrain, seed=3)
+    table = pd.DataFrame({"hole": ["H1" * 40] * 4})
+    fit.product("table", lambda: table)
+    assert cache.held_bytes == fit_bytes + table.memory_usage(deep=True).sum() <= cache.limit_bytes
+    # A later product that would take the fit past the bound is handed over but not kept, and
+    # the fit stays.
+    made = []
+    big = fit.product("big", lambda: made.append(1) or np.zeros(200))
+    assert big.size == 200 and fit.product("big", lambda: made.append(1) or np.zeros(200)).size
+    assert made == [1, 1] and cache.declined == 2 and len(cache._entries) == 1
+    # Another fit pushes this one out, its products with it.
+    cache.fit(settings, evidence, terrain=_terrain, exclude_holes=("H2",), seed=3)
+    assert cache.dropped == 1 and cache.held_bytes <= cache.peak_bytes <= cache.limit_bytes
+
+
+def test_a_caller_held_after_its_miss_takes_the_fit_and_product_another_made_meanwhile(
+    monkeypatch,
+):
+    """Held between its miss and its claim, a caller fitted again what the other had just kept,
+    and made a kept product again (the review of 31c3a68f, REP-03)."""
+
+    from mining_pipeline.core.drilling import grade_cache
+    from tests.helpers.shared_results import paused_on_entry
+
+    fitted = []
+    original = grade_cache.fit_composites
+
+    def counted(*args, **kwargs):
+        fitted.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(grade_cache, "fit_composites", counted)
+    cache = grade_cache.GradeFitCache()
+    evidence, settings = _evidence(), _settings(QUICK)
+    one, two = paused_on_entry(lambda: cache.fit(settings, evidence, terrain=_terrain, seed=3))
+    assert len(fitted) == 1 and (cache.fitted, cache.reused) == (1, 1) and one.key == two.key
+    assert np.array_equal(one.models["Ag"].scores, two.models["Ag"].scores)
+    made = []
+    left, right = paused_on_entry(lambda: one.product("grid", lambda: made.append(1) or np.ones(3)))
+    assert made == [1] and np.array_equal(left, right)
+
+
+def test_no_caller_can_make_a_kept_fit_writable_again():
+    """Setting an owning array of a handed model writable again and moving it by 30 m moved the
+    next caller's composites (the review of 31c3a68f, REP-04)."""
+
+    from mining_pipeline.core.drilling.grade_cache import GradeFitCache
+
+    cache = GradeFitCache()
+    evidence, settings = _evidence(), _settings(QUICK)
+    first = cache.fit(settings, evidence, terrain=_terrain, seed=3)
+    model = first.models["Ag"]
+    expected = model.xyz.copy()
+    arrays = [model.xyz, model.scores, model.error_variance, model.transform.values]
+    arrays += [array for draw in model.draws for array in (draw.latent, draw.structure)]
+    for array in arrays:
+        owner = array
+        while isinstance(owner, np.ndarray):
+            with pytest.raises(ValueError, match="WRITEABLE"):
+                owner.setflags(write=True)
+            owner = owner.base
+        assert isinstance(owner, bytes)
+    model.hole[0] = "moved"
+
+    again = cache.fit(settings, evidence, terrain=_terrain, seed=3)
+
+    assert np.array_equal(again.models["Ag"].xyz, expected)
+    assert again.models["Ag"].hole[0] != "moved"
 
 
 def test_a_kept_fit_cannot_be_changed_by_one_caller_for_the_next():
