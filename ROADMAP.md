@@ -25,10 +25,11 @@ All eight groups are merged into local main.
 
 The owner's decisions of 15 December 2026 on what the groups left open ("on 2, 3 and 4 go with your recommendations, on 5 yes to all"), each with its reason, are in `C:\MINING_PIPELINE_WORK\design\audit_13cc647d_resolution\DECISIONS_20261215.md`:
 - Applied: the BT-1 release recorded, the flight declarations scoped, the unmapped satellite variants dropped, the mine-economics status corrected.
-- In progress: the approved methods switched on as defaults (the external review's evidence settings as the four-state comparison measured them, the rock-chip tails, the pXRF weight, the exact thickness and nearness, the satellite pixel support and lineage, the stable annuity); "Bayes factor" renamed "weighted support ratio against barren ground"; run-qualified hole and trench identifiers.
-- In progress, off by default: STAT-01, STAT-02, GEO-07, NUM-03, MAG-03, GEO-04, STR-01, STR-11, SAT-02, SAT-15, SAT-16, DRL-03, DRL-04, DRL-08, CHEM-13.
+- Merged on 16 December 2026 (main 31c3a68f): the approved methods switched on as defaults (the external review's evidence settings as the four-state comparison measured them, the rock-chip tails, the pXRF weight, the exact thickness and nearness, the satellite pixel support and lineage, the stable annuity); "Bayes factor" renamed "weighted support ratio against barren ground"; run-qualified hole and trench identifiers.
+- Merged, off by default until the owner decides: STAT-01, STAT-02, GEO-07, NUM-03, STR-01, STR-11, SAT-02, SAT-15, SAT-16, DRL-03, DRL-04, DRL-08; MAG-03 and GEO-04 merged as records; CHEM-13 switched on. Kept off by the owner's decision: CHEM-08, SAT-05, MAG-05, RAD-03.
+- Corrected on the way: blocks of isolated points stopped the magnetic and radiometric line steps since GEO-08 (0db00dff).
 
-Then the full suite, and the code is pushed and published to GitHub and GitLab (the owner's word of 14 December 2026).
+The full suite passed on the combined branch (8,215 tests on the workstation; its five pixel-reading view tests fail only in the workstation's background session and pass on the laptop), and the code is pushed and published to GitHub and GitLab (the owner's word of 14 December 2026).
 
 ### 2. BT-1's field release made unambiguous
 
@@ -36,7 +37,7 @@ Then the full suite, and the code is pushed and published to GitHub and GitLab (
 
 - The release check refuses to record or publish a set whose products come from different designs: merged.
 - BT-1's products of 14 December 2026 recorded and the 3 December view marked historical (the owner, 15 December): the register holds one design and passes the check.
-- Run-qualified hole and trench identifiers (`<drill run id>/<name>`), the owner's choice of 15 December: being built.
+- Run-qualified hole and trench identifiers (`<drill run id>/<name>`), the owner's choice of 15 December: merged (f88fb8c7); the products carry them from the coordinated rebuild.
 
 ### 3. Recording and publishing the rebuilds of 14 December 2026
 
@@ -46,7 +47,7 @@ These rebuilds carry the source-map geology colours and Nudengiin Khar's final g
 
 ### 4. One coordinated rebuild per licence
 
-*Next, after the defaults and renames merge and the code is published.* The owner's "yes to all" of 15 December 2026.
+*Next: the defaults and renames are merged (16 December 2026).* The owner's "yes to all" of 15 December 2026.
 
 Every product the audit's corrections and the approved defaults reach, as new sealed runs: deposit hypotheses and maps, the drill calculations (BT-1 and the six of Nudengiin Khar), mineral systems, zonation, every package (each gains its "Terms used" page), the licence projects and the three views; Nergui Undur's database and deposit check, reading the UT-LN2 refit (`urtiin-gol-ip-ut-ln2-ipfix-20261216-r1`, done on the workstation 16 December: all nine ensemble members settle under the corrected trade-off search, so none is dropped); the Zuun geology evaluations on the workstation. No inversion is refitted. Then the views' Chrome check, the deliverables recorded and the site published. Economics is off for now (the owner's decision of 15 December 2026): the processing standard lays the drill calculations' economics off (30c8e1b7), the three graphs run no deposit value, hole value or area ranking and their packages, views and licence projects read none, and the delivered valuations and ranking are kept as historical. Turning it back on restores the graphs and deliverables from `C:\MINING_PIPELINE_WORK\config_backups_20261215\economics_off\` and the standard's default.
 
