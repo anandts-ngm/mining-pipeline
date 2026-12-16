@@ -74,7 +74,12 @@ def path_in_cells(
     between the depths ``span``, inside the cubes ``cell_m`` on a side centred at ``centres``:
     each cube's entry and exit by the slab method, the stretches of all of them joined
     (``drillholes.merged_spans``), so a path grazing a cell counts the metres it runs in it,
-    not a whole sample (audit DRL-01)."""
+    not a whole sample (audit DRL-01).
+
+    A cube holds the points from its lower faces up to, not on, its upper ones, as
+    :func:`in_cells` and the 3-D view's hole sketch (``SceneCellBodies.crossings``) place a
+    point, so a path along a face lies in the cube above it alone and one along a body's upper
+    face in none of its cubes (``tests/fixtures/cell_crossings.json``, which both sides read)."""
 
     from mining_pipeline.core.drilling.drillholes import merged_spans
 
@@ -86,7 +91,7 @@ def path_in_cells(
         a = (low - origin) / step
         b = (high - origin) / step
     flat = step == 0
-    inside = (origin >= low) & (origin <= high)
+    inside = (origin >= low) & (origin < high)
     enter = np.where(flat, np.where(inside, -np.inf, np.inf), np.minimum(a, b)).max(axis=1)
     leave = np.where(flat, np.where(inside, np.inf, -np.inf), np.maximum(a, b)).min(axis=1)
     enter, leave = np.maximum(enter, start), np.minimum(leave, stop)

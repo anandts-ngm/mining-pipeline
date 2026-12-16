@@ -1,0 +1,63 @@
+{
+  "basis": "One boundary convention for where a straight path runs through a body's cells, shared by the drill checks' exact crossings (core/drilling/crossings.py path_in_cells, in_cells) and the 3-D view's hole sketch (products/viewer/scene_cell_bodies.ts crossings, scene_sketch.ts stretches): a cell holds the points from its lower faces up to, not on, its upper ones, so a path along a face lies in the cell above that face alone; a path ending inside a body counts to its end; stretches through touching cells join, and the total and the longest stretch are told apart (audit DRL-01 and VIEW-04, reviewed 16 December 2026). Each case: the lattice's lower corner and cell, the held cells (i, j, k), the path's start, unit direction and length, and the stretches it runs inside, in metres from its start.",
+  "origin": [0.0, 0.0, 0.0],
+  "cell": 1.0,
+  "cases": [
+    {
+      "name": "along a cell's upper face, in no cell",
+      "held": [[0, 0, 0]],
+      "start": [-1.0, 1.0, 0.5],
+      "along": [1.0, 0.0, 0.0],
+      "length": 5.0,
+      "stretches": []
+    },
+    {
+      "name": "along a cell's lower face, in that cell",
+      "held": [[0, 0, 0]],
+      "start": [-1.0, 0.0, 0.5],
+      "along": [1.0, 0.0, 0.0],
+      "length": 5.0,
+      "stretches": [[1.0, 2.0]]
+    },
+    {
+      "name": "along the face between two held cells, in the upper one once",
+      "held": [[0, 0, 0], [0, 1, 0]],
+      "start": [-1.0, 1.0, 0.5],
+      "along": [1.0, 0.0, 0.0],
+      "length": 5.0,
+      "stretches": [[1.0, 2.0]]
+    },
+    {
+      "name": "two cells apart: a total of 2 m, the longest 1 m",
+      "held": [[0, 0, 0], [2, 0, 0]],
+      "start": [-1.0, 0.5, 0.5],
+      "along": [1.0, 0.0, 0.0],
+      "length": 10.0,
+      "stretches": [[1.0, 2.0], [3.0, 4.0]]
+    },
+    {
+      "name": "touching cells, one stretch",
+      "held": [[0, 0, 0], [1, 0, 0]],
+      "start": [-1.0, 0.5, 0.5],
+      "along": [1.0, 0.0, 0.0],
+      "length": 10.0,
+      "stretches": [[1.0, 3.0]]
+    },
+    {
+      "name": "a hole ending inside a body counts to its end",
+      "held": [[0, 0, 0], [1, 0, 0], [2, 0, 0]],
+      "start": [-1.0, 0.5, 0.5],
+      "along": [1.0, 0.0, 0.0],
+      "length": 2.5,
+      "stretches": [[1.0, 2.5]]
+    },
+    {
+      "name": "down a vertical hole through a cell's lower face",
+      "held": [[0, 0, 0], [0, 0, 1]],
+      "start": [0.5, 0.5, 3.0],
+      "along": [0.0, 0.0, -1.0],
+      "length": 2.5,
+      "stretches": [[1.0, 2.5]]
+    }
+  ]
+}
