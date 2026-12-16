@@ -81,11 +81,45 @@ def runs(project, monkeypatch) -> Runs:
     return Runs(work, work / "config" / "areas" / "buduunkhad.json", monkeypatch, {})
 
 
-def _register(path: Path, *runs: Path) -> Path:
+def _register(path: Path, *runs: Path, none_delivered: str | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     entries = [{"run_id": run.name, "what": "test", "run": run.as_posix()} for run in runs]
-    path.write_text(json.dumps({"licence": "Test", "deliverables": entries}), encoding="utf-8")
+    document: dict[str, object] = {"licence": "Test", "deliverables": entries}
+    if none_delivered is not None:
+        document["none_delivered"] = none_delivered
+    path.write_text(json.dumps(document), encoding="utf-8")
     return path
+
+
+def _licences(configuration: Path, *slugs: str) -> None:
+    """Declare licences as a configuration does: one licence-level area configuration each, the
+    list pruning requires a deliverables register for."""
+
+    for slug in slugs:
+        path = configuration / "areas" / f"{slug}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        project = {
+            "name": slug,
+            "project_code": "T",
+            "license_code": "T",
+            "data_prefix_code": "T",
+            "slug": slug,
+        }
+        path.write_text(json.dumps({"project": project}), encoding="utf-8")
+
+
+def _unlistable(monkeypatch: pytest.MonkeyPatch, *folders: Path) -> None:
+    """Make listing ``folders`` fail as a folder without read access does."""
+
+    listed = os.scandir
+    denied = {paths.comparison_key(str(folder)) for folder in folders}
+
+    def scandir(path=".", *args):
+        if paths.comparison_key(os.fspath(path)) in denied:
+            raise PermissionError(13, "Access is denied", os.fspath(path))
+        return listed(path, *args)
+
+    monkeypatch.setattr(os, "scandir", scandir)
 
 
 def _build(runs: Runs) -> dict[str, Path]:
@@ -108,6 +142,7 @@ def _build(runs: Runs) -> dict[str, Path]:
     )
     (specs / "keep.r9.chain.json").write_text(json.dumps({"inputs": {"x": str(made["old"])}}))
     made["register"] = _register(specs / "deliverables" / "test_licence.json", made["named"])
+    _licences(specs, "test_licence")
     root_a = runs.roots["a"]
     (root_a / "not-a-run").mkdir()
     (root_a / "not-a-run" / "note.txt").write_text("left alone")
@@ -133,9 +168,17 @@ def _build(runs: Runs) -> dict[str, Path]:
     return made
 
 
-def _plan(runs: Runs):
+def _plan(runs: Runs, readers: tuple[Path, ...] | None = None):
+    """Prune work roots a and b; every work root of the test is a reader root, as the configured
+    work root is when the command runs."""
+
     roots = [runs.root("a"), runs.root("b")]
-    return plan_prune(roots, keep=["pkg-r2"], specifications=[runs.work / "specs"])
+    return plan_prune(
+        roots,
+        keep=["pkg-r2"],
+        specifications=[runs.work / "specs"],
+        readers=(runs.work / "roots",) if readers is None else readers,
+    )
 
 
 def _decisions(plan) -> dict[str, tuple[str, list[str]]]:
@@ -159,8 +202,7 @@ def test_a_plan_keeps_what_is_wanted_and_all_it_reads(runs):
     assert decisions["named-r1"][0] == "keep"
     assert f"named by {runs.work / 'specs' / 'keep.json'}" in decisions["named-r1"][1]
     assert decisions["guarded-r1"][0] == "keep"
-    assert "outside-r1" in decisions["guarded-r1"][1][0]
-    assert "left a consumer note" in decisions["guarded-r1"][1][0]
+    assert decisions["guarded-r1"][1] == [f"still read by outside-r1 ({runs.roots['c']})"]
     assert decisions["running-r1"][0] == "keep"
     assert decisions["running-r1"][1][0].startswith("running: run running-r1")
     # A chain's record of what one run read is no current specification.
@@ -280,6 +322,244 @@ def test_without_any_deliverables_register_nothing_is_deleted(runs):
     assert spy.calls == []
 
 
+def _refuses(plan, runs: Runs) -> Spy:
+    """Check that ``plan`` cannot delete: it lists blockers and deleting removes nothing."""
+
+    spy = Spy()
+    assert plan.blockers and plan.as_dict()["deletable"] is False
+    with pytest.raises(PruneRefused, match="nothing is deleted"):
+        execute_prune(plan, runs.work / "p.log", remove=spy)
+    assert spy.calls == []
+    return spy
+
+
+@pytest.mark.parametrize("decoded", ["null", "[]", '"deliverables"', "0", "true"])
+def test_a_register_that_is_no_object_refuses_beside_a_valid_register(runs, decoded):
+    """The review's case (REP-08, 16 December 2026): a register reading as JSON null, beside
+    another licence's valid register, let the run it had protected reach the remover; a null was
+    taken for a read that had already blocked, and the register still counted as read."""
+
+    made = _build(runs)
+    specs = runs.work / "specs"
+    _register(made["register"], made["named"], made["old"])
+    _licences(specs, "other_licence")
+    _register(specs / "deliverables" / "other_licence.json", made["dep"])
+    assert _decisions(_plan(runs))["old-r1"][0] == "keep"
+    made["register"].write_text(decoded, encoding="utf-8")
+
+    plan = _plan(runs)
+
+    assert any("test_licence.json" in reason for reason in plan.blockers)
+    _refuses(plan, runs)
+    assert made["old"].exists()
+
+
+def _corrupt_records(run: Path) -> None:
+    """Make every record of ``run`` that names what it read unreadable as JSON."""
+
+    for path in [run / "run_manifest.json", *(run / "phases").glob("*/scientific/Operation_*")]:
+        path.write_text('{"error"', encoding="utf-8")
+
+
+@pytest.mark.parametrize("damaged", ["manifest", "every record"])
+def test_a_kept_reader_whose_records_cannot_be_read_refuses_every_deletion(runs, damaged):
+    """The review's second case (REP-08): a registered reader whose manifest could not be read
+    was taken for a run that reads nothing, so the run it read by path went on the list."""
+
+    made = _build(runs)
+    read = made["old"] / "phases" / "02" / "literal.csv"
+    reader = runs.run("c", "reader-r1", by_path=read)
+    for note in (made["old"] / "consumers").glob("*.json"):
+        note.unlink()
+    _register(made["register"], made["named"], reader)
+    assert _decisions(_plan(runs))["old-r1"][0] == "keep"
+    if damaged == "manifest":
+        (reader / "run_manifest.json").write_text('{"error"', encoding="utf-8")
+    else:
+        _corrupt_records(reader)
+
+    plan = _plan(runs)
+
+    assert any("reader-r1" in reason and "cannot be traced" in reason for reason in plan.blockers)
+    _refuses(plan, runs)
+    assert made["old"].exists()
+
+
+def test_a_licence_whose_register_was_left_out_refuses_every_deletion(runs):
+    """The review's third case (REP-08): a licence with no run graph whose register is missing,
+    while another licence's register is valid, passed. Each licence the configuration declares
+    must have its register read, so a register left out of the scan is found missing."""
+
+    made = _build(runs)
+    specs = runs.work / "specs"
+    _licences(specs, "standalone")
+    standalone = _register(specs / "deliverables" / "standalone.json", made["old"])
+    assert _decisions(_plan(runs))["old-r1"][0] == "keep"
+    moved = runs.work / "elsewhere" / "standalone.json"
+    moved.parent.mkdir()
+    standalone.rename(moved)
+
+    plan = _plan(runs)
+
+    assert any(
+        "licence standalone" in reason and "deliverables register" in reason
+        for reason in plan.blockers
+    )
+    _refuses(plan, runs)
+    assert made["old"].exists()
+
+
+def test_a_configuration_that_declares_no_licence_refuses_every_deletion(runs):
+    made = _build(runs)
+    (runs.work / "specs" / "areas" / "test_licence.json").unlink()
+
+    plan = _plan(runs)
+
+    assert any("no licence" in reason for reason in plan.blockers)
+    _refuses(plan, runs)
+    assert _all_runs_remain(made)
+
+
+def test_an_empty_register_is_kept_apart_from_missing_protection(runs):
+    """A licence that has delivered nothing records an empty register and says why; an empty
+    list without the reason reads as a register emptied by mistake and blocks."""
+
+    _build(runs)
+    specs = runs.work / "specs"
+    _licences(specs, "quiet")
+    empty = specs / "deliverables" / "quiet.json"
+    empty.write_text(json.dumps({"licence": "Quiet", "deliverables": []}), encoding="utf-8")
+
+    unexplained = _plan(runs)
+
+    assert any(
+        "quiet.json" in reason and "none_delivered" in reason for reason in unexplained.blockers
+    )
+    _refuses(unexplained, runs)
+
+    _register(empty, none_delivered="nothing handed over yet")
+    explained = _plan(runs)
+    assert explained.blockers == []
+    assert _decisions(explained)["old-r1"][0] == "delete"
+
+
+@pytest.mark.parametrize(
+    "graph",
+    [
+        pytest.param("null", id="null"),
+        pytest.param('{"format": "mining-pipeline/run-graph-1", "steps": 3}', id="malformed"),
+        pytest.param("of-an-undeclared-licence", id="undeclared-licence"),
+    ],
+)
+def test_a_missing_malformed_or_foreign_graph_refuses_every_deletion(runs, graph):
+    made = _build(runs)
+    path = runs.work / "specs" / "pipelines" / "test_licence.json"
+    path.parent.mkdir()
+    if graph == "of-an-undeclared-licence":
+        _register(runs.work / "specs" / "deliverables" / "ghost.json", made["named"])
+        step = {
+            "name": "terrain",
+            "config": str(runs.config),
+            "workflow": LITERAL_WORKFLOW,
+            "spec": str(runs.work / "spec-named-r1.json"),
+            "work_root": str(runs.root("b")),
+            "run_id_stem": "named",
+            "chain": "earlier",
+            "run": {"run_id": "named-r1", "runs_root": runs.roots["b"].as_posix()},
+        }
+        graph = json.dumps(
+            {
+                "format": "mining-pipeline/run-graph-1",
+                "licence": "ghost",
+                "folder": runs.work.as_posix(),
+                "prefix": "ghost",
+                "repository": REPO_ROOT.as_posix(),
+                "logs": (runs.work / "graph-logs").as_posix(),
+                "steps": [step],
+            }
+        )
+    path.write_text(graph, encoding="utf-8")
+
+    plan = _plan(runs)
+
+    assert any("test_licence.json" in reason or "ghost" in reason for reason in plan.blockers)
+    _refuses(plan, runs)
+    assert _all_runs_remain(made)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param(None, id="null"),
+        pytest.param({"steps": []}, id="steps-no-mapping"),
+        pytest.param({"steps": {"package": {"run_id": "old-r1"}}}, id="run-without-root"),
+        pytest.param({"steps": {"package": "old-r1"}}, id="step-no-mapping"),
+    ],
+)
+def test_an_incomplete_chain_state_refuses_every_deletion(runs, state):
+    """A finished chain's state that reads as null, or whose steps are not what a chain records,
+    released the runs the chain made; it now blocks, and the finished-chain rule is kept."""
+
+    made = _build(runs)
+    chain, path = _finished_chain(runs)
+    if state is not None:
+        state = {"chain_file": str(chain), "chain": "x", **state}
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+    plan = _plan(runs)
+
+    assert any("chain state" in reason for reason in plan.blockers)
+    _refuses(plan, runs)
+    assert made["old"].exists()
+
+
+def _unlistable_cases(runs: Runs, made: dict[str, Path]) -> dict[str, Path]:
+    """A registered reader in work root c that read old-r1 by path and left no note, and the
+    folders pruning must list to see it or the records protecting the runs."""
+
+    read = made["old"] / "phases" / "02" / "literal.csv"
+    reader = runs.run("c", "reader-r1", by_path=read)
+    for note in (made["old"] / "consumers").glob("*.json"):
+        note.unlink()
+    _register(made["register"], made["named"], reader)
+    _finished_chain(runs, "dep-r1")
+    return {
+        "reader-runs-root": runs.roots["c"],
+        "reader-phases": reader / "phases",
+        "consumer-notes": made["guarded"] / "consumers",
+        "configuration-folder": runs.work / "specs" / "deliverables",
+        "chain-logs": runs.root("a") / "chains" / "logs",
+        "work-root-folder": runs.roots["a"].parent,
+    }
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "reader-runs-root",
+        "reader-phases",
+        "consumer-notes",
+        "configuration-folder",
+        "chain-logs",
+        "work-root-folder",
+    ],
+)
+def test_a_folder_that_cannot_be_listed_refuses_every_deletion(runs, monkeypatch, folder):
+    """A folder pruning could not list was taken for an empty one, so a reader, a consumer note,
+    a register or a chain state in it protected nothing."""
+
+    made = _build(runs)
+    folders = _unlistable_cases(runs, made)
+    assert _plan(runs).blockers == []
+    _unlistable(monkeypatch, folders[folder])
+
+    plan = _plan(runs)
+
+    assert any("cannot be listed" in reason for reason in plan.blockers), plan.blockers
+    _refuses(plan, runs)
+    assert _all_runs_remain(made)
+
+
 def test_a_stale_register_or_graph_refuses_every_deletion(runs):
     made = _build(runs)
     gone = runs.roots["a"] / "gone-r1"
@@ -386,13 +666,123 @@ def test_a_run_read_by_path_from_another_work_root_leaves_a_note_that_keeps_it(r
     notes = list((made["old"] / "consumers").glob("*.json"))
     assert len(notes) == 1
     assert json.loads(notes[0].read_text(encoding="utf-8"))["run_id"] == "reader-r1"
+    unreadable = made["old"] / "consumers" / "unreadable.json"
+    unreadable.write_text("{", encoding="utf-8")
 
-    plan = _plan(runs)
+    # Only the roots pruned are given: the note alone leads to the reader's runs root, which is
+    # then read for readers, and blocks since it lies outside the roots and the reader roots.
+    plan = _plan(runs, readers=())
 
     decisions = _decisions(plan)
     assert decisions["old-r1"][0] == "keep"
-    assert "left a consumer note" in decisions["old-r1"][1][0]
-    assert str(reader.resolve().as_posix()) in decisions["old-r1"][1][0]
+    assert decisions["old-r1"][1][0] == f"still read by reader-r1 ({runs.roots['c']})"
+    assert runs.roots["c"] in plan.known_roots
+    assert any(
+        str(runs.roots["c"]) in reason and "outside the roots" in reason for reason in plan.blockers
+    )
+    # A note that cannot be read stands for a consumer that may still bind the run. It is named by
+    # its own path, inside the run it protects, which was once taken for the run itself and so
+    # protected nothing.
+    paths.remove_tree(reader)
+    spy = Spy()
+    plan = _plan(runs)
+    assert _decisions(plan)["old-r1"][0] == "keep"
+    (reason,) = _decisions(plan)["old-r1"][1]
+    assert "unreadable.json" in reason and "left a consumer note" in reason
+    execute_prune(plan, runs.work / "p.log", remove=spy)
+    assert made["old"] not in spy.calls
+
+
+def _legacy_reader(runs: Runs, made: dict[str, Path], run_id: str = "reader-r1") -> Path:
+    """A run in work root c that read a file of old-r1 by its path alone and, as runs made before
+    14 December 2026 did, left no note in it; nothing registers or names it."""
+
+    reader = runs.run("c", run_id, by_path=made["old"] / "phases" / "02" / "literal.csv")
+    for note in (made["old"] / "consumers").glob("*.json"):
+        note.unlink()
+    return reader
+
+
+def test_an_unregistered_legacy_reader_in_a_reader_root_keeps_what_it_read(runs):
+    """REP-09: a reader without a note, registered nowhere, outside the roots pruned, lost its
+    parent. Every runs root of the reader roots is read for readers, so its own records find it;
+    no sealed run is changed to find it."""
+
+    made = _build(runs)
+    reader = _legacy_reader(runs, made)
+    sealed = {path: path.read_bytes() for path in reader.rglob("*") if path.is_file()}
+
+    plan = _plan(runs)
+
+    assert plan.blockers == []
+    assert _decisions(plan)["old-r1"] == ("keep", [f"still read by reader-r1 ({runs.roots['c']})"])
+    assert str(runs.work / "roots") in plan.as_dict()["reader_roots"]
+    spy = Spy()
+    execute_prune(plan, runs.work / "p.log", remove=spy)
+    assert made["old"] not in spy.calls
+    assert {path: path.read_bytes() for path in reader.rglob("*") if path.is_file()} == sealed
+    assert not list((made["old"] / "consumers").glob("*.json"))
+
+
+def test_a_reader_outside_every_root_given_is_the_stated_limit(runs):
+    """What the reader roots do not hold, and nothing names, is not seen: the limit the command
+    lifts by reading the configured work root (``MINING_PIPELINE_WORK_ROOT``) as a reader root."""
+
+    made = _build(runs)
+    _legacy_reader(runs, made)
+    for note in (made["guarded"] / "consumers").glob("*.json"):
+        note.unlink()
+
+    plan = _plan(runs, readers=())
+
+    assert plan.blockers == []
+    assert runs.roots["c"] not in plan.known_roots
+    assert _decisions(plan)["old-r1"][0] == "delete"
+
+
+def test_a_reader_root_that_is_no_folder_refuses_every_deletion(runs):
+    made = _build(runs)
+
+    plan = _plan(runs, readers=(runs.work / "roots", runs.work / "nowhere"))
+
+    assert any("reader root" in reason and "nowhere" in reason for reason in plan.blockers)
+    _refuses(plan, runs)
+    assert _all_runs_remain(made)
+
+
+def test_a_legacy_reader_made_after_the_plan_refuses_every_deletion(runs):
+    """A reader leaving no note that appears after the plan is found when the plan is made
+    again, so nothing is deleted."""
+
+    made = _build(runs)
+    plan = _plan(runs)
+    assert "old-r1" in {run.run_id for run in plan.order}
+    _legacy_reader(runs, made, "late-r1")
+    spy = Spy()
+
+    with pytest.raises(PruneRefused, match="old-r1 is kept now") as refused:
+        execute_prune(plan, runs.work / "p.log", remove=spy)
+
+    assert "late-r1" in str(refused.value)
+    assert spy.calls == []
+    assert _all_runs_remain(made)
+
+
+def test_the_prune_command_reads_the_configured_work_root_for_readers(runs, monkeypatch):
+    made = _build(runs)
+    _legacy_reader(runs, made)
+    monkeypatch.chdir(runs.work)
+    monkeypatch.setenv("MINING_PIPELINE_WORK_ROOT", str(runs.work / "roots"))
+    arguments = ["runs", "prune", str(runs.root("a")), str(runs.root("b")), "--keep", "pkg-r2"]
+    arguments += ["--specs", str(runs.work / "specs")]
+
+    listed = CliRunner().invoke(app, arguments)
+
+    assert listed.exit_code == 0, listed.output
+    report = json.loads(listed.stdout)
+    assert report["reader_roots"] == [str(runs.work / "roots")]
+    old = next(item for item in report["runs"] if item["run_id"] == "old-r1")
+    assert old["decision"] == "keep" and "reader-r1" in old["reasons"][0]
 
 
 def test_a_registered_reader_in_another_work_root_keeps_what_it_read_by_path(runs):
@@ -611,10 +1001,15 @@ def test_roots_inside_a_run_and_unknown_runs_are_refused(runs):
 
 def test_the_prune_command_lists_by_default_and_deletes_on_request(runs, monkeypatch):
     made = _build(runs)
-    # The command always reads the current folder's config/; the test's own is the fixture's.
+    # The command always reads the current folder's config/; the test's own is the fixture's,
+    # whose licence must have its register too.
     monkeypatch.chdir(runs.work)
+    _register(
+        runs.work / "config" / "deliverables" / "buduunkhad.json",
+        none_delivered="the test project delivers nothing",
+    )
     arguments = ["runs", "prune", str(runs.root("a")), str(runs.root("b")), "--keep", "pkg-r2"]
-    arguments += ["--specs", str(runs.work / "specs")]
+    arguments += ["--specs", str(runs.work / "specs"), "--readers", str(runs.work / "roots")]
     runner = CliRunner()
 
     listed = runner.invoke(app, arguments)
@@ -729,8 +1124,13 @@ def test_a_reader_outside_the_roots_given_is_found_through_its_note(runs):
     report = plan_impact(["db-r1"], [runs.root("nu")], specifications=[runs.work / "specs"])
 
     readers = {item["run_id"] for item in report["readers"]}
-    assert {"bkh-pkg-r1", "nkh-pkg-r1"} <= readers
-    assert any("not under the roots given" in warning for warning in report["warnings"])
+    # The notes lead to the readers' runs roots, which are read for their readers in turn (the
+    # ranking among them); since they lie outside the roots given, the report says so.
+    assert {"bkh-pkg-r1", "nkh-pkg-r1", "ranking-r1"} <= readers
+    assert any(
+        str(runs.roots["bkh"]) in warning and "outside the roots" in warning
+        for warning in report["warnings"]
+    )
     assert made["ranking"].exists()
 
 

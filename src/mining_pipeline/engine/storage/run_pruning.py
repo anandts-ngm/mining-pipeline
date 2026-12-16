@@ -9,20 +9,34 @@ held by a running process. Every run a kept run read is kept in turn, followed
 through its manifest (the predecessors it recorded, the run folders its operation recorded and the
 files its input snapshot bound) and the ``Operation_*.json`` records of its sealed phases, to any
 depth and across work roots: a path inside a run folder of any work root leads to that run, and
-its runs root is then read too. A run is also kept while a run that will remain reads it (any run
-read, under the roots or not) or a consumer that is not to be deleted left a note in it
-(``run_manifest.record_consumer``).
+its runs root is then read too. A run is also kept while a run that will remain reads it or a
+consumer that is not to be deleted left a note in it (``run_manifest.record_consumer``).
+
+Who may read a run is found from every run the plan knows: those under the roots, those under the
+reader roots (the folders that may hold a run reading one under the roots, the configured work
+root among them), and those of every runs root a record, a run's records or a consumer note
+reaches. A run made before readers left notes, which read a file of another run by its path alone,
+is found only this way, by its own records, so the reader roots must hold every runs root the
+plan comes to know: a runs root outside the roots and the reader roots shows that a reader could
+lie where the plan does not look, and blocks.
 
 Pruning fails closed. The files it reads to decide what to keep, its protection records, must
-each be readable, valid JSON and of a size a record can have; every deliverables register and run
-graph must be well formed and name only run folders that exist; at least one deliverables register
-must be read, and each licence a run graph is of must have its register among them; every chain
-state must be readable and name its chain file; and a running chain's chain file, and a finished
-chain's where it exists, must be readable. Otherwise the plan lists what blocks it and nothing
-may be deleted. A plan is bound to the SHA-256 of every record it read. Deleting first makes the
-plan again from the same request and refuses everything unless the records, the blockers and the
-runs to delete are unchanged; before each deletion it checks the records, the running chains and
-every known run's manifest and consumer notes again, and any change stops the deletions.
+each be readable, valid JSON, a JSON object and of a size a record can have; every deliverables
+register and run graph must be well formed and name only run folders that exist; each licence a
+licence-level area configuration declares (``areas/<licence>.json``) must have its register read
+and valid, which a register left out of the scan therefore fails, and a register listing no
+deliverables must say why (``none_delivered``), since an emptied register would otherwise read as
+a licence that delivered nothing; each run graph must be of a declared licence; every chain state
+must be readable, name its chain file and record each step's run with its runs root; and a running
+chain's chain file, and a finished chain's where it exists, must be readable. Every folder the
+plan lists (the roots, the reader roots, each runs root, each run's phases and consumer notes, the
+chain logs and the configurations scanned) must be listable, and every known run's manifest and
+operation records readable, since a run whose reads cannot be traced may be a reader that remains.
+Otherwise the plan lists what blocks it and nothing may be deleted. A plan is bound to the SHA-256
+of every record it read. Deleting first makes the plan again from the same request and refuses
+everything unless the records, the blockers and the runs to delete are unchanged; before each
+deletion it checks the records, the running chains, the folders it could list and every known
+run's manifest and consumer notes again, and any change stops the deletions.
 
 Runs are deleted readers first, each logged with its size, and removed without following links:
 a symbolic link or junction inside a run folder is removed itself, never entered
@@ -44,6 +58,7 @@ from typing import Any, cast
 
 from pydantic import ValidationError
 
+from mining_pipeline.config import ProjectMeta
 from mining_pipeline.core.datasets import paths
 from mining_pipeline.core.datasets.run_artifacts import RunOutputArtifact, has_symlink_component
 from mining_pipeline.core.datasets.run_records import RunStorageError
@@ -88,13 +103,28 @@ _OPERATION_RECORDS = (
 _LARGEST_RECORD = 64 * 1024**2
 #: Where a licence's deliverables register lies: ``<configuration>/deliverables/<licence>.json``.
 _REGISTERS = "deliverables"
+#: Where the licences are declared, one licence-level area configuration each (no ``extends``):
+#: ``<configuration>/areas/<licence>.json``. Each needs its register, graph or none.
+_AREAS = "areas"
 _REGISTER, _GRAPH, _SPECIFICATION = "deliverables register", "run graph", "specification"
+_AREA = "area configuration"
 _CHAIN, _CHAIN_STATE = "chain file", "chain state"
 _STATE_SUFFIX = ".state.json"
+#: What a register listing no deliverables says to show it is empty on purpose.
+NONE_DELIVERED = "none_delivered"
 
 
 class PruneRefused(ValueError):
     """Deleting was refused as a whole; nothing was removed."""
+
+
+class _Unread:
+    """A protection record that could not be had as a JSON object; why is among the blockers."""
+
+
+#: Kept apart from None, which is what a record holding JSON ``null`` decodes to: taking the one
+#: for the other let a register reading ``null`` pass unchecked (REP-08, 16 December 2026).
+_UNREAD = _Unread()
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -110,15 +140,37 @@ def _strings(value: object) -> Iterator[str]:
             pending.extend(item)
 
 
-def _read_json(path: Path) -> object | None:
+def _run_record(path: Path) -> tuple[dict[str, Any] | None, str]:
+    """The JSON object a run's record ``path`` holds and ""; or None and why it cannot be had.
+    A record that is absent is None and "", for the caller to judge."""
+
     try:
-        return parse_json(paths.accessible_path(path, resolve=False).read_bytes(), label=str(path))
-    except OSError, StrictJSONError:
-        return None
+        data = paths.accessible_path(path, resolve=False).read_bytes()
+    except FileNotFoundError, NotADirectoryError:
+        return None, ""
+    except OSError as exc:
+        return None, f"{path} cannot be read ({type(exc).__name__}: {exc})"
+    try:
+        value = parse_json(data, label=str(path))
+    except StrictJSONError as exc:
+        return None, f"{path} is no valid JSON: {exc}"
+    if not isinstance(value, dict):
+        return None, f"{path} is no JSON object"
+    return cast(dict[str, Any], value), ""
 
 
 def _key(path: Path | str) -> str:
     return cast(str, paths.comparison_key(os.path.abspath(path)))
+
+
+def _within(key: str, folders: Sequence[str]) -> bool:
+    return any(
+        key == folder or key.startswith(folder.rstrip(os.sep) + os.sep) for folder in folders
+    )
+
+
+def _json_name(name: str) -> str:
+    return "null" if name == "NoneType" else name
 
 
 @dataclass(frozen=True)
@@ -135,25 +187,32 @@ class ProtectionRecord:
 
 
 class _Records:
-    """The protection records one plan read, each read once, and what blocks deleting."""
+    """The protection records one plan read, each read once, and what blocks deleting.
+
+    ``unlisted`` collects each folder the plan could not list (``paths.folder_entries``); each
+    becomes a blocker, since what such a folder holds (a reader, a consumer note, a register, a
+    chain state) is unknown.
+    """
 
     def __init__(self) -> None:
         self.read: dict[str, ProtectionRecord] = {}
         self.blockers: list[str] = []
+        self.unlisted: list[str] = []
         self._documents: dict[str, object] = {}
 
     def block(self, reason: str) -> None:
         if reason not in self.blockers:
             self.blockers.append(reason)
 
-    def document(self, path: Path, kind: str) -> object | None:
-        """The JSON ``path`` holds, its bytes bound to the plan; None, blocking, if it cannot be
-        read, is too large or is no JSON."""
+    def document(self, path: Path, kind: str) -> object:
+        """The JSON object ``path`` holds, its bytes bound to the plan; ``_UNREAD``, blocking, if
+        it cannot be read, is too large, is no JSON or is JSON but no object (every protection
+        record is an object, so ``null``, a list or a number is a damaged one)."""
 
         path = Path(os.path.abspath(path))
         key = _key(path)
         if key in self.read:
-            return self._documents.get(key)
+            return self._documents.get(key, _UNREAD)
         data, problem = b"", ""
         try:
             access = paths.accessible_path(path, resolve=False)
@@ -162,7 +221,7 @@ class _Records:
                 problem = f"is {size} bytes, more than a {kind} can be ({_LARGEST_RECORD})"
             else:
                 data = access.read_bytes()
-        except FileNotFoundError:
+        except FileNotFoundError, NotADirectoryError:
             problem = "is missing"
         except OSError as exc:
             problem = f"cannot be read ({type(exc).__name__}: {exc})"
@@ -171,26 +230,35 @@ class _Records:
         )
         if problem:
             self.block(f"the {kind} {path} {problem}")
-            return None
+            return _UNREAD
         try:
             document = parse_json(data, label=str(path))
         except StrictJSONError as exc:
             self.block(f"the {kind} {path} is no valid JSON: {exc}")
-            return None
+            return _UNREAD
+        if not isinstance(document, dict):
+            name = _json_name(type(document).__name__)
+            self.block(f"the {kind} {path} is no JSON object: it holds {name}")
+            return _UNREAD
         self._documents[key] = document
         return document
 
     def present(self, path: Path, kind: str) -> bool:
         """Whether ``path`` exists, read as :meth:`document` reads it where it does. A missing file
         is bound to the plan as missing (no SHA-256) without blocking, so that its return after the
-        plan stops the deletions."""
+        plan stops the deletions; one whose presence cannot be told blocks."""
 
         path = Path(os.path.abspath(path))
         key = _key(path)
-        if key not in self.read and not paths.accessible_path(path, resolve=False).exists():
-            self.read[key] = ProtectionRecord(path, kind, "")
-            return False
-        return self.document(path, kind) is not None
+        if key not in self.read:
+            try:
+                os.stat(paths.windows_long_path(path, resolve=False))
+            except FileNotFoundError, NotADirectoryError:
+                self.read[key] = ProtectionRecord(path, kind, "")
+                return False
+            except OSError:
+                pass
+        return not isinstance(self.document(path, kind), _Unread)
 
     def name(self, path: Path, kind: str) -> None:
         key = _key(path)
@@ -201,12 +269,14 @@ class _Records:
 
 
 class _Runs:
-    """Every run known so far, by run folder and by run id, and the runs roots they lie in."""
+    """Every run known so far, by run folder and by run id, and the runs roots they lie in. A runs
+    root, or a folder in it, that cannot be read is said in ``unlisted``."""
 
-    def __init__(self) -> None:
+    def __init__(self, unlisted: list[str]) -> None:
         self.folders: dict[str, RunFolder] = {}
         self.by_id: dict[str, list[RunFolder]] = {}
         self.roots: dict[str, Path] = {}
+        self.unlisted = unlisted
         #: Every known runs root followed by a separator, to reject other paths quickly.
         self._prefixes: tuple[str, ...] = ()
         self._looked: set[str] = set()
@@ -217,7 +287,7 @@ class _Runs:
             return
         self.roots[key] = Path(os.path.abspath(root))
         self._prefixes = (*self._prefixes, key.rstrip(os.sep) + os.sep)
-        for run in runs_in(root):
+        for run in runs_in(root, self.unlisted):
             run_key = cast(str, paths.comparison_key(str(run.path)))
             self.folders[run_key] = run
             self.by_id.setdefault(run.run_id, []).append(run)
@@ -305,6 +375,7 @@ class PruneRequest:
     keep: tuple[str, ...]
     chains: tuple[Path, ...]
     specifications: tuple[Path, ...]
+    readers: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -315,6 +386,8 @@ class _State:
     running_chains: tuple[str, ...]
     #: Each known run folder: its manifest's size and time, and its consumer notes.
     runs: dict[str, tuple[int, int, tuple[str, ...]]]
+    #: The folders that could not be listed.
+    unlisted: tuple[str, ...] = ()
 
 
 @dataclass
@@ -346,6 +419,8 @@ class PrunePlan:
         return {
             "roots": [str(root) for root in self.roots],
             "runs_roots": [str(root) for root in self.runs_roots],
+            "reader_roots": [str(root) for root in self.request.readers],
+            "runs_roots_read": [str(root) for root in self.known_roots],
             "deletable": not self.blockers,
             "blockers": self.blockers,
             "specifications_scanned": len(self.scanned),
@@ -426,12 +501,16 @@ def _seal(run: RunFolder, manifest: object, warnings: list[str]) -> dict[str, ob
     return check.as_dict()
 
 
-def _reads(run: RunFolder, manifest: object, runs: _Runs, warnings: list[str]) -> set[RunFolder]:
-    """The runs ``run`` read, as its manifest and its operation records name them."""
+def _reads(
+    run: RunFolder, manifest: dict[str, Any] | None, runs: _Runs, warnings: list[str]
+) -> tuple[set[RunFolder], list[str]]:
+    """The runs ``run`` read, as its manifest and its operation records name them, and what of
+    those records could not be read (then what it read is not known whole)."""
 
     found: set[RunFolder] = set()
+    problems: list[str] = []
     named: list[tuple[Path, str]] = []
-    data = cast(dict[str, Any], manifest) if isinstance(manifest, dict) else {}
+    data = manifest or {}
     for binding in data.get("source_phases") or ():
         if isinstance(binding, dict) and isinstance(binding.get("source_run_id"), str):
             named.append((run.runs_root, binding["source_run_id"]))
@@ -444,10 +523,16 @@ def _reads(run: RunFolder, manifest: object, runs: _Runs, warnings: list[str]) -
             warnings.append(f"{run.path} read run {run_id} of {runs_root}, which no longer exists")
         else:
             found.add(bound)
-    documents = [manifest]
-    phases = paths.accessible_path(run.path / "phases", resolve=False)
-    for name in _OPERATION_RECORDS:
-        documents.extend(_read_json(path) for path in sorted(phases.glob(f"*/scientific/{name}")))
+    documents: list[object] = [data]
+    for phase in paths.folder_entries(run.path / "phases", problems):
+        if not phase.is_dir(follow_symlinks=False) or phase.is_junction():
+            continue
+        for name in _OPERATION_RECORDS:
+            record, problem = _run_record(run.path / "phases" / phase.name / "scientific" / name)
+            if problem:
+                problems.append(problem)
+            elif record is not None:
+                documents.append(record)
     texts = [text for document in documents for text in _strings(document)]
     for text in texts:
         runs.learn(text, folders=False)
@@ -457,40 +542,59 @@ def _reads(run: RunFolder, manifest: object, runs: _Runs, warnings: list[str]) -
             found.add(hit)
         found.update(runs.by_id.get(text, ()))
     found.discard(run)
-    return found
+    return found, problems
 
 
-def _specification_files(sources: Sequence[Path], runs_roots: Sequence[Path]) -> list[Path]:
+def _specification_files(
+    sources: Sequence[Path], runs_roots: Sequence[Path], problems: list[str]
+) -> list[Path]:
+    """Every JSON file of ``sources`` (files, and folders walked whole without entering a link)
+    outside the runs roots, but no chain's record of what a run read. A source that is missing
+    or cannot be walked is said in ``problems``."""
+
     inside = [cast(str, paths.comparison_key(str(root))) for root in runs_roots]
     files: list[Path] = []
     for source in sources:
-        candidates = [source] if source.is_file() else sorted(source.rglob("*.json"))
+        source = Path(os.path.abspath(source))
+        try:
+            status = os.stat(paths.windows_long_path(source, resolve=False))
+        except FileNotFoundError, NotADirectoryError:
+            problems.append(f"the {_SPECIFICATION} source {source} is missing")
+            continue
+        except OSError as exc:
+            problems.append(f"the {_SPECIFICATION} source {source} cannot be read ({exc})")
+            continue
+        if stat.S_ISDIR(status.st_mode):
+            candidates = sorted(
+                path
+                for path, entry in paths.tree_entries(source, problems)
+                if stat.S_ISREG(entry.st_mode) and path.suffix.casefold() == ".json"
+            )
+        else:
+            candidates = [source]
         for path in candidates:
-            key = cast(str, paths.comparison_key(str(path.absolute())))
+            key = cast(str, paths.comparison_key(str(path)))
             if path.name.endswith(CHAIN_SPEC_SUFFIX) or any(
                 key.startswith(root + os.sep) for root in inside
             ):
                 continue
-            files.append(path.absolute())
+            files.append(path)
     return list(dict.fromkeys(files))
 
 
 def _chain_sources(chain: Chain) -> list[Path]:
-    """The configurations, invocations and native specifications of the chain's steps."""
+    """The configurations, invocations and native specifications of the chain's steps; one that
+    is missing is listed all the same, so that scanning it blocks."""
 
     code = locate_code(chain)
     found: list[Path] = []
     for step in chain.steps:
-        for value in (step.config, step.spec):
-            path = paths.beside(value, code)
-            if path.is_file():
-                found.append(path)
-        invocation = _read_json(paths.beside(step.spec, code))
-        native = invocation.get("source_spec") if isinstance(invocation, dict) else None
+        spec = paths.beside(step.spec, code)
+        found.extend([paths.beside(step.config, code), spec])
+        invocation, _problem = _run_record(spec)
+        native = invocation.get("source_spec") if invocation is not None else None
         if isinstance(native, str):
-            path = paths.beside(native, paths.beside(step.spec, code).parent)
-            if path.is_file():
-                found.append(path)
+            found.append(paths.beside(native, spec.parent))
     return found
 
 
@@ -522,18 +626,29 @@ def _chain_seeds(chain: Chain, runs_roots: Sequence[Path]) -> Iterator[tuple[Run
                     break
 
 
-def _check_register(path: Path, document: object, records: _Records) -> None:
-    """Block unless the register lists deliverables, each naming a run folder of its run id."""
+def _check_register(path: Path, document: dict[str, Any], records: _Records) -> bool:
+    """Whether the register is valid: it lists deliverables, each naming a run folder of its run
+    id, or lists none and says why. Each fault blocks."""
 
-    entries = document.get("deliverables") if isinstance(document, dict) else None
+    entries = document.get("deliverables")
     if not isinstance(entries, list):
         records.block(f"the {_REGISTER} {path} lists no deliverables")
-        return
+        return False
+    reason = document.get(NONE_DELIVERED)
+    if not entries and not (isinstance(reason, str) and reason.strip()):
+        records.block(
+            f"the {_REGISTER} {path} lists no deliverables and does not say why: a licence that "
+            f'has delivered nothing says so with "{NONE_DELIVERED}": "<why>", so that a register '
+            "emptied by mistake is not taken for one"
+        )
+        return False
+    valid = True
     for entry in entries:
         data = cast(dict[str, Any], entry) if isinstance(entry, dict) else {}
         run_id, folder = data.get("run_id"), data.get("run")
         if not isinstance(run_id, str) or not isinstance(folder, str):
             records.block(f"the {_REGISTER} {path} has a deliverable without a run_id and a run")
+            valid = False
             continue
         run = paths.beside(folder, path.parent)
         if run.name != run_id or not is_run_folder(run):
@@ -541,6 +656,23 @@ def _check_register(path: Path, document: object, records: _Records) -> None:
                 f"the {_REGISTER} {path} names run {run_id} at {run}, which is no run folder of "
                 "that id: the register is stale"
             )
+            valid = False
+    return valid
+
+
+def _licence(path: Path, document: dict[str, Any], records: _Records) -> str | None:
+    """The licence a licence-level area configuration declares, as its register is named (its
+    storage slug, with underscores); None for a survey area's (``extends``) or a machine's local
+    overlay (``*.local.json``). A licence-level one naming no valid project blocks."""
+
+    if path.name.casefold().endswith(".local.json") or "extends" in document:
+        return None
+    try:
+        slug = ProjectMeta.model_validate(document.get("project")).storage_slug
+    except (ValidationError, ValueError) as exc:
+        records.block(f"the {_AREA} {path} names no licence: {exc}")
+        return None
+    return slug.replace("-", "_")
 
 
 def _check_graph(path: Path, document: object, records: _Records) -> RunGraph | None:
@@ -560,6 +692,62 @@ def _check_graph(path: Path, document: object, records: _Records) -> RunGraph | 
     return graph
 
 
+def _check_licences(
+    licences: dict[str, Path],
+    registers: dict[str, Path],
+    graphs: Sequence[tuple[Path, RunGraph]],
+    records: _Records,
+    warnings: list[str],
+) -> None:
+    """Block unless every licence the area configurations declare has its valid register, and
+    every run graph is of a declared licence that has one.
+
+    The licences come from the area configurations, not from the registers found, so that a
+    register missing from the scan (moved, deleted, or in a folder not read) is found missing even
+    where no run graph names its licence and other registers were read (REP-08).
+    """
+
+    if not licences:
+        records.block(
+            f"no licence configuration ({_AREAS}/<licence>.json, a licence's area configuration) "
+            "was read, so which deliverables registers must exist is unknown: run from the "
+            "repository folder, whose config/ is always read, or name the configuration with "
+            "--specs"
+        )
+    if not registers:
+        records.block(
+            "no deliverables register was read, so nothing shows which runs were delivered: run "
+            "from the repository folder, whose config/ is always read, or name the registers "
+            "with --specs"
+        )
+    for licence, area in sorted(licences.items()):
+        if licence not in registers:
+            records.block(
+                f"licence {licence} ({area}) has no valid deliverables register: "
+                f"{_REGISTERS}/{licence}.json was not read or is invalid; a licence that has "
+                f'delivered nothing records one with no deliverables and "{NONE_DELIVERED}": '
+                '"<why>"'
+            )
+    for licence, path in sorted(registers.items()):
+        if licence not in licences:
+            warnings.append(
+                f"the {_REGISTER} {path} is of a licence no area configuration declares; the runs "
+                "it names are kept all the same"
+            )
+    for path, graph in graphs:
+        licence = graph.licence.replace("-", "_")
+        if licence not in licences:
+            records.block(
+                f"the {_GRAPH} {path} is of licence {graph.licence}, which no area configuration "
+                f"({_AREAS}/{licence}.json) declares"
+            )
+        if licence not in registers:
+            records.block(
+                f"the {_GRAPH} {path} is of licence {graph.licence}, whose {_REGISTER} "
+                f"({_REGISTERS}/{licence}.json) was not read"
+            )
+
+
 def _running_chains(
     logs: Path, records: _Records, warnings: list[str]
 ) -> Iterator[tuple[Chain, Path, dict[str, Any]]]:
@@ -569,12 +757,7 @@ def _running_chains(
     graph names yet, so its state is a protection record: it blocks when it cannot be read.
     """
 
-    try:
-        locks = sorted(paths.accessible_path(logs, resolve=False).glob("*.lock"))
-    except OSError:
-        return
-    for access in locks:
-        lock = Path(logs) / access.name
+    for lock in _files_in(logs, ".lock", records.unlisted):
         record = read_process_lock(lock)
         if record is None:
             continue
@@ -583,21 +766,22 @@ def _running_chains(
             continue
         state_path = Path(logs) / f"{lock.stem}{_STATE_SUFFIX}"
         state = records.document(state_path, _CHAIN_STATE)
-        if state is None:
+        if isinstance(state, _Unread):
             continue
-        chain_file = state.get("chain_file") if isinstance(state, dict) else None
+        state = cast(dict[str, Any], state)
+        chain_file = state.get("chain_file")
         if not isinstance(chain_file, str):
             records.block(f"the {_CHAIN_STATE} {state_path} of a running chain names no chain file")
             continue
         document = records.document(Path(chain_file), _CHAIN)
-        if document is None:
+        if isinstance(document, _Unread):
             continue
         try:
             chain = Chain(Path(chain_file).absolute(), ChainFile.model_validate(document))
         except ValidationError as exc:
             records.block(f"the {_CHAIN} {chain_file} is malformed: {exc.errors()[0]['msg']}")
             continue
-        yield chain, state_path, cast(dict[str, Any], state)
+        yield chain, state_path, state
 
 
 def _finished_chains(
@@ -612,18 +796,13 @@ def _finished_chains(
     blocks when it cannot be read; the chain file is one too, bound as missing where it is gone.
     """
 
-    try:
-        states = sorted(paths.accessible_path(logs, resolve=False).glob(f"*{_STATE_SUFFIX}"))
-    except OSError:
-        return
-    for access in states:
-        state_path = Path(logs) / access.name
+    for state_path in _files_in(logs, _STATE_SUFFIX, records.unlisted):
         if _key(state_path) in running:
             continue
         state = records.document(state_path, _CHAIN_STATE)
-        if state is None:
+        if isinstance(state, _Unread):
             continue
-        data = cast(dict[str, Any], state) if isinstance(state, dict) else {}
+        data = cast(dict[str, Any], state)
         chain_file = data.get("chain_file")
         if not isinstance(chain_file, str):
             records.block(f"the {_CHAIN_STATE} {state_path} names no chain file")
@@ -636,25 +815,61 @@ def _finished_chains(
             continue
         name = data.get("chain")
         if not isinstance(name, str):
-            name = access.name.removesuffix(_STATE_SUFFIX)
+            name = state_path.name.removesuffix(_STATE_SUFFIX)
         yield name, state_path, data
 
 
+def _files_in(folder: Path, suffix: str, unlisted: list[str]) -> list[Path]:
+    """The files in ``folder`` whose names end in ``suffix``; a folder that cannot be listed is
+    said in ``unlisted``."""
+
+    return [
+        Path(folder) / entry.name
+        for entry in paths.folder_entries(Path(folder), unlisted)
+        if entry.name.casefold().endswith(suffix) and not entry.is_dir(follow_symlinks=False)
+    ]
+
+
 def _made_runs(
-    state: dict[str, Any], state_path: Path, known: _Runs, why: str, warnings: list[str]
+    state: dict[str, Any],
+    state_path: Path,
+    known: _Runs,
+    why: str,
+    warnings: list[str],
+    records: _Records,
 ) -> Iterator[tuple[RunFolder, str]]:
     """Each run a chain's state says its steps made, with the reason ``made by step <name> <why>``;
-    a run that is gone is a warning."""
+    a run that is gone is a warning. A state that does not record its steps as a chain records
+    them (each step's run id with its runs root, or neither for a step not yet run) is incomplete
+    and blocks, since the runs it made are then unknown."""
 
-    for name, step in (state.get("steps") or {}).items():
-        data = cast(dict[str, Any], step) if isinstance(step, dict) else {}
-        if not isinstance(data.get("run_id"), str) or not data.get("runs_root"):
+    steps = state.get("steps")
+    if not isinstance(steps, dict):
+        records.block(
+            f"the {_CHAIN_STATE} {state_path} is incomplete: its steps are no mapping of each "
+            "step to its run"
+        )
+        return
+    for name, step in cast(dict[str, Any], steps).items():
+        if not isinstance(step, dict):
+            records.block(
+                f"the {_CHAIN_STATE} {state_path} is incomplete: step {name} is no record"
+            )
             continue
-        made = known.run(Path(str(data["runs_root"])), data["run_id"])
+        run_id, runs_root = step.get("run_id"), step.get("runs_root")
+        if run_id is None and runs_root is None:
+            continue
+        if not (isinstance(run_id, str) and run_id and isinstance(runs_root, str) and runs_root):
+            records.block(
+                f"the {_CHAIN_STATE} {state_path} is incomplete: step {name} records run "
+                f"{run_id!r} in runs root {runs_root!r}, not a run with its runs root"
+            )
+            continue
+        made = known.run(Path(runs_root), run_id)
         if made is not None:
             yield made, f"made by step {name} {why}"
         else:
-            warnings.append(f"{state_path}: step {name}'s run {data['run_id']} is missing")
+            warnings.append(f"{state_path}: step {name}'s run {run_id} is missing")
 
 
 def _observe(
@@ -664,8 +879,8 @@ def _observe(
     chain_logs: Sequence[Path],
     known_roots: Sequence[Path],
 ) -> _State:
-    """The records' bytes, the specifications scanned, the running chains and each known run's
-    manifest and consumer notes, as they are now."""
+    """The records' bytes, the specifications scanned, the running chains, each known run's
+    manifest and consumer notes, and the folders that cannot be listed, as they are now."""
 
     def digest(path: Path) -> str:
         try:
@@ -675,27 +890,31 @@ def _observe(
         except OSError:
             return ""
 
-    scanned = _specification_files(
-        [source for source in specification_sources if source.exists()], runs_roots
-    )
+    unlisted: list[str] = []
+    scanned = _specification_files(specification_sources, runs_roots, unlisted)
     current = {_key(path): digest(path) for path in [*records, *scanned]}
     running = []
     for logs in chain_logs:
-        for access in sorted(paths.accessible_path(logs, resolve=False).glob("*.lock")):
-            lock = read_process_lock(Path(logs) / access.name)
+        for path in _files_in(logs, ".lock", unlisted):
+            lock = read_process_lock(path)
             if lock is not None and lock.running:
-                running.append(_key(Path(logs) / access.name))
+                running.append(_key(path))
     runs: dict[str, tuple[int, int, tuple[str, ...]]] = {}
     for root in known_roots:
-        for run in runs_in(root):
+        for run in runs_in(root, unlisted):
             try:
                 status = paths.accessible_path(run.path / MANIFEST_NAME, resolve=False).stat()
             except OSError:
                 continue
-            consumers = paths.accessible_path(run.layout.consumers_dir, resolve=False)
-            notes = tuple(sorted(item.name for item in consumers.glob("*.json")))
-            runs[_key(run.path)] = (status.st_size, status.st_mtime_ns, notes)
-    return _State(tuple(sorted(current.items())), tuple(sorted(running)), runs)
+            notes = tuple(_files_in(run.layout.consumers_dir, ".json", unlisted))
+            runs[_key(run.path)] = (
+                status.st_size,
+                status.st_mtime_ns,
+                tuple(p.name for p in notes),
+            )
+    return _State(
+        tuple(sorted(current.items())), tuple(sorted(running)), runs, tuple(sorted(unlisted))
+    )
 
 
 def plan_prune(
@@ -704,12 +923,15 @@ def plan_prune(
     keep: Sequence[str] = (),
     chains: Sequence[Chain] = (),
     specifications: Sequence[Path] = (),
+    readers: Sequence[Path] = (),
     measure: bool = True,
 ) -> PrunePlan:
     """What pruning ``roots`` keeps and deletes, why, and what blocks deleting. Nothing is changed.
 
-    ``measure`` sizes each run and compares its sealed files with its seal; the plan made again
-    just before deleting leaves that out.
+    ``readers`` are the folders, besides the roots, that may hold a run reading a run under the
+    roots; every runs root in them is read for readers, and any runs root the plan comes to know
+    outside the roots and these blocks. ``measure`` sizes each run and compares its sealed files
+    with its seal; the plan made again just before deleting leaves that out.
     """
 
     roots = [Path(os.path.abspath(root)) for root in roots]
@@ -723,68 +945,102 @@ def plan_prune(
         tuple(keep),
         tuple(chain.path for chain in chains),
         tuple(Path(os.path.abspath(path)) for path in specifications),
+        tuple(Path(os.path.abspath(path)) for path in readers),
     )
     warnings: list[str] = []
     records = _Records()
     found_roots: set[Path] = set()
     chain_logs: set[Path] = set()
     for root in roots:
-        for folder, runs_root in folders_under(root):
+        for folder, runs_root in folders_under(root, records.unlisted):
             if runs_root:
                 found_roots.add(folder)
             elif folder.name == "logs":
                 chain_logs.add(folder)
     runs_roots = sorted(found_roots)
-    known = _Runs()
+    known = _Runs(records.unlisted)
     for runs_root in runs_roots:
         known.add_root(runs_root)
-    inside = {run for runs_root in runs_roots for run in runs_in(runs_root)}
-    manifests = {run: _read_json(run.path / MANIFEST_NAME) for run in inside}
-    entries = {run: PrunedRun(run, _outcome(manifests[run])) for run in inside}
+    inside = {run for run in known.folders.values() if run.runs_root in found_roots}
+    for folder in request.readers:
+        if not os.path.isdir(paths.windows_long_path(folder, resolve=False)):
+            records.block(f"the reader root {folder} is no folder")
+            continue
+        for found, runs_root in folders_under(folder, records.unlisted):
+            if runs_root:
+                known.add_root(found)
+    # Why the records of a run could not be read whole: such a run's reads are not known, and it
+    # may be a reader that remains, so it blocks (REP-08).
+    untraced: dict[RunFolder, list[str]] = {}
+    manifests: dict[RunFolder, dict[str, Any] | None] = {}
+
+    def manifest_of(run: RunFolder) -> dict[str, Any] | None:
+        if run not in manifests:
+            manifests[run], problem = _run_record(run.path / MANIFEST_NAME)
+            if manifests[run] is None:
+                problem = problem or f"{run.path / MANIFEST_NAME} is missing"
+                untraced.setdefault(run, []).append(problem)
+        return manifests[run]
+
+    entries = {run: PrunedRun(run, _outcome(manifest_of(run))) for run in inside}
 
     seeds: list[tuple[RunFolder, str]] = []
     for token in keep:
         folder = known.at(str(Path(token).absolute()))
         matched = known.by_id.get(token) or ([folder] if folder is not None else [])
+        if not matched and records.unlisted:
+            # The run may lie in a folder that could not be listed; the listing problem is the
+            # cause, and it blocks below.
+            records.block(f"--keep {token}: no run of that id or folder was found")
+            continue
         if not matched:
             raise ValueError(f"--keep {token}: no run of that id or folder under the roots")
         seeds.extend((run, "named to keep") for run in matched)
 
-    documents: list[tuple[Path, object]] = []
+    documents: list[tuple[Path, dict[str, Any]]] = []
     graphs: list[tuple[Path, RunGraph]] = []
     scanned: list[Path] = []
+    #: Each licence a licence-level area configuration declares, and that configuration.
+    licences: dict[str, Path] = {}
+    #: Each valid deliverables register, by the licence its name gives.
+    registers: dict[str, Path] = {}
 
     def scan(sources: Sequence[Path]) -> None:
-        for path in _specification_files(sources, runs_roots):
+        unlisted: list[str] = []
+        for path in _specification_files(sources, runs_roots, unlisted):
             if path in scanned:
                 continue
             scanned.append(path)
-            kind = _REGISTER if path.parent.name == _REGISTERS else _SPECIFICATION
+            kind = {_REGISTERS: _REGISTER, _AREAS: _AREA}.get(path.parent.name, _SPECIFICATION)
             document = records.document(path, kind)
-            if document is None:
+            if isinstance(document, _Unread):
                 continue
+            document = cast(dict[str, Any], document)
             documents.append((path, document))
             if kind == _REGISTER:
-                _check_register(path, document, records)
-            elif isinstance(document, dict) and document.get("format") == GRAPH_FORMAT:
+                if _check_register(path, document, records):
+                    registers.setdefault(path.stem, path)
+            elif kind == _AREA:
+                if licence := _licence(path, document, records):
+                    licences.setdefault(licence, path)
+            elif document.get("format") == GRAPH_FORMAT:
                 records.name(path, _GRAPH)
                 graph = _check_graph(path, document, records)
                 if graph is not None:
                     graphs.append((path, graph))
                     chain_logs.add(Path(os.path.abspath(graph.logs)))
+        for problem in unlisted:
+            records.block(problem)
 
     def take_chain(chain: Chain) -> None:
         chain_logs.add(Path(os.path.abspath(chain.logs)))
         scan(_chain_sources(chain))
         seeds.extend(_chain_seeds(chain, runs_roots))
 
-    for source in request.specifications:
-        if not paths.accessible_path(source, resolve=False).exists():
-            records.block(f"the {_SPECIFICATION} source {source} is missing")
     for chain in chains:
         records.document(chain.path, _CHAIN)
         take_chain(chain)
-    scan([source for source in request.specifications if source.exists()])
+    scan(request.specifications)
     for logs in sorted(chain_logs):
         for recording in pending_recordings(logs):
             records.block(
@@ -796,23 +1052,11 @@ def plan_prune(
             running.add(_key(state_path))
             take_chain(chain)
             why = f"of chain {chain.name}, which is running"
-            seeds.extend(_made_runs(state, state_path, known, why, warnings))
+            seeds.extend(_made_runs(state, state_path, known, why, warnings, records))
         for name, state_path, state in _finished_chains(logs, records, running, warnings):
             why = f"of chain {name}, whose chain file {state['chain_file']} is present"
-            seeds.extend(_made_runs(state, state_path, known, why, warnings))
-    registers = {record.path.stem for record in records.of_kind(_REGISTER)}
-    if not registers:
-        records.block(
-            "no deliverables register was read, so nothing shows which runs were delivered: run "
-            "from the repository folder, whose config/ is always read, or name the registers "
-            "with --specs"
-        )
-    for path, graph in graphs:
-        if graph.licence not in registers:
-            records.block(
-                f"the {_GRAPH} {path} is of licence {graph.licence}, whose {_REGISTER} "
-                f"({_REGISTERS}/{graph.licence}.json) was not read"
-            )
+            seeds.extend(_made_runs(state, state_path, known, why, warnings, records))
+    _check_licences(licences, registers, graphs, records, warnings)
 
     texts = [(path, text) for path, document in documents for text in _strings(document)]
     for path, text in texts:
@@ -846,8 +1090,9 @@ def plan_prune(
 
     def reads_of(run: RunFolder) -> set[RunFolder]:
         if run not in reads:
-            manifest = manifests[run] if run in manifests else _read_json(run.path / MANIFEST_NAME)
-            reads[run] = _reads(run, manifest, known, warnings)
+            reads[run], problems = _reads(run, manifest_of(run), known, warnings)
+            if problems:
+                untraced.setdefault(run, []).extend(problems)
         return reads[run]
 
     def keep_run(run: RunFolder, reason: str) -> None:
@@ -866,6 +1111,15 @@ def plan_prune(
 
     for run, reason in seeds:
         keep_run(run, reason)
+    # A consumer note names a reader in another runs root; that runs root is read for readers
+    # like any other, so its other runs are seen too, and the scope check below covers it.
+    notes = {
+        run: noted_consumers(run.runs_root, run.run_id, records.unlisted) for run in sorted(inside)
+    }
+    for consumers in notes.values():
+        for consumer in consumers:
+            if paths.comparison_key(consumer) is not None:
+                known.learn(consumer, folders=True)
     # Every known run, under the roots or not, is a reader that may remain; reading them can
     # make more runs roots known, so this goes on until no run is left unread.
     while unread := [run for run in known.folders.values() if run not in reads]:
@@ -875,7 +1129,22 @@ def plan_prune(
     for reader, read_runs in reads.items():
         for read in read_runs:
             readers.setdefault(read, set()).add(reader)
-    notes = {run: noted_consumers(run.runs_root, run.run_id) for run in inside - set(kept)}
+    for run, problems in sorted(untraced.items()):
+        records.block(
+            f"what run {run.run_id} ({run.runs_root}) read cannot be traced, so a run it read "
+            f"could be deleted while it remains: {'; '.join(dict.fromkeys(problems))}"
+        )
+    scope = [_key(folder) for folder in (*roots, *request.readers)]
+    for runs_root in sorted(known.roots.values()):
+        if not _within(_key(runs_root), scope):
+            records.block(
+                f"the runs root {runs_root} is reached from the records but lies outside the "
+                "roots and the reader roots, so a run beside it that read a run under the roots "
+                "by its path alone, and left no note, would not be seen: give the work root "
+                "holding it as a reader root (--readers)"
+            )
+    for problem in records.unlisted:
+        records.block(problem)
     changed = True
     while changed:
         changed = False
@@ -891,7 +1160,7 @@ def plan_prune(
     if measure:
         for entry in entries.values():
             entry.size_bytes, entry.shared_bytes = _size(entry.run.path, warnings)
-            entry.seal = _seal(entry.run, manifests[entry.run], warnings)
+            entry.seal = _seal(entry.run, manifest_of(entry.run), warnings)
             if entry.keep and entry.seal is not None and not entry.seal["complete"]:
                 warnings.append(
                     f"kept run {entry.run.path} is incomplete against its seal (by presence and "
@@ -935,19 +1204,27 @@ def _protector(
     doomed: set[RunFolder],
     known: _Runs,
 ) -> str:
-    """Why ``run`` must stay although nothing kept reads it: a reader that remains."""
+    """Why ``run`` must stay although nothing kept reads it: a reader that remains, or a consumer
+    note naming one, or a note that cannot be read."""
 
     for reader in sorted(readers - doomed):
         return f"still read by {reader.run_id} ({reader.runs_root})"
     for consumer in notes:
-        noted = (
-            known.at(consumer)
-            if paths.comparison_key(consumer)
-            else known.run(run.runs_root, consumer)
-        )
-        if noted is None or noted not in doomed:
+        noted = _noted_run(run, consumer, known)
+        if noted is None or noted == run or noted not in doomed:
             return f"still bound by {consumer}, which left a consumer note"
     return ""
+
+
+def _noted_run(run: RunFolder, consumer: str, known: _Runs) -> RunFolder | None:
+    """The known run a consumer note in ``run`` names (``run_manifest.noted_consumers``): by run
+    id in its runs root, or by folder in another. A note that cannot be read is named by its own
+    path, inside ``run``, and so comes out as ``run`` itself, which callers take as a consumer
+    that may still bind it."""
+
+    if paths.comparison_key(consumer):
+        return known.at(consumer)
+    return known.run(run.runs_root, consumer)
 
 
 def _readers_first(
@@ -980,13 +1257,13 @@ def _refusal(run: RunFolder, plan: PrunePlan, remaining: set[RunFolder], known: 
     still = sorted(reader for reader in plan.readers[run] if reader in remaining)
     if still:
         return f"{still[0].run_id} still reads it and was not deleted"
-    for consumer in noted_consumers(run.runs_root, run.run_id):
-        noted = (
-            known.at(consumer)
-            if paths.comparison_key(consumer)
-            else known.run(run.runs_root, consumer)
-        )
-        if noted is None or noted in remaining:
+    unlisted: list[str] = []
+    consumers = noted_consumers(run.runs_root, run.run_id, unlisted)
+    if unlisted:
+        return f"its consumer notes cannot be read: {unlisted[0]}"
+    for consumer in consumers:
+        noted = _noted_run(run, consumer, known)
+        if noted is None or noted == run or noted in remaining:
             return f"{consumer} still binds it"
     return ""
 
@@ -1000,6 +1277,7 @@ def _replan(plan: PrunePlan) -> PrunePlan:
             keep=request.keep,
             chains=chains,
             specifications=request.specifications,
+            readers=request.readers,
             measure=False,
         )
     except (ValueError, OSError) as exc:
@@ -1035,6 +1313,8 @@ def _drift(baseline: _State, now: _State, deleted: set[str]) -> str:
         return f"the protection record {changed[0]} changed, appeared or went"
     if now.running_chains != baseline.running_chains:
         return "a chain started or stopped"
+    if now.unlisted != baseline.unlisted:
+        return "a folder the plan lists could no longer be listed, or could again"
     expected = {key: value for key, value in baseline.runs.items() if key not in deleted}
     differing = sorted(
         key for key in set(now.runs) | set(expected) if now.runs.get(key) != expected.get(key)
@@ -1068,7 +1348,8 @@ def execute_prune(
             + "; make the plan again"
         )
     baseline = fresh.state
-    known = _Runs()
+    # A folder that can no longer be listed shows in the state observed before each deletion.
+    known = _Runs([])
     for runs_root in fresh.known_roots:
         known.add_root(runs_root)
     record_paths = [record.path for record in fresh.records.values()]

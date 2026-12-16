@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_json
-from mining_pipeline.core.datasets.paths import comparison_key, logical_path
+from mining_pipeline.core.datasets.paths import comparison_key, folder_entries, logical_path
 from mining_pipeline.core.datasets.run_artifacts import (
     ArtifactSealError,
     RunOutputArtifact,
@@ -730,18 +730,28 @@ def run_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(consumers))
 
 
-def noted_consumers(runs_root: Path, run_id: str) -> tuple[str, ...]:
+def noted_consumers(
+    runs_root: Path, run_id: str, problems: list[str] | None = None
+) -> tuple[str, ...]:
     """The consumers that left a note in run ``run_id`` and may still bind it.
 
     Named as ``run_consumers`` names them; a note that cannot be read is named by its own path.
+    A notes folder that cannot be listed holds none, and where ``problems`` is given that is said
+    there, since a caller deciding what may be deleted cannot take it for a folder without notes.
     """
 
     root = Path(runs_root)
     if not root.is_dir():
         return ()
     resolved_root = root.resolve().as_posix()
+    folder = RunLayout(root, run_id).consumers_dir
+    try:
+        entries = folder_entries(folder, problems)
+    except OSError:
+        entries = []
     consumers = (
-        _noted_consumer(note, run_id, resolved_root)
-        for note in sorted(RunLayout(root, run_id).consumers_dir.glob("*.json"))
+        _noted_consumer(folder / entry.name, run_id, resolved_root)
+        for entry in entries
+        if entry.name.casefold().endswith(".json")
     )
     return tuple(dict.fromkeys(item for item in consumers if item is not None))

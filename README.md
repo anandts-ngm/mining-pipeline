@@ -60,8 +60,18 @@ commit has that commit in the chain's state file (`<chain>.state.json`). A run f
     run_manifest.json        inputs, code identity, settings, status
     phases/<phase>/scientific/   the products
     logs/                    what the run said while it ran
-    consumers/               a note from every run that binds this one or reads a file of it
+    consumers/               notes from later runs that read this one (see below)
 ```
+
+A run leaves a note in each run it binds as a run folder (since 4 November 2026) and in each
+run it reads a file of by path alone (since 14 December 2026). Older readers, and any made
+outside the pipeline's run lifecycle, left none, so the notes are not a complete list of who
+reads a run. `runs prune` and `runs impact` find readers from the readers' own manifests and
+operation records instead: they read every run under the roots given, the configured work root
+(`MINING_PIPELINE_WORK_ROOT`) and `--readers` for what it read. A reader in no folder they read
+that nothing names (a run on another machine, say) is not found; `runs prune` deletes nothing
+while the records reach a runs root outside those folders. To check who reads an older result,
+run `mining-pipeline runs impact <work root> --run <run id>` rather than reading its notes.
 
 **Chains.** A chain is a JSON list of runs to make one after another, each step naming the
 runs or earlier steps it reads. `mining-pipeline chain run` freezes the code at a commit into
@@ -127,6 +137,9 @@ Each command has `--help`.
 
 A licence's final deliverables (its licence project, 3-D view, packages and the study runs
 they draw on) are listed in `config/deliverables/<licence>.json`; `runs prune` keeps them.
+Every licence with an area configuration (`config/areas/<licence>.json`) needs that register,
+and a licence that has delivered nothing says so in it (`"deliverables": []` with
+`"none_delivered": "<why>"`); otherwise `runs prune` deletes nothing.
 
 ## The 3-D viewer
 

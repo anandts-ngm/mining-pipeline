@@ -117,19 +117,34 @@ def phases_read_by_path(
     return [(layout, frozenset(phases)) for layout, phases in found.values()]
 
 
-def _child_folders(folder: Path) -> list[Path]:
-    """The folders directly in ``folder``, without following links or junctions."""
+def _child_folders(folder: Path, problems: list[str] | None = None) -> list[Path]:
+    """The folders directly in ``folder``, without following links or junctions. A folder that
+    cannot be read has none; where ``problems`` is given that is said there
+    (``paths.folder_entries``)."""
 
     try:
-        with os.scandir(paths.windows_long_path(folder, resolve=False)) as entries:
-            names = sorted(
-                entry.name
-                for entry in entries
-                if entry.is_dir(follow_symlinks=False) and not entry.is_junction()
-            )
-    except FileNotFoundError, NotADirectoryError, PermissionError:
+        entries = paths.folder_entries(folder, problems)
+    except PermissionError:
         return []
-    return [folder / name for name in names]
+    return [
+        folder / entry.name
+        for entry in entries
+        if entry.is_dir(follow_symlinks=False) and not entry.is_junction()
+    ]
+
+
+def _undecided(folder: Path) -> str:
+    """Why it cannot be told whether ``folder`` is a run folder; "" when it can."""
+
+    access = paths.accessible_path(folder, resolve=False)
+    for name in (MANIFEST_NAME, "phases"):
+        try:
+            os.stat(access / name)
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        except OSError as exc:
+            return f"{folder / name} cannot be read ({type(exc).__name__}: {exc})"
+    return ""
 
 
 def is_runs_root(folder: Path) -> bool:
@@ -139,9 +154,9 @@ def is_runs_root(folder: Path) -> bool:
     return folder.name == "runs" and any(is_run_folder(child) for child in _child_folders(folder))
 
 
-def folders_under(root: Path) -> Iterator[tuple[Path, bool]]:
+def folders_under(root: Path, problems: list[str] | None = None) -> Iterator[tuple[Path, bool]]:
     """Each folder at or below ``root`` and whether it is a runs root; a runs root is not entered,
-    nor is any link."""
+    nor is any link. A folder that cannot be listed is said in ``problems`` where given."""
 
     pending = [Path(os.path.abspath(root))]
     while pending:
@@ -149,7 +164,7 @@ def folders_under(root: Path) -> Iterator[tuple[Path, bool]]:
         runs_root = is_runs_root(folder)
         yield folder, runs_root
         if not runs_root:
-            pending.extend(_child_folders(folder))
+            pending.extend(_child_folders(folder, problems))
 
 
 def find_runs_roots(root: Path) -> list[Path]:
@@ -158,11 +173,21 @@ def find_runs_roots(root: Path) -> list[Path]:
     return sorted(folder for folder, runs_root in folders_under(root) if runs_root)
 
 
-def runs_in(runs_root: Path) -> list[RunFolder]:
-    """The run folders of a runs root, by run id."""
+def runs_in(runs_root: Path, problems: list[str] | None = None) -> list[RunFolder]:
+    """The run folders of a runs root, by run id.
+
+    Where ``problems`` is given, a runs root that cannot be listed, and a folder in it whose
+    manifest or ``phases`` cannot be read (so that whether it is a run is unknown), are said there.
+    """
 
     root = Path(os.path.abspath(runs_root))
-    return [RunFolder(root, child.name) for child in _child_folders(root) if is_run_folder(child)]
+    found = []
+    for child in _child_folders(root, problems):
+        if is_run_folder(child):
+            found.append(RunFolder(root, child.name))
+        elif problems is not None and (reason := _undecided(child)):
+            problems.append(reason)
+    return found
 
 
 def other_folders(runs_root: Path) -> list[Path]:

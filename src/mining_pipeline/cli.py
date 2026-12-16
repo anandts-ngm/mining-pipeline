@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import webbrowser
@@ -14,7 +15,7 @@ import typer
 
 from mining_pipeline.cli_intake import intake_app
 from mining_pipeline.cli_pipeline import pipeline_app, update
-from mining_pipeline.config import CONFIG_ENV
+from mining_pipeline.config import CONFIG_ENV, PIPELINE_WORK_ROOT_ENV
 from mining_pipeline.core.datasets.run_artifacts import (
     has_symlink_component,
     require_regular_file_under,
@@ -336,6 +337,71 @@ app.add_typer(runs_app, name="runs")
 _ROOTS = typer.Argument(
     ..., exists=True, file_okay=False, help="Work roots, or runs roots, to look under."
 )
+_READERS = typer.Option(
+    None,
+    "--readers",
+    exists=True,
+    file_okay=False,
+    help="A folder that may hold runs reading the runs under the roots; every runs root in it is "
+    "read for readers; repeated. The configured work root (MINING_PIPELINE_WORK_ROOT) is always "
+    "one where it is set.",
+)
+
+
+def _dispositions(path: Path | None) -> dict[str, str] | None:
+    """The dispositions a file gives, a JSON object of texts; None where no file is given."""
+
+    from mining_pipeline.strict_json import load_json
+
+    if path is None:
+        return None
+    read = load_json(path, label="dispositions")
+    if not isinstance(read, dict) or not all(isinstance(v, str) for v in read.values()):
+        raise ValueError("dispositions must be a JSON object of texts")
+    return {str(key): str(value) for key, value in read.items()}
+
+
+def _release_qualifications(runs: list[Path], dispositions: Path | None, refusal: str) -> dict:
+    """What the runs a release puts on the site rest on (qualifications.use_qualifications). With
+    a dispositions file the release is refused while a limit has no disposition, a run's records
+    cannot be read or a disposition names no limit; without one the limits are only listed."""
+
+    from mining_pipeline.engine.storage.run_storage import RunLayout
+    from mining_pipeline.engine.workflows.qualifications import use_qualifications
+
+    given = _dispositions(dispositions)
+    layouts = [RunLayout(run.absolute().parent, run.name) for run in dict.fromkeys(runs)]
+    found = use_qualifications(layouts, given)
+    if given is not None:
+        problems = [
+            *(f"{key} has no disposition" for key in found["outstanding"]),
+            *(
+                f"{key} names no limit the release rests on"
+                for key in found["obsolete_dispositions"]
+            ),
+            *found["unread"],
+        ]
+        if problems:
+            raise ValueError(f"inherited qualifications, {refusal}: " + "; ".join(problems))
+    return found
+
+
+_RELEASE_DISPOSITIONS = typer.Option(
+    None,
+    "--dispositions",
+    exists=True,
+    dir_okay=False,
+    help="A JSON object of the owner's disposition of each limit the release rests on, keyed "
+    "<run id>/<phase id>; the release is then refused while one has none or one names none. "
+    "Without it the limits are listed in the report and refuse nothing.",
+)
+
+
+def _reader_roots(readers: list[Path] | None) -> list[Path]:
+    """The reader roots given, and the configured work root, where every licence's runs lie."""
+
+    configured = os.environ.get(PIPELINE_WORK_ROOT_ENV)
+    return [*(readers or ()), *([Path(configured).expanduser()] if configured else [])]
 
 
 @runs_app.command("prune")
@@ -365,12 +431,16 @@ def runs_prune(
     log: Path | None = typer.Option(
         None, "--log", dir_okay=False, help="The deletion log; beside the first root by default."
     ),
+    readers: list[Path] | None = _READERS,
 ) -> None:
     """List each run under the roots with its size, its seal's state and why it is kept or
     deleted; delete with --delete. Kept are the runs named, the latest of each chain step, those
     the configurations, registers and graphs name, those running, and every run any of them
-    read. Nothing is deleted while a record the plan reads is missing, unreadable, too large or
-    stale, or when anything it rests on changed after it was listed."""
+    read, and every run a run of the roots or the reader roots reads. Nothing is deleted while a
+    record the plan reads is missing, unreadable, too large or stale, a folder it lists cannot be
+    listed, a licence's register is missing, a run's records cannot be read, the records reach a
+    runs root outside the roots and the reader roots, or anything it rests on changed after it
+    was listed."""
 
     from mining_pipeline.engine.chain.chain_file import load_chain
     from mining_pipeline.engine.storage.run_pruning import execute_prune, plan_prune
@@ -383,6 +453,7 @@ def runs_prune(
             keep=keep or (),
             chains=[load_chain(path) for path in chains or ()],
             specifications=sources,
+            readers=_reader_roots(readers),
         )
         report: dict[str, object] = {"dry_run": not delete, **plan.as_dict()}
         if delete:
@@ -416,24 +487,25 @@ def runs_impact(
         help="A JSON object of each reader's disposition, keyed by run id or run folder; the "
         "command then fails while a reader has none.",
     ),
+    readers: list[Path] | None = _READERS,
 ) -> None:
     """List every run, in any work root under the roots or reached from them, that reads a
     changed run directly or through others, with the configurations, registers and graphs that
     name it. Read-only: nothing is run, refreshed or deleted."""
 
     from mining_pipeline.engine.storage.run_impact import plan_impact
-    from mining_pipeline.strict_json import load_json
 
     try:
-        given: dict[str, str] | None = None
-        if dispositions is not None:
-            read = load_json(dispositions, label="dispositions")
-            if not isinstance(read, dict) or not all(isinstance(v, str) for v in read.values()):
-                raise ValueError("dispositions must be a JSON object of texts")
-            given = {str(key): str(value) for key, value in read.items()}
+        given = _dispositions(dispositions)
         configuration = Path("config").absolute()
         sources = [*(specs or ()), *([configuration] if configuration.is_dir() else [])]
-        report = plan_impact(changed, roots, specifications=sources, dispositions=given)
+        report = plan_impact(
+            changed,
+            roots,
+            specifications=sources,
+            dispositions=given,
+            readers=_reader_roots(readers),
+        )
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
     _echo(report)
@@ -689,6 +761,7 @@ def site_publish(
         help="Publish a view made from other runs of a design step than the current set the "
         "deliverables hold, as a comparison; says why, and its release records it.",
     ),
+    dispositions: Path | None = _RELEASE_DISPOSITIONS,
 ) -> None:
     """Copy the run's 3-D view to its licence's path on the site, check it and show it.
 
@@ -699,7 +772,9 @@ def site_publish(
     no WebGL or draws nothing is refused (``--skip-check`` publishes without that). The
     licence's previous releases stay for rollback; the site's manifest and front page are
     written again. A run with no 3-D view whose page is marked for a shelf of its own (an area
-    ranking's) is published on that shelf, at /ranking/<name>/, checked for errors alone.
+    ranking's) is published on that shelf, at /ranking/<name>/, checked for errors alone. The
+    report lists the limits the run rests on, its own and those it inherits (`qualifications`);
+    with `--dispositions` a limit without the owner's disposition refuses the release.
     """
     from mining_pipeline.engine.chain.release_set import check_publication
     from mining_pipeline.engine.publication.web_site import publish, sealed_release
@@ -708,6 +783,7 @@ def site_publish(
         view, shelf = sealed_release(run, artifact)
         if historical is None:
             check_publication(run, refusal="so it is not published")
+        qualifications = _release_qualifications([run], dispositions, "so it is not published")
         target, server = _site(servers, site)
         checked = None if skip_check else _check(view, licence, shelf)
         report = publish(
@@ -721,6 +797,7 @@ def site_publish(
         )
         if checked is not None:
             report["check"] = checked
+        report["qualifications"] = qualifications
         _echo(report)
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
@@ -809,6 +886,7 @@ def site_documents(
         "--dry-run",
         help="Check the runs and the site, zip the projects and show the release; copy nothing.",
     ),
+    dispositions: Path | None = _RELEASE_DISPOSITIONS,
 ) -> None:
     """Copy a licence's documents to /documents/<licence>/ on the site, check them, show them.
 
@@ -817,7 +895,9 @@ def site_documents(
     offers none. The current set they list, beside every other register's, must stand on one run
     of each design step (release_set). The licence's 3-D view must be shown already; its view
     lists them under its Documents button. Earlier documents releases stay for rollback (site
-    rollback --documents).
+    rollback --documents). The report lists the limits the documents' runs rest on, their own and
+    those they inherit (`qualifications`); with `--dispositions` a limit without the owner's
+    disposition refuses the release.
     """
     from mining_pipeline.engine.chain.release_set import check_release, registered_products
     from mining_pipeline.engine.publication.site_documents import (
@@ -835,7 +915,13 @@ def site_documents(
         target, server = _site(servers, site)
         with tempfile.TemporaryDirectory(prefix="site-documents-") as workspace:
             documents = sealed_documents(listed, Path(workspace))
-            _echo(publish_documents(documents, target, server, Path(workspace), dry_run=dry_run))
+            qualifications = _release_qualifications(
+                [document.run for document in documents.documents],
+                dispositions,
+                "so its documents are not published",
+            )
+            report = publish_documents(documents, target, server, Path(workspace), dry_run=dry_run)
+            _echo({**report, "qualifications": qualifications})
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
 

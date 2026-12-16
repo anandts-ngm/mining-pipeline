@@ -125,19 +125,47 @@ def _is_folder(status: os.stat_result) -> bool:
     return stat.S_ISDIR(status.st_mode) or bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
 
 
-def tree_entries(root: Path) -> Iterator[tuple[Path, os.stat_result]]:
+def folder_entries(folder: Path, problems: list[str] | None = None) -> list[os.DirEntry[str]]:
+    """What ``folder`` directly holds, by name, read through the extended-length spelling;
+    nothing where it is missing or is no folder.
+
+    Any other error is raised, or, where ``problems`` is given, said there and nothing returned.
+    A caller that must see everything a folder holds, as pruning must, cannot take a folder it
+    could not read for an empty one; ``Path.glob`` makes exactly that mistake silently.
+    """
+
+    try:
+        with os.scandir(windows_long_path(folder, resolve=False)) as listing:
+            return sorted(listing, key=lambda entry: entry.name)
+    except FileNotFoundError, NotADirectoryError:
+        return []
+    except OSError as exc:
+        if problems is None:
+            raise
+        problems.append(f"{folder} cannot be listed ({type(exc).__name__}: {exc})")
+        return []
+
+
+def tree_entries(
+    root: Path, problems: list[str] | None = None
+) -> Iterator[tuple[Path, os.stat_result]]:
     """Every file, folder and link below ``root`` with its own status, never entering a link.
 
     A link (``is_link``) is given as itself and not entered, so nothing it points at is listed.
     Each folder comes before everything in it. Folders are read through the extended-length
-    spelling, and the paths are given as ``root`` spells them.
+    spelling, and the paths are given as ``root`` spells them. A folder that cannot be listed
+    raises, or, where ``problems`` is given, is said there and the walk goes on
+    (``folder_entries``).
     """
 
     pending = [Path(os.path.abspath(root))]
     while pending:
         folder = pending.pop()
-        with os.scandir(windows_long_path(folder, resolve=False)) as listing:
-            entries = sorted(listing, key=lambda entry: entry.name)
+        if problems is None:
+            with os.scandir(windows_long_path(folder, resolve=False)) as listing:
+                entries = sorted(listing, key=lambda entry: entry.name)
+        else:
+            entries = folder_entries(folder, problems)
         for entry in entries:
             path = folder / entry.name
             status = entry.stat(follow_symlinks=False)

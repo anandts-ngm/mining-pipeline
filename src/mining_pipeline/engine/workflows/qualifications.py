@@ -12,7 +12,10 @@ runs those read in turn, so it holds for runs recorded before it existed. It cha
 Whether a use of the results may go ahead with them is a decision rule, not a record, so it is
 asked for, not assumed: an invocation that gives ``inherited_dispositions`` (none does by
 default) has its QA/QC fail until every inherited qualification has a disposition and every
-disposition names one (:func:`disposition_item`).
+disposition names one (:func:`disposition_item`). At a release (a view or a licence's documents
+put on the site) :func:`use_qualifications` lists what the released runs rest on, each limit
+outstanding or disposed, and the dispositions that have become obsolete; the release refuses
+only where it is given dispositions to check.
 """
 
 from __future__ import annotations
@@ -32,7 +35,13 @@ from mining_pipeline.engine.storage.run_manifest import run_folder_records
 from mining_pipeline.engine.storage.run_storage import RunLayout
 from mining_pipeline.strict_json import StrictJSONError, parse_json
 
-__all__ = ["disposition_item", "domain_qualifications", "inherited_qualifications"]
+__all__ = [
+    "disposition_item",
+    "domain_qualifications",
+    "inherited_qualifications",
+    "run_qualifications",
+    "use_qualifications",
+]
 
 #: The domain notes one ancestor's entry shows; the rest are counted, and all of them are in the
 #: ancestor's own Operation_Facts.json.
@@ -155,14 +164,22 @@ def inherited_qualifications(
     return found
 
 
+def _disposition_keys(
+    items: Iterable[dict[str, Any]], dispositions: Mapping[str, str]
+) -> tuple[set[str], list[str], list[str]]:
+    """The ``<run id>/<phase id>`` keys of ``items``, those without a disposition, and the
+    dispositions that name none of them."""
+
+    named = {f"{item['run_id']}/{item['phase_id']}" for item in items}
+    return named, sorted(named - set(dispositions)), sorted(set(dispositions) - named)
+
+
 def disposition_item(inherited: list[dict[str, Any]], dispositions: Mapping[str, str]) -> QAQCItem:
     """The QA/QC item of an invocation that asks for a disposition of each inherited
     qualification, keyed ``<run id>/<phase id>``: it fails while one has none or a disposition
     names none."""
 
-    named = {f"{item['run_id']}/{item['phase_id']}" for item in inherited}
-    missing = sorted(named - set(dispositions))
-    stale = sorted(set(dispositions) - named)
+    named, missing, stale = _disposition_keys(inherited, dispositions)
     problems = [
         *(f"{key} has no disposition" for key in missing),
         *(f"{key} names no inherited qualification" for key in stale),
@@ -176,6 +193,85 @@ def disposition_item(inherited: list[dict[str, Any]], dispositions: Mapping[str,
         or "; ".join(f"{key}: {dispositions[key]}" for key in sorted(named))
         or "No inherited qualification.",
     )
+
+
+def run_qualifications(layout: RunLayout) -> dict[str, Any]:
+    """The limits a sealed run's results rest on, derived now from its manifest and those of the
+    runs it reads: each of its own sealed phases' (``via`` empty) and each it inherits, keyed and
+    shaped as :func:`inherited_qualifications` gives them. It holds for a run sealed before runs
+    recorded their inherited qualifications; ``recorded`` says whether this run's phases recorded
+    them as they ran."""
+
+    identity = {"run_id": layout.run_id, "runs_root": logical_path(layout.runs_root).as_posix()}
+    manifest = _manifest(layout)
+    if isinstance(manifest, str):
+        return {**identity, "recorded": False, "qualifications": [], "unread": manifest}
+    workflow = (manifest.get("workflow") or {}).get("id")
+    found: dict[tuple[str, str, str], dict[str, Any]] = {}
+    recorded = True
+    for phase in manifest.get("phases") or ():
+        if not isinstance(phase, dict) or phase.get("status") != "ok":
+            continue
+        facts = cast(dict, phase.get("facts") if isinstance(phase.get("facts"), dict) else {})
+        recorded = recorded and "inherited_qualifications" in facts
+        phase_id = str(phase.get("phase_id"))
+        own = _limits(layout, phase)
+        items = (
+            [{**identity, "phase_id": phase_id, "workflow": workflow, "via": [], **own}]
+            if own
+            else []
+        )
+        entries = [
+            InputSnapshotEntry.model_construct(**item)
+            for snapshot in manifest.get("input_snapshots") or ()
+            if isinstance(snapshot, dict) and snapshot.get("phase_id") == phase_id
+            for item in snapshot.get("entries") or ()
+            if isinstance(item, dict)
+        ]
+        bound = facts.get("sealed_run_inputs") or {}
+        items += inherited_qualifications(bound, entries, reader=layout)
+        for item in items:
+            key = (
+                str(item.get("runs_root")),
+                str(item.get("run_id")),
+                str(item.get("phase_id") or item.get("unread")),
+            )
+            if key not in found or len(item["via"]) < len(found[key]["via"]):
+                found[key] = item
+    return {**identity, "recorded": recorded, "qualifications": list(found.values())}
+
+
+def use_qualifications(
+    runs: Iterable[RunLayout], dispositions: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """What a use of ``runs`` (a release of the current deliverables, a view or documents put on
+    the site) rests on: each run's limits (:func:`run_qualifications`), each marked
+    ``outstanding`` while the owner's ``dispositions`` (keyed ``<run id>/<phase id>``, as an
+    invocation's ``inherited_dispositions``) give it none and ``disposed`` where they do, and the
+    dispositions that name no limit any of the runs still rests on (``obsolete``: written for a
+    run the use no longer reads). It decides nothing: whether a use may go ahead with an
+    outstanding limit is the owner's decision rule, not this record's (REP-10)."""
+
+    given = dict(dispositions or {})
+    listed = [run_qualifications(layout) for layout in runs]
+    every = [item for run in listed for item in run["qualifications"] if item.get("phase_id")]
+    _named, missing, stale = _disposition_keys(every, given)
+    for run in listed:
+        for item in run["qualifications"]:
+            key = f"{item['run_id']}/{item.get('phase_id')}"
+            item["disposition"] = given.get(key)
+            item["status"] = "disposed" if key in given else "outstanding"
+    return {
+        "runs": listed,
+        "outstanding": missing,
+        "unread": [
+            f"{item.get('run_id')}: {item['unread']}"
+            for run in listed
+            for item in [run, *run["qualifications"]]
+            if item.get("unread")
+        ],
+        "obsolete_dispositions": stale,
+    }
 
 
 def _parents(

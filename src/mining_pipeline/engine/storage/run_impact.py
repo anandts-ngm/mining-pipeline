@@ -38,13 +38,14 @@ def plan_impact(
     *,
     specifications: Sequence[Path] = (),
     dispositions: Mapping[str, str] | None = None,
+    readers: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Every run reading a run of ``changed`` (run ids or run folders), at any depth, under the
-    work ``roots`` or reached from them, with what names each and its disposition. With
-    ``dispositions`` (keyed by a reader's run id or run folder), the readers that have none and
-    the dispositions that name no reader are listed. Nothing is changed."""
+    work ``roots``, the reader roots ``readers`` or reached from them, with what names each and
+    its disposition. With ``dispositions`` (keyed by a reader's run id or run folder), the readers
+    that have none and the dispositions that name no reader are listed. Nothing is changed."""
 
-    plan = plan_prune(roots, specifications=specifications, measure=False)
+    plan = plan_prune(roots, specifications=specifications, readers=readers, measure=False)
     known = list(plan.readers)
     starts: list[RunFolder] = []
     for token in changed:
@@ -76,7 +77,7 @@ def plan_impact(
                 return text
         return None
 
-    readers = [
+    listed = [
         {
             "run_id": run.run_id,
             "run": run.path.as_posix(),
@@ -95,14 +96,14 @@ def plan_impact(
             }
             for run in starts
         ],
-        "readers": readers,
+        "readers": listed,
         "runs_roots_read": [root.as_posix() for root in plan.known_roots],
         "records_scanned": len(plan.scanned),
         "warnings": [*unscanned, *plan.blockers, *plan.warnings],
     }
     if dispositions is not None:
         report["without_disposition"] = [
-            item["run"] for item in readers if item["disposition"] is None
+            item["run"] for item in listed if item["disposition"] is None
         ]
         report["dispositions_naming_no_reader"] = sorted(
             key for key in given if not any(_names(key, run) for run in reached)
