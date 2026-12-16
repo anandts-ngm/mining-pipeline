@@ -5,21 +5,15 @@ from __future__ import annotations
 import numpy as np
 
 
-def reciprocal_diagnostics(frame):
-    """Attach symmetric reciprocal errors, keeping current/potential polarity consistent.
+def electrode_keys(frame) -> tuple[list[tuple], list[int], int]:
+    """Each reading's electrodes as a key that its reciprocal reverses, its polarity, and the
+    count of readings with a remote electrode of unknown position.
 
-    Coordinates use mapped positions when present and line-scoped chainages otherwise.
-    Repeated direct readings use their median for comparison but remain separate observations.
+    A key is ``(scope, source, receiver)``, each pair sorted, so the reciprocal of a reading
+    keyed ``(scope, s, r)`` is keyed ``(scope, r, s)``, and ``sign`` times its transfer
+    resistance is the same quantity whichever way round its pairs were recorded. A remote
+    electrode is keyed as :func:`reciprocal_diagnostics` describes."""
 
-    A reciprocal swaps the same four electrodes, so a remote electrode is keyed by where it
-    stands. One placed at a declared position (``geometry.place_remote_electrodes``) is keyed
-    by that position where the frame holds it, and else as its line's declared B or N, which
-    pairs with nothing across the swap since the frame cannot say whether the two stand
-    together. One of unknown position is taken at infinity, as the forward model takes it, but
-    only within its own line: another line's remote is another electrode.
-    """
-    result = frame.copy()
-    grouped = {}
     keys, signs = [], []
     at_infinity = 0
     infinity = float("inf")
@@ -55,6 +49,26 @@ def reciprocal_diagnostics(frame):
         keys.append(key)
         signs.append(sign)
         at_infinity += unknown
+    return keys, signs, at_infinity
+
+
+def reciprocal_diagnostics(frame):
+    """Attach symmetric reciprocal errors, keeping current/potential polarity consistent.
+
+    Coordinates use mapped positions when present and line-scoped chainages otherwise.
+    Repeated direct readings use their median for comparison but remain separate observations.
+
+    A reciprocal swaps the same four electrodes, so a remote electrode is keyed by where it
+    stands. One placed at a declared position (``geometry.place_remote_electrodes``) is keyed
+    by that position where the frame holds it, and else as its line's declared B or N, which
+    pairs with nothing across the swap since the frame cannot say whether the two stand
+    together. One of unknown position is taken at infinity, as the forward model takes it, but
+    only within its own line: another line's remote is another electrode.
+    """
+    result = frame.copy()
+    keys, signs, at_infinity = electrode_keys(frame)
+    grouped = {}
+    for row, key, sign in zip(frame.to_dict("records"), keys, signs, strict=True):
         if np.isfinite(row["r_ohm"]) and row.get("use_dc", True):
             grouped.setdefault(key, []).append(sign * row["r_ohm"])
     error = np.full(len(result), np.nan)

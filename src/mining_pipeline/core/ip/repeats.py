@@ -179,8 +179,10 @@ def repetition(frame, settings) -> dict[str, dict[str, Any]]:
     objective normalised misfit as fitted, every reading one observation, beside the same
     misfit with each quadripole one observation, its readings sharing one vote.
 
-    A diagnostic of a fit already made, not a fit: the status reads every reading, and whether
-    a repeat holds new information or shares its errors is not known from the readings."""
+    A diagnostic of a fit already made, not a fit: the status reads every reading. How much
+    information a repeat adds is estimated from the frame's own repeats and reciprocals
+    (:func:`error_components`, under its stated model); no weighting of the fit follows from it.
+    """
 
     keys = quadripoles(frame)
     lines = frame["line_id"].astype(str).tolist() if "line_id" in frame else [""] * len(frame)
@@ -202,6 +204,7 @@ def repetition(frame, settings) -> dict[str, dict[str, Any]]:
         as_fitted = float(np.sqrt(terms.mean())) if terms.size else None
         one_vote = float(np.sqrt((terms * votes).sum() / votes.sum())) if terms.size else None
         record[fit] = {
+            "error_components": error_components(frame, fit),
             "readings": int(fitted.sum()),
             "quadripoles": int(counts.size),
             "readings_in_repeated_quadripoles": int(counts[counts > 1].sum()),
@@ -213,3 +216,104 @@ def repetition(frame, settings) -> dict[str, dict[str, Any]]:
             ),
         }
     return record
+
+
+#: The value each fit's readings are compared by, and whether as a share of its magnitude: the
+#: transfer resistance times its polarity (``reciprocity.electrode_keys``), the chargeability
+#: in mV/V, which the polarity does not change.
+_COMPARED = {"dc": ("r_ohm", True), "ip": ("m_mv_v", False)}
+
+
+def error_components(frame, fit: str) -> dict[str, Any]:
+    """How much of a reading's error its repeats share, from the readings' own repeats and
+    their reciprocals, and so how many independent observations a fit's readings hold.
+
+    A reading's error is taken as a part its quadripole's repeats share (contacts, geometry,
+    the setting-up, ``shared_sigma``) and a part each reading has alone (``repeat_sigma``). The
+    repeats of one quadripole (exact copies of a reading left out, since a copy is the same
+    measurement stored twice) differ by the second part only, so their pooled scatter about
+    their mean measures it. A reciprocal, the same four electrodes with source and receiver
+    swapped, reads the same transfer resistance under other contacts and timing, so its
+    quadripole's shared error is its own: the variance of the difference between the means of
+    a quadripole and its reciprocal is ``2 shared^2 + repeat^2 (1/n_1 + 1/n_2)``, which gives
+    the shared part. With ``rho`` the shared part's share of a reading's variance, ``n``
+    readings of one quadripole hold ``n / (1 + (n - 1) rho)`` independent observations
+    (``effective_observations``): ``n`` for independent repeats, one for a shared error.
+
+    A diagnostic: the fit counts every reading, and the model (a shared error the reciprocal
+    does not share, the same for every quadripole of the fit) is an assumption the readings do
+    not test."""
+
+    from .reciprocity import electrode_keys
+
+    column, relative = _COMPARED[fit]
+    record: dict[str, Any] = {"compared": column, "relative": relative}
+    if column not in frame or not len(frame):
+        return {**record, "status": "NOT_ASSESSED", "reason": f"no {column} in the readings"}
+    keys, signs, _ = electrode_keys(frame)
+    values = frame[column].to_numpy(float) * (np.asarray(signs, float) if relative else 1.0)
+    use = frame.get(f"use_{fit}")
+    usable = np.isfinite(values) & (
+        np.ones(len(frame), bool) if use is None else np.asarray(use, bool)
+    )
+    measured = [name for name in _MEASURED if name in frame]
+    stored = frame[measured].to_numpy(float) if measured else values[:, None]
+    groups: dict[tuple, list[int]] = {}
+    copies = 0
+    for row in np.flatnonzero(usable):
+        members = groups.setdefault(keys[row], [])
+        if any(np.array_equal(stored[row], stored[other], equal_nan=True) for other in members):
+            copies += 1
+            continue
+        members.append(int(row))
+
+    def scaled(members):
+        group = values[members]
+        scale = float(np.mean(np.abs(group))) if relative else 1.0
+        return group / scale if scale > 0 else None
+
+    squares, freedom = 0.0, 0
+    for members in groups.values():
+        group = scaled(members) if len(members) > 1 else None
+        if group is not None:
+            squares += float(np.sum((group - group.mean()) ** 2))
+            freedom += len(group) - 1
+    repeat = squares / freedom if freedom else None
+    differences, repeat_parts = [], []
+    for key, members in groups.items():
+        partner = (key[0], key[2], key[1])
+        if key[1] == key[2] or partner not in groups or not key < partner:
+            continue
+        first, second = values[members].mean(), values[groups[partner]].mean()
+        scale = (abs(first) + abs(second)) / 2.0 if relative else 1.0
+        if scale <= 0:
+            continue
+        differences.append((first - second) / scale)
+        repeat_parts.append(1.0 / len(members) + 1.0 / len(groups[partner]))
+    counts = np.array([len(members) for members in groups.values()], dtype=float)
+    record.update(
+        readings=int(usable.sum()),
+        copies_of_readings=copies,
+        quadripoles=len(groups),
+        repeat_degrees_of_freedom=freedom,
+        reciprocal_pairs=len(differences),
+        repeat_sigma=None if repeat is None else float(np.sqrt(repeat)),
+    )
+    if repeat is None or not differences:
+        return {
+            **record,
+            "status": "NO_REPEATS" if repeat is None else "NO_RECIPROCALS",
+            "shared_sigma": None,
+            "shared_correlation": None,
+            "effective_observations": None,
+        }
+    excess = float(np.mean(np.square(differences)) - repeat * np.mean(repeat_parts))
+    shared = max(excess / 2.0, 0.0)
+    rho = shared / (shared + repeat) if shared + repeat > 0 else 0.0
+    return {
+        **record,
+        "status": "ESTIMATED",
+        "shared_sigma": float(np.sqrt(shared)),
+        "shared_correlation": float(rho),
+        "effective_observations": float(np.sum(counts / (1.0 + (counts - 1.0) * rho))),
+    }

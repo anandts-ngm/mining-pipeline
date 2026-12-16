@@ -168,3 +168,70 @@ def test_a_fit_reports_how_far_repeated_quadripoles_carry_its_misfit():
     assert record["objective_normalised_rms"] == pytest.approx(
         record["objective_normalised_rms_one_vote_per_quadripole"]
     )
+
+
+def _surveyed(shared_sigma, repeat_sigma, *, readings=3, quadripoles=60, copies=False, seed=0):
+    """``quadripoles`` normal readings and their reciprocals, each read ``readings`` times: a
+    reading is the true transfer resistance times one plus an error its quadripole's readings
+    share (a reciprocal has its own) and an error of its own. ``copies`` stores every reading
+    twice, as a second download of the same file would."""
+
+    rng = np.random.default_rng(seed)
+    rows = []
+    for index in range(quadripoles):
+        a = 10.0 * index
+        true = 5.0 + index % 7
+        for source, receiver in (((a, a + 5.0), (a + 1000.0, a + 1005.0)),
+                                 ((a + 1000.0, a + 1005.0), (a, a + 5.0))):  # fmt: skip
+            offset = rng.normal(0.0, shared_sigma)
+            for _ in range(readings):
+                value = true * (1.0 + offset + rng.normal(0.0, repeat_sigma))
+                row = {
+                    "line_id": "L1",
+                    "x_a": source[0], "x_b": source[1], "x_m": receiver[0], "x_n": receiver[1],
+                    "y_a": 0.0, "y_b": 0.0, "y_m": 0.0, "y_n": 0.0,
+                    "z_a": 0.0, "z_b": 0.0, "z_m": 0.0, "z_n": 0.0,
+                    "remote_b": False, "remote_n": False,
+                    "r_ohm": value, "vp_mv": value * 100.0, "iab_ma": 100.0,
+                    "m_mv_v": 10.0, "q": 0.1,
+                }  # fmt: skip
+                rows.extend([row, dict(row)] if copies else [row])
+    return pd.DataFrame(rows)
+
+
+def test_repeats_that_share_an_error_hold_one_observation_and_independent_ones_each_one():
+    """IP-03 (review of 16 December 2026): three readings of each quadripole hold three
+    observations where their errors are independent, one where their errors are one shared
+    offset, and a second download of the same readings adds none. The shared part is read from
+    the reciprocals, whose shared error is their own."""
+
+    from mining_pipeline.core.ip.repeats import error_components
+
+    independent = error_components(_surveyed(0.0, 0.02), "dc")
+    assert independent["status"] == "ESTIMATED"
+    assert independent["readings"] == 360 and independent["quadripoles"] == 120
+    assert independent["repeat_sigma"] == pytest.approx(0.02, rel=0.15)
+    assert independent["shared_correlation"] < 0.2
+    assert independent["effective_observations"] > 300
+
+    shared = error_components(_surveyed(0.05, 0.002), "dc")
+    assert shared["repeat_sigma"] == pytest.approx(0.002, rel=0.15)
+    assert shared["shared_sigma"] == pytest.approx(0.05, rel=0.25)
+    assert shared["shared_correlation"] > 0.95
+    assert shared["effective_observations"] < 130
+
+    copied = error_components(_surveyed(0.0, 0.02, copies=True), "dc")
+    assert copied["copies_of_readings"] == 360 and copied["readings"] == 720
+    assert copied["effective_observations"] == pytest.approx(independent["effective_observations"])
+    assert copied["repeat_sigma"] == pytest.approx(independent["repeat_sigma"])
+
+    # A quadripole's readings alone cannot tell a shared error from none: without reciprocals
+    # the shared part is not estimated, and without repeats neither part is.
+    frame = _surveyed(0.05, 0.002)
+    normal = frame[frame["x_a"] < frame["x_m"]]
+    assert error_components(normal, "dc")["status"] == "NO_RECIPROCALS"
+    assert error_components(normal, "dc")["effective_observations"] is None
+    once = _surveyed(0.05, 0.002, readings=1)
+    assert error_components(once, "dc")["status"] == "NO_REPEATS"
+    # Chargeability that every reading repeats exactly shares all its (nil) error.
+    assert error_components(frame, "ip")["repeat_sigma"] == pytest.approx(0.0)
