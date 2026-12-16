@@ -244,6 +244,109 @@ def test_the_phase_record_of_an_averaged_placement_measures_each_phase_from_the_
     assert found["largest_score_shift"] <= origin["largest_score_shift"] + 1e-12
 
 
+def test_independent_axis_phases_and_a_data_anchor_make_the_weights_independent_of_translation():
+    """STAT-02 (review of 16 December 2026): the diagonal average (``averaged``) moves its
+    lattices along every axis together, so a part-cell move of the samples along one axis alone
+    still regroups them. Two alternatives, off by default, at the same cell width:
+    ``axis_averaged`` averages over every axis's quarter phases independently (16 lattices in
+    the plane, 64 in a volume), so a quarter cell's move along any axis, and a quarter turn,
+    leave its weights as they were; ``data_anchored`` puts a lattice corner at the samples'
+    lowest coordinate along each axis, so any translation leaves them as they were. Neither is
+    unchanged by an arbitrary rotation, which no lattice of square cells can be."""
+
+    points, _ = _clustered()
+    cell = 100.0
+    diagonal = declustering_weights(points, cell, placement="averaged")
+    along_x = np.array([25.0, 0.0])
+    assert not np.allclose(
+        declustering_weights(points + along_x, cell, placement="averaged"), diagonal
+    )
+    axis = declustering_weights(points, cell, placement="axis_averaged")
+    anchored = declustering_weights(points, cell, placement="data_anchored")
+    for shift in ([25.0, 0.0], [0.0, 50.0], [-75.0, 25.0], [300.0, -100.0]):
+        moved = declustering_weights(points + shift, cell, placement="axis_averaged")
+        assert np.allclose(moved, axis, rtol=1e-12, atol=0.0)
+    for shift in ([12.375, 0.0], [0.0, -47.125], [650000.0, 5400000.0]):
+        moved = declustering_weights(points + shift, cell, placement="data_anchored")
+        assert np.allclose(moved, anchored, rtol=1e-12, atol=0.0)
+    quarter_turn = points @ np.array([[0.0, 1.0], [-1.0, 0.0]])
+    assert np.allclose(
+        declustering_weights(quarter_turn, cell, placement="axis_averaged"), axis, rtol=1e-12
+    )
+    angle = np.radians(30.0)
+    turned = points @ np.array([[np.cos(angle), np.sin(angle)], [-np.sin(angle), np.cos(angle)]])
+    for placement in ("axis_averaged", "data_anchored"):
+        before = declustering_weights(points, cell, placement=placement)
+        assert not np.allclose(declustering_weights(turned, cell, placement=placement), before)
+    # Clustered samples still weigh less than spread ones, and the weights average one.
+    for weights in (axis, anchored):
+        assert weights[60:].mean() < weights[:60].mean()
+    assert axis.mean() == pytest.approx(1.0)
+    # The volume: 64 lattices, unchanged by a quarter cell's move along the vertical alone.
+    rng = np.random.default_rng(5)
+    volume = np.vstack((rng.uniform(0, 500, (40, 3)), rng.normal(200, 10, (30, 3))))
+    solid = declustering_weights(volume, cell, placement="axis_averaged")
+    lifted = declustering_weights(volume + [0.0, 0.0, 25.0], cell, placement="axis_averaged")
+    assert np.allclose(lifted, solid, rtol=1e-12, atol=0.0)
+
+
+def test_the_review_s_five_point_control_reads_one_mean_under_a_data_anchor():
+    """The review's control (``review/coordinates.py``): five values on a 10 m lattice moved east
+    in eighth-cell steps. The lattice of record reads a weighted mean from 1.125 to 1.444, the
+    diagonal average 1.1875 to 1.2361; the data anchor reads one mean at every step, and the
+    independent axis phases one mean at every quarter-cell step."""
+
+    points = np.array([[1.0, 2.0], [6.0, 2.0], [9.0, 2.0], [11.0, 11.0], [20.0, 5.0]])
+    values = np.array([0.0, 0.0, 1.0, 2.0, 2.0])
+
+    def means(placement):
+        return [
+            float(
+                np.average(
+                    values,
+                    weights=declustering_weights(
+                        points + [step * 1.25, 0.0], 10.0, placement=placement
+                    ),
+                )
+            )
+            for step in range(8)
+        ]
+
+    origin = means("origin")
+    assert min(origin) == pytest.approx(1.125) and max(origin) == pytest.approx(1.4444, abs=1e-4)
+    anchored = means("data_anchored")
+    assert max(anchored) - min(anchored) == pytest.approx(0.0, abs=1e-12)
+    axis = means("axis_averaged")
+    assert max(axis[::2]) - min(axis[::2]) == pytest.approx(0.0, abs=1e-12)
+    assert max(axis) - min(axis) < max(origin) - min(origin)
+
+
+def test_every_placement_weighs_regular_sampling_equally_and_splits_replicates():
+    """Degenerate inputs: lines 200 m apart sampled every 10 m along them (anisotropic spacing,
+    finer than the 100 m cell along the lines and coarser across them) weigh every sample alike
+    under every placement away from the lines' ends, where a moved lattice's end cells are only
+    partly sampled; five copies of an isolated sample share its weight and leave every other
+    sample's share of the total as it was."""
+
+    x = np.arange(5.0, 1000.0, 10.0)
+    lines = np.array([[east, north] for north in (55.0, 255.0, 455.0) for east in x])
+    inside = (lines[:, 0] > 200.0) & (lines[:, 0] < 800.0)
+    for placement in ("origin", "averaged", "axis_averaged", "data_anchored"):
+        weights = declustering_weights(lines, 100.0, placement=placement)[inside]
+        assert np.allclose(weights, weights[0], rtol=1e-12)
+    points, _ = _clustered()
+    lone = np.array([[5050.0, 5050.0]])
+    single = np.vstack((points, lone))
+    copied = np.vstack((points, np.repeat(lone, 5, axis=0)))
+    for placement in ("origin", "averaged", "axis_averaged", "data_anchored"):
+        before = declustering_weights(single, 100.0, placement=placement)
+        after = declustering_weights(copied, 100.0, placement=placement)
+        before, after = before / before.sum(), after / after.sum()
+        assert np.allclose(after[:100], before[:100], rtol=1e-12)
+        assert after[100:].sum() == pytest.approx(before[100])
+        assert np.allclose(after[100:], after[100])
+
+
 def test_weighted_fit_recovers_a_known_structure_and_respects_the_nugget_floor():
     rng = np.random.default_rng(11)
     points = rng.uniform(0, 1000, size=(500, 2))

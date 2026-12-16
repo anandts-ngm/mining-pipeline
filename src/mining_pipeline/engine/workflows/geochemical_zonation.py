@@ -40,6 +40,7 @@ from mining_pipeline.core.geochemistry.zonation import (
     quantity_bounds,
     vector_lattice,
 )
+from mining_pipeline.core.geostatistics import DeclusteringPlacement
 from mining_pipeline.core.processing_standard import read_specification
 
 __all__ = [
@@ -112,7 +113,7 @@ class GridSpec(_Contract):
     max_lag_extent_fraction: float = Field(default=0.5, gt=0, le=1)
     #: None leaves the samples undeclustered.
     declustering_spacing_factor: float | None = Field(default=2.0, gt=0)
-    declustering_placement: Literal["origin", "averaged"] = "origin"
+    declustering_placement: DeclusteringPlacement = "origin"
     informed_relative_variance: float = Field(default=0.75, gt=0, lt=1)
     variogram: Literal["spherical", "exponential", "gaussian"] = "spherical"
     minimum_pairs: int = Field(default=30, ge=1)

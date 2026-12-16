@@ -16,6 +16,7 @@ block by block under a compactly supported covariance.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -58,9 +59,15 @@ DECLUSTERING_PHASES = (0.0, 0.25, 0.5, 0.75)
 #: multiples of the cell from coordinate zero. ``averaged``: each sample's weight the mean of its
 #: weights on the lattices of every phase of :data:`DECLUSTERING_PHASES`, each phase's weights
 #: first scaled to a mean of one, as GSLIB's DECLUS averages over origin offsets moved along the
-#: cell's diagonal (Deutsch 1989; Deutsch and Journel 1998).
-DECLUSTERING_PLACEMENTS = ("origin", "averaged")
-DeclusteringPlacement = Literal["origin", "averaged"]
+#: cell's diagonal (Deutsch 1989; Deutsch and Journel 1998); a part-cell move along one axis
+#: alone still regroups it. ``axis_averaged``: the same mean over every combination of the
+#: phases along each axis independently (16 lattices in the plane, 64 in a volume), so a quarter
+#: cell's move along any axis, and a quarter turn, leave the weights as they were.
+#: ``data_anchored``: one lattice with a corner at the samples' lowest coordinate along each axis,
+#: so any translation leaves the weights as they were, while one sample added beyond that corner
+#: moves every cell. No lattice of square cells is unchanged by an arbitrary rotation.
+DECLUSTERING_PLACEMENTS = ("origin", "averaged", "axis_averaged", "data_anchored")
+DeclusteringPlacement = Literal["origin", "averaged", "axis_averaged", "data_anchored"]
 
 
 def declustering_weights(
@@ -77,16 +84,31 @@ def declustering_weights(
     the lattice of record, its corners lie at whole multiples of the cell. The ``averaged``
     placement (:data:`DECLUSTERING_PLACEMENTS`) ignores ``phase`` and averages the weights of
     every phase of :data:`DECLUSTERING_PHASES`, so a quarter cell's move of the samples along
-    every axis leaves them as they were. Only the weights' proportions matter to a transform."""
+    every axis leaves them as they were; ``axis_averaged`` and ``data_anchored`` are described
+    with :data:`DECLUSTERING_PLACEMENTS`. Only the weights' proportions matter to a transform."""
 
     if not cell_m:
         return np.ones(len(points))
+    points = np.asarray(points, dtype=float)
     if placement == "averaged":
-        found = [declustering_weights(points, cell_m, phase=shift) for shift in DECLUSTERING_PHASES]
-        return np.mean([weights / weights.mean() for weights in found], axis=0)
-    if placement != "origin":
+        offsets = [np.full(points.shape[1], shift) for shift in DECLUSTERING_PHASES]
+    elif placement == "axis_averaged":
+        offsets = [
+            np.asarray(shift)
+            for shift in itertools.product(DECLUSTERING_PHASES, repeat=points.shape[1])
+        ]
+    elif placement == "data_anchored":
+        return _lattice_weights(points - points.min(axis=0), float(cell_m), np.zeros(1))
+    elif placement == "origin":
+        return _lattice_weights(points, float(cell_m), np.full(1, phase))
+    else:
         raise ValueError(f"unknown declustering placement {placement!r}")
-    keys = np.floor(points / float(cell_m) - phase).astype(np.int64)
+    found = [_lattice_weights(points, float(cell_m), offset) for offset in offsets]
+    return np.mean([weights / weights.mean() for weights in found], axis=0)
+
+
+def _lattice_weights(points: np.ndarray, cell_m: float, phase: np.ndarray) -> np.ndarray:
+    keys = np.floor(points / cell_m - phase).astype(np.int64)
     _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
     return 1.0 / counts[inverse.reshape(-1)]
 
@@ -125,10 +147,16 @@ def declustering_phase_record(
         return record
     averaged = transform_of(declustering_weights(points, cell_m, placement=placement))
     of_record = averaged.forward(values)
+    of_placement = {
+        "averaged": "averages each sample's weights over them (DECLUS's origin offsets, "
+        "Deutsch 1989)",
+        "axis_averaged": "averages each sample's weights over every combination of them along "
+        "each axis independently",
+        "data_anchored": "puts a lattice corner at the samples' lowest coordinate along each axis",
+    }
     record.update(
         basis="the transform re-read with the declustering lattice moved by these shares of a "
-        "cell along every axis; the transform of record averages each sample's weights over "
-        "them (DECLUS's origin offsets, Deutsch 1989)",
+        f"cell along every axis; the transform of record {of_placement[placement]}",
         placement=placement,
         averaged_median=float(averaged.back(np.asarray(0.0))),
         largest_score_shift=float(max(np.max(np.abs(s - of_record)) for s in scores)),
