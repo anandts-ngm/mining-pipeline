@@ -323,6 +323,34 @@ def test_a_run_no_step_makes_that_read_a_replaced_run_refuses_the_update(licence
     assert licence.plan(["side"], graph=graph).affected == {"side": "named as changed"}
 
 
+def _with_reader_inputs(graph: RunGraph, inputs: dict) -> RunGraph:
+    steps = tuple(
+        step.model_copy(update={"inputs": inputs}) if step.name == "reader" else step
+        for step in graph.steps
+    )
+    return graph.model_copy(update={"steps": steps})
+
+
+def test_a_rerun_given_an_input_that_no_longer_names_a_stale_run_is_not_held_by_it(licence):
+    graph, copied = _a_reader_of_a_copied_model_run(licence)
+    # reader's run read the copied model run through terrain_run. Its rerun is given terrain_run
+    # by name, now model's rerun, so it cannot read the copy (as a view whose graph gives
+    # hole_value_runs: [] once the valuations that read the old hypotheses are switched off).
+    given = _with_reader_inputs(graph, {"terrain_run": StepRun(step="model")})
+
+    plan = licence.plan(["survey"], graph=given)
+
+    assert "reader" in plan.affected
+    assert _chain_step(plan, "reader").inputs == {"terrain_run": StepRun(step="model")}
+    # Left out, the input may be found another way; still naming the copy, it would be read.
+    for inputs in (
+        {"geology_run": StepRun(step="model")},
+        {"terrain_run": copied.path.as_posix(), "geology_run": StepRun(step="model")},
+    ):
+        with pytest.raises(ValueError, match="step reader read t-model-copy-r1 .*, which read"):
+            licence.plan(["survey"], graph=_with_reader_inputs(graph, inputs))
+
+
 def test_a_step_whose_run_came_from_a_copied_invocation_owns_that_copys_series(licence):
     graph, copied = _a_reader_of_a_copied_model_run(licence)
     # Recording an update that paired the copied run with model's earlier run makes it model's.

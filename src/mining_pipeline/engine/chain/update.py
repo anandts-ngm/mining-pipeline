@@ -449,12 +449,13 @@ def _affected(
 @dataclass(frozen=True)
 class _Named:
     """The run folders a step's invocation, with its chain inputs, names and those its native
-    specification names, each by its comparison key, and the comparison key of that
-    specification's file."""
+    specification names, each by its comparison key, the comparison key of that
+    specification's file and the inputs the invocation, with its chain inputs, gives."""
 
     invocation: dict[str, RunFolder]
     native: dict[str, RunFolder]
     native_file: str | None
+    inputs: frozenset[str] = frozenset()
 
 
 def _native_path(spec: Path, invocation: object) -> Path | None:
@@ -537,7 +538,8 @@ class _Binding:
             self.problems.append(f"step {step.name}: its invocation {spec} is no JSON object")
             return nothing
         given = step.model_dump(mode="json")["inputs"]
-        merged = {**cast(dict[str, Any], invocation), "inputs": {**current, **given}}
+        inputs: dict[str, Any] = {**cast(dict[str, Any], current), **given}
+        merged = {**cast(dict[str, Any], invocation), "inputs": inputs}
         native_path = _native_path(spec, merged)
         native: object = None
         if native_path is not None:
@@ -549,6 +551,7 @@ class _Binding:
             self._folders(merged),
             self._folders(native),
             comparison_key(str(native_path)) if native_path is not None else None,
+            frozenset(inputs),
         )
 
     def _folders(self, document: object) -> dict[str, RunFolder]:
@@ -718,21 +721,44 @@ class _Binding:
             declared = set(phase_registry.operation_spec(step.graph.workflow).input_keys)
         except ValueError, ImportError:
             return False
+        through = self._read_through(step, run)
+        return bool(through) and all(keys and not set(keys) & declared for keys in through)
+
+    def no_longer_given(self, step: _Step, run: RunFolder) -> bool:
+        """Whether the rerun of ``step`` is given, by name, every input its last run read
+        ``run`` through, and neither those inputs nor its native specification name ``run``
+        any more (a view whose graph now gives ``hole_value_runs: []`` after the valuations were
+        switched off). Such a rerun cannot read ``run``. An input that is merely left out is
+        not enough, since the operation may then find the run another way."""
+
+        named = self.named_runs(step.graph)
+        key = comparison_key(str(run.path))
+        if key in named.invocation or key in named.native:
+            return False
+        through = self._read_through(step, run)
+        return bool(through) and all(keys and set(keys) <= named.inputs for keys in through)
+
+    def _read_through(self, step: _Step, run: RunFolder) -> list[tuple[str, ...]]:
+        """The inputs through which each file of ``run`` that the step's last run bound came."""
+
         manifest = self.runs.manifest(step.graph.run.folder)
         if manifest is None:
-            return False
-        through = [keys for text, keys in _bound_entries(manifest) if self.runs.named(text) == run]
-        return bool(through) and all(keys and not set(keys) & declared for keys in through)
+            return []
+        return [keys for text, keys in _bound_entries(manifest) if self.runs.named(text) == run]
 
     def stale(self, step: _Step) -> None:
         """Refuse a run the step read that no step of the pipeline makes when it read, itself or
         through other such runs, a run this update replaces: no rerun can bring it up to date,
-        and a step that reads it beside the new runs would mix the two."""
+        and a step that reads it beside the new runs would mix the two. A rerun no longer given
+        that run is not refused."""
 
+        rerun = step.graph.name in self.affected
         for run, producer in step.reads.items():
             if producer is None or producer in self.owners or producer in self.external:
                 continue
             if (through := self._replaced_under(run, set())) is not None:
+                if rerun and self.no_longer_given(step, run):
+                    continue
                 self.problems.append(
                     f"step {step.graph.name} read {run.run_id} ({producer.describe()}), which "
                     f"read {through.run_id} that this update replaces, and no step of the "
