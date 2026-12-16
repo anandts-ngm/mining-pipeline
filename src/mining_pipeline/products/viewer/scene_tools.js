@@ -1,8 +1,9 @@
 // scene_tools.js is generated from scene_tools.ts by `npm run build`: edit the TypeScript, never the JavaScript.
 "use strict";
-/* The slice, the measured line and the map furniture's arithmetic. Positions here are
-   scene-relative (world minus the scene origin), in true metres; the GPU draws elevations
-   multiplied by the vertical exaggeration. */
+/* The slice, the measured line and the map furniture's arithmetic, and the one way the page waits
+   for the browser's next frame (``nextFrame``). Positions here are scene-relative (world minus the
+   scene origin), in true metres; the GPU draws elevations multiplied by the vertical
+   exaggeration. */
 const SceneTools = (() => {
     // A point this far beyond the slice, in metres, is still kept: a section drawn on the
     // slice's own plane lies on its edge, where rounding may put a point a hair beyond it.
@@ -60,5 +61,20 @@ const SceneTools = (() => {
         const match = /^(?:PROJCRS|PROJCS)\["([^"]+)"/.exec(scene.frame?.horizontal_crs || '');
         return match ? `${match[1]} (EPSG:${scene.epsg})` : `EPSG:${scene.epsg}`;
     }
-    return { kept, slab, dipOf, measure, dashes, niceLength, crsName };
+    // ``run`` once at the browser's next frame however often it is asked for before then
+    // (``request``), or after ``wait`` milliseconds where no frame comes first: a browser draws
+    // no frames for a page it hides, nor headless Chrome under virtual time for a while. ``cancel``
+    // forgets a request; ``pending`` says whether one waits.
+    function nextFrame(run, wait = 50) {
+        let frame = 0, late, queued = false;
+        const cancel = () => { if (!queued)
+            return; queued = false; cancelAnimationFrame(frame); clearTimeout(late); };
+        const fire = () => { cancel(); run(); };
+        return {
+            request: () => { if (queued)
+                return; queued = true; frame = requestAnimationFrame(fire); late = setTimeout(fire, wait); },
+            cancel, pending: () => queued,
+        };
+    }
+    return { kept, slab, dipOf, measure, dashes, niceLength, crsName, nextFrame };
 })();

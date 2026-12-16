@@ -24,7 +24,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   result.switch=!!document.getElementById('lowres');result.module=typeof SceneResolution;
   canvas.dispatchEvent(new PointerEvent('pointerdown',{pointerId:7,button:0,buttons:1,clientX:300,clientY:300,bubbles:true}));
   result.dragging=[];
-  for(let k=1;k<=4;k++){window.dispatchEvent(new PointerEvent('pointermove',{pointerId:7,buttons:1,clientX:300+8*k,clientY:300}));result.dragging.push(size());}
+  // Each move is drawn at the next frame (requestDraw), well within the rest a move starts.
+  for(let k=1;k<=4;k++){window.dispatchEvent(new PointerEvent('pointermove',{pointerId:7,buttons:1,clientX:300+8*k,clientY:300}));await sleep(60);result.dragging.push(size());}
   window.dispatchEvent(new PointerEvent('pointerup',{pointerId:7}));
   await sleep(400);result.rested=size();
   // A snapshot at once after a move reads the canvas at the screen's own pixels.

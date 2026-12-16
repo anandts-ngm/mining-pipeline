@@ -35,7 +35,7 @@ const SceneHover = (() => {
         // ``at`` the pointer's last point over the view; ``stack`` what lay under it when last
         // read, at ``readAt``, ``index`` the one highlighted and ``stepped`` whether the reader
         // chose it with the step key, so it stays highlighted while it is still under the pointer.
-        let at = null, queued = 0, late, waiting = false;
+        let at = null, waiting = false;
         let stack = [], index = 0, stepped = false, readAt = null, cards = new Map();
         const cardOf = (item) => { let made = cards.get(item.key); if (!made) {
             made = item.card();
@@ -97,9 +97,6 @@ const SceneHover = (() => {
             card.hidden = false;
         }
         function read() {
-            cancelAnimationFrame(queued);
-            clearTimeout(late);
-            queued = 0;
             if (!at)
                 return;
             if (options.moving()) {
@@ -121,8 +118,7 @@ const SceneHover = (() => {
             place(x, y);
             options.highlight(stack[index].key);
         }
-        const schedule = () => { if (queued)
-            return; queued = requestAnimationFrame(read); late = setTimeout(read, FRAME_WAIT_MS); };
+        const frame = SceneTools.nextFrame(read, FRAME_WAIT_MS), schedule = frame.request;
         canvas.addEventListener("pointermove", event => {
             if (event.buttons || event.pointerType === "touch") {
                 at = null;
@@ -134,7 +130,7 @@ const SceneHover = (() => {
                 place(at[0], at[1]);
             schedule();
         });
-        canvas.addEventListener("pointerleave", () => { at = null; cancelAnimationFrame(queued); clearTimeout(late); queued = 0; hide(); forget(); options.left(); });
+        canvas.addEventListener("pointerleave", () => { at = null; frame.cancel(); hide(); forget(); options.left(); });
         // A press hides the card but keeps what lay under the pointer, which its click opens.
         window.addEventListener("pointerdown", hide, { capture: true });
         window.addEventListener("wheel", () => { hide(); forget(); }, { capture: true });

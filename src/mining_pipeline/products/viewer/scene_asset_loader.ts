@@ -11,9 +11,11 @@ window.SceneAssets = (() => {
     const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "model_cells"]);
     // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
     // textured mesh's vertices, triangles and texture coordinates. A body carries its cells
-    // (cell_mask) and its surface between their centres (surface) on its record, never in a file
-    // of its own.
+    // (cell_mask) on its record; one that opens hidden keeps the points and triangles of each
+    // part of its surface between their centres in a file (scene_transport.NESTED_GEOMETRY_FIELDS),
+    // the rest of each part on its record.
     const geometryFields = new Set(["vertices", "faces", "uv"]);
+    const surfaceParts = new Set(["surface.inside", "surface.beyond"]);
     const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
     const hashPattern = /^[0-9a-f]{64}$/;
     const maximumPayloadBytes = 16 * 1024 * 1024;
@@ -97,10 +99,14 @@ window.SceneAssets = (() => {
             Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join(""));
     }
 
+    const encoded = (item: unknown) => typeof item === "string" && base64Pattern.test(item);
+    // A surface part's arrays: its points and triangles alone, in that order.
+    const surfaceArrays = (item: unknown) => !!item && typeof item === "object" && !Array.isArray(item) &&
+        Object.keys(item).join() === "vertices,faces" && Object.values(item).every(encoded);
     function validGeometry(value: unknown) {
         if (!value || typeof value !== "object" || Array.isArray(value)) return false;
         const entries = Object.entries(value);
-        return entries.length > 0 && entries.every(([key, item]) => geometryFields.has(key) && typeof item === "string" && base64Pattern.test(item));
+        return entries.length > 0 && entries.every(([key, item]) => geometryFields.has(key) ? encoded(item) : surfaceParts.has(key) && surfaceArrays(item));
     }
 
     // A 3-D model's cells (scene_transport.MODEL_CELL_FIELDS): the octree's frame, and its codes
@@ -241,7 +247,7 @@ window.SceneAssets = (() => {
                 // exactly those, so a layer is never drawn from another layer's geometry.
                 const fields = reference.fields;
                 if (!Array.isArray(fields) || !fields.length || new Set(fields).size !== fields.length ||
-                    fields.some(field => !geometryFields.has(field))) {
+                    fields.some(field => !geometryFields.has(field) && !surfaceParts.has(field))) {
                     throw new Error("Scene layer geometry declaration must name the fields it holds");
                 }
                 return request(descriptor(reference as SceneAssetFile), reference.kind).then(value => {

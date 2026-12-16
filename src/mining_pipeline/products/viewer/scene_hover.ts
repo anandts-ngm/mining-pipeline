@@ -53,7 +53,7 @@ const SceneHover = (() => {
         // ``at`` the pointer's last point over the view; ``stack`` what lay under it when last
         // read, at ``readAt``, ``index`` the one highlighted and ``stepped`` whether the reader
         // chose it with the step key, so it stays highlighted while it is still under the pointer.
-        let at: [number, number] | null = null, queued = 0, late: ReturnType<typeof setTimeout> | undefined, waiting = false;
+        let at: [number, number] | null = null, waiting = false;
         let stack: Under[] = [], index = 0, stepped = false, readAt: [number, number] | null = null, cards = new Map<string, Card>();
         const cardOf = (item: Under) => { let made = cards.get(item.key); if (!made) { made = item.card(); cards.set(item.key, made); } return made; };
         function place(x: number, y: number) {
@@ -95,7 +95,6 @@ const SceneHover = (() => {
             card.hidden = false;
         }
         function read() {
-            cancelAnimationFrame(queued); clearTimeout(late); queued = 0;
             if (!at) return;
             if (options.moving()) { waiting = true; hide(); return; }
             const [x, y] = at, found = options.read(x, y), kept = stepped ? found.findIndex(item => item.key === stack[index]?.key) : -1;
@@ -104,14 +103,14 @@ const SceneHover = (() => {
             if (!found.length || !options.open(x, y)) { hide(); return; }
             render(); place(x, y); options.highlight(stack[index].key);
         }
-        const schedule = () => { if (queued) return; queued = requestAnimationFrame(read); late = setTimeout(read, FRAME_WAIT_MS); };
+        const frame = SceneTools.nextFrame(read, FRAME_WAIT_MS), schedule = frame.request;
         canvas.addEventListener("pointermove", event => {
             if (event.buttons || event.pointerType === "touch") { at = null; hide(); return; }
             at = [event.clientX, event.clientY];
             if (!card.hidden) place(at[0], at[1]);
             schedule();
         });
-        canvas.addEventListener("pointerleave", () => { at = null; cancelAnimationFrame(queued); clearTimeout(late); queued = 0; hide(); forget(); options.left(); });
+        canvas.addEventListener("pointerleave", () => { at = null; frame.cancel(); hide(); forget(); options.left(); });
         // A press hides the card but keeps what lay under the pointer, which its click opens.
         window.addEventListener("pointerdown", hide, {capture: true});
         window.addEventListener("wheel", () => { hide(); forget(); }, {capture: true});

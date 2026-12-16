@@ -166,6 +166,32 @@ for(const value of [missing,{...cells,reach:'AA=='},{...cells,encoding:'grid'},{
     )
 
 
+def test_a_hidden_bodys_surface_parts_load_whole_and_another_shape_is_refused(tmp_path):
+    """The file of a body that opens hidden holds each part of its surface's points and
+    triangles (``surface.inside``, ``surface.beyond``) as its reference names them; a part with
+    another field, its arrays in another order or not base64, or a part its reference does not
+    name, is refused."""
+
+    _node_checks(
+        tmp_path,
+        r"""
+const geometry=(value,fields=Object.keys(value))=>{const declared=ref('layer_geometry',value);declared.reference.scene_asset.fields=fields;return declared;};
+const parts={'surface.inside':{vertices:'AAEC',faces:'AwQF'},'surface.beyond':{vertices:'BgcI',faces:'CQoL'}};
+const good=geometry(parts),pending=SceneAssets.load(good.reference);
+deliver(requests.at(-1),good.reference.scene_asset.payload_sha256,good.text);
+assert.deepEqual(await pending,parts);clean();
+for(const value of [{'surface.inside':{vertices:'AAEC',faces:'AwQF',encoding:'x'}},{'surface.inside':{faces:'AwQF',vertices:'AAEC'}},
+ {'surface.inside':{vertices:'not base64!',faces:'AwQF'}},{'surface.inside':'AAEC'},{'surface.whole':{vertices:'AAEC',faces:'AwQF'}}]){
+ const declared=geometry(value,['surface.inside']),loading=SceneAssets.load(declared.reference);
+ deliver(requests.at(-1),declared.reference.scene_asset.payload_sha256,declared.text);
+ await assert.rejects(loading,/shape|fields/i);clean();}
+const undeclared=geometry(parts,['surface.inside']),refused=SceneAssets.load(undeclared.reference);
+deliver(requests.at(-1),undeclared.reference.scene_asset.payload_sha256,undeclared.text);
+await assert.rejects(refused,/fields/i);clean();
+""",
+    )
+
+
 def test_ordered_vector_parts_are_verified_individually_without_bulk_text_joining(tmp_path):
     _node_checks(
         tmp_path,

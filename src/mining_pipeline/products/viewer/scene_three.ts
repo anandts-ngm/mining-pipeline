@@ -255,9 +255,13 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
         const G = o.ground;
         let groundShown = true, groundAlpha = 1, loading = 0;
         // Every surface is read with meshoptimizer's decoder, whose WebAssembly compiles as the
-        // page opens (o.decoderReady); the frame drawn meanwhile is drawn again once it is ready.
+        // page opens (o.decoderReady); the frame drawn meanwhile is drawn again once it is ready,
+        // at once rather than at the page's next frame: the layers written into the page are made
+        // in that frame, before any body whose cells waited for the decoder too, and of two things
+        // of one rank that meet in depth, the one made first is drawn first, so the view is the
+        // same however the page schedules its frames.
         let decoding = false;
-        o.decoderReady.then(() => { decoding = true; o.changed(); }, () => undefined);
+        o.decoderReady.then(() => { decoding = true; o.changed(true); }, () => undefined);
         // A layer's geometry once it can be read. One written into the page waits for the decoder
         // alone (null until it is ready), and every such layer is installed in the one frame drawn
         // then: a promise of its own would draw the whole view again as each of a view's hundreds
@@ -478,8 +482,11 @@ ${SceneShading.GLSL}`)
         // (``beyond``, always faint), either null where it has none, its glow's halos and its
         // cells, which its pieces, crossings and top are read from whichever way it is drawn;
         // ``surfaced`` where it is drawn as its surface between the cells' centres, not as its
-        // cells.
-        type Built = {body: Drawn | null; beyond: Drawn | null; halos: Mesh3[]; cells: BodyCells; surfaced: boolean; own: Set<{dispose: () => void}>};
+        // cells. ``stale`` where it holds its cells but no drawing: a body hidden when its cells
+        // arrived or when the reader switched between surfaces and blocks, drawn the next time it
+        // is shown, so a switch never draws a body nobody sees.
+        type Built = {body: Drawn | null; beyond: Drawn | null; halos: Mesh3[]; cells: BodyCells; surfaced: boolean; own: Set<{dispose: () => void}>; stale: boolean};
+        const undrawn = (cells: BodyCells): Built => ({body: null, beyond: null, halos: [], cells, surfaced: false, own: new Set(), stale: true});
         // Whether the bodies are drawn as their cells (Show bodies as blocks, under Display), not as
         // their surfaces; off when the page opens (the owner's decision of 10 December 2026).
         let asBlocks = false;
@@ -508,11 +515,25 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
             shape.userData.pieces = pieces;
             return shape;
         }
+        // The surfaces of the bodies that opened hidden, whose parts' points and triangles waited in
+        // a file beside the page (SceneBody.geometry), each part whole once its file is read:
+        // its arrays first, then the fields its record holds, as the pipeline wrote it.
+        const filedSurfaces = new Map<number, NonNullable<SceneBody["surface"]>>();
+        function filedSurface(record: SceneBody, held: SceneLayerGeometry) {
+            const whole: NonNullable<SceneBody["surface"]> = {...record.surface};
+            for (const part of ["inside", "beyond"] as const) {
+                const arrays = held[`surface.${part}`], own = record.surface?.[part];
+                if (!arrays) continue;
+                if (!own) throw new Error("A body's surface file holds a part its record lacks");
+                whole[part] = {...arrays, ...own};
+            }
+            return whole;
+        }
         // What a body is drawn as: its surface between its cells' centres, the parts its record
         // carries, unless the reader asks for blocks, the record carries none (a view written
         // before 10 December 2026) or the surface decoder failed; else its cells.
         function bodyShapes(i: number, cells: BodyCells) {
-            const surface = S.bodies[i].surface;
+            const surface = filedSurfaces.get(i) ?? S.bodies[i].surface;
             if (surface && !asBlocks && decoding)
                 return {inside: surface.inside ? surfaceShape(surface.inside) : null, beyond: surface.beyond ? surfaceShape(surface.beyond) : null, surfaced: true};
             const made = SceneCellBodies.surfaces(cells);
@@ -545,7 +566,9 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
         // beyond the depth of investigation is ranked behind every body (two ground ranks less
         // its body's rank), so a solid wins where they meet.
         function installBody(i: number, cells: BodyCells) {
-            const bd = S.bodies[i], made = bodyShapes(i, cells), box = SceneCellBodies.bounds(cells);
+            const bd = S.bodies[i], box = SceneCellBodies.bounds(cells);
+            if (!bodyShown.has(i)) { bodies.set(i, undrawn(cells)); o.installed(i, box, cells); return; }
+            const made = bodyShapes(i, cells);
             if (!made.inside && !made.beyond) { bodies.set(i, "empty"); o.installed(i, box, cells); return; }
             const glow = made.inside ? o.glow(i) : 0, own: Built["own"] = new Set(), colour = bodyColour.get(i) ?? bd.colour, stripes = bd.pattern === "stripes";
             const inside = made.inside;
@@ -560,22 +583,36 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                 own.add(mask); own.add(lit);
             }
             const beyond = made.beyond ? drawn(`body:${i}`, made.beyond, {colour, glow: [0, 0, 1], stripes}, o.rank.beyond(i), [MARKED, MARKED | GLOWING], own) : null;
-            bodies.set(i, {body, beyond, halos, cells, surfaced: made.surfaced, own});
+            bodies.set(i, {body, beyond, halos, cells, surfaced: made.surfaced, own, stale: false});
             o.installed(i, box, cells);
         }
-        // A body's drawing taken out of the scene and let go of; its cells stay with the caller.
+        // A body's drawing taken out of the scene and let go of, its pick structure with its
+        // geometry; its cells stay with the caller.
         function dropBody(built: Built) {
             for (const made of [built.body, built.beyond]) if (made) for (const mesh of [made.mesh, made.see, made.mark]) root.remove(mesh);
             for (const halo of built.halos) root.remove(halo);
             for (const item of built.own) { seeMaterials.delete(item as Lambert3); item.dispose(); }
         }
-        // Every body drawn again as its cells (``on``) or as its surface, from the cells it
-        // already holds; the open feature's outline is made again of the new drawing.
+        // Every body shown drawn again as its cells (``on``) or as its surface, from the cells it
+        // already holds, and the open feature's outline made again of the new drawing. A body
+        // hidden lets its drawing go and is drawn the new way when it is next shown (syncBodies).
         function drawAsBlocks(on: boolean) {
             if (on === asBlocks) return;
             asBlocks = on;
-            for (const [i, built] of bodies) if (typeof built === "object") { dropBody(built); installBody(i, built.cells); }
+            for (const [i, built] of bodies) {
+                if (typeof built !== "object" || built.stale) continue;
+                dropBody(built);
+                installBody(i, built.cells);
+            }
             selection.again(); hovering.again();
+        }
+        // The outlines made again where they go round body ``i`` or one of its pieces, once it
+        // has been drawn anew.
+        function outlinesAgain(i: number) {
+            for (const outlines of [selection, hovering]) {
+                const key = outlines.outlined(), match = key ? /^(?:body|piece):(\d+)(?::|$)/.exec(key) : null;
+                if (match && +match[1] === i) outlines.again();
+            }
         }
         // Whether a see-through body is shown this frame.
         let seeing = false;
@@ -590,11 +627,18 @@ void main(){float toward=dot(normalize(vn),normalize(-vpos))*glow.z;if(toward<=0
                         // A body with a surface waits for the surface decoder too; one the decoder
                         // fails is drawn as its cells (bodyShapes).
                         const decoder = bd.surface ? o.decoderReady.catch(() => undefined) : null;
-                        Promise.all([SceneCellBodies.read(bd.cell_mask), decoder]).then(([cells]) => installBody(i, cells))
-                            .catch(() => bodies.set(i, "error")).finally(() => { loading--; changedSoon(); });
+                        // One that opened hidden reads its surface's file too, verified, once.
+                        const filed = bd.geometry && !filedSurfaces.has(i) ? SceneAssets.load<SceneLayerGeometry>(bd.geometry) : null;
+                        Promise.all([SceneCellBodies.read(bd.cell_mask), decoder, filed]).then(([cells, , held]) => {
+                            if (bodies.get(i) !== "loading") return;
+                            if (held) filedSurfaces.set(i, filedSurface(bd, held));
+                            installBody(i, cells);
+                        })
+                            .catch(() => { if (bodies.get(i) === "loading") bodies.set(i, "error"); }).finally(() => { loading--; changedSoon(); });
                     }
                 }
-                const built = bodies.get(i);
+                let built = bodies.get(i);
+                if (on && typeof built === "object" && built.stale) { installBody(i, built.cells); outlinesAgain(i); built = bodies.get(i); }
                 if (typeof built !== "object") return;
                 // A model's ensemble layer is drawn faint, so the shell itself reads first; the
                 // cells beyond the depth of investigation fainter still, whatever the slider.
@@ -1397,7 +1441,7 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         function pieceShape(key: string) {
             const match = /^piece:(\d+):(\d+)$/.exec(key), built = match ? bodies.get(+match[1]) : undefined, found = match ? piecesOf(+match[1]) : null;
             const k = match ? +match[2] : -1;
-            if (typeof built !== "object" || !found || !(k < found.counts.length)) return null;
+            if (typeof built !== "object" || built.stale || !found || !(k < found.counts.length)) return null;
             const shown = () => drawnNow(built.body)() || drawnNow(built.beyond)();
             if (built.surfaced) { const shape = surfacePiece([built.body, built.beyond], k); return shape && {shown, shape}; }
             const faces = SceneCellBodies.pieceSurface(built.cells, found.labels, k);
@@ -1843,10 +1887,12 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
             /** What the last frame drew, over all its renderings, and what is on the graphics card,
                 for measuring; ``samples`` the canvas's multisampling; ``bounds`` how many of the
                 surfaces shown that a pick reads have their bounding volume hierarchy built, of
-                how many. */
+                how many; ``bodies`` how many bodies hold a drawing and how many hold their cells
+                alone until they are next shown (``stale``). */
             stats: () => ({calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures,
                 programs: renderer.info.programs?.length ?? 0, samples: o.context.getParameter(o.context.SAMPLES) as number,
-                bounds: ((shown: Mesh3[]) => [shown.filter(mesh => mesh.geometry.boundsTree).length, shown.length])(surfaces())}),
+                bounds: ((shown: Mesh3[]) => [shown.filter(mesh => mesh.geometry.boundsTree).length, shown.length])(surfaces()),
+                bodies: ((held: Built[]) => [held.filter(built => !built.stale).length, held.filter(built => built.stale).length])([...bodies.values()].filter((built): built is Built => typeof built === "object"))}),
             outlined: selection.outlined,
             rest: () => { movedAt = -Infinity; clearTimeout(restTimer); },
             /** The piece of body ``body`` at or nearest ``point`` (absolute, in true metres), by

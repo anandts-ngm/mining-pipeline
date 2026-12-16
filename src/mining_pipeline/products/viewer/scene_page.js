@@ -1001,7 +1001,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
                 droppers: FRAME_LINES.droppers }, relief: { shadow: GROUND_SHADOW, sun: GROUND_SUN }, style: sceneStyle, groundZ: GZ, drape: onGround, glow: glowOf,
             halo: { px: HALO_PX, alpha: HALO_ALPHA, glsl: HALO_FADE_GLSL },
             rank: { body: i => GROUND_RANK - BODY_RANK[i], beyond: i => 2 * GROUND_RANK - BODY_RANK[i] },
-            installed: (i, bounds, cells) => { Object.assign(meshes[i], { bounds, geometry: 'ready', cells }); }, changed: () => draw(), rested: () => hover.again(),
+            installed: (i, bounds, cells) => { Object.assign(meshes[i], { bounds, geometry: 'ready', cells }); }, changed: now => now ? draw() : requestDraw(), rested: () => hover.again(),
             textured: { uvs: record => b64f(record.uv), markerOffsets, markerGlsl: MARKER_GLSL, markerPx: MARKER_PX, stretched: () => sectionStretch },
             trenches: { glsl: TRENCH_CUT_GLSL, cut: trenchCutOf },
             logs: () => ({ meshes: [...drillLogs.meshes, ...drillLogs.trackMeshes], picks: drillLogs.picks }), crossings: crossings.map(x => x.mesh) });
@@ -1021,9 +1021,22 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         hovered = line;
         hoveredBody = body;
         three?.highlight(line);
-        draw();
+        requestDraw();
     }
+    // The view is drawn once a frame however many changes come within it (requestDraw): the camera
+    // turned or zoomed, a slider moved, a layer arrived, the feature under the pointer changed. Each
+    // change is made to the page's state as it comes, so the frame drawn holds every one; draw()
+    // draws at once, in place of the frame waiting, and whatever reads what is drawn (a press, a
+    // click or a key, the point a gesture turns about, the hover's read) first draws the frame
+    // waiting (drawWaiting), so it reads the view as the reader has left it.
+    const frameDraw = SceneTools.nextFrame(() => draw());
+    function requestDraw() { frameDraw.request(); }
+    function drawWaiting() { if (frameDraw.pending())
+        draw(); }
+    for (const type of ['pointerdown', 'pointerup', 'click', 'dblclick', 'contextmenu', 'keydown'])
+        window.addEventListener(type, drawWaiting, { capture: true });
     function draw() {
+        frameDraw.cancel();
         syncIsolation();
         if (contextLost || applyingRestoredState || switchingArea)
             return;
@@ -1324,15 +1337,44 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             const d = `M${x0.toFixed(1)} ${y0.toFixed(1)}L${x1.toFixed(1)} ${y1.toFixed(1)}`;
             return `<path class="under" d="${d}"/><path d="${d}"/><circle cx="${x0.toFixed(1)}" cy="${y0.toFixed(1)}" r="2"/>`;
         }).join('')}</svg>` : '';
-        host.innerHTML = leaderSvg + placed.map(item => {
+        // A label drawn in the last frame that says and opens the same keeps its element, which only
+        // moves to its new place, so a turn of the camera writes no label afresh; a new one is made from
+        // its markup, and the labels stand in the order placed, a later one over an earlier.
+        const drawn = [], held = new Map();
+        if (leaderSvg) {
+            labelMarkup.innerHTML = leaderSvg;
+            drawn.push(labelMarkup.content.firstElementChild);
+        }
+        for (const item of placed) {
             const [x, y] = SceneLabels.at(item), style = [`left:${x.toFixed(1)}px`, `top:${y.toFixed(1)}px`];
             if (item.opacity !== undefined && item.opacity < 1)
                 style.push(`opacity:${item.opacity.toFixed(2)}`);
             if (item.swatch)
                 style.push(`--swatch:${item.swatch}`);
-            return `<div class="${item.cls}"${item.key ? ` data-inspect="${safe(item.key)}"` : ''}${item.title ? ` title="${safe(item.title)}"` : ''} style="${style.join(';')}">${item.terms?.length ? SceneGlossary.linked(item.text, item.terms) : safe(item.text)}</div>`;
-        }).join('');
+            const open = `<div class="${item.cls}"${item.key ? ` data-inspect="${safe(item.key)}"` : ''}${item.title ? ` title="${safe(item.title)}"` : ''}`, text = item.terms?.length ? SceneGlossary.linked(item.text, item.terms) : safe(item.text), css = style.join(';'), same = `${open}>${text}`;
+            let label = labelElements.get(same)?.pop();
+            if (label) {
+                if (label.getAttribute('style') !== css)
+                    label.setAttribute('style', css);
+            }
+            else {
+                labelMarkup.innerHTML = `${open} style="${css}">${text}</div>`;
+                label = labelMarkup.content.firstElementChild;
+            }
+            drawn.push(label);
+            if (held.has(same))
+                held.get(same).push(label);
+            else
+                held.set(same, [label]);
+        }
+        labelElements = held;
+        const now = host.children;
+        if (drawn.length !== now.length || drawn.some((label, k) => now[k] !== label))
+            host.replaceChildren(...drawn);
     }
+    // The labels the last frame drew, by their markup without their place (drawLabels).
+    let labelElements = new Map();
+    const labelMarkup = document.createElement('template');
     // What an outline's label names, which decides its place among the labels: an area of the view,
     // an observed line, a trench, or any other feature. The view records it on the layer
     // (``label_role``); a view written before it did names its areas by the areas it declares.
@@ -1343,7 +1385,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     }
     // The wheel zooms about the drawn point under the cursor; the picker gives true metres, the
     // camera works in displayed ones, so its height takes the vertical exaggeration.
-    SceneCamera.install(camera, canvas, document.getElementById('labels'), draw, (x, y) => { if (!currentMvp || contextLost)
+    SceneCamera.install(camera, canvas, document.getElementById('labels'), requestDraw, (x, y) => { drawWaiting(); if (!currentMvp || contextLost)
         return null; const p = pointAt(x, y); return p && [p[0], p[1], p[2] * vexag]; });
     // Which proposed hole tests which body, so its row can say so.
     const hud = document.getElementById('hud');
@@ -1932,7 +1974,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         drillLogs.controls(document.getElementById('drill-log-controls'), () => { if (inspector)
             inspector.setIntervals(drillLogs.picks); updateLegend(); draw(); });
         hud.querySelectorAll('button[data-row-action]').forEach(button => button.addEventListener('click', () => rowAction(button)));
-        hud.querySelectorAll('input[data-layer-alpha]').forEach(input => input.addEventListener('input', () => { layerAlpha[+input.dataset.layerAlpha] = parseFloat(input.value); draw(); }));
+        hud.querySelectorAll('input[data-layer-alpha]').forEach(input => input.addEventListener('input', () => { layerAlpha[+input.dataset.layerAlpha] = parseFloat(input.value); requestDraw(); }));
         SceneToolbar.relabel(hud);
         syncGroups();
         layerLoadStatus();
@@ -2782,7 +2824,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
             + `<div ${sliceMode === 'depth' ? '' : 'hidden'}><label>${escapeHTML(say('Depth'))} <input id="slice-depth" type="range" min="0" max="${deepest}" step="5" value="${sliceDepth}"><span>${sliceDepth} m</span></label></div>`
             + (MODELS.length ? `<label>${escapeHTML(say('Model'))} <select id="slice-model">${SceneSection.options(MODELS, S.bodies, sliceModel, 'None')}</select><span></span></label>`
                 + `<div class="note" ${sliceModel ? '' : 'hidden'}>${escapeHTML(say("Drawn as its model's cells: each cell a flat block of its own value's colour, nothing interpolated, over every cell of its run up to the ground. The cells beyond the depth of investigation are faint and the black line steps along their boundary with the cells inside it; the section goes on below it."))}</div><div class="note" id="slice-model-status"></div>` : '');
-        const live = (id, set, text) => { const input = document.getElementById(id); input.addEventListener('input', () => { set(+input.value); input.nextElementSibling.textContent = text(+input.value); updateClip(); draw(); }); };
+        const live = (id, set, text) => { const input = document.getElementById(id); input.addEventListener('input', () => { set(+input.value); input.nextElementSibling.textContent = text(+input.value); updateClip(); requestDraw(); }); };
         document.getElementById('slice-mode').addEventListener('change', e => { sliceMode = e.target.value; updateClip(); renderSlice(); draw(); });
         document.getElementById('slice-model')?.addEventListener('change', e => { sliceModel = e.target.value; renderSlice(); draw(); });
         if (sliceMode === 'vertical') {
@@ -3176,7 +3218,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         return under && known ? under.all(known).map(found => ({ key: found.key, card: () => underCard(found, x, y) })) : [];
     }
     const hover = SceneHover.install({ canvas, card: document.getElementById('hover-card'), read: readUnder,
-        left: () => { cursor = null; updateStatus(); }, moving: () => !!three?.moving(), highlight: highlightUnder,
+        left: () => { cursor = null; updateStatus(); }, moving: () => { drawWaiting(); return !!three?.moving(); }, highlight: highlightUnder,
         open: (x, y) => { const top = document.elementFromPoint(x, y); return top === canvas || !!top?.closest('#labels'); } });
     // The search box (SceneSearch): every hole, trench, deposit body (by its id, which is the
     // inventory body it was drawn from, its run's target and its leading model), IP line and other

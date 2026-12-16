@@ -62,6 +62,15 @@ GEOMETRY_FIELDS = {
     "textured": ("vertices", "faces", "uv"),
 }
 _SURFACE_FIELDS = ("doi_solid", "beyond_doi", "display_shell")
+#: The parts of a body's surface between its cells' centres (``surface``, its part inside the
+#: depth of investigation and its part beyond it) whose arrays a ``layer_geometry`` asset may hold
+#: for a body that opens hidden, named by their place on the record. The asset holds each part's
+#: ``SURFACE_ARRAYS`` alone; the part's other fields (its encoding, quantisation, counts, triangles
+#: per piece and geometry identity) stay on the record, so the page knows them before it reads the
+#: file. Reading the scene puts the arrays back first in their part, where the writer puts them
+#: (``scientific_scene.compressed_geometry``), so the record is restored in its own order.
+NESTED_GEOMETRY_FIELDS = {"bodies": ("surface.inside", "surface.beyond")}
+SURFACE_ARRAYS = ("vertices", "faces")
 _BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 #: Every record field that may hold a scene asset reference, for code that rewrites their paths.
 ASSET_FIELDS = tuple(dict.fromkeys(field for _, field, _ in _FIELDS))
@@ -110,7 +119,7 @@ def declared_fields(asset: dict) -> tuple[str, ...]:
     """The record fields a ``layer_geometry`` asset reference says its file holds."""
 
     fields = asset.get("fields")
-    known = {field for held in GEOMETRY_FIELDS.values() for field in held}
+    known = _known_geometry_fields()
     if (
         not isinstance(fields, list)
         or not fields
@@ -119,6 +128,14 @@ def declared_fields(asset: dict) -> tuple[str, ...]:
     ):
         raise ValueError("layer geometry asset must name the geometry fields it holds")
     return tuple(fields)
+
+
+def _known_geometry_fields() -> set[str]:
+    return {
+        field
+        for held in (*GEOMETRY_FIELDS.values(), *NESTED_GEOMETRY_FIELDS.values())
+        for field in held
+    }
 
 
 def local_reference(parent, reference, *, absolute: bool = False) -> Path:
@@ -145,10 +162,20 @@ def local_reference(parent, reference, *, absolute: bool = False) -> Path:
 
 
 def _validate_geometry(value):
-    known = {field for held in GEOMETRY_FIELDS.values() for field in held}
-    if not isinstance(value, dict) or not value or not set(value) <= known:
+    if not isinstance(value, dict) or not value or not set(value) <= _known_geometry_fields():
         raise ValueError("layer geometry asset requires a layer's own geometry fields")
+    nested = {field for held in NESTED_GEOMETRY_FIELDS.values() for field in held}
     for key, item in value.items():
+        if key in nested:
+            if (
+                not isinstance(item, dict)
+                or tuple(item) != SURFACE_ARRAYS
+                or not all(
+                    isinstance(array, str) and _BASE64.fullmatch(array) for array in item.values()
+                )
+            ):
+                raise ValueError("a surface part's asset holds its points and triangles alone")
+            continue
         # A solid, a part beyond the depth of investigation or a faint whole is a surface of its
         # own: its points and triangles with the origin they are relative to. An empty solid
         # (nothing resolved) keeps empty arrays.
@@ -301,11 +328,27 @@ def _restore_geometry(record: dict, field: str, collection: str, part: dict, par
 
     fields = declared_fields(record.pop(field)["scene_asset"])
     _, loaded = _read_part(part, parent, "layer_geometry")
-    if set(loaded) != set(fields) or not set(fields) <= set(GEOMETRY_FIELDS[collection]):
+    own = {*GEOMETRY_FIELDS[collection], *NESTED_GEOMETRY_FIELDS.get(collection, ())}
+    if set(loaded) != set(fields) or not set(fields) <= own:
         raise ValueError("layer geometry asset differs from the fields its reference names")
-    if set(fields) & set(record):
+    flat = [name for name in fields if "." not in name]
+    if set(flat) & set(record):
         raise ValueError("layer geometry asset repeats a field its record holds inline")
-    record.update({name: loaded[name] for name in fields})
+    record.update({name: loaded[name] for name in flat})
+    for name in fields:
+        if "." not in name:
+            continue
+        outer, inner = name.split(".")
+        held = record.get(outer)
+        piece = held.get(inner) if isinstance(held, dict) else None
+        if (
+            not isinstance(held, dict)
+            or not isinstance(piece, dict)
+            or set(piece) & set(SURFACE_ARRAYS)
+        ):
+            raise ValueError("a surface part's asset needs its part on the record, without arrays")
+        # A copy: the record shares its parts with the scene it was read from.
+        record[outer] = {**held, inner: {**loaded[name], **piece}}
 
 
 def resolve_scene_assets(scene: dict, parent: Path) -> dict:

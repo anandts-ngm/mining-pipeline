@@ -252,11 +252,12 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   // The page opens with its shown layers drawn from itself and nothing asked for the others;
   // a body's cells are on the page, shown or hidden.
   const context=canvas.getContext('webgl2');
-  expect(three.state('body:0')==='ready'&&three.state('textured:0')==='ready','a shown layer is not drawn from the page');
+  // A body's cells arriving are drawn at the next frame (scene_page.requestDraw), and the
+  // status with them.
+  await wait(()=>three.state('body:0')==='ready'&&three.state('textured:0')==='ready'&&status()==='','the layers shown at opening');
   expect(three.state('textured:1')==='idle'&&textured[1].geometry==='idle','the hidden section has geometry at opening');
   expect(requests(sectionURL)===0,'a hidden section was asked for at opening');
   expect(!document.getElementById('beyond'),'a switch draws shells beyond the depth of investigation');
-  expect(status()==='','the status speaks at opening');
   __SCENARIO__
   expect(context.getError()===context.NO_ERROR,'a WebGL error');
   expect(layerProbe.errors.length===0,'script errors: '+layerProbe.errors.join('; '));

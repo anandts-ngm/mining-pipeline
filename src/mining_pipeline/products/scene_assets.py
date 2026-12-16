@@ -14,6 +14,8 @@ from mining_pipeline.core.datasets.scene_transport import (
     _SUFFIX,
     GEOMETRY_FIELDS,
     MAX_SCENE_ASSET_PAYLOAD_BYTES,
+    NESTED_GEOMETRY_FIELDS,
+    SURFACE_ARRAYS,
     _parts,
     _read_part,
     _validate_payload,
@@ -97,22 +99,59 @@ def _pack_field(value, kind, directory):
     return {"scene_asset": {"kind": kind, "parts": parts}} if parts else []
 
 
-def _pack_geometry(record: dict, collection: str, field: str, directory: Path) -> None:
-    """Move a hidden layer's geometry into one asset file the page loads when the layer is
-    first shown. Geometry larger than one asset may hold stays on the record, where the
-    manifest's own budget decides; it is never simplified to fit."""
+def _surface_part(record: dict, name: str) -> dict | None:
+    """The part of a body's surface at ``name`` (``surface.inside``) whose arrays can wait in a
+    file: one that opens with its points and triangles, as the writer makes every part, so
+    reading the file puts them back where they were. Any other is left on the record."""
 
-    held = [name for name in GEOMETRY_FIELDS[collection] if name in record]
-    if not held or field in record:
+    outer, inner = name.split(".")
+    held = record.get(outer)
+    piece = held.get(inner) if isinstance(held, dict) else None
+    if not isinstance(piece, dict) or tuple(piece)[: len(SURFACE_ARRAYS)] != SURFACE_ARRAYS:
+        return None
+    return piece
+
+
+def _pack_geometry(
+    record: dict, collection: str, field: str, directory: Path, *, nested: bool = False
+) -> None:
+    """Move a hidden layer's geometry into one asset file the page loads when the layer is
+    first shown: its own geometry fields, or with ``nested`` the arrays of each part of its
+    surface (``NESTED_GEOMETRY_FIELDS``). Geometry larger than one asset may hold stays on the
+    record, where the manifest's own budget decides; it is never simplified to fit."""
+
+    if field in record:
         return
-    geometry = {name: record[name] for name in held}
+    if nested:
+        parts = {
+            name: piece
+            for name in NESTED_GEOMETRY_FIELDS.get(collection, ())
+            if (piece := _surface_part(record, name)) is not None
+        }
+        geometry = {
+            name: {key: piece[key] for key in SURFACE_ARRAYS} for name, piece in parts.items()
+        }
+    else:
+        geometry = {name: record[name] for name in GEOMETRY_FIELDS[collection] if name in record}
+    if not geometry:
+        return
     _validate_payload(geometry, "layer_geometry")
     text = _encoded(geometry)
     if len(text.encode("utf8")) > MAX_SCENE_ASSET_PAYLOAD_BYTES:
         return
     reference = _write_part(text, directory)
+    held = list(geometry)
     for name in held:
-        del record[name]
+        if nested:
+            outer, inner = name.split(".")
+            kept = {
+                key: value
+                for key, value in record[outer][inner].items()
+                if key not in SURFACE_ARRAYS
+            }
+            record[outer] = {**record[outer], inner: kept}
+        else:
+            del record[name]
     record[field] = {"scene_asset": {"kind": "layer_geometry", "fields": held, **reference}}
 
 
@@ -153,11 +192,17 @@ def package_scene_assets(
                     if len(copied) == 1
                     else {"scene_asset": {"kind": kind, "parts": copied}}
                 )
-    # A model's cells are drawn only once the reader asks for a section or a volume of it, so
-    # they wait beside the page however small the scene is.
+    # A model's cells are drawn only once the reader asks for a section or a volume of it, and
+    # a body or shell that opens hidden is drawn only once the reader shows it, so the cells and
+    # the hidden surfaces' arrays wait beside the page however small the scene is. A hidden
+    # body's cells and the rest of its surface's record stay in the page: its pieces, box and
+    # counts are known before its file is read.
     for record in result.get("models", []):
         if isinstance(record.get("cells"), dict) and not _parts(record["cells"], "model_cells"):
             record["cells"] = _pack_field(record["cells"], "model_cells", directory)
+    for record in result.get("bodies", []):
+        if record.get("visible_default") is False:
+            _pack_geometry(record, "bodies", "geometry", directory, nested=True)
     if not packed and not _exceeds_manifest_budget(result, asset_threshold_bytes):
         return result
     for collection, field, kind in _FIELDS:

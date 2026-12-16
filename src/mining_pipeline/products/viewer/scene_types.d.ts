@@ -124,6 +124,10 @@ type SceneLayerGeometry = {
     vertices?: string;
     faces?: string;
     uv?: string;
+    /** The points and triangles of a hidden body's surface parts, whose other fields are on its
+        record (scene_transport.NESTED_GEOMETRY_FIELDS). */
+    "surface.inside"?: {vertices: string; faces: string};
+    "surface.beyond"?: {vertices: string; faces: string};
 };
 
 /** The model cells a body or shell holds (``scene_compose.cell_mask``), which the view draws
@@ -209,6 +213,10 @@ type SceneBody = EvidenceRecord & {
         where it has no triangle. A view written before 10 December 2026 has none and draws its
         cells. */
     surface?: {inside?: SceneBodySurface; beyond?: SceneBodySurface};
+    /** For a body that opens hidden, the file beside the page holding its surface parts' points
+        and triangles (``surface.inside``, ``surface.beyond``), read the first time it is shown;
+        each part's other fields stay in ``surface``. */
+    geometry?: SceneAssetReference;
     /** The pieces of the cells the shell holds, measured where they were made
         (``scene_solids.solid_pieces``): its 6-connected groups of cells, most cells first. */
     solid_pieces?: SceneSolidPieces;
@@ -1621,8 +1629,9 @@ type ThreeEngineOptions = {
     logs: () => {meshes: (DrillMesh | null)[]; picks: DrillPick[]};
     crossings: (DrillMesh | null)[];
     /** Geometry or an image arrived after it was asked for, or the camera came to rest: the
-        page draws again. */
-    changed: () => void;
+        page draws again, at its next frame, or at once where ``now`` (the surface decoder is
+        ready, SceneThree). */
+    changed: (now?: boolean) => void;
     /** The camera has rested 150 ms since it last moved (after ``changed``). */
     rested?: () => void;
 };
