@@ -2871,6 +2871,44 @@ def test_the_exact_coverage_measures_a_thin_target_whatever_its_bearing():
     assert coverage(square, np.array([[500.0, 500.0]]), 10.0, exact=True) == 0.0
 
 
+def test_the_exact_coverage_bounds_a_clipped_share_and_refines_until_the_bounds_agree():
+    """The review of 16 December 2026 (HYP-11): two islands 1.4 mm across, one at the seen
+    point and one 3 mm inside its 100 m reach, half-way between two vertices of a 256-sided
+    polygon, are both wholly seen, yet the inscribed polygon misses the second and the mean of
+    the two polygons read 75 %. The bounds now say how far apart they are, the sides are
+    quadrupled until they agree, and a share the most sides cannot settle is marked unresolved;
+    points at one position count once."""
+
+    from shapely import affinity
+    from shapely.geometry import MultiPolygon
+
+    bounds = geophysical_levels.coverage_bounds
+    reach, half = 100.0, 0.0007
+    angle = math.pi / 256
+    x, y = (reach - 0.003) * math.cos(angle), (reach - 0.003) * math.sin(angle)
+    islands = MultiPolygon(
+        [box(-half, -half, half, half), box(x - half, y - half, x + half, y + half)]
+    )
+    centre = np.array([[0.0, 0.0]])
+    found = bounds(islands, centre, reach)
+    assert found.resolved and found.sides > geophysical_levels.DISC_SIDES
+    assert found.lower == pytest.approx(1.0) and found.share == pytest.approx(1.0)
+    assert geophysical_levels.coverage(islands, centre, reach, exact=True) == pytest.approx(1.0)
+    # A sliver 2 micrometres across straddling the reach itself: no polygon settles it.
+    width = 1e-6
+    sliver = affinity.rotate(
+        box(reach - width, -width, reach + width, width), 180 / 16384, origin=(0, 0)
+    )
+    edge = MultiPolygon([box(-width, -width, width, width), sliver])
+    unsettled = bounds(edge, centre, reach)
+    assert unsettled.sides == geophysical_levels.DISC_SIDES_MOST and not unsettled.resolved
+    assert unsettled.lower < unsettled.upper
+    assert unsettled.record()["resolved"] is False
+    once = bounds(box(-50, -50, 50, 50), centre, 10.0)
+    assert bounds(box(-50, -50, 50, 50), np.repeat(centre, 50, axis=0), 10.0) == once
+    assert once.resolved and once.lower <= math.pi / 100 <= once.upper
+
+
 def test_the_exact_coverage_is_a_setting_off_by_default():
     from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
 
@@ -2938,3 +2976,94 @@ def test_suites_of_the_same_elements_split_one_share_when_counted_by_their_eleme
     # Suites of different elements are counted as before.
     apart = replace(compiled, dependence=frozenset({evidence_contract.SUITE}))
     assert evidence_contract.group_shares(apart, three) == pytest.approx(record)
+
+
+def test_under_detection_a_missing_geophysical_response_is_inconclusive_without_a_capability():
+    """Audit HYP-04's alternative, off by default: with ``negative_support`` ``detection`` a
+    magnetic level of absent and an area's not-chargeable IP rest on missing responses and,
+    with no test that the survey would have seen the target, are not observed; a body's
+    adjacent chargeable reading keeps the response beside it and allows any level but
+    not_chargeable under it; a measured response is read as before. The method of record scores
+    every one as read."""
+
+    from dataclasses import replace
+
+    from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
+
+    assert EvidenceSettings().negative_support == "value"
+    assert evidence_inputs.ReadingRule().negative_support == "value"
+    rule = EvidenceSettings(negative_support="detection").reading_rule()
+    assert rule.negative_support == "detection"
+    with pytest.raises(ValueError, match="negative_support"):
+        evidence_inputs.ReadingRule(negative_support="absent")  # ty: ignore[invalid-argument-type]
+    compiled = _compiled()
+    beside = _ip(lambda x, y, d: np.where(_band(x, 750, 850), 30.0, 2.0), lambda *a: 100.0)
+
+    def read(target, rule, **inputs):
+        return evidence.assemble(
+            target, evidence_inputs.EvidenceInputs(rule=rule, **inputs), compiled
+        )
+
+    quiet = read(AREA, BEFORE, magnetic=[_cells(_ground)], ip=[beside])
+    assert quiet["magnetic"].levels == ("absent",)
+    assert quiet["ip"].levels == ("adjacent_chargeable", "not_chargeable")
+    tested = replace(BEFORE, negative_support="detection")
+    found = read(AREA, tested, magnetic=[_cells(_ground)], ip=[beside])
+    for kind in ("magnetic", "ip"):
+        assert not found[kind].observed
+        assert "missing response" in found[kind].reason
+        assert found[kind].measure == quiet[kind].measure
+    scored = evidence_contract.score(compiled, found)
+    assert "magnetic" not in scored["contributions"] and "ip" not in scored["contributions"]
+    body = replace(
+        AREA, kind=evidence_inputs.BODY, footprint=box(600, 400, 700, 600), depth_to_m=200.0
+    )
+    near = read(body, BEFORE, ip=[beside])["ip"]
+    widened = read(body, tested, ip=[beside])["ip"]
+    assert near.levels == ("adjacent_chargeable",)
+    assert widened.levels == (
+        "chargeable_conductive",
+        "chargeable_resistive",
+        "adjacent_chargeable",
+    )
+    rows = compiled.model.likelihoods["ip"]
+    likelihood = evidence_contract.score(compiled, {"ip": widened})["contributions"]["ip"]
+    for key, row in rows.items():
+        assert likelihood["likelihood"][key] == pytest.approx(1 - row["not_chargeable"])
+    under = _ip(lambda x, y, d: np.where(_band(x, 450, 550), 30.0, 2.0), lambda *a: 100.0)
+    measured = read(AREA, tested, ip=[under])["ip"]
+    assert measured == read(AREA, BEFORE, ip=[under])["ip"]
+    assert measured.levels == ("chargeable_conductive",)
+
+
+def test_a_capability_record_that_shows_a_target_detectable_keeps_its_missing_response():
+    from mining_pipeline.core.interpretation.detection_capability import (
+        DetectionCapability,
+        censored,
+    )
+
+    def capability(detectable):
+        return DetectionCapability(
+            method="magnetic",
+            acquisition={"readings": 4000},
+            contrast={"susceptibility_si": 0.01},
+            geometry={"body_size_m": 50.0, "depth_m": 100.0},
+            support={"supported_cells": 120},
+            noise={"noise_scale": 1.0},
+            criterion="a 50 m cube at 0.01 SI would stand five standard errors clear",
+            detectable=detectable,
+        )
+
+    absent = evidence_contract.Observation(("absent",), "no high under it")
+    levels = ("direct", "halo", "adjacent", "absent")
+    assert censored(absent, "magnetic", levels, capability(True)) is absent
+    assert not censored(absent, "magnetic", levels, capability(False)).observed
+    assert not censored(absent, "magnetic", levels, None).observed
+    adjacent = evidence_contract.Observation(("adjacent",), "a high beside it")
+    assert censored(adjacent, "magnetic", levels, None).levels == ("direct", "halo", "adjacent")
+    direct = evidence_contract.Observation(("direct",), "high under it")
+    assert censored(direct, "magnetic", levels, None) is direct
+    with pytest.raises(ValueError, match="criterion"):
+        DetectionCapability("ip", {}, {}, {}, {}, {}, criterion=" ")
+    record = capability(True).record()
+    assert set(record) >= {"acquisition", "contrast", "geometry", "support", "noise", "criterion"}

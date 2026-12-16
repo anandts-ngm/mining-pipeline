@@ -643,7 +643,11 @@ def _silent(name: str, label: str, count: int) -> SourceModel:
 
 
 def _ip_source(
-    spec: dict[str, Any], ip: dict[str, Any], grid: VoxelGrid, halo: HaloGround
+    spec: dict[str, Any],
+    ip: dict[str, Any],
+    grid: VoxelGrid,
+    halo: HaloGround,
+    negatives: str = "value",
 ) -> SourceModel:
     """The IP source from its members (``ip``: ``members`` and, where both inversions are read,
     ``member_weights``) under ``targets.sources.ip`` (``spec``).
@@ -657,7 +661,9 @@ def _ip_source(
     ``adjacent.high_percentile``, read as the direct reading reads a rank, and its members weigh
     as the direct reading's do, high and low ground taken by ``halo`` (``targets.halo_ground``,
     :class:`~target_sources.HaloGround`); and the not-chargeable reading (where its share is
-    above zero) commits nothing anywhere.
+    above zero) commits nothing anywhere. ``negatives`` is the geophysics'
+    ``negative_support`` (``target_sources.NEGATIVE_SUPPORT``), by which the direct and adjacent
+    readings count quiet ground against the target.
     """
 
     from mining_pipeline.core.interpretation.target_sources import (
@@ -678,6 +684,7 @@ def _ip_source(
         ranked=True,
         member_weights=weights,
         reading=IP_READING,
+        negatives=negatives,
     )
     declared = spec.get("hypothesis_prior")
     # Built exactly as before the readings existed wherever a specification weighs none.
@@ -703,6 +710,7 @@ def _ip_source(
                 ranked=True,
                 label="adjacent",
                 rule=halo,
+                negatives=negatives,
             )
             for member in members
         ]
@@ -733,12 +741,17 @@ def _ip_source(
 
 
 def _magnetic_source(
-    spec: dict[str, Any], members: list[GridMember], grid: VoxelGrid, halo: HaloGround
+    spec: dict[str, Any],
+    members: list[GridMember],
+    grid: VoxelGrid,
+    halo: HaloGround,
+    negatives: str = "value",
 ) -> SourceModel:
     """The magnetic source from its scalar and vector members under ``targets.sources.
     magnetics`` (``spec``): the readings of :data:`MAGNETIC_HYPOTHESES`, each a group of
     options with its share of ``hypothesis_prior``, the halo's high and low ground taken by
-    ``halo`` (``targets.halo_ground``)."""
+    ``halo`` (``targets.halo_ground``), quiet ground counted against the target by
+    ``negatives`` (the geophysics' ``negative_support``)."""
 
     from mining_pipeline.core.interpretation.target_sources import (
         geophysical_source,
@@ -754,6 +767,7 @@ def _magnetic_source(
         reliability=float(spec["reliability"]),
         width_fraction=float(spec["width_fraction"]),
         reading=MAGNETIC_READING,
+        negatives=negatives,
     )
     halo_spec = spec["halo"]
     halos = [
@@ -764,6 +778,7 @@ def _magnetic_source(
             low_percentile=float(halo_spec["low_percentile"]),
             distance_m=float(halo_spec["distance_m"]),
             rule=halo,
+            negatives=negatives,
         )
         for member in members
     ]
@@ -805,7 +820,9 @@ def fixed_sources(
     """IP, magnetics, surface screening and satellite mineral systems: the sources no hold-out
     fold changes. ``halo`` is the specification's ``targets.halo_ground``, by which the magnetic
     halo and the IP's adjacent reading take their high and low ground (the method of record
-    where none is given).
+    where none is given); ``geophysics`` (the members, ``drill_targeting.geophysical_members``)
+    carries its ``negative_support``, by which the geophysical readings count quiet ground
+    against the target (``value``, the method of record, where it carries none).
 
     ``satellite`` holds the per-column ``support`` read for a ``targets.sources.satellite``
     block (``engine.workflows.drill_targeting.satellite_evidence``); without the block there is
@@ -819,15 +836,18 @@ def fixed_sources(
     )
 
     halo = HaloGround() if halo is None else halo
+    negatives = str(geophysics.get("negative_support", "value"))
     sources = []
     if geophysics["ip"]["members"]:
         # An area no IP line crosses has no member, and declares no IP source to read here.
-        sources.append(_ip_source(sources_spec["ip"], geophysics["ip"], grid, halo))
+        sources.append(_ip_source(sources_spec["ip"], geophysics["ip"], grid, halo, negatives))
     magnetic_members = [
         m for kind in ("scalar", "mvi") for m in geophysics["magnetics"]["members"][kind]
     ]
     if magnetic_members:
-        sources.append(_magnetic_source(sources_spec["magnetics"], magnetic_members, grid, halo))
+        sources.append(
+            _magnetic_source(sources_spec["magnetics"], magnetic_members, grid, halo, negatives)
+        )
     estimated = surface["results"]
     if estimated:
         surface_spec = sources_spec["surface"]

@@ -718,8 +718,9 @@ def test_the_evidence_settings_are_the_owners_of_15_december_in_one_default_for_
     from mining_pipeline.core.processing_standard import operation_standard, processing_standard
     from mining_pipeline.engine.workflows.deposit_hypotheses import EvidenceSettings
 
-    # The body support's method of record (GEO-07) is named, not a flag; its alternatives stay off.
-    expected = DECIDED_20261215 | {"body_support": "model_cell"}
+    # The body support's method of record (GEO-07) and the negative support's (HYP-04) are named,
+    # not flags; their alternatives stay off.
+    expected = DECIDED_20261215 | {"body_support": "model_cell", "negative_support": "value"}
     assert set(EvidenceSettings.model_fields) == set(expected)
     assert EvidenceSettings().evidence_settings() == expected
     sections = processing_standard()["operations"]

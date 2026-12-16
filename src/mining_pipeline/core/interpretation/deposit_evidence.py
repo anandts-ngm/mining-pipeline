@@ -33,6 +33,10 @@ import numpy as np
 
 from mining_pipeline.core.interpretation import deposit_hypotheses as hypotheses
 from mining_pipeline.core.interpretation.deposit_models import LEVELS, SINGLE, CompiledHypotheses
+from mining_pipeline.core.interpretation.detection_capability import (
+    MISSING_RESPONSE_LEVELS,
+    censored,
+)
 from mining_pipeline.core.interpretation.evidence_contract import (
     SATELLITE_SET_ASIDE,
     Observation,
@@ -748,7 +752,10 @@ def assemble(
     ``body_reach_m``), unless ``surface`` gives the judged soils and rock chips the caller read
     for it (the deposit maps read each population within its own reach of a cell,
     ``deposit_maps.surface_reach``; ``None`` for a frame the inputs do not hold). Either way
-    they are judged by the same readers (:func:`suite_levels`, :func:`rock_suite_levels`)."""
+    they are judged by the same readers (:func:`suite_levels`, :func:`rock_suite_levels`).
+
+    Under the reading rule's ``negative_support`` ``detection`` a magnetic or IP level that
+    rests on a missing response is censored (``detection_capability.censored``)."""
 
     found: dict[str, Observation] = dict(body_levels(target, compiled))
 
@@ -777,6 +784,11 @@ def assemble(
         inputs.ip,
         lambda window, models, cuts: ip_level(window, models, cuts, adjacency=body, rule=rule),
     )
+    if rule.negative_support == "detection":
+        # No detection test of a deposit target exists yet (BACKLOG), so no target carries a
+        # capability record and every level resting on a missing response is inconclusive.
+        for kind in MISSING_RESPONSE_LEVELS:
+            found[kind] = censored(found[kind], kind, compiled.model.levels[kind], None)
     found["resistivity"] = windowed(
         "resistivity",
         inputs.resistivity,

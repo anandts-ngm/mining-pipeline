@@ -291,11 +291,15 @@ def geology_ensemble(
 
 def geophysical_members(ctx: Context) -> dict[str, Any]:
     """Every accepted geophysical member on the grid, how the inversions' posteriors were read
-    (``posterior``, ``posterior_weight.posterior_summary``), whether the members are held to
-    their physical floors (``physical_floor``, the specification's ``geophysics.physical_floor``)
-    and how many grid cells each member reads in each state of its floor (``cell_states``,
+    (``posterior``, ``posterior_weight.posterior_summary``, with the specification's
+    ``geophysics.posterior`` and ``geophysics.posterior_unknown``), whether the members are held to
+    their physical floors (``physical_floor``, the specification's ``geophysics.physical_floor``),
+    how their quiet ground counts against a target (``negative_support``, the specification's
+    ``geophysics.negative_support``, ``target_sources.NEGATIVE_SUPPORT``) and how many grid
+    cells each member reads in each state of its floor (``cell_states``,
     ``target_sources.member_cell_states``)."""
 
+    from mining_pipeline.core.interpretation.detection_capability import drill_capability
     from mining_pipeline.core.interpretation.geophysical_members import physical_floor_reading
     from mining_pipeline.core.interpretation.ip_members import ip_members
     from mining_pipeline.core.interpretation.magnetic_members import magnetic_members
@@ -303,13 +307,19 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
         posterior_note,
         posterior_reading,
         posterior_summary,
+        posterior_unknown_reading,
     )
-    from mining_pipeline.core.interpretation.target_sources import member_cell_states
+    from mining_pipeline.core.interpretation.target_sources import (
+        member_cell_states,
+        negative_support_reading,
+    )
 
     assert ctx.grid is not None and ctx.ground is not None
     spec = ctx.spec["geophysics"]
     reading = posterior_reading(spec)
+    unknown = posterior_unknown_reading(spec)
     floored = physical_floor_reading(spec)
+    negatives = negative_support_reading(spec)
     members = {
         "ip": ip_members(
             spec.get("ip"),
@@ -321,6 +331,8 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
             posterior=reading,
             cache=ctx.body_tests,
             floored=floored,
+            negatives=negatives,
+            posterior_unknown=unknown,
         ),
         "magnetics": magnetic_members(
             spec["magnetics"],
@@ -331,9 +343,28 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
             posterior=reading,
             cache=ctx.body_tests,
             floored=floored,
+            negatives=negatives,
+            posterior_unknown=unknown,
         ),
     }
     members["physical_floor"] = floored
+    members["negative_support"] = negatives
+    for method, scopes in (
+        ("ip", [*members["ip"]["lines"], *members["ip"].get("volumes", [])]),
+        ("magnetic", members["magnetics"]["scopes"]),
+    ):
+        for scope in scopes:
+            if "body_test" in scope:
+                scope["detection_capability"] = drill_capability(method, scope)
+    if negatives == "detection":
+        ctx.notes.append(
+            "Geophysics: quiet ground counts against a target only where a body test shows a "
+            "target would have been seen (geophysics.negative_support detection, off in the "
+            "processing standard): a cell a member reads at most as far as the test rules out a "
+            "body at the option's threshold, a halo or adjacent reading in a high its member "
+            "reads and in low ground as far as the test rules out a high within its distance; "
+            "every other cell stays uncommitted"
+        )
     members["cell_states"] = {
         "ip": member_cell_states(members["ip"]["members"]),
         "magnetics": {
@@ -367,6 +398,7 @@ def geophysical_members(ctx: Context) -> dict[str, Any]:
         members["ip"]["lines"],
         members["magnetics"]["scopes"],
         members["ip"].get("volumes"),
+        unknown,
     )
     ctx.notes.append(posterior_note(members["posterior"]))
     for line in members["ip"]["lines"]:

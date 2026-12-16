@@ -263,6 +263,8 @@ def _read_volume(
     active: np.ndarray | None = None,
     cache: BodyTestCache,
     floored: bool = False,
+    negatives: str = "value",
+    posterior_unknown: str = "doi_only",
 ) -> tuple[_LineCells | None, dict[str, Any]]:
     """One joint 3-D model on the grid, as its members read beside its lines, and its record;
     where no member of it is used, no corridor and the record of why it is left out.
@@ -375,7 +377,11 @@ def _read_volume(
             across[held_by],
             active,
             [
-                least["positive"] if floored else ok
+                np.zeros(len(ok), dtype=bool)
+                if negatives == "detection"
+                else least["positive"]
+                if floored
+                else ok
                 for least, ok in zip(leasts, supports, strict=True)
             ],
             [least["least"] if floored else {} for least in leasts],
@@ -410,7 +416,9 @@ def _read_volume(
             f"IP joint model {volume_id}: {', '.join(unbounded)} record no inversion bounds, so "
             "no cell of theirs is set aside for sitting at one"
         )
-    information, posterior_record = _line_posterior(fields, supports, posterior, meta)
+    information, posterior_record = _line_posterior(
+        fields, supports, posterior, meta, unknown=posterior_unknown
+    )
     corridor = _LineCells(
         (volume_id, str(path)),
         near[held_by],
@@ -480,6 +488,8 @@ def ip_volume_members(
     posterior: str = "information",
     cache: BodyTestCache | None = None,
     floored: bool = False,
+    negatives: str = "value",
+    posterior_unknown: str = "doi_only",
 ) -> dict[str, Any]:
     """Every member of the joint 3-D DC/IP models ``spec`` lists (``volume_models``), lifted
     onto the grid beside their lines only, under the rules ``ip_members.ip_section_members``
@@ -530,6 +540,8 @@ def ip_volume_members(
                 active=active,
                 cache=cache,
                 floored=floored,
+                negatives=negatives,
+                posterior_unknown=posterior_unknown,
             )
             if corridor is None:
                 left_out.append(record)
@@ -537,7 +549,9 @@ def ip_volume_members(
                 corridors.append(corridor)
                 records.append(record)
     return {
-        "members": _line_options(corridors, grid.count, label="ip-volume-option"),
+        "members": _line_options(
+            corridors, grid.count, label="ip-volume-option", negatives=negatives
+        ),
         "volumes": records,
         "left_out": left_out,
     }

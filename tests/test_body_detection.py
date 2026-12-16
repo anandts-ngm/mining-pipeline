@@ -449,6 +449,47 @@ def test_a_cell_two_lines_reach_is_read_and_bounded_by_the_nearer_whichever_is_l
         assert held == [(2, 5.0, 0.2), (3, 7.0, 0.8)]
 
 
+def test_under_detection_an_option_tests_the_cells_it_reads_apart_from_those_it_bounds():
+    """HYP-04 and DRL-09: with negative_support detection a line's pieces hold every cell of its
+    corridor, the cells an option reads make its detection test and the rest its bound, as
+    without it; the method of record carries no detection test."""
+
+    from mining_pipeline.core.interpretation.geophysical_members import (
+        _BoundPiece,
+        _line_options,
+        _LineCells,
+    )
+
+    line = _LineCells(
+        ("A", "a"),
+        np.arange(4),
+        np.arange(4),
+        np.ones(4),
+        [np.array([0.25, 0.5, np.nan, np.nan])],
+        [np.array([True, True, False, False])],
+        [
+            (
+                _BoundPiece(
+                    np.arange(4),
+                    5.0,
+                    np.array([0.1, 0.2, 0.3, 0.4]),
+                    np.ones(4),
+                    distance=np.ones(4),
+                ),
+            )
+        ],
+    )
+    (record,) = _line_options([line], 5)
+    (tested,) = _line_options([line], 5, negatives="detection")
+    assert record.detection is None
+    assert record.bound is not None and tested.bound is not None
+    assert record.bound.cells.tolist() == tested.bound.cells.tolist() == [2, 3]
+    assert tested.detection is not None
+    assert tested.detection.cells.tolist() == [0, 1]
+    assert tested.detection.estimate.tolist() == [0.1, 0.2]
+    assert tested.reads()[tested.detection.cells].all()
+
+
 def test_a_cube_far_from_the_readings_looks_like_a_dipole():
     from mining_pipeline.core.magnetics.body_response import (
         BlockReadings,

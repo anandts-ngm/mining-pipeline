@@ -400,6 +400,212 @@ def test_the_magnetic_source_reads_its_halo_by_the_specifications_halo_ground():
     assert halo_cells(None) == halo_cells(HaloGround()) > halo_cells(HaloGround(low="below"))
 
 
+def _uniform_under_its_floor():
+    """The audit's fixture (DRL-09): sixteen cells of a uniform model, every one seen and every
+    one under its member's floor, so the member reads none of them."""
+
+    grid = VoxelGrid((0.0, 0.0, 0.0), 10.0, (4, 4, 1))
+    count = grid.count
+    seen = np.ones(count, bool)
+    member = GridMember(
+        "uniform",
+        np.zeros(count),
+        seen,
+        least=np.ones(count),
+        positive=np.zeros(count, bool),
+        below_floor=seen,
+    )
+    return grid, member
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {},
+        {"low": "below", "floored_high": True},
+    ],
+)
+@pytest.mark.parametrize("negatives", ["value", "detection"])
+def test_a_model_holding_no_high_shows_no_halo_ground_either_way(rule, negatives):
+    """DRL-09, the correction kept under both settings: a uniform model under its floor holds no
+    high, so its halo reading has no halo ground to find or rule out. The direct reading leaves
+    every cell uncommitted, and so now does the halo, which before committed the whole
+    reliability (0.4) against the target in all sixteen cells."""
+
+    from mining_pipeline.core.interpretation.target_sources import HaloGround
+
+    grid, member = _uniform_under_its_floor()
+    halo = halo_values(
+        member,
+        grid,
+        high_percentile=90.0,
+        low_percentile=25.0,
+        distance_m=30.0,
+        rule=HaloGround(**rule),
+        negatives=negatives,
+    )
+    layer = indicator_source("IP", [halo], reliability=0.4).layer(0)
+    direct = geophysical_source(
+        "IP",
+        [member],
+        threshold_percentiles=[90.0],
+        reliability=0.4,
+        width_fraction=0.25,
+        negatives=negatives,
+    ).layer(0)
+    assert halo.shown is not None and not halo.shown.any()
+    assert not layer.target.any() and not layer.against.any()
+    assert not direct.target.any() and not direct.against.any()
+
+
+def _strip(detectable: np.ndarray, information: float):
+    """A bar of 12 by 3 by 3 cells of 10 m: a high across its first slice (read), low ground
+    everywhere else (read, no floor), so the second slice is halo ground within 15 m of the high
+    and slices 2 to 11 are lone lows. The member's detection test reaches the slices
+    ``detectable`` marks, each estimating no body at ``information``."""
+
+    from mining_pipeline.core.interpretation.body_detection import BodyBound
+
+    grid = VoxelGrid((0.0, 0.0, 0.0), 10.0, (12, 3, 3))
+    values = np.zeros(grid.shape)
+    values[0] = 10.0
+    values = values.ravel()
+    cells = np.flatnonzero(np.repeat(detectable, 9))
+    test = BodyBound(
+        cells=cells,
+        background=np.zeros(len(cells)),
+        estimate=np.zeros(len(cells)),
+        information=np.full(len(cells), information),
+    )
+    member = GridMember("mag", values, np.ones(grid.count, bool), detection=test)
+    return grid, member
+
+
+def test_quiet_ground_beside_no_high_counts_against_only_where_a_high_would_have_been_seen():
+    """HYP-04 and DRL-09, negative_support detection: a lone low counts against the halo reading
+    only as far as the body test rules out a high at the halo's level in every cell within its
+    distance; a high its member reads counts against in full, as a measurement; the halo cell
+    keeps its mass for the target. The same ground under a test that sees nothing commits
+    nothing against, and the method of record commits the whole reliability everywhere."""
+
+    tested = np.ones(12, bool)
+    tested[[2, 3, 4]] = False
+
+    def layer(member, grid, negatives):
+        halo = halo_values(
+            member,
+            grid,
+            high_percentile=95.0,
+            low_percentile=50.0,
+            distance_m=15.0,
+            negatives=negatives,
+        )
+        found = indicator_source("magnetics", [halo], reliability=0.4).layer(0)
+        return found.target.reshape(grid.shape), found.against.reshape(grid.shape)
+
+    grid, strong = _strip(tested, information=1e6)
+    record_target, record = layer(strong, grid, "value")
+    target, found = layer(strong, grid, "detection")
+    level = np.percentile(strong.values, 95.0)
+    ruled_out = 0.4 * strong.detection.against(level)[0]
+    assert ruled_out == pytest.approx(0.4, abs=1e-6)
+    assert np.array_equal(target, record_target)
+    assert (record_target[1] == pytest.approx(0.4)) and not record_target[2:].any()
+    assert (record[1] == 0).all() and record[0] == pytest.approx(0.4)
+    assert record[2:] == pytest.approx(0.4)
+    # The high is measured; a low whose 15 m reach holds untested ground (slices 2 to 5) or
+    # passes the grid's edge (slice 11, and the bar's sides) has shown nothing.
+    assert found[0] == pytest.approx(0.4)
+    assert not found[1:6].any() and not found[11].any()
+    assert found[6:11, 1, 1] == pytest.approx(ruled_out)
+    assert not found[6:11, 0].any() and not found[6:11, :, 2].any()
+    grid, blind = _strip(np.ones(12, bool), information=1e-12)
+    target, unseen = layer(blind, grid, "detection")
+    assert unseen[1:] == pytest.approx(0.0, abs=1e-9)
+    assert target[1] == pytest.approx(0.4)
+
+
+def test_a_read_cell_counts_against_no_further_than_its_body_test_rules_a_target_out():
+    """negative_support detection on the direct reading: a cell the member reads below the
+    option's threshold commits against the smaller of its value's mass and what its body test
+    rules out there, nothing where no test reaches it; its mass for the target and every cell
+    above the threshold are unchanged."""
+
+    from mining_pipeline.core.interpretation.body_detection import BodyBound
+
+    values = np.array([0.0, 0.0, 0.0, 1.0, 10.0])
+    seen = np.ones(5, bool)
+
+    def direct(detection, negatives):
+        member = GridMember("m", values, seen, detection=detection)
+        return geophysical_source(
+            "magnetics",
+            [member],
+            threshold_percentiles=[90.0],
+            reliability=0.6,
+            width_fraction=0.25,
+            negatives=negatives,
+        ).layer(0)
+
+    def test(information):
+        return BodyBound(np.array([0, 1, 3, 4]), np.zeros(4), np.zeros(4), np.full(4, information))
+
+    record = direct(test(1e6), "value")
+    strong = direct(test(1e6), "detection")
+    weak = direct(test(1e-12), "detection")
+    assert strong.target.tolist() == pytest.approx(record.target.tolist())
+    assert weak.target.tolist() == pytest.approx(record.target.tolist())
+    # Seen clearly, the value's mass stands; cell 2 is untested and commits nothing.
+    assert strong.against[[0, 1, 3, 4]] == pytest.approx(record.against[[0, 1, 3, 4]])
+    assert strong.against[2] == 0.0 < record.against[2]
+    # Seen by nothing, no read cell counts against.
+    assert weak.against == pytest.approx(0.0, abs=1e-9)
+    assert record.against[0] > 0.5
+    unread = BodyBound(np.array([0]), np.zeros(1), np.zeros(1), np.ones(1))
+    with pytest.raises(ValueError, match="does not read"):
+        geophysical_source(
+            "magnetics",
+            [GridMember("m", values, seen & (values > 0), detection=unread)],
+            threshold_percentiles=[90.0],
+            reliability=0.6,
+            width_fraction=0.25,
+        )
+
+
+def test_the_negative_support_of_record_is_the_value_until_the_owner_approves_detection():
+    from mining_pipeline.core.interpretation.detection_capability import NEGATIVE_SUPPORT
+    from mining_pipeline.core.interpretation.target_sources import negative_support_reading
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    assert NEGATIVE_SUPPORT == ("value", "detection")
+    assert operation_standard("drilling.calculate")["geophysics"]["negative_support"] == "value"
+    assert negative_support_reading({}) == "value"
+    assert negative_support_reading({"negative_support": "detection"}) == "detection"
+    with pytest.raises(ValueError, match="negative_support"):
+        negative_support_reading({"negative_support": "absent"})
+    grid, member = _strip(np.ones(12, bool), 1.0)
+    with pytest.raises(ValueError, match="negatives"):
+        halo_values(
+            member, grid, high_percentile=95, low_percentile=50, distance_m=15, negatives="x"
+        )
+
+
+def test_a_ball_minimum_takes_every_centre_within_the_distance_and_zero_past_the_grid():
+    from mining_pipeline.core.interpretation.target_sources import ball_minimum
+
+    grid = VoxelGrid((0.0, 0.0, 0.0), 10.0, (5, 5, 5))
+    values = np.ones(grid.shape)
+    values[2, 2, 2] = 0.25
+    found = ball_minimum(values.ravel(), grid, 10.0).reshape(grid.shape)
+    # Face neighbours lie 10 m away, edge neighbours 14.1 m: only the first reach the low cell.
+    assert found[2, 2, 1] == found[1, 2, 2] == 0.25
+    assert found[1, 1, 2] == 1.0
+    assert found[0, 2, 2] == 0.0  # its reach passes the grid's edge
+    wider = ball_minimum(values.ravel(), grid, 14.15).reshape(grid.shape)
+    # Corner neighbours lie 17.3 m away, past even the wider reach.
+    assert wider[1, 1, 2] == 0.25 and wider[1, 1, 1] == 1.0
+
+
 @pytest.mark.parametrize(
     ("point", "box_distance"),
     [

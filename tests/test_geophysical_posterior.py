@@ -24,6 +24,7 @@ from mining_pipeline.core.interpretation.posterior_weight import (
     posterior_summary,
     read_posterior,
 )
+from mining_pipeline.core.interpretation.section_cells import CHARGEABILITY_AT_BOUND
 from mining_pipeline.core.interpretation.target_sources import (
     GridMember,
     geophysical_source,
@@ -91,6 +92,108 @@ def test_a_posterior_whose_check_did_not_converge_is_read_as_recorded_and_said_u
     assert summary["unverified"] == ["L1"]
     assert "L1" in posterior_note(summary) and "not verified" in posterior_note(summary)
     assert "not verified" not in posterior_note(posterior_summary("information", lines[1:], []))
+
+
+def test_a_missing_ratio_is_read_only_where_its_fit_held_the_cell_at_a_bound():
+    """NUM-04: of the review's ratios [0.2, missing, 1] the missing one is explained only where
+    the model marks the cell held at a bound; otherwise the field is lost and refused rather
+    than read as full information. A held cell is read on its depth of investigation alone
+    under the method of record (0.96, 1, 0) and gives no information under abstain (0.96, 0, 0),
+    the alternative the review asked to compare; the record counts each reason."""
+
+    from mining_pipeline.core.interpretation.posterior_weight import (
+        POSTERIOR_UNKNOWN,
+        missing_ratios,
+    )
+
+    assert POSTERIOR_UNKNOWN == ("doi_only", "abstain")
+    ratio, supported = np.array([0.2, np.nan, 1.0, np.nan]), np.array([True, True, True, False])
+    held = np.array([False, True, False, False])
+    settled = {"check": {"cells": 16, "solves": {"unconverged": 0}}}
+    with pytest.raises(ValueError, match="lost or corrupted"):
+        read_posterior("information", RATIO, ratio, supported, settled)
+    with pytest.raises(ValueError, match="lost or corrupted"):
+        read_posterior("information", RATIO, ratio, supported, settled, held=~held)
+    found = missing_ratios(ratio, supported, held)
+    assert found["held_at_bound"].tolist() == [False, True, False, False]
+    assert not found["unexplained"].any()
+    record_of, record = read_posterior("information", RATIO, ratio, supported, settled, held=held)
+    abstained, abstain = read_posterior(
+        "information", RATIO, ratio, supported, settled, held=held, unknown="abstain"
+    )
+    assert record_of is not None and abstained is not None
+    assert record_of[:3] == pytest.approx([0.96, 1.0, 0.0])
+    assert abstained[:3] == pytest.approx([0.96, 0.0, 0.0])
+    assert record["supported_cells_without_posterior_by_reason"] == {
+        "held_at_bound": 1,
+        "unexplained": 0,
+    }
+    assert record["unknown"] == "doi_only" and abstain["unknown"] == "abstain"
+    assert "depth of investigation alone" in record["without_posterior"]
+    assert "commit nothing" in abstain["without_posterior"]
+    with pytest.raises(ValueError, match="unknown"):
+        cell_information(ratio, "zero")
+
+
+def test_under_abstain_an_unverified_posterior_commits_nothing_rather_than_everything():
+    """NUM-03: verified_information sets an unverified model's estimate aside; read on its
+    depth of investigation alone (the method of record's reading of a cell without
+    information) its cells commit the source's whole reliability, more than any measured
+    information allows, for the target and against it alike. Under abstain they commit
+    nothing, and the summary and note say which."""
+
+    from mining_pipeline.core.interpretation.posterior_weight import (
+        UNVERIFIED_ABSTAINS,
+        posterior_unknown_reading,
+    )
+
+    assert posterior_unknown_reading({}) == "doi_only"
+    assert posterior_unknown_reading({"posterior_unknown": "abstain"}) == "abstain"
+    with pytest.raises(ValueError, match="posterior_unknown"):
+        posterior_unknown_reading({"posterior_unknown": "zero"})
+    ratio, supported = np.array([0.5, 0.9]), np.array([True, True])
+    failed = {"check": {"cells": 16, "solves": {"unconverged": 16}}}
+    full, record = read_posterior("verified_information", RATIO, ratio, supported, failed)
+    none, aside = read_posterior(
+        "verified_information", RATIO, ratio, supported, failed, unknown="abstain"
+    )
+    assert full is None and record["reason"] == UNVERIFIED
+    assert none == pytest.approx([0.0, 0.0]) and aside["reason"] == UNVERIFIED_ABSTAINS
+    values = np.array([0.0, 10.0])
+    masses = []
+    for weight in (None, cell_information(ratio), none):
+        layer = geophysical_source(
+            "IP",
+            [GridMember("m", values, supported, weight=weight)],
+            threshold_percentiles=[50.0],
+            reliability=0.6,
+            width_fraction=0.25,
+        ).layer(0)
+        masses.append((layer.target.sum(), layer.against.sum()))
+    (full_for, full_against), (measured_for, measured_against), (no_for, no_against) = masses
+    assert full_for > measured_for > 0 and full_against > measured_against > 0
+    assert no_for == no_against == 0.0
+    summary = posterior_summary(
+        "verified_information", [{"line_id": "L1", "posterior": aside}], [], None, "abstain"
+    )
+    assert summary["unknown"] == "abstain" and summary["unverified_set_aside"] == ["L1"]
+    note = posterior_note(summary)
+    assert "commits anything from its value" in note and "abstain" in note
+
+
+def test_a_section_explains_a_missing_ratio_by_its_chargeability_bound_mark():
+    from mining_pipeline.core.interpretation.geophysical_members import _line_posterior
+
+    supports = [np.array([True, True, True])]
+    model = {RATIO: np.array([0.5, np.nan, 0.2])}
+    with pytest.raises(ValueError, match="lost or corrupted"):
+        _line_posterior(model, supports, "information")
+    marked = {**model, CHARGEABILITY_AT_BOUND: np.array([0.0, 1.0, 0.0])}
+    information, record = _line_posterior(marked, supports, "information")
+    assert information == pytest.approx([0.75, 1.0, 0.96])
+    held, _ = _line_posterior(marked, supports, "information", unknown="abstain")
+    assert held == pytest.approx([0.75, 0.0, 0.96])
+    assert record["supported_cells_without_posterior_by_reason"]["held_at_bound"] == 1
 
 
 def test_a_specification_reads_the_posterior_unless_it_says_to_ignore_it():
@@ -198,11 +301,15 @@ def test_an_unverified_section_is_read_exactly_as_one_without_a_posterior(tmp_pa
             assert masses == pytest.approx(wanted * (1.0 - 0.7**2))
 
 
-def _write_line(folder, line_id, northing, chargeability, *, ratio=None, unseen=(), check=None):
+def _write_line(
+    folder, line_id, northing, chargeability, *, ratio=None, unseen=(), check=None, held=None
+):
     """One line running east at ``northing``: ten 10 m section cells 5 m below ground, measured
     from end to end, with two accepted members. ``ratio`` is the base fit's chargeability
     posterior ratio per cell, absent where ``None``, and ``check`` its estimate's check as the
-    run records it; cells at the ``unseen`` positions lie below the depth of investigation."""
+    run records it; cells at the ``unseen`` positions lie below the depth of investigation, and
+    ``held`` marks the cells the base fit held at a chargeability bound, whose ratio the
+    estimate leaves blank."""
 
     columns = {
         "line_id": line_id,
@@ -221,6 +328,8 @@ def _write_line(folder, line_id, northing, chargeability, *, ratio=None, unseen=
     }
     if ratio is not None:
         columns[RATIO] = ratio
+    if held is not None:
+        columns[CHARGEABILITY_AT_BOUND] = np.asarray(held, dtype=float)
     pd.DataFrame(columns).to_parquet(folder / f"{line_id}_Model_v01.parquet")
     pd.DataFrame(
         {
@@ -283,7 +392,9 @@ def _masses(members):
 def test_a_section_cell_commits_its_reliability_times_the_readings_information(tmp_path):
     ratio = np.linspace(0.0, 0.9, 10)
     ratio[3] = np.nan
-    _write_line(tmp_path, "L1", 5.0, np.arange(1.0, 11.0), ratio=ratio, unseen=(95.0,))
+    _write_line(
+        tmp_path, "L1", 5.0, np.arange(1.0, 11.0), ratio=ratio, unseen=(95.0,), held=ALONG == 35.0
+    )
     found = _sections(tmp_path, ["L1_Model_v01.parquet"])
     first, second = found["members"]
     information = cell_information(ratio)
@@ -311,6 +422,10 @@ def test_a_section_cell_commits_its_reliability_times_the_readings_information(t
     record = line["posterior"]
     assert record["read"] is True and record["field"] == RATIO
     assert record["supported_cells"] == 9 and record["supported_cells_without_posterior"] == 1
+    assert record["supported_cells_without_posterior_by_reason"] == {
+        "held_at_bound": 1,
+        "unexplained": 0,
+    }
     assert record["information_on_supported_cells"]["max"] == pytest.approx(1.0)
     assert record["information_on_supported_cells"]["min"] == pytest.approx(1.0 - 0.8**2)
     assert record["verification"]["status"].startswith("the model's record holds no")

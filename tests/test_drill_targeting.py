@@ -1086,6 +1086,7 @@ def test_the_designs_run_after_the_hold_out_and_read_its_table_in_the_run_and_ev
         "magnetics": {"scopes": []},
         "posterior": {},
         "physical_floor": False,
+        "negative_support": "value",
         "cell_states": {"ip": {}, "magnetics": {}},
     }
     stand_ins = {
@@ -1163,6 +1164,7 @@ def test_the_operation_result_records_the_ip_models_the_reader_left_out(tmp_path
         "magnetics": {"scopes": []},
         "posterior": {},
         "physical_floor": False,
+        "negative_support": "value",
         "cell_states": {"ip": {}, "magnetics": {}},
     }
     stand_ins = {

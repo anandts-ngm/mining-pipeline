@@ -167,6 +167,7 @@ def execute(spec_path: Path, output: Path, *, stages=None, reuse=(), reused_from
             "magnetic_scopes": geophysics["magnetics"]["scopes"],
             "posterior": geophysics["posterior"],
             "physical_floor": geophysics["physical_floor"],
+            "negative_support": geophysics["negative_support"],
             "cell_states": geophysics["cell_states"],
         }
         assert surface is not None

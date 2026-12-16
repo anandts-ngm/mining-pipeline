@@ -518,7 +518,7 @@ class _LineCells:
 
 
 def _line_options(
-    lines: list[_LineCells], count: int, label: str = "ip-option"
+    lines: list[_LineCells], count: int, label: str = "ip-option", negatives: str = "value"
 ) -> list[GridMember]:
     """One grid member per option over ``count`` grid cells, each cell read from one line.
 
@@ -533,7 +533,9 @@ def _line_options(
     line whose posterior is not read; an option has none where no line's is. So are its least
     target rank, whether it may be a target and whether it lies under the floor
     (``GridMember.least``, ``positive``, ``below_floor``); a cell its line sees that may not be a
-    target is bounded, where a piece holds it, as a cell no line sees is.
+    target is bounded, where a piece holds it, as a cell no line sees is. With ``negatives``
+    ``detection`` (``target_sources.NEGATIVE_SUPPORT``) the pieces also hold the cells an option
+    reads, which make its ``detection`` test.
     """
 
     options = max((len(line.ranks) for line in lines), default=0)
@@ -575,6 +577,9 @@ def _line_options(
             for piece in line.pieces[number % len(line.pieces)]
         ]
         bound = _pooled_bound(pieces, support & positive)
+        detection = (
+            _pooled_bound(pieces, ~(support & positive)) if negatives == "detection" else None
+        )
         members.append(
             GridMember(
                 f"{label}-{number + 1:02d}",
@@ -582,6 +587,7 @@ def _line_options(
                 support,
                 bound,
                 weight=weight,
+                detection=detection,
                 **({"least": least, "positive": positive, "below_floor": below} if floored else {}),
             )
         )
@@ -589,19 +595,39 @@ def _line_options(
 
 
 def _line_posterior(
-    model, supports: list[np.ndarray], posterior: str, metadata: Mapping[str, Any] | None = None
+    model,
+    supports: list[np.ndarray],
+    posterior: str,
+    metadata: Mapping[str, Any] | None = None,
+    *,
+    unknown: str = "doi_only",
 ) -> tuple[np.ndarray | None, dict[str, Any]]:
     """A section's or joint model's information per cell from its base fit's chargeability
     posterior, and its record of it (``posterior_weight.read_posterior``). ``model`` maps field
-    names to per-cell values: a section's table or a joint model's cell data; ``metadata`` is its
-    run's record, which says whether the estimate was verified."""
+    names to per-cell values: a section's table or a joint model's cell data, whose
+    :data:`CHARGEABILITY_AT_BOUND` explains a cell without a ratio; ``metadata`` is its run's
+    record, which says whether the estimate was verified; ``unknown`` how a cell whose
+    information is not known is read (``geophysics.posterior_unknown``)."""
 
     field = POSTERIOR_RATIO_CHARGEABILITY
     if posterior == "ignore" or field not in model:
         return read_posterior(posterior, field, None, [], None)
     ratio = np.asarray(model[field], dtype=float)
     seen = np.logical_or.reduce(supports) if supports else np.zeros(len(ratio), dtype=bool)
-    return read_posterior(posterior, field, ratio, seen, estimate_check(metadata, "ip"))
+    held = (
+        np.asarray(model[CHARGEABILITY_AT_BOUND], dtype=float) > 0.5
+        if CHARGEABILITY_AT_BOUND in model
+        else None
+    )
+    return read_posterior(
+        posterior,
+        field,
+        ratio,
+        seen,
+        estimate_check(metadata, "ip"),
+        held=held,
+        unknown=unknown,
+    )
 
 
 def _bounded_counts(pieces: list[tuple[_BoundPiece, ...]]) -> list[int]:

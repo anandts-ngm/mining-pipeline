@@ -25,6 +25,7 @@ from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.datasets.run_folders import run_identity
 from mining_pipeline.core.geology import geology_maps
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
+from mining_pipeline.core.interpretation.detection_capability import NegativeSupport
 from mining_pipeline.core.interpretation.evidence_contract import dependence
 from mining_pipeline.core.interpretation.evidence_inputs import (
     AREA,
@@ -155,6 +156,14 @@ class EvidenceSettings(BaseModel):
       method of record), by its own centre (``cell_centre``), or by any part of it, counting in
       a body's volume by that part (``cell_fraction``). It moves the bodies and the cells the
       3-D models' evidence reads.
+
+    Its review of 16 December 2026 added one more scientific-method change, off by default:
+
+    - ``negative_support`` (HYP-04): a magnetic or IP level that rests on a missing response
+      (absent, not_chargeable; and what lies under a target read adjacent or adjacent_chargeable)
+      is kept only where a detection test shows the target would have been seen
+      (``detection_capability.censored``), as ``detection``; ``value``, the method of record,
+      scores it as read.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -173,6 +182,7 @@ class EvidenceSettings(BaseModel):
     geology_support_weight: bool = _standard("geology_support_weight")
     suite_group: bool = _standard("suite_group")
     body_support: BodySupport = _standard("body_support")
+    negative_support: NegativeSupport = _standard("negative_support")
 
     def reading_rule(self) -> ReadingRule:
         """How the readers count cells and rock chips under these settings."""
@@ -184,6 +194,7 @@ class EvidenceSettings(BaseModel):
             rock_identified_tails=self.rock_identified_tails,
             geology_support_weight=self.geology_support_weight,
             exact_coverage=self.exact_coverage,
+            negative_support=self.negative_support,
         )
 
     def dependence(self) -> frozenset[str]:

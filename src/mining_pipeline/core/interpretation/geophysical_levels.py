@@ -39,7 +39,9 @@ from mining_pipeline.core.interpretation.proximity import (
 
 __all__ = [
     "MagneticBackground",
+    "PlanShare",
     "coverage",
+    "coverage_bounds",
     "ip_level",
     "magnetic_background",
     "magnetic_level",
@@ -120,13 +122,15 @@ def coverage(footprint, xy: np.ndarray, within: float, *, exact: bool = False) -
     lies within a third of ``within`` of a sample; a footprint too thin to hold a lattice point
     is sampled at its representative point, so a thin footprint's share is 0 or 1 and turns
     with its bearing (audit HYP-11). ``exact`` (an alternative off by default) measures the
-    area instead (:func:`exact_coverage`)."""
+    area instead (:func:`exact_coverage`). Cells at the same plan position are one position:
+    the share is the same and the geometry is not repeated."""
 
     import shapely
     from scipy.spatial import KDTree
 
     if not len(xy) or footprint is None or footprint.is_empty:
         return 0.0
+    xy = np.unique(np.asarray(xy, dtype=float).reshape(-1, 2), axis=0)
     if exact:
         return exact_coverage(footprint, xy, within)
     step = within / 2.0
@@ -144,30 +148,90 @@ def coverage(footprint, xy: np.ndarray, within: float, *, exact: bool = False) -
     return float(np.isfinite(distance).mean())
 
 
-#: The sides of the polygons :func:`exact_coverage` stands for each disc: the inscribed and
-#: circumscribed polygons of 256 sides differ in area by 0.015 %.
+#: The sides of the polygons :func:`coverage_bounds` stands for each disc, first and at most.
+#: The polygons inscribed in and circumscribed about a disc of 256 sides differ in area by
+#: 0.015 % of the disc, but clipped by a footprint they can differ by all of it (two islands
+#: lying 3 mm inside a 100 m disc between two vertices read 75 % for 100 %; the review of
+#: 16 December 2026), so the sides are quadrupled until the bounds agree.
 DISC_SIDES = 256
+DISC_SIDES_MOST = 16384
+#: How far apart, as shares of the plan, the bounds may stay for the share to be resolved
+#: (judgement: a tenth of a percent of the plan, a hundredth of the weight any observation
+#: below full support already loses; the share is a power on the observation's likelihood).
+COVERAGE_RESOLVED = 1e-3
 
 
-def exact_coverage(footprint, xy: np.ndarray, within: float) -> float:
-    """The share of ``footprint``'s area within ``within`` of a point of ``xy``, measured on
-    polygons: the mean of the shares under each disc's inscribed and circumscribed polygon of
-    :data:`DISC_SIDES` sides, which bound the true share and differ by at most 0.015 % of it.
-    Points farther than ``within`` from the footprint cannot reach it and are left out."""
+@dataclass(frozen=True)
+class PlanShare:
+    """The share of a footprint's plan within reach of a set of points, bounded: ``lower``
+    under the discs' inscribed polygons of ``sides`` sides and ``upper`` under their
+    circumscribed ones, between which the true share lies."""
+
+    lower: float
+    upper: float
+    sides: int
+
+    @property
+    def share(self) -> float:
+        return (self.lower + self.upper) / 2.0
+
+    @property
+    def resolved(self) -> bool:
+        return self.upper - self.lower <= COVERAGE_RESOLVED
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "lower": self.lower,
+            "upper": self.upper,
+            "disc_sides": self.sides,
+            "resolved": self.resolved,
+        }
+
+
+def coverage_bounds(footprint, xy: np.ndarray, within: float) -> PlanShare:
+    """The share of ``footprint``'s area within ``within`` of a point of ``xy``, bounded below
+    and above by each disc's inscribed and circumscribed polygon, from :data:`DISC_SIDES` sides
+    quadrupled until the bounds lie within :data:`COVERAGE_RESOLVED` of each other, or at
+    :data:`DISC_SIDES_MOST` sides left unresolved. Points farther than ``within`` from the
+    footprint cannot reach it and are left out; points at one position count once. This is a
+    numerical approximation of an area, its error bounded by the two polygons."""
 
     import shapely
 
-    points = np.asarray(xy, dtype=float)
-    near = points[shapely.dwithin(footprint, shapely.points(points), within)]
+    points = np.unique(np.asarray(xy, dtype=float).reshape(-1, 2), axis=0)
     area = float(footprint.area)
+    near = points[shapely.dwithin(footprint, shapely.points(points), within)]
     if not len(near) or area <= 0:
-        return 0.0
-    segments = DISC_SIDES // 4
-    shares = []
-    for radius in (within, within / math.cos(math.pi / DISC_SIDES)):
-        discs = shapely.buffer(shapely.points(near), radius, quad_segs=segments)
-        shares.append(float(shapely.intersection(footprint, shapely.union_all(discs)).area))
-    return min(1.0, sum(shares) / 2.0 / area)
+        return PlanShare(0.0, 0.0, 0)
+    sides = DISC_SIDES
+    while True:
+        shares = [
+            min(
+                1.0,
+                float(
+                    shapely.intersection(
+                        footprint,
+                        shapely.union_all(
+                            shapely.buffer(shapely.points(near), radius, quad_segs=sides // 4)
+                        ),
+                    ).area
+                )
+                / area,
+            )
+            for radius in (within, within / math.cos(math.pi / sides))
+        ]
+        found = PlanShare(shares[0], shares[1], sides)
+        if found.resolved or sides >= DISC_SIDES_MOST:
+            return found
+        sides *= 4
+
+
+def exact_coverage(footprint, xy: np.ndarray, within: float) -> float:
+    """The share of ``footprint``'s area within ``within`` of a point of ``xy``: the middle of
+    its bounds (:func:`coverage_bounds`), which an observation records beside it
+    (:func:`_covered`)."""
+
+    return coverage_bounds(footprint, xy, within).share
 
 
 def _covered(
@@ -184,9 +248,22 @@ def _covered(
     of it."""
 
     seen = np.concatenate(xy) if xy else np.empty((0, 2))
-    share = coverage(target.footprint, seen, cuts["coverage_within_m"], exact=exact)
+    bounds = None
+    if exact and len(seen) and target.footprint is not None and not target.footprint.is_empty:
+        bounds = coverage_bounds(target.footprint, seen, cuts["coverage_within_m"])
+        share = bounds.share
+    else:
+        share = coverage(target.footprint, seen, cuts["coverage_within_m"])
     if share <= 0:
         return None
+    measured = (
+        ""
+        if bounds is None
+        else f" (measured as an area between {100 * bounds.lower:.2f} % and "
+        f"{100 * bounds.upper:.2f} % on polygons of {bounds.sides} sides"
+        + ("" if bounds.resolved else ", unresolved at the most sides tried")
+        + ")"
+    )
     return Support(
         count=float(cells),
         unit="cells",
@@ -194,8 +271,8 @@ def _covered(
         covered_share=share,
         basis=(
             f"the {what} see {100 * share:.0f} % of its plan within "
-            f"{cuts['coverage_within_m']:g} m of a cell they interpret, and it counts as that "
-            "share of one observation"
+            f"{cuts['coverage_within_m']:g} m of a cell they interpret{measured}, and it "
+            "counts as that share of one observation"
         ),
     )
 

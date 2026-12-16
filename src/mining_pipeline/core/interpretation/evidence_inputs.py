@@ -19,6 +19,10 @@ from typing import Any, Literal
 
 import numpy as np
 
+from mining_pipeline.core.interpretation.detection_capability import (
+    NEGATIVE_SUPPORT,
+    NegativeSupport,
+)
 from mining_pipeline.core.interpretation.evidence_contract import Observation
 from mining_pipeline.core.processing_standard import operation_standard
 
@@ -371,7 +375,12 @@ class ReadingRule:
     ``geology_support_weight`` (the audit's HYP-06): the host rock counts as the share of a
     target's plan the governing map draws as classed rock, and the intrusion proximity as the
     share it draws at all (``deposit_evidence.geology_levels``); off, each counts as one
-    observation however little of the plan is drawn."""
+    observation however little of the plan is drawn.
+
+    ``negative_support`` (the audit's HYP-04): ``detection`` keeps a magnetic or IP level that
+    rests on a missing response only where a detection test shows the target would have been
+    seen (``detection_capability.censored``); ``value``, the method of record, scores it as
+    read."""
 
     ground_weighting: bool = _standard("ground_weighting")
     ip_partial_coverage: bool = _standard("ip_partial_coverage")
@@ -379,6 +388,14 @@ class ReadingRule:
     rock_identified_tails: bool = _standard("rock_identified_tails")
     exact_coverage: bool = _standard("exact_coverage")
     geology_support_weight: bool = _standard("geology_support_weight")
+    negative_support: NegativeSupport = _standard("negative_support")
+
+    def __post_init__(self) -> None:
+        if self.negative_support not in NEGATIVE_SUPPORT:
+            raise ValueError(
+                f"negative_support must be one of {', '.join(NEGATIVE_SUPPORT)}, "
+                f"not {self.negative_support!r}"
+            )
 
     def weights(self, cells: Cells, keep: np.ndarray) -> np.ndarray:
         """Each cell's weight in its model's shares: its physical support, or 1, and 0 outside

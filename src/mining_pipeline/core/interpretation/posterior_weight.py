@@ -57,10 +57,12 @@ Judgements, recorded with every run:
   (``geophysics.ip.member_doi`` ``base_judged``).
 - An IP member is weighed by its chargeability's ratio alone, the quantity it contributes; the
   spread of the conductivity, on which the chargeability fit is conditional, is not carried over.
-- A cell without a ratio in a model that has one (a cell the base fit held at a bound) is read
-  as before, on its DOI alone, at the source's full reliability, and counted; the record says
-  that no information was measured there. A ratio no estimate can give (negative or infinite) is
-  a lost or corrupted field and is refused, never read as full information.
+- A supported cell without a ratio in a model that has one is classed by why (audit finding
+  NUM-04): the base fit held it at a bound its model marks (``*_at_bound``), where the estimate
+  conditions on the cell and leaves it no spread, or nothing explains it. An unexplained gap is
+  a lost or corrupted field and is refused, as a ratio no estimate can give (negative or
+  infinite) is, never read as full information. A held cell is read under
+  ``geophysics.posterior_unknown`` (below) and counted by its reason in the record.
 - The weight is read as the run recorded it whether or not the estimate's own check verified
   it, and each model's record says which (``linearised_posterior.verification``): a check whose
   reference solves did not converge measured no error of the estimate.
@@ -72,8 +74,19 @@ Judgements, recorded with every run:
 December 2026 described (finding NUM-03) and the owner's decision of 15 December 2026 had built
 off by default: a model whose estimate's check verified it is read as under ``information``,
 and one whose check did not (its reference solves stopped short, or it recorded none) is read
-on its depth of investigation alone, as a model without a posterior is, its record keeping the
-verification that set it aside. Judgement: a variance whose own error could not be measured
+as a cell whose information is not known, its record keeping the verification that set it
+aside.
+
+``geophysics.posterior_unknown`` says how a supported cell whose information is not known is
+read: a cell its fit held at a bound, and, under ``verified_information``, every cell of a model
+whose estimate was not verified. ``doi_only``, the method of record, reads it on its depth of
+investigation alone at the source's full reliability, as a model without a posterior is: the
+cell commits more, for the target and against it, than any measured information lets it.
+``abstain``, the alternative the review of 16 December 2026 asked to compare (NUM-03, NUM-04),
+gives it no information, so it commits nothing from its value, for or against, and only a body
+test may still bound it. Numerical verification (whether the estimate's own error was measured)
+and the decision weight (how much a cell's evidence counts) are kept apart: the first is
+recorded, the second is what this setting decides. Judgement: a variance whose own error could not be measured
 gives no numerical assurance, so it weighs nothing until it is verified or the owner accepts it
 unverified. A verified check of 16 sampled cells shows the error's typical size, not its
 largest (``tests/test_posterior_acceptance.py`` compares the ratio on the cells near a body's
@@ -98,9 +111,11 @@ __all__ = [
     "IGNORED",
     "NO_FIELD",
     "POSTERIOR_READINGS",
+    "POSTERIOR_UNKNOWN",
     "UNVERIFIED",
     "WEIGHT",
     "cell_information",
+    "missing_ratios",
     "estimate_check",
     "information_record",
     "not_read",
@@ -108,6 +123,7 @@ __all__ = [
     "posterior_note",
     "posterior_reading",
     "posterior_summary",
+    "posterior_unknown_reading",
     "read_posterior",
 ]
 
@@ -115,6 +131,10 @@ __all__ = [
 #: as the information that weighs each supported cell's evidence, as that information only where
 #: the estimate's own check verified it, or not at all.
 POSTERIOR_READINGS = ("information", "verified_information", "ignore")
+#: How a drill calculation reads a supported cell whose information is not known
+#: (``geophysics.posterior_unknown``): on its depth of investigation alone at full reliability,
+#: or with no information, committing nothing from its value.
+POSTERIOR_UNKNOWN = ("doi_only", "abstain")
 
 #: What every record says the weight is.
 WEIGHT = (
@@ -131,6 +151,11 @@ UNVERIFIED = (
     "the specification sets geophysics.posterior to verified_information and the estimate's "
     "own check did not verify it, so the model is read on its depth of investigation alone"
 )
+UNVERIFIED_ABSTAINS = (
+    "the specification sets geophysics.posterior to verified_information and the estimate's "
+    "own check did not verify it, and geophysics.posterior_unknown to abstain, so no cell of "
+    "the model commits anything from its value"
+)
 
 
 def posterior_reading(geophysics: Mapping[str, Any] | None) -> str:
@@ -142,20 +167,40 @@ def posterior_reading(geophysics: Mapping[str, Any] | None) -> str:
     return reading
 
 
-#: What a record says of the supported cells without a ratio.
-WITHOUT_POSTERIOR = (
-    "read on their depth of investigation alone at the source's full reliability, as a model "
-    "without a posterior is: their information is not measured (cells the base fit held at a "
-    "bound)"
-)
+def posterior_unknown_reading(geophysics: Mapping[str, Any] | None) -> str:
+    """The specification's ``geophysics.posterior_unknown``, the processing standard's where it
+    sets none (``doi_only``)."""
+
+    found = (geophysics or {}).get("posterior_unknown")
+    if found is None:
+        from mining_pipeline.core.processing_standard import operation_standard
+
+        found = operation_standard("drilling.calculate")["geophysics"]["posterior_unknown"]
+    if found not in POSTERIOR_UNKNOWN:
+        raise ValueError(f"geophysics.posterior_unknown must be one of {POSTERIOR_UNKNOWN}")
+    return str(found)
 
 
-def cell_information(ratio) -> np.ndarray:
+#: What a record says of the supported cells without a ratio, by the reading of unknown cells.
+WITHOUT_POSTERIOR = {
+    "doi_only": "read on their depth of investigation alone at the source's full reliability, "
+    "as a model without a posterior is: the base fit held them at a bound, so the readings' "
+    "information there is not measured",
+    "abstain": "given no information, so they commit nothing from their values: the base fit "
+    "held them at a bound, so the readings' information there is not measured",
+}
+
+
+def cell_information(ratio, unknown: str = "doi_only") -> np.ndarray:
     """Each cell's information, ``1 - ratio^2``, from its posterior-over-prior standard deviation
-    ratio, which is clipped to 1 against the estimate's own error; 1 where the ratio is missing,
-    so that such a cell is read on its depth of investigation alone. A negative or infinite
-    ratio, which no estimate gives, is refused."""
+    ratio, which is clipped to 1 against the estimate's own error. A missing ratio is read by
+    ``unknown`` (:data:`POSTERIOR_UNKNOWN`): 1 under ``doi_only``, so that the cell is read on
+    its depth of investigation alone, and 0 under ``abstain``; :func:`read_posterior` refuses a
+    supported cell missing one for no reason before it gets here. A negative or infinite ratio,
+    which no estimate gives, is refused."""
 
+    if unknown not in POSTERIOR_UNKNOWN:
+        raise ValueError(f"unknown must be one of {POSTERIOR_UNKNOWN}, not {unknown!r}")
     ratio = np.asarray(ratio, dtype=float)
     impossible = np.isinf(ratio) | (ratio < 0.0)
     if impossible.any():
@@ -163,7 +208,19 @@ def cell_information(ratio) -> np.ndarray:
             f"{int(impossible.sum())} posterior ratios are negative or infinite, which no "
             "standard deviation over another is: the field is lost or corrupted, not information"
         )
-    return np.where(np.isnan(ratio), 1.0, 1.0 - np.minimum(ratio, 1.0) ** 2)
+    missing = 1.0 if unknown == "doi_only" else 0.0
+    return np.where(np.isnan(ratio), missing, 1.0 - np.minimum(ratio, 1.0) ** 2)
+
+
+def missing_ratios(ratio, supported, held=None) -> dict[str, np.ndarray]:
+    """Each supported cell without a posterior ratio, by why (audit finding NUM-04):
+    ``held_at_bound`` where the model marks that its fit held the cell at a bound (``held``, the
+    model's ``*_at_bound`` field per cell; ``None`` where it marks none), which the estimate
+    conditions on and leaves without a spread, and ``unexplained`` where nothing does."""
+
+    lost = np.asarray(supported, dtype=bool) & np.isnan(np.asarray(ratio, dtype=float))
+    explained = lost & np.asarray(held, dtype=bool) if held is not None else np.zeros_like(lost)
+    return {"held_at_bound": explained, "unexplained": lost & ~explained}
 
 
 def not_read(reason: str) -> dict[str, Any]:
@@ -176,25 +233,40 @@ def read_posterior(
     ratio,
     supported,
     estimate: Mapping[str, Any] | None = None,
+    *,
+    held=None,
+    unknown: str = "doi_only",
 ) -> tuple[np.ndarray | None, dict[str, Any]]:
     """A model's information per cell under the specification's ``reading`` and its record:
     no information where the posterior is ignored, was not estimated (``ratio`` ``None``) or,
-    under ``verified_information``, was not verified by its estimate's own check. ``ratio`` is
-    the model's ``field`` per cell, ``supported`` the cells its members support and ``estimate``
-    its run's record of the estimate (:func:`estimate_check`)."""
+    under ``verified_information``, was not verified by its estimate's own check, where the
+    model is read as its cells' information is not known (``unknown``, :data:`POSTERIOR_UNKNOWN`:
+    ``None`` under ``doi_only``, zeros under ``abstain``). ``ratio`` is the model's ``field``
+    per cell, ``supported`` the cells its members support, ``estimate`` its run's record of the
+    estimate (:func:`estimate_check`) and ``held`` the cells the model marks its fit held at a
+    bound (:func:`missing_ratios`). A supported cell without a ratio that ``held`` does not
+    explain is refused."""
 
     if reading == "ignore":
         return None, not_read(IGNORED)
     if ratio is None:
         return None, not_read(NO_FIELD.format(field=field))
-    record = information_record(field, ratio, supported, estimate)
+    record = information_record(field, ratio, supported, estimate, held=held, unknown=unknown)
+    lost = record["supported_cells_without_posterior_by_reason"]["unexplained"]
+    if lost:
+        raise ValueError(
+            f"{field}: {lost} supported cells have no posterior ratio, and the model marks none "
+            "of them held at a bound: the field is lost or corrupted, not information"
+        )
     if reading == "verified_information" and not record["verification"]["verified"]:
-        return None, {
-            **not_read(UNVERIFIED),
+        abstains = unknown == "abstain"
+        return np.zeros(len(np.asarray(ratio))) if abstains else None, {
+            **not_read(UNVERIFIED_ABSTAINS if abstains else UNVERIFIED),
             "field": field,
+            "unknown": unknown,
             "verification": record["verification"],
         }
-    return cell_information(ratio), record
+    return cell_information(ratio, unknown), record
 
 
 def estimate_check(metadata: Mapping[str, Any] | None, kind: str) -> Mapping[str, Any] | None:
@@ -207,11 +279,19 @@ def estimate_check(metadata: Mapping[str, Any] | None, kind: str) -> Mapping[str
 
 
 def information_record(
-    field: str, ratio, supported, estimate: Mapping[str, Any] | None = None
+    field: str,
+    ratio,
+    supported,
+    estimate: Mapping[str, Any] | None = None,
+    *,
+    held=None,
+    unknown: str = "doi_only",
 ) -> dict[str, Any]:
     """What a line or a model records of the posterior that weighed it: the field, the weight,
-    the information over the cells its members support, and whether the estimate's own check
-    verified it (``estimate``, its run's record of the estimate)."""
+    the information over the cells its members support, how many of them have no ratio and why
+    (:func:`missing_ratios`, ``held`` the cells the model marks held at a bound) and how they
+    are read (``unknown``), and whether the estimate's own check verified it (``estimate``, its
+    run's record of the estimate)."""
 
     from mining_pipeline.core.linearised_posterior import verification
 
@@ -220,6 +300,9 @@ def information_record(
     known = seen & np.isfinite(ratio)
     information = cell_information(ratio[known])
     without = int((seen & ~known).sum())
+    reasons = {
+        reason: int(cells.sum()) for reason, cells in missing_ratios(ratio, seen, held).items()
+    }
     return {
         "read": True,
         "field": field,
@@ -232,7 +315,9 @@ def information_record(
         },
         "supported_cells": int(seen.sum()),
         "supported_cells_without_posterior": without,
-        **({"without_posterior": WITHOUT_POSTERIOR} if without else {}),
+        "supported_cells_without_posterior_by_reason": reasons,
+        "unknown": unknown,
+        **({"without_posterior": WITHOUT_POSTERIOR[unknown]} if without else {}),
         "information_on_supported_cells": {
             "min": float(information.min()),
             "median": float(np.median(information)),
@@ -249,10 +334,12 @@ def posterior_summary(
     lines: list[dict[str, Any]],
     scopes: list[dict[str, Any]],
     volumes: list[dict[str, Any]] | None = None,
+    unknown: str = "doi_only",
 ) -> dict[str, Any]:
-    """The run's record of how the posterior was read: the reading, the weight, and which IP
-    lines, joint 3-D IP models (where the specification lists any) and magnetic models were
-    weighed by it (each line's, model's and scope's ``posterior``)."""
+    """The run's record of how the posterior was read: the reading, how a cell whose
+    information is not known was read (``unknown``, :data:`POSTERIOR_UNKNOWN`), the weight, and
+    which IP lines, joint 3-D IP models (where the specification lists any) and magnetic models
+    were weighed by it (each line's, model's and scope's ``posterior``)."""
 
     def split(items, name):
         read = [name(item) for item in items if item.get("posterior", {}).get("read")]
@@ -278,6 +365,7 @@ def posterior_summary(
 
     return {
         "reading": reading,
+        "unknown": unknown,
         "unverified": every(True),
         **({"unverified_set_aside": every(False)} if reading == "verified_information" else {}),
         "weight": WEIGHT if reading != "ignore" else None,
@@ -345,11 +433,22 @@ def posterior_note(summary: Mapping[str, Any]) -> str:
         if unverified
         else ""
     )
+    abstains = summary.get("unknown") == "abstain"
     if set_aside:
         caution += (
             f" The posteriors of {', '.join(set_aside)} are not verified (their estimates' own "
             "checks did not converge or were not recorded), so under geophysics.posterior "
-            "verified_information they are read on their depth of investigation alone."
+            "verified_information "
+            + (
+                "and posterior_unknown abstain no cell of theirs commits anything from its value."
+                if abstains
+                else "they are read on their depth of investigation alone."
+            )
+        )
+    if abstains:
+        caution += (
+            " A supported cell whose fit held it at a bound has no measured information and "
+            "commits nothing from its value (geophysics.posterior_unknown abstain)."
         )
     if not read:
         return (

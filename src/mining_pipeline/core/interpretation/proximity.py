@@ -20,11 +20,18 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["halo", "high_ground", "low_ground", "within", "within_cubes"]
+__all__ = ["halo", "high_ground", "low_ground", "reach_of", "within", "within_cubes"]
 
 #: How far past a distance a centre may lie and still count as within it: a lattice puts centres
 #: at exact multiples of its cell, which floating point need not reproduce exactly.
 _TOLERANCE = 1e-9
+
+
+def reach_of(distance_m: float) -> float:
+    """The farthest a centre may lie and count as within ``distance_m``: the distance itself,
+    widened by the tolerance a lattice's floating-point centres need."""
+
+    return float(distance_m) * (1.0 + _TOLERANCE) + _TOLERANCE
 
 
 def within(points: np.ndarray, sources: np.ndarray, distance_m: float) -> np.ndarray:
@@ -37,7 +44,7 @@ def within(points: np.ndarray, sources: np.ndarray, distance_m: float) -> np.nda
         return np.zeros(len(points), dtype=bool)
     from scipy.spatial import KDTree
 
-    reach = float(distance_m) * (1.0 + _TOLERANCE) + _TOLERANCE
+    reach = reach_of(distance_m)
     distance, _ = KDTree(sources).query(points, k=1, distance_upper_bound=reach)
     return np.isfinite(distance)
 
@@ -66,7 +73,7 @@ def within_cubes(
         return found
     from scipy.spatial import KDTree
 
-    reach = float(distance_m) * (1.0 + _TOLERANCE) + _TOLERANCE
+    reach = reach_of(distance_m)
     half = float(half_side)
     outer = reach + half * np.sqrt(3.0)
     origin = centres.mean(axis=0)

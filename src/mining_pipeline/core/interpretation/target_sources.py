@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from mining_pipeline.core.interpretation.body_detection import BodyBound
+from mining_pipeline.core.interpretation.detection_capability import NEGATIVE_SUPPORT
 from mining_pipeline.core.interpretation.target_model import (
     SourceModel,
     SourceReading,
@@ -30,8 +31,10 @@ __all__ = [
     "CrushZone",
     "GridMember",
     "HaloGround",
+    "ball_minimum",
     "depth_below_ground",
     "downhole_source",
+    "exclusion",
     "geophysical_source",
     "grade_source",
     "halo_values",
@@ -39,10 +42,12 @@ __all__ = [
     "indicator_source",
     "member_cell_states",
     "member_readings",
+    "negative_support_reading",
     "plane_normal",
     "satellite_source",
     "structural_source",
     "surface_source",
+    "tested_cells",
 ]
 
 
@@ -67,6 +72,17 @@ class GridMember:
     without standing out of its background, commits nothing from its value and counts against
     a target only through the member's ``bound``, which may hold it: ground is negative only
     where a body there has been shown detectable.
+
+    ``detection``, where given, is the same body test over the cells the member reads, which
+    ``bound`` never holds: with it, and the geophysics' ``negative_support`` ``detection``
+    (:data:`NEGATIVE_SUPPORT`), a cell the member reads counts against a target only as far as
+    the readings would have seen a body at the option's threshold there (:func:`exclusion`).
+
+    ``shown``, where given, is each supported cell's share of its mass against the target that
+    its reading has shown, in [0, 1]: a halo or adjacent indicator (:func:`halo_values`) whose
+    model holds no high to measure halo ground from, or whose low ground no test shows a high
+    would have been seen beside, has shown nothing. Without it every supported cell commits its
+    whole mass against.
     """
 
     label: str
@@ -77,6 +93,8 @@ class GridMember:
     least: np.ndarray | None = None
     positive: np.ndarray | None = None
     below_floor: np.ndarray | None = None
+    detection: BodyBound | None = None
+    shown: np.ndarray | None = None
 
     def reads(self) -> np.ndarray:
         """The cells whose values the member reads for or against a target: those it supports
@@ -89,6 +107,55 @@ class GridMember:
         if self.below_floor is not None:
             return seen & ~np.asarray(self.below_floor, bool)
         return seen
+
+
+def negative_support_reading(geophysics: Mapping[str, Any] | None) -> str:
+    """The specification's ``geophysics.negative_support``, the processing standard's where it
+    sets none (``value``): how a geophysical member's quiet ground counts against a target
+    (``detection_capability.NEGATIVE_SUPPORT``, audit findings HYP-04 and DRL-09).
+
+    ``value``, the method of record: a cell the member reads below an option's threshold counts
+    against through the logistic step of its value, and a halo or adjacent indicator against
+    wherever its member's model holds a high and the cell is not halo ground. ``detection``, off
+    in the processing standard until the owner approves it: a mass against the target needs a
+    body test that shows a target would have been seen. A cell the member reads counts against
+    at most as far as the test rules out a body at the option's threshold there
+    (:attr:`GridMember.detection`); a halo or adjacent indicator counts against in a high cell
+    the member reads (the high is measured, not missing) and in low ground only as far as the
+    test rules out a high within the halo's distance, every cell of that neighbourhood included
+    (:func:`halo_values`); any other cell, untested or tested by nothing, stays uncommitted."""
+
+    found = (geophysics or {}).get("negative_support")
+    if found is None:
+        from mining_pipeline.core.processing_standard import operation_standard
+
+        found = operation_standard("drilling.calculate")["geophysics"]["negative_support"]
+    if found not in NEGATIVE_SUPPORT:
+        raise ValueError(f"geophysics.negative_support is one of {NEGATIVE_SUPPORT}, not {found!r}")
+    return str(found)
+
+
+def exclusion(member: GridMember, threshold: float) -> np.ndarray:
+    """Per grid cell, the belief the member's body test gives that the ground there is below
+    ``threshold`` on the member's own scale: its ``bound`` in the cells it does not read, its
+    ``detection`` in those it does, and zero in every cell no test reaches, where nothing is
+    shown either way."""
+
+    found = np.zeros(len(np.asarray(member.values).reshape(-1)))
+    for test in (member.bound, member.detection):
+        if test is not None and len(test.cells):
+            found[test.cells] = test.against(threshold)
+    return found
+
+
+def tested_cells(member: GridMember) -> np.ndarray:
+    """The grid cells some body test of the member reaches (``bound`` or ``detection``)."""
+
+    found = np.zeros(len(np.asarray(member.values).reshape(-1)), dtype=bool)
+    for test in (member.bound, member.detection):
+        if test is not None:
+            found[test.cells] = True
+    return found
 
 
 def member_cell_states(members: Sequence[GridMember]) -> dict[str, dict[str, int]]:
@@ -197,6 +264,7 @@ def geophysical_source(
     ranked: bool = False,
     member_weights: Sequence[float] | None = None,
     reading: str | None = None,
+    negatives: str = "value",
 ) -> SourceModel:
     """Options are every accepted member at every threshold bracket, equally weighted unless
     ``member_weights`` gives each member's share of the source's prior, which its brackets then
@@ -228,10 +296,17 @@ def geophysical_source(
     rule out a body there, as an unseen cell does, and elsewhere it is inconclusive (the three
     states of the external review of 10 December 2026: negative only where detectability is
     shown).
+
+    With ``negatives`` ``detection`` (:data:`NEGATIVE_SUPPORT`) a cell the member reads commits
+    against the target the smaller of its value's mass and the source's reliability times what
+    the member's ``detection`` test rules out at the option's threshold there, and nothing where
+    no test reaches it; its mass for the target is unchanged.
     """
 
     if not members or not threshold_percentiles:
         raise ValueError(f"{name}: at least one member and one threshold bracket are needed")
+    if negatives not in NEGATIVE_SUPPORT:
+        raise ValueError(f"{name}: negatives is one of {NEGATIVE_SUPPORT}, not {negatives!r}")
     shares = _member_weights(name, members, member_weights)
     options, labels, option_groups, weights = [], [], [], []
     low, high = min(threshold_percentiles), max(threshold_percentiles)
@@ -246,6 +321,10 @@ def geophysical_source(
                 raise ValueError(f"{name}: a body bound rules out high values only")
             if member.reads()[bound.cells].any():
                 raise ValueError(f"{name}: {member.label}'s body bound covers cells it reads")
+        if member.detection is not None and not member.reads()[member.detection.cells].all():
+            raise ValueError(
+                f"{name}: {member.label}'s detection test covers cells it does not read"
+            )
         weight = _checked_weight(name, member)
         spread = level(member, high) - level(member, low)
         width = max(abs(spread) * width_fraction, 1e-12)
@@ -273,6 +352,13 @@ def geophysical_source(
                     layer = replace(
                         layer, target=layer.target * weight, against=layer.against * weight
                     )
+                if negatives == "detection":
+                    ruled_out = np.zeros(len(values))
+                    if member.detection is not None:
+                        ruled_out[member.detection.cells] = reliability * member.detection.against(
+                            threshold
+                        )
+                    layer = replace(layer, against=np.minimum(layer.against, ruled_out))
                 if member.bound is None:
                     return layer
                 against = layer.against.copy()
@@ -322,7 +408,10 @@ def indicator_source(
     which is 0 wherever less than half of the ground is favourable; every unfavourable cell
     then sits exactly on the step and commits half the reliability for the target.
 
-    A member with a ``weight`` commits ``reliability * weight`` in each cell instead.
+    A member with a ``weight`` commits ``reliability * weight`` in each cell instead, and one
+    with ``shown`` commits against the target only that share of its mass against in each cell:
+    ground its reading has not shown not to be the target stays uncommitted
+    (:func:`halo_values`).
 
     An indicator is already an interpretation, so the source's ``reading``, one per member, is
     given by the caller: the values the indicators were made from (a halo's magnetic model).
@@ -336,6 +425,13 @@ def indicator_source(
 
     def make(member: GridMember):
         weight = _checked_weight(name, member)
+        shown = None
+        if member.shown is not None:
+            shown = np.asarray(member.shown, dtype=float)
+            if shown.shape != np.shape(member.values) or not ((shown >= 0) & (shown <= 1)).all():
+                raise ValueError(
+                    f"{name}: {member.label}'s shown share must hold one value in [0, 1] per cell"
+                )
 
         def build():
             seen = np.asarray(member.supported, bool)
@@ -343,12 +439,13 @@ def indicator_source(
             if not ((indicator >= 0.0) & (indicator <= 1.0)).all():
                 raise ValueError(f"{name}: {member.label} is not an indicator between 0 and 1")
             scale = reliability if weight is None else reliability * weight
+            against = np.where(seen, scale * (1.0 - indicator), 0.0)
             return BeliefLayer(
                 f"{name}:{member.label}",
                 name,
                 "volume",
                 scale * indicator,
-                np.where(seen, scale * (1.0 - indicator), 0.0),
+                against if shown is None else against * shown,
             )
 
         return build
@@ -411,6 +508,7 @@ def halo_values(
     ranked: bool = False,
     label: str = "halo",
     rule: HaloGround = HaloGround(),
+    negatives: str = "value",
 ) -> GridMember:
     """A competing reading of the same model: low values lying close to high ones.
 
@@ -433,16 +531,28 @@ def halo_values(
     halo; without this every cell of it was a high lying at no distance from itself (audit
     DRL-04). ``rule`` (:class:`HaloGround`) says whether the low is strictly below its level,
     as the deposit evidence's is, and whether a high must be a cell the member reads.
+
+    A model that holds no high at all (no contrast, or with ``rule.floored_high`` no high that
+    reaches its floor) has no halo ground for the reading to find or rule out, so the indicator
+    has shown nothing anywhere (``shown`` zero) and commits nothing either way (audit DRL-09:
+    without this a uniform model under its floor, which the direct reading leaves uncommitted,
+    counted the whole halo reliability against the target in every cell). With ``negatives``
+    ``detection`` (:data:`NEGATIVE_SUPPORT`) a model that holds highs shows each cell not to be
+    halo ground only as far as it has measured that: a high the member reads in full, a low
+    with no high near it as far as the member's body tests rule out a body at the high's level
+    in every cell within ``distance_m`` of it (none where a cell of that neighbourhood is
+    untested or off the grid), and any other cell not at all.
     """
 
     from mining_pipeline.core.interpretation.proximity import halo, high_ground, low_ground
 
+    if negatives not in NEGATIVE_SUPPORT:
+        raise ValueError(f"negatives is one of {NEGATIVE_SUPPORT}, not {negatives!r}")
     values = np.asarray(member.values, float)
     supported = np.asarray(member.supported, bool) & np.isfinite(values)
     low_level = _level(values, supported, low_percentile, ranked=ranked)
-    high = high_ground(
-        values, supported, _level(values, supported, high_percentile, ranked=ranked), low_level
-    )
+    high_level = _level(values, supported, high_percentile, ranked=ranked)
+    high = high_ground(values, supported, high_level, low_level)
     if rule.floored_high:
         if member.positive is None:
             raise ValueError(
@@ -452,7 +562,41 @@ def halo_values(
         high &= np.asarray(member.positive, bool)
     low = low_ground(values, supported, low_level, inclusive=rule.low == "at_or_below")
     indicator = halo(cell_centres(grid), high, low, distance_m).astype(float)
-    return GridMember(f"{member.label}:{label}", indicator, supported, weight=member.weight)
+    shown = None
+    if not high.any():
+        shown = np.zeros(len(values))
+    elif negatives == "detection":
+        shown = np.zeros(len(values))
+        shown[high & member.reads()] = 1.0
+        lone = low & (indicator == 0.0)
+        nearby = ball_minimum(exclusion(member, high_level), grid, distance_m)
+        shown[lone] = nearby[lone]
+    return GridMember(
+        f"{member.label}:{label}", indicator, supported, weight=member.weight, shown=shown
+    )
+
+
+def ball_minimum(values: np.ndarray, grid: VoxelGrid, distance_m: float) -> np.ndarray:
+    """Per grid cell, the least of ``values`` over every cell whose centre lies within
+    ``distance_m`` of its own, the distance included as ``proximity.within`` includes it; a
+    neighbourhood reaching past the grid takes zero there, as ground no test reached."""
+
+    from scipy import ndimage
+
+    from mining_pipeline.core.interpretation.proximity import reach_of
+
+    reach = reach_of(distance_m)
+    steps = int(np.floor(reach / grid.cell))
+    span = np.arange(-steps, steps + 1)
+    i, j, k = np.meshgrid(span, span, span, indexing="ij")
+    footprint = np.sqrt(i * i + j * j + k * k) * grid.cell <= reach
+    found = ndimage.minimum_filter(
+        np.asarray(values, float).reshape(grid.shape),
+        footprint=footprint,
+        mode="constant",
+        cval=0.0,
+    )
+    return found.reshape(-1)
 
 
 def host_rock_source(

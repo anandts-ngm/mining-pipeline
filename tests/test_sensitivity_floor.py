@@ -360,6 +360,66 @@ def test_held_to_its_floor_a_magnetic_member_is_no_target_under_its_runs_lowest_
     assert median < 0.002 and before.target[weak].max() > 0.5
 
 
+def test_under_detection_a_magnetic_member_tests_the_cells_it_reads_and_bounds_the_rest(
+    tmp_path, monkeypatch
+):
+    """HYP-04 and DRL-09: with negative_support detection the block's body test also reaches the
+    cells a member reads, which make its detection test; its bound, over the cells it does not
+    read, is the method of record's."""
+
+    from mining_pipeline.core.interpretation import magnetic_members as module
+    from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
+
+    grid = VoxelGrid(origin=(WEST, SOUTH, TOP - CORE_DEPTH), cell=CELL, shape=(16, 16, 8))
+    ground = np.full((16, 16), TOP)
+    path, record = _write_model(tmp_path / "inversion" / SCOPE, 1)
+    (path.parent / f"{SCOPE}_Inversion_Metadata_v01.json").write_text(
+        json.dumps({**record, "body_absolute_levels_si": [0.01, 0.02, 0.05]}), encoding="utf-8"
+    )
+    asked = []
+
+    def block_test(path, kind, body_test, centres, ground, cells, cache):
+        asked.append(np.asarray(cells))
+        return {
+            "estimate": np.zeros(len(cells)),
+            "information": np.full(len(cells), 4.0),
+            "record": {"body_size_m": body_test["body_size_m"]},
+        }
+
+    monkeypatch.setattr(module, "magnetic_block_test", block_test)
+    spec = {
+        "doi_threshold": 0.2,
+        "maximum_depth_m": 400.0,
+        "sensitivity_percentile": PERCENTILE,
+        "body_test": {"body_size_m": 50.0},
+        "models": [
+            {
+                "pattern": str(path),
+                "quantity": "susceptibility_si",
+                "kind": "scalar",
+                "sensitivity_field": "sensitivity",
+            }
+        ],
+    }
+
+    def read(negatives):
+        found = module.magnetic_members(
+            spec, grid, ground, resolve=lambda p: p, floored=True, negatives=negatives
+        )
+        (member,) = found["members"]["scalar"]
+        return member
+
+    record_member, tested = read("value"), read("detection")
+    assert record_member.detection is None and tested.detection is not None
+    assert record_member.bound is not None and tested.bound is not None
+    assert np.array_equal(record_member.bound.cells, tested.bound.cells)
+    reads = tested.reads()
+    assert reads.any()
+    assert np.array_equal(np.sort(tested.detection.cells), np.flatnonzero(reads))
+    # The method of record never tests a cell the member reads.
+    assert not reads[asked[0]].any() and reads[asked[1]].any()
+
+
 def test_a_floor_that_cannot_be_put_in_the_models_unit_is_recorded_missing_unless_applied(
     tmp_path,
 ):

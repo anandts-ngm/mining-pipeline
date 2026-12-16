@@ -67,6 +67,8 @@ def ip_section_members(
     posterior: str = "information",
     cache: BodyTestCache | None = None,
     floored: bool = False,
+    negatives: str = "value",
+    posterior_unknown: str = "doi_only",
 ) -> dict[str, Any]:
     """Every accepted 2.5-D section member, lifted onto the grid beside its own line only.
 
@@ -94,6 +96,8 @@ def ip_section_members(
     With a ``body_test`` block every member also bounds the cells beside its line it cannot see
     (within ``active``, where given): a cube ``body_test.body_size_m`` on a side under each
     section cell, at the cell's distance across the line, tested against the line's readings.
+    With ``negatives`` ``detection`` (``detection_capability.NEGATIVE_SUPPORT``) the cells it reads are
+    tested too, as its ``detection``.
 
     With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a section
     whose run estimated the base fit's posterior gives every member the information of each
@@ -235,7 +239,11 @@ def ip_section_members(
                     # floor, or above it without standing out) is bounded as one it cannot
                     # see: its value says it is no target, and only the readings say whether
                     # one is ruled out there.
-                    open_ = ~(least["positive"] if floored else ok)[picked]
+                    open_ = (
+                        np.ones(len(picked), dtype=bool)
+                        if negatives == "detection"
+                        else ~(least["positive"] if floored else ok)[picked]
+                    )
                     if active is not None:
                         open_ &= np.asarray(active, dtype=bool)[cells]
                     if not seen.any() or not open_.any():
@@ -256,7 +264,9 @@ def ip_section_members(
                             ),
                         )
                     )
-            information, posterior_record = _line_posterior(model, supports, posterior, meta)
+            information, posterior_record = _line_posterior(
+                model, supports, posterior, meta, unknown=posterior_unknown
+            )
             corridors.append(
                 _LineCells(
                     (line_id, path),
@@ -307,7 +317,7 @@ def ip_section_members(
                 }
             )
     return {
-        "members": _line_options(corridors, grid.count),
+        "members": _line_options(corridors, grid.count, negatives=negatives),
         "lines": lines_used,
         "footprints": footprints,
         "left_out": left_out,
@@ -365,6 +375,8 @@ def ip_members(
     posterior: str = "information",
     cache: BodyTestCache | None = None,
     floored: bool = False,
+    negatives: str = "value",
+    posterior_unknown: str = "doi_only",
 ) -> dict[str, Any]:
     """The IP source's members: the sections' options (:func:`ip_section_members`) and, where
     the specification lists joint 3-D models, theirs (``ip_volume_members.ip_volume_members``,
@@ -393,6 +405,8 @@ def ip_members(
         posterior=posterior,
         cache=cache,
         floored=floored,
+        negatives=negatives,
+        posterior_unknown=posterior_unknown,
     )
     if spec is None or "volume_models" not in spec:
         _note_unused_admissions(spec, [*sections["lines"], *sections["left_out"]], notes)
@@ -407,6 +421,8 @@ def ip_members(
         posterior=posterior,
         cache=cache,
         floored=floored,
+        negatives=negatives,
+        posterior_unknown=posterior_unknown,
     )
     found = {
         **sections,

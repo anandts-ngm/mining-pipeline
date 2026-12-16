@@ -45,6 +45,8 @@ def magnetic_members(
     posterior: str = "information",
     cache: BodyTestCache | None = None,
     floored: bool = False,
+    negatives: str = "value",
+    posterior_unknown: str = "doi_only",
 ) -> dict[str, Any]:
     """Every accepted magnetic ensemble member resampled onto the grid with its support.
 
@@ -70,7 +72,9 @@ def magnetic_members(
     those it sees that may not be a target: a cube ``body_test.body_size_m`` on a side centred on
     each, magnetised along the inducing field for a scalar model and in any direction for a
     vector one, and held to the floor never weaker than the member's least target, tested
-    against the block's readings.
+    against the block's readings. With ``negatives`` ``detection``
+    (``detection_capability.NEGATIVE_SUPPORT``) the cells a member reads are tested too, as its
+    ``detection``.
 
     With ``posterior`` ``information`` (the specification's ``geophysics.posterior``) a model
     holding its base fit's posterior ratio (the susceptibility's, or the MVI amplitude's) gives
@@ -86,7 +90,7 @@ def magnetic_members(
 
     from mining_pipeline.core.interpretation.target_table import LevelFloor, magnetic_level_floor
     from mining_pipeline.core.magnetics.bodies import scope_metadata
-    from mining_pipeline.core.magnetics.model_quality import IN_CORE
+    from mining_pipeline.core.magnetics.model_quality import IN_CORE, held_cells
     from mining_pipeline.core.magnetics.posterior import AMPLITUDE_RATIO, SUSCEPTIBILITY_RATIO
     from mining_pipeline.core.sensitivity_doi import recorded_core, sensitivity_floor
 
@@ -192,8 +196,10 @@ def magnetic_members(
             positive_by = {name: seen_by[name] & (read[name] >= least[name]) for name in fields}
             block_test = None
             if body_test:
-                open_ = inside & (depth > 0) & (depth <= float(spec["maximum_depth_m"])) & ~support
-                if floored:
+                open_ = inside & (depth > 0) & (depth <= float(spec["maximum_depth_m"]))
+                if negatives != "detection":
+                    open_ &= ~support
+                if floored and negatives != "detection":
                     # A cell a member sees that may not be a target is tested as one it cannot
                     # see.
                     open_ |= np.logical_or.reduce(
@@ -228,8 +234,15 @@ def magnetic_members(
                     inside, np.asarray(mesh.cell_data[ratio_field], dtype=float)[safe], np.nan
                 )
                 estimate = estimate_check(scope_metadata(Path(path).parent), item["kind"])
+            marked = held_cells(dict(mesh.cell_data.items()), item["quantity"])
             information, posterior_record = read_posterior(
-                posterior, ratio_field, ratio, support, estimate
+                posterior,
+                ratio_field,
+                ratio,
+                support,
+                estimate,
+                held=None if marked is None else np.where(inside, marked[safe], False),
+                unknown=posterior_unknown,
             )
             states = []
             for name in fields:
@@ -280,23 +293,24 @@ def magnetic_members(
             )
     out: dict[str, list] = {"scalar": [], "mvi": []}
     for (kind, name), (value, kept, weight, floor_of, may, under) in sorted(merged.items()):
-        bound = None
+        bound = detection = None
         if body_test and kept.any():
             # The body's contrast is measured from the member's typical value where it can see.
             typical = float(np.median(value[kept]))
-            bound = _pooled_bound(
-                [
-                    _BoundPiece(
-                        piece.cells,
-                        typical,
-                        piece.estimate,
-                        piece.information,
-                        least=piece.least,
-                    )
-                    for piece in tested.get((kind, name), [])
-                ],
-                kept & may if floored else kept,
-            )
+            pieces = [
+                _BoundPiece(
+                    piece.cells,
+                    typical,
+                    piece.estimate,
+                    piece.information,
+                    least=piece.least,
+                )
+                for piece in tested.get((kind, name), [])
+            ]
+            reads = kept & may if floored else kept
+            bound = _pooled_bound(pieces, reads)
+            if negatives == "detection":
+                detection = _pooled_bound(pieces, ~reads)
         member_weight = weight if (kind, name) in weighed else None
         out[kind].append(
             GridMember(
@@ -305,6 +319,7 @@ def magnetic_members(
                 kept,
                 bound,
                 weight=member_weight,
+                detection=detection,
                 **({"least": floor_of, "positive": may, "below_floor": under} if floored else {}),
             )
         )

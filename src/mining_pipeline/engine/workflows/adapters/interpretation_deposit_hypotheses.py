@@ -85,6 +85,7 @@ OPERATION = ScientificOperation(
             "geology_support_weight",
             "exact_coverage",
             "body_support",
+            "negative_support",
         }
     ),
     native_sources=_sources,
