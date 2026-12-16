@@ -732,12 +732,27 @@ def _indicator_surface(points, located, bounds, quantity, settings, xs, ys, summ
 @dataclass(frozen=True)
 class ProximityIndex:
     """A population's proximity index (:func:`proximity_index`): its value and the count of
-    contributing quantities per cell, their names, and each signed quantity left out with why."""
+    contributing quantities per cell, their names, each signed quantity left out with why, and
+    each signed quantity's eligibility: the gate that judged it, the evidence that gate reads,
+    the skill, the simpler baseline's skill where the gate reads one, and the outcome
+    (:data:`ELIGIBILITY_OUTCOMES`). The evidence keeps a fit diagnostic apart from a held-out
+    validation, so an admission is never read as a validation it was not."""
 
     index: np.ndarray
     count: np.ndarray
     quantities: tuple[str, ...]
     left_out: dict[str, str]
+    eligibility: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+#: What decided each signed surface's place in the proximity index.
+ELIGIBILITY_OUTCOMES = (
+    "admitted",
+    "below the minimum",
+    "no better than the simpler baseline",
+    "untested",
+    "shares an element",
+)
 
 
 def proximity_index(
@@ -756,7 +771,9 @@ def proximity_index(
     which skill: the leave-one-out skill (the share of a withheld sample's score variance the
     kriging explains, a diagnostic given the surface's own fit, :data:`CONDITIONAL_SKILL`), or
     the skill on held-out blocks of :func:`spatial_fold_validation`, which leaves out, untested,
-    a surface with too few held-out samples where its training maps draw. Of the rest, the best
+    a surface with too few held-out samples where its training maps draw or no simpler baseline
+    recorded, and leaves out one whose held-out skill is no better than the baseline's, each
+    held-out sample predicted by its nearest training sample. Of the rest, the best
     mapped is taken first and each further one only where it shares no element with those
     taken: two ratios with an element in common (Cu/Zn and Zn/Pb) are correlated through it
     whatever the ground holds, Pearson's spurious correlation of ratios (1897; Chayes 1971;
@@ -768,29 +785,44 @@ def proximity_index(
     if gate not in SKILL_GATES:
         raise ValueError(f"unknown skill gate {gate!r}")
     left_out: dict[str, str] = {}
+    eligibility: dict[str, dict[str, Any]] = {}
     skills: dict[str, float] = {}
     candidates = []
     for surface in surfaces:
         if not (surface.method == "normal_score" and surface.mapped and surface.quantity.sign):
             continue
         name = surface.quantity.name
+        judged: dict[str, Any] = {"gate": gate, "minimum_skill": minimum_skill}
+        eligibility[name] = judged
         if gate == "spatial_folds":
             folds = surface.summary.get("spatial_fold_validation") or {}
             skill = folds.get("skill")
-            if skill is None:
-                left_out[name] = (
-                    f"held-out skill untested: {folds.get('reason', 'no spatial folds recorded')}"
+            baseline = (folds.get("baseline") or {}).get("skill")
+            judged.update(evidence=FOLD_SKILL, skill=skill, baseline_skill=baseline)
+            if skill is None or baseline is None:
+                reason = folds.get("reason") or (
+                    "no simpler baseline recorded" if skill is not None else None
                 )
+                left_out[name] = f"held-out skill untested: {reason or 'no spatial folds recorded'}"
+                judged["outcome"] = "untested"
                 continue
             words = f"held-out skill {skill:.2f} (training-only fits, held-out blocks)"
+            if skill <= baseline:
+                left_out[name] = (
+                    f"{words}, no better than the nearest training sample {baseline:.2f}"
+                )
+                judged["outcome"] = "no better than the simpler baseline"
+                continue
         else:
             skill = surface.summary.get("cross_validation", {}).get("skill", 0.0)
+            judged.update(evidence=CONDITIONAL_SKILL, skill=skill)
             words = f"leave-one-out skill {skill:.2f} (given its own fit)"
         skills[name] = float(skill)
         if skill >= minimum_skill:
             candidates.append(surface)
         else:
             left_out[name] = f"{words}, below the index's {minimum_skill:g}"
+            judged["outcome"] = "below the minimum"
     chosen: list[Surface] = []
     for surface in sorted(candidates, key=lambda s: -skills[s.quantity.name]):
         shared = [
@@ -803,16 +835,22 @@ def proximity_index(
             left_out[surface.quantity.name] = (
                 f"shares {', '.join(common)} with {shared[0].label}, which maps better"
             )
+            eligibility[surface.quantity.name]["outcome"] = "shares an element"
         else:
             chosen.append(surface)
+            eligibility[surface.quantity.name]["outcome"] = "admitted"
     if not chosen:
-        return ProximityIndex(np.empty((0, 0)), np.empty((0, 0), dtype=int), (), left_out)
+        return ProximityIndex(
+            np.empty((0, 0)), np.empty((0, 0), dtype=int), (), left_out, eligibility
+        )
     stack = np.stack([s.quantity.sign * s.layers["score"] for s in chosen])
     finite = np.isfinite(stack)
     count = finite.sum(axis=0)
     total = np.where(finite, stack, 0.0).sum(axis=0)
     index = np.where(count >= minimum_quantities, total / np.maximum(count, 1), np.nan)
-    return ProximityIndex(index, count, tuple(s.quantity.name for s in chosen), left_out)
+    return ProximityIndex(
+        index, count, tuple(s.quantity.name for s in chosen), left_out, eligibility
+    )
 
 
 def blocked_cross_validation(
@@ -859,10 +897,25 @@ FOLD_SKILL = (
     "kriging of zero mean and scored only where that training map would draw it (within the "
     "reach of a training sample and at most the informed relative variance); skill is one less "
     "the squared errors over the squared held-out scores, the share the map explains beyond the "
-    "training distribution's centre it returns where it knows nothing. Only the fold geometry "
-    "reads every sample. The skill that admits a surface is not then an unbiased measure of "
-    "the admitted index: data that chose a surface cannot validate it"
+    "training distribution's centre it returns where it knows nothing. A simpler baseline is "
+    "scored on the same covered samples: each predicted by the training score of its nearest "
+    "measured training sample (the mean of equidistant ones), which the map must beat. Only the "
+    "fold geometry reads every sample. The skill that admits a surface is not then an unbiased "
+    "measure of the admitted index: data that chose a surface cannot validate it"
 )
+
+
+def _nearest_scores(source: np.ndarray, scores: np.ndarray, targets: np.ndarray) -> np.ndarray:
+    """Each target's nearest source score, the mean of the scores of every source equally near,
+    so the order of the samples never breaks a tie."""
+
+    from scipy.spatial import KDTree
+
+    count = min(8, len(source))
+    distance, index = KDTree(source).query(targets, k=count)
+    distance, index = distance.reshape(len(targets), count), index.reshape(len(targets), count)
+    tied = distance <= distance[:, :1] * (1 + 1e-9) + 1e-9
+    return np.sum(np.where(tied, scores[index], 0.0), axis=1) / tied.sum(axis=1)
 
 
 def spatial_fold_validation(
@@ -882,9 +935,11 @@ def spatial_fold_validation(
     ``minimum_fold_samples`` covered the skill is not tested. Calibration: the standardised
     errors (the error over the predicted spread of a new sample, kriging and nugget variance
     together) and the share of covered samples inside the map's P10-P90 band, 0.8 where the
-    spread is right. Returns the record and the per-sample table (``sample``, ``block``,
-    ``covered``, ``observed``, ``predicted``, ``spread``), observed and predicted in each fold's
-    own scores."""
+    spread is right. A simpler baseline, the nearest measured training sample's score, is
+    scored on the same covered samples (``baseline``), which the held-out gate requires the map
+    to beat. Returns the record and the per-sample table (``sample``, ``block``, ``covered``,
+    ``observed``, ``predicted``, ``spread``, ``nearest``), observed and predicted in each
+    fold's own scores."""
 
     points = np.asarray(points, dtype=float)
     groups = np.full(len(points), -1)
@@ -925,20 +980,22 @@ def spatial_fold_validation(
                     fit.transform.forward(lower[held]),
                     result.estimate,
                     np.sqrt(result.variance + model.nugget),
+                    _nearest_scores(xy[is_measured], fit.scores[is_measured], targets),
                 )
         for position, sample in enumerate(np.flatnonzero(held)):
             row = {"sample": int(sample), "block": block, "covered": False}
             if prediction is not None:
-                covered, observed, predicted, spread = prediction
+                covered, observed, predicted, spread, nearest = prediction
                 row.update(
                     covered=bool(covered[position]),
                     observed=float(observed[position]),
                     predicted=float(predicted[position]),
                     spread=float(spread[position]),
+                    nearest=float(nearest[position]),
                 )
             rows.append(row)
     table = pd.DataFrame(
-        rows, columns=["sample", "block", "covered", "observed", "predicted", "spread"]
+        rows, columns=["sample", "block", "covered", "observed", "predicted", "spread", "nearest"]
     )
     scored = table[table.covered]
     record: dict[str, Any] = {
@@ -964,9 +1021,14 @@ def spatial_fold_validation(
     error = observed - scored.predicted.to_numpy(float)
     standardised = error / scored.spread.to_numpy(float)
     square = float(np.sum(observed**2))
+    nearest_error = observed - scored.nearest.to_numpy(float)
     record.update(
         status="tested",
         skill=1.0 - float(np.sum(error**2)) / square if square > 0 else None,
+        baseline={
+            "method": "nearest_training_sample",
+            "skill": 1.0 - float(np.sum(nearest_error**2)) / square if square > 0 else None,
+        },
         mean_squared_error=float(np.mean(error**2)),
         standardised_error_mean=float(np.mean(standardised)),
         standardised_error_mean_square=float(np.mean(standardised**2)),

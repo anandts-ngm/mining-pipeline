@@ -355,8 +355,9 @@ def test_the_held_out_gate_admits_and_ranks_surfaces_by_their_held_out_skill():
 
     def gated(name, conditional, held_out):
         surface = _surface(name, 1, scores, conditional)
+        nearest = {"method": "nearest_training_sample", "skill": -0.5}
         surface.summary["spatial_fold_validation"] = (
-            {"skill": held_out, "status": "tested"}
+            {"skill": held_out, "status": "tested", "baseline": nearest}
             if held_out is not None
             else {"skill": None, "status": "untested", "reason": "12 held-out samples lie "
                   "where their training map draws, fewer than 30"}
@@ -383,6 +384,91 @@ def test_the_held_out_gate_admits_and_ranks_surfaces_by_their_held_out_skill():
     assert old.quantities == () and "no spatial folds recorded" in old.left_out["Cu_Zn"]
     with pytest.raises(ValueError, match="skill gate"):
         zonation.proximity_index(surfaces, gate="blocked")  # ty: ignore[invalid-argument-type]
+
+
+def test_a_held_out_skill_is_compared_with_the_nearest_training_sample_on_the_same_samples():
+    """STAT-01 (review of 16 December 2026): the held-out record scores a simpler baseline on
+    the covered samples the map is scored on: each held-out sample predicted by the score of its
+    nearest measured training sample (the mean of equidistant ones), on the same training-only
+    transform. It reads no held-out value, so changing a block's values leaves its baseline
+    predictions as they were. On a smooth field the map beats it."""
+
+    from scipy.spatial import KDTree
+
+    xy, cu = _smooth_samples()
+    located, lower, upper, measured = _fold_arrays(xy, cu)
+    record, table = zonation.spatial_fold_validation(
+        xy, located, lower, upper, measured, FOLD_SETTINGS, block_m=200.0
+    )
+    baseline = record["baseline"]
+    assert baseline["method"] == "nearest_training_sample"
+    scored = table[table.covered]
+    observed, nearest = scored.observed.to_numpy(float), scored.nearest.to_numpy(float)
+    assert baseline["skill"] == pytest.approx(
+        1.0 - np.sum((observed - nearest) ** 2) / np.sum(observed**2), abs=1e-12
+    )
+    assert record["skill"] > baseline["skill"]
+
+    block = int(scored.block.iloc[0])
+    inside = table.loc[table.block == block, "sample"].to_numpy()
+    train = located & ~np.isin(np.arange(len(xy)), inside)
+    fit = zonation._score_fit(xy, train, lower, upper, measured & train, FOLD_SETTINGS)
+    trained = (measured & train)[fit.usable]
+    source, source_scores = xy[fit.usable][trained], fit.scores[trained]
+    distance, _ = KDTree(source).query(xy[inside])
+    expected = [
+        source_scores[np.linalg.norm(source - point, axis=1) <= d * (1 + 1e-9) + 1e-9].mean()
+        for point, d in zip(xy[inside], distance, strict=True)
+    ]
+    assert np.allclose(table[table.block == block].nearest.to_numpy(float), expected)
+
+    changed = cu.copy()
+    changed[inside] *= 10.0
+    _, again = zonation.spatial_fold_validation(
+        xy, *_fold_arrays(xy, changed), FOLD_SETTINGS, block_m=200.0
+    )
+    assert np.array_equal(
+        table[table.block == block].nearest.to_numpy(float),
+        again[again.block == block].nearest.to_numpy(float),
+    )
+
+
+def test_the_held_out_gate_admits_only_a_surface_that_beats_the_simpler_baseline():
+    """Eligibility kept apart from the fit diagnostic: each signed surface's record says which
+    gate judged it, on what evidence and with what outcome. Under the held-out gate a surface
+    whose held-out skill does not beat its nearest-training-sample baseline is left out, and one
+    with no baseline recorded is untested."""
+
+    scores = np.array([[1.0, 2.0]])
+
+    def gated(name, held_out, nearest):
+        surface = _surface(name, 1, scores, 0.5)
+        surface.summary["spatial_fold_validation"] = {
+            "skill": held_out,
+            "status": "tested",
+            **(
+                {}
+                if nearest is None
+                else {"baseline": {"method": "nearest_training_sample", "skill": nearest}}
+            ),
+        }
+        return surface
+
+    surfaces = [gated("Cu_Zn", 0.30, 0.40), gated("Pb_Ag", 0.30, 0.10), gated("Au_As", 0.25, None)]
+    found = zonation.proximity_index(surfaces, minimum_skill=0.1, gate="spatial_folds")
+    assert found.quantities == ("Pb_Ag",)
+    assert found.eligibility["Pb_Ag"]["outcome"] == "admitted"
+    assert found.eligibility["Pb_Ag"]["baseline_skill"] == 0.10
+    assert found.eligibility["Cu_Zn"]["outcome"] == "no better than the simpler baseline"
+    assert "nearest training sample 0.40" in found.left_out["Cu_Zn"]
+    assert found.eligibility["Au_As"]["outcome"] == "untested"
+    plain = zonation.proximity_index(surfaces, minimum_skill=0.1)
+    assert plain.quantities == ("Cu_Zn", "Pb_Ag", "Au_As")
+    assert plain.eligibility["Cu_Zn"]["gate"] == "conditional"
+    assert plain.eligibility["Cu_Zn"]["evidence"] == zonation.CONDITIONAL_SKILL
+    assert plain.eligibility["Cu_Zn"]["skill"] == 0.5
+    low = zonation.proximity_index([_surface("Cu_Zn", 1, scores, 0.05)], minimum_skill=0.1)
+    assert low.eligibility["Cu_Zn"]["outcome"] == "below the minimum"
 
 
 def test_the_held_out_gate_changes_no_map_and_is_off_by_default():

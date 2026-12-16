@@ -520,6 +520,7 @@ def _surface_population(
                 ),
                 "mapped_cells": int(np.isfinite(index).sum()) if contributors else 0,
                 "left_out": found.left_out,
+                "eligibility": found.eligibility,
                 "basis": "mean of the mapped quantities' kriged normal scores, each signed so "
                 "that positive reads proximal by its declared direction, taking the best mapped "
                 "first and no two sharing an element (Pearson 1897; Chayes 1971)",
