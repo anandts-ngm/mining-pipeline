@@ -191,7 +191,11 @@ def survey_lines_of(
     lines["block_id"] = [f"RAD-B{number[key]:02d}" for key in block_of]
     lines["cross_coordinate_m"] = np.nan
     for _block_id, part in lines.groupby("block_id", sort=False):
-        axis = math.radians(survey_lines.dominant_axis(part))
+        axis = survey_lines.line_axis(part)
+        # As for magnetic blocks: a block without an axis keeps no cross coordinate.
+        if math.isnan(axis):
+            continue
+        axis = math.radians(axis)
         normal = np.array((-math.cos(axis), math.sin(axis)))
         centres = np.column_stack((part.geometry.centroid.x, part.geometry.centroid.y))
         lines.loc[part.index, "cross_coordinate_m"] = centres @ normal

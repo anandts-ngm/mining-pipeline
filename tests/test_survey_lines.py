@@ -112,6 +112,45 @@ def test_every_line_axis_is_the_one_axial_mean_and_unchanged_bit_for_bit():
     assert table1._axis_words(table1._mean_axis([10.0, 100.0])) == "no common axis"
 
 
+def test_a_block_of_isolated_points_has_no_axis_and_the_block_steps_pass_it_by():
+    """A block made only of isolated points (paths with no length) has no line axis. GEO-08
+    rightly stopped making one up, but the block-by-block steps then stopped at such a block;
+    they now leave it without ties, spacing or line ends, and read the other blocks as before."""
+
+    from shapely.geometry import Point
+
+    lines = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "block_id": ["A", "A", "A", "A", "B", "B"],
+            "azimuth_deg": [0.0, 0.0, 0.0, 90.0, 0.0, 0.0],
+            "length_m": [1000.0, 1000.0, 1000.0, 300.0, 0.0, 0.0],
+            "cross_coordinate_m": [0.0, 100.0, 200.0, 500.0, np.nan, np.nan],
+        },
+        geometry=gpd.GeoSeries(
+            [
+                LineString([(0, 0), (0, 1000)]),
+                LineString([(100, 0), (100, 1000)]),
+                LineString([(200, 0), (200, 1000)]),
+                LineString([(-50, 500), (250, 500)]),
+                Point(5000, 0),
+                Point(5100, 0),
+            ]
+        ),
+        crs=32646,
+    )
+    points = lines[lines.block_id.eq("B")]
+    assert math.isnan(survey_lines.line_axis(points))
+    with pytest.raises(ValueError, match="cancel"):
+        survey_lines.dominant_axis(points)
+    assert survey_lines.line_axis(lines[lines.block_id.eq("A")]) == pytest.approx(0.0)
+
+    roles = survey_lines.classify_line_roles(lines, 15.0)
+    assert roles.line_role.tolist() == ["production"] * 3 + ["tie"] + ["production"] * 2
+    assert roles.loc[roles.block_id.eq("B"), "spacing_from_previous_m"].isna().all()
+    spacings = survey_lines.line_spacings(roles)
+    assert np.isfinite(spacings[:3]).all() and np.isnan(spacings[4:]).all()
+
+
 def test_axial_angles_cluster_by_gap_and_join_across_north():
     clusters = survey_lines.cluster_axial_angles(np.array([8.0, 12.0, 190.0, 98.0, 102.0, 280.0]))
     np.testing.assert_allclose(clusters, [10.0, 100.0])

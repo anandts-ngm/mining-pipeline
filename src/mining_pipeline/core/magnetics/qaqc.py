@@ -34,6 +34,7 @@ from mining_pipeline.core.survey_lines import (
     classify_line_roles,
     cluster_axial_angles,
     dominant_axis,
+    line_axis,
     track_crossings,
 )
 
@@ -525,7 +526,12 @@ def _assign_spatial_blocks(lines, *, maximum_distance_m: float):
     result["cross_coordinate_m"] = np.nan
     for _block_id, indices in result.groupby("block_id", sort=False).groups.items():
         part = result.loc[indices]
-        axis = math.radians(dominant_axis(part))
+        axis = line_axis(part)
+        # A block of paths without an axis (isolated points) has no across-line direction: its
+        # paths keep no cross coordinate or spacing and are ordered by their start times.
+        if math.isnan(axis):
+            continue
+        axis = math.radians(axis)
         normal = np.array((-math.cos(axis), math.sin(axis)))
         centres = np.column_stack((part.geometry.centroid.x, part.geometry.centroid.y))
         result.loc[indices, "cross_coordinate_m"] = centres @ normal

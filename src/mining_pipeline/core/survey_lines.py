@@ -48,11 +48,10 @@ __all__ = [
 ]
 
 
-def dominant_axis(lines) -> float:
+def line_axis(lines) -> float:
     """The length-weighted axis of the lines' azimuths, in degrees from north in [0, 180)
-    (``orientation_statistics.axial_mean``). Lines whose directions cancel exactly, or that
-    have no length, have no axis, and an angle set by rounding would decide which of them are
-    production lines and which ties, so they are refused."""
+    (``orientation_statistics.axial_mean``), or NaN where the lines have none: their directions
+    cancel exactly or they have no length, as a block of isolated points has."""
 
     from mining_pipeline.core.geology.orientation_statistics import axial_mean
 
@@ -62,9 +61,17 @@ def dominant_axis(lines) -> float:
         lines["length_m"].to_numpy(float),
         angle_from="sums",
     )
+    return float(mean)
+
+
+def dominant_axis(lines) -> float:
+    """:func:`line_axis` for lines that must have one. An angle set by rounding would decide
+    which lines are production lines and which ties, so lines without an axis are refused."""
+
+    mean = line_axis(lines)
     if math.isnan(mean):
         raise ValueError("the lines' directions cancel or they have no length: no dominant axis")
-    return float(mean)
+    return mean
 
 
 def cluster_axial_angles(values, *, gap_deg: float = 25.0) -> tuple[float, ...]:
@@ -107,7 +114,10 @@ def classify_line_roles(lines, tolerance_deg: float):
     result = lines.copy()
     result["line_role"] = "production"
     for _block_id, part in result.groupby("block_id", sort=False):
-        axis = dominant_axis(part)
+        axis = line_axis(part)
+        # A block without an axis (isolated points) has no cross lines to tell apart.
+        if math.isnan(axis):
+            continue
         delta = np.abs(((part["azimuth_deg"].to_numpy(float) - axis + 90.0) % 180.0) - 90.0)
         ties = np.abs(delta - 90.0) <= tolerance_deg
         if ties.any() and not ties.all():
@@ -191,7 +201,11 @@ def line_spacings(lines) -> np.ndarray:
         if positions.size < 2:
             continue
         part = lines.iloc[positions]
-        axis = math.radians(dominant_axis(part))
+        axis = line_axis(part)
+        # Without an axis (isolated points) the block has no line ends to pair across.
+        if math.isnan(axis):
+            continue
+        axis = math.radians(axis)
         along = np.array((math.sin(axis), math.cos(axis)))
         normal = np.array((-math.cos(axis), math.sin(axis)))
         owner, first, last = [], [], []
