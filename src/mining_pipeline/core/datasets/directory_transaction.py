@@ -55,11 +55,13 @@ def lock_path(destination: Path) -> Path:
 def destination_lock(destination: Path, *, wait_seconds: float = 0) -> Iterator[None]:
     path = lock_path(destination)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Keep the inode: unlinking a lock file can give concurrent writers different locks.
+    # Keep the inode: unlinking a lock file can give concurrent writers different locks. Nothing
+    # is ever written into the file. The lock is on its first byte whether or not the file holds
+    # one, since Windows locks a range past the end of a file as it locks one within it. A caller
+    # that wrote that byte into a file it found empty was refused the write, and failed instead of
+    # waiting, wherever another caller had meanwhile locked the byte (the review of 31c3a68f,
+    # REP-03).
     with path.open("a+b") as stream:
-        if stream.tell() == 0:
-            stream.write(b"\0")
-            stream.flush()
         stream.seek(0)
         deadline = time.monotonic() + wait_seconds
         while True:
