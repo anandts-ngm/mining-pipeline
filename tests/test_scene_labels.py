@@ -2,13 +2,14 @@
 before a line's and a line's before any other feature's, a label whose place is taken stands
 beside its point or is left out, the ticks of each axis keep the round values that clear each
 other, and a deposit body is labelled by its rank, its leading model's short name and that model's
-weighted support ratio against barren ground, its full name on the label's hover. They are written in one
-sans-serif face over a halo, without boxes."""
+weighted support ratio against barren ground, its full name on the label's hover and what its
+model means after it. They are written in one sans-serif face over a halo, without boxes."""
 
 from __future__ import annotations
 
 import json
 
+from mining_pipeline.products import glossary
 from mining_pipeline.products.scene_browser import render_scene_html
 from tests.helpers.browser import (
     before_first_draw,
@@ -250,8 +251,12 @@ def test_the_opening_labels_never_overlap_and_name_bodies_briefly(tmp_path):
     assert result["overlaps"] == [], result
     assert result["area"] == ["Altan Jim"]
     full = "#1 IP3D-01 · Polymetallic Ag-Pb-Zn(-Cu) vein or replacement · weight 0.37"
-    # Its rank, its leading model's short name and that model's weighted support ratio against barren ground.
-    assert ["#1 Polymetallic vein · SR 30", full] in result["deposits"], result
+    # Its rank, its leading model's short name and that model's weighted support ratio against
+    # barren ground; its hover gives its full name, then what its model means by the glossary (the
+    # body has no band of evidence to explain).
+    vein = glossary.load()["polymetallic_vein"]
+    hover = f"{full}\n\n{vein.term.en}: {vein.what.en}"
+    assert ["#1 Polymetallic vein · SR 30", hover] in result["deposits"], result
     assert all(text.startswith("#") and len(text) < 30 for text, _ in result["deposits"])
     family, background, border, halo = result["font"]
     assert "monospace" not in family.casefold() and "consolas" not in family.casefold()
