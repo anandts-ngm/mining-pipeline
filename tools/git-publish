@@ -206,7 +206,9 @@ if ((gitlab)); then
         printf '%s\n' "$message" | sed 's/^/    /'
         exit 0
     fi
-    sha=$(git commit-tree "$tree" "${parent[@]}" -m "$message")
+    # The message goes on standard input: an update listing many subjects can pass the 32,767
+    # characters Windows allows a whole command line. printf adds the newline -m would.
+    sha=$(printf '%s\n' "$message" | git commit-tree "$tree" "${parent[@]}")
     [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "could not create the GitLab commit"
     echo "GitLab: publishing $files files of main ${main:0:7} as ${sha:0:7}"
     git push gitlab "$sha:refs/heads/main"

@@ -470,6 +470,21 @@ def test_several_commits_publish_as_one_update_listing_their_subjects(published:
     assert published.bare(published.gitlab, "rev-list", "--count", "main") == "2"
 
 
+def test_an_update_longer_than_a_command_line_still_publishes(published: Scratch) -> None:
+    """The snapshot's message lists every subject since the last publish, which can run past the
+    32,767 characters Windows allows a whole command line, so it reaches git on standard input."""
+    subjects = [f"Change {index:02d} " + "x" * 800 for index in range(45)]
+    for index, subject in enumerate(subjects):
+        published.commit(subject, {f"change_{index:02d}.txt": f"{index}\n"})
+
+    result = published.publish()
+
+    assert result.returncode == 0, result.stderr
+    message = published.message(published.gitlab)
+    assert message.startswith("Update: 45 changes\n\n- ")
+    assert sorted(line.removeprefix("- ") for line in message.splitlines()[2:]) == subjects
+
+
 def test_single_commit_message_loses_its_attribution_trailers(published: Scratch) -> None:
     message = (
         "Add notes\n\nThe notes explain the layout.\n\n"
