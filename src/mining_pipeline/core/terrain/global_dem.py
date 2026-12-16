@@ -56,6 +56,20 @@ def canonical_vertical_datum(value) -> str:
     return str(_vertical_datum(str(value).strip()))
 
 
+#: What records say of a vertical reference nobody recorded: the normalised tables write
+#: ``unspecified`` where a source gives none.
+UNKNOWN_VERTICAL_DATUMS = frozenset({"", "none", "null", "unknown", "unrecorded", "unspecified"})
+
+
+def known_vertical_datum(value) -> str | None:
+    """A recorded vertical datum's one name (:func:`canonical_vertical_datum`), or None where
+    the record names none (missing, or one of :data:`UNKNOWN_VERTICAL_DATUMS`)."""
+
+    if value is None or str(value).strip().casefold() in UNKNOWN_VERTICAL_DATUMS:
+        return None
+    return canonical_vertical_datum(value)
+
+
 def declared_vertical_datum(path: Path) -> str | None:
     """The vertical datum a terrain raster's source declaration states (``EGM2008`` for GEDTM30
     and Copernicus GLO-30), or ``None`` where it carries no declaration, so a product drawn on it

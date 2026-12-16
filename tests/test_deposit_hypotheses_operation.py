@@ -417,6 +417,59 @@ def test_the_ownership_rule_is_chosen_in_the_specification_and_recorded(tmp_path
         execute(spec, tmp_path / "out-wrong", ip_volume_runs=[run])
 
 
+def test_a_run_records_the_vertical_reference_its_body_cells_are_heights_on(tmp_path):
+    """GEO-10: a run names the reference its bodies' elevations are on only where every 3-D model
+    that gave a body records the same one, so two runs' bodies can be compared on it."""
+
+    from mining_pipeline.engine.workflows.deposit_hypotheses import execute
+    from tests.test_deposit_evidence import _ip3d_run
+
+    run, _ = _ip3d_run(tmp_path)
+    path = run / "inversion" / "IP_3D" / "IP_3D_Inversion_Metadata_v01.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    spec = _specification(tmp_path)
+    native = json.loads(spec.read_text(encoding="utf-8"))
+    del native["geochemistry"]
+    spec.write_text(json.dumps(native, ensure_ascii=False), encoding="utf-8")
+    found = {}
+    for datum in ("EGM08", "unspecified", None):
+        recorded = {**metadata, "vertical_datum": datum} if datum else metadata
+        path.write_text(json.dumps(recorded), encoding="utf-8")
+        out = tmp_path / f"out-{datum}"
+        result = execute(spec, out, ip_volume_runs=[run])
+
+        assert result["bodies"] > 0
+        facts = json.loads((out / "package" / f"{STEM}_Facts.json").read_text(encoding="utf-8"))
+        found[datum] = facts["vertical_reference"]
+        fit = facts["inputs"]["ip_models"][0]
+        assert fit["vertical_datum"] == found[datum]
+        if found[datum] is None:
+            assert "not recorded by" in facts["vertical_reference_basis"]
+    assert found == {"EGM08": "EGM2008", "unspecified": None, None: None}
+
+
+def test_the_reference_of_a_run_s_body_cells_is_the_one_every_body_model_records():
+    from mining_pipeline.engine.workflows.deposit_hypotheses import body_vertical_reference
+
+    def model(source, bodies, datum):
+        return {"source": source, "bodies": bodies, "vertical_datum": datum}
+
+    assert body_vertical_reference([]) == (None, "no 3-D model gave a body")
+    # A model that gave no body, or a 2.5-D line, puts no cell among the bodies.
+    reference, basis = body_vertical_reference(
+        [model("ip:IP_3D", 3, "EGM2008"), model("mag:block_A", 0, None), {"source": "ip:L1"}]
+    )
+    assert (reference, basis) == ("EGM2008", "recorded by every 3-D model that gave bodies (1)")
+    reference, basis = body_vertical_reference(
+        [model("ip:IP_3D", 3, "EGM2008"), model("mag:block_A", 2, None)]
+    )
+    assert reference is None and "mag:block_A" in basis
+    reference, basis = body_vertical_reference(
+        [model("ip:IP_3D", 3, "EGM2008"), model("ip2:IP_3D", 1, "EGM96")]
+    )
+    assert reference is None and "EGM2008, EGM96" in basis
+
+
 def test_the_outputs_are_a_package_of_layers_tables_facts_and_a_summary(scored):
     _result, folder = scored
     for name in (".gpkg", ".xlsx", ".qgz", "_Facts.json", "_Summary.md", "_Index.json"):

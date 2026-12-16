@@ -1170,13 +1170,16 @@ def write_results(
     results: Sequence[tuple[Any, Mapping[str, Any], Mapping[str, Any]]],
     provenance: tuple[Sequence[Any], Sequence[Any]],
     record: Mapping[str, Any],
+    vertical_reference: tuple[str | None, str],
     levels: pd.DataFrame | None = None,
     variant_cells: Sequence[pd.DataFrame] = (),
 ) -> dict[str, Any]:
     """Write every output of the scored ``results`` (``(target, observations, scored)``) to
-    ``output/package`` and return the facts. ``levels`` are the levels each surface population's
-    elements were judged at (``deposit_sources.judged_levels``), written as
-    ``geochemistry_levels``; ``variant_cells`` each body's cells in its variants
+    ``output/package`` and return the facts. ``vertical_reference`` is the reference the body
+    cells' elevations are heights on, None where it is not known, and its basis, which a
+    comparison of two runs' bodies checks (``body_lineage.common_frame``). ``levels`` are the
+    levels each surface population's elements were judged at (``deposit_sources.judged_levels``),
+    written as ``geochemistry_levels``; ``variant_cells`` each body's cells in its variants
     (``body_inventory.variant_cell_frame``), written beside the bodies' own cells."""
 
     from mining_pipeline.products.workbooks import write_workbook
@@ -1267,6 +1270,8 @@ def write_results(
     facts = {
         "project": project,
         "epsg": epsg,
+        "vertical_reference": vertical_reference[0],
+        "vertical_reference_basis": vertical_reference[1],
         "catalogue": {
             "path": compiled.paths.get("catalogue"),
             "version": compiled.catalogue.version,

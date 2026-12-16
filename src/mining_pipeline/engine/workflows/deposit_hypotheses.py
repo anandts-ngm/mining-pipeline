@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -46,6 +46,7 @@ __all__ = [
     "EvidenceSpec",
     "SurfaceSamples",
     "assemble_evidence",
+    "body_vertical_reference",
     "execute",
     "missing_reasons",
     "read_ip",
@@ -302,6 +303,7 @@ def read_magnetics(
         magnetic_readings,
     )
     from mining_pipeline.core.interpretation.target_table import block_models
+    from mining_pipeline.core.terrain.global_dem import known_vertical_datum
     from mining_pipeline.products.magnetics_run import MANIFEST_SUFFIX
 
     cells, bodies, facts = [], [], []
@@ -339,6 +341,7 @@ def read_magnetics(
                         "path": str(model.path),
                         "bodies": len(result.bodies) if result is not None else 0,
                         "read": not withheld,
+                        "vertical_datum": known_vertical_datum(metadata.get("vertical_datum")),
                         "survey_files": len(readings),
                         **model.support.fields(),
                     }
@@ -427,6 +430,7 @@ def read_ip(
     from mining_pipeline.core.ip.model_support import resistivity_model_support
     from mining_pipeline.core.ip.package import read_runs
     from mining_pipeline.core.model_support import ModelSupport
+    from mining_pipeline.core.terrain.global_dem import known_vertical_datum
 
     floor = settings.resistivity_sensitivity_floor
     cells, resistivity, bodies, facts = [], [], [], []
@@ -475,6 +479,7 @@ def read_ip(
                     "source": label,
                     "bodies": len(result.bodies) if result is not None else 0,
                     "read": not withheld,
+                    "vertical_datum": known_vertical_datum(metadata.get("vertical_datum")),
                     **model.support.fields(),
                 }
             )
@@ -533,6 +538,7 @@ def read_ip(
                 "source": label,
                 "threshold": line.chargeable_mv_v,
                 "read": not withheld,
+                "vertical_datum": known_vertical_datum(line.metadata.get("vertical_datum")),
                 "ip_cells_set_aside": line_set_aside(line).counts(line.admitted("ip")),
                 **support.fields(),
             }
@@ -843,6 +849,24 @@ def assemble_evidence(
     )
 
 
+def body_vertical_reference(models: Sequence[Mapping[str, Any]]) -> tuple[str | None, str]:
+    """The vertical reference the run's body cells' elevations are heights on, from the record
+    of each model read (``vertical_datum``): the one every 3-D model that gave a body records,
+    else None, with why. A comparison of two runs' bodies is decision-grade only on one known
+    reference (``body_lineage.common_frame``, audit GEO-10)."""
+
+    sources = [item for item in models if item.get("bodies")]
+    if not sources:
+        return None, "no 3-D model gave a body"
+    unrecorded = sorted(str(item["source"]) for item in sources if not item.get("vertical_datum"))
+    if unrecorded:
+        return None, f"not recorded by {', '.join(unrecorded)}"
+    datums = sorted({str(item["vertical_datum"]) for item in sources})
+    if len(datums) > 1:
+        return None, f"the 3-D models that gave bodies record different ones ({', '.join(datums)})"
+    return datums[0], f"recorded by every 3-D model that gave bodies ({len(sources)})"
+
+
 def _area_of(footprint, areas: Sequence[tuple[str, Any]]) -> str | None:
     shared = [(footprint.intersection(geometry).area, name) for name, geometry in areas]
     best = max(shared, default=(0.0, None))
@@ -929,6 +953,7 @@ def execute(
         compiled=compiled,
         results=results,
         provenance=package_lineage(spec, base, runs, own),
+        vertical_reference=body_vertical_reference([*found.magnetic_facts, *found.ip_facts]),
         levels=found.surface.levels,
         variant_cells=[frame for frame in variant_cells if frame is not None],
         record={

@@ -351,7 +351,6 @@ def test_two_runs_bodies_are_compared_only_in_one_recorded_frame():
         ({**run, "project": "Nudengiin Khar"}, "projects differ"),
         ({"project": "Nergui Undur"}, "records no coordinate system"),
         ({"epsg": 32649}, "records no project"),
-        ({**run, "vertical_reference": "EGM2008"}, "vertical reference"),
     ):
         with pytest.raises(ValueError, match=reason):
             bl.common_frame(run, other)
@@ -362,6 +361,62 @@ def test_two_runs_bodies_are_compared_only_in_one_recorded_frame():
         bl.common_frame(geographic, dict(geographic))
     with pytest.raises(ValueError, match="vertical references differ"):
         bl.common_frame({**run, **datum}, {**run, "vertical_reference": "ellipsoid"})
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "declared", "grade", "reference"),
+    [
+        # Both runs record one reference, under any of its names: a decision-grade match.
+        ("EGM2008", "EPSG:3855", None, bl.DECISION, "EGM2008"),
+        # An older run records none, or says it is unspecified: the elevations of the two may
+        # differ by the gap between two terrain models (tens of metres), so only a diagnostic.
+        (None, None, None, bl.DIAGNOSTIC, None),
+        ("unspecified", "EGM2008", None, bl.DIAGNOSTIC, None),
+        ("EGM2008", None, None, bl.DIAGNOSTIC, None),
+        # A reference declared with its basis for the run that records none makes it decision-grade.
+        (None, None, ("EGM2008", "both read GEDTM30 v1.1 heights"), bl.DECISION, "EGM2008"),
+        (
+            None,
+            "EGM2008",
+            ("EGM08", "the earlier run read the same GEDTM30"),
+            bl.DECISION,
+            "EGM2008",
+        ),
+        ("EGM2008", "EGM2008", ("EGM2008", "said again"), bl.DECISION, "EGM2008"),
+    ],
+)
+def test_a_match_is_decision_grade_only_on_one_checked_vertical_reference(
+    before, after, declared, grade, reference
+):
+    """GEO-10: the elevations of two runs are compared for a decision only on one vertical
+    reference both record or one declared, with its basis, for a run that records none."""
+
+    run = {"project": "Nergui Undur", "epsg": 32649}
+    given = None if declared is None else {"reference": declared[0], "basis": declared[1]}
+
+    frame = bl.common_frame(
+        {**run, "vertical_reference": before}, {**run, "vertical_reference": after}, declared=given
+    )
+
+    assert (frame["match_grade"], frame["vertical_reference"]) == (grade, reference)
+    if declared is not None and None in (before, after):
+        assert declared[1] in frame["vertical_basis"]
+    if grade == bl.DIAGNOSTIC:
+        assert "decision-grade" in frame["vertical_basis"]
+
+
+def test_a_declared_vertical_reference_needs_a_basis_and_may_not_contradict_a_run():
+    run = {"project": "Nergui Undur", "epsg": 32649}
+    recorded = {**run, "vertical_reference": "EGM2008"}
+
+    for declared, reason in (
+        ({"reference": "EGM2008"}, "its basis"),
+        ({"reference": "EGM2008", "basis": " "}, "its basis"),
+        ({"reference": "unknown", "basis": "a guess"}, "its basis"),
+        ({"reference": "EGM96", "basis": "the older terrain"}, "not the EGM96 declared"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            bl.common_frame(recorded, dict(run), declared=declared)
 
 
 def test_bodies_of_one_run_and_family_sharing_ground_are_reported():
@@ -402,9 +457,12 @@ def test_rows_carry_each_body_s_sealed_dimensions_and_turn_its_bearing_as_a_line
     before = pd.DataFrame([{**table, "target": "r1 B-01", "long_axis_bearing_deg": 170.0}])
     after = pd.DataFrame([{**table, "target": "r2 B-01", "long_axis_bearing_deg": 10.0}])
 
-    (row,) = bl.rows(result, before, after)
+    (row,) = bl.rows(result, before, after, grade=bl.DIAGNOSTIC)
 
     assert list(row) == list(bl.ROW_COLUMNS)
+    assert row["match_grade"] == bl.DIAGNOSTIC
+    with pytest.raises(ValueError, match="graded"):
+        bl.rows(result, before, after, grade="probable")
     assert row["bearing_change_deg"] == pytest.approx(20.0)
     assert (row["before_area_rank"], row["after_leading_deposit_model"]) == (1, "fe_zn_skarn")
     assert row["before_volume_m3"] == 4 * CELL**3 and row["status"] == bl.CONTRACTED
@@ -430,11 +488,12 @@ def _targets(bodies: dict[str, np.ndarray]):
 def _sealed(project, monkeypatch, run_id: str, bodies: dict[str, tuple[np.ndarray, str]],
             *, workflow: str = HYPOTHESES, keep_cells: bool = True,
             fails: bool = False, licence: str = "Test licence",
-            epsg: int = RUN_EPSG) -> Path:  # fmt: skip
+            epsg: int = RUN_EPSG, vertical: str | None = None) -> Path:  # fmt: skip
     """A run of ``workflow`` whose phase holds a deposit-hypotheses package of ``bodies`` (by
     name: cell centres and family), written by the package's own writer for the project
-    ``licence`` in ``epsg``: sealed, or, where it ``fails`` its QA/QC, finished with an error and
-    its phase unsealed."""
+    ``licence`` in ``epsg``, its body cells' elevations on the ``vertical`` reference (None: not
+    recorded): sealed, or, where it ``fails`` its QA/QC, finished with an error and its phase
+    unsealed."""
 
     from mining_pipeline.core.qaqc import Decision
     from mining_pipeline.engine.run_context import PhaseResult
@@ -459,6 +518,7 @@ def _sealed(project, monkeypatch, run_id: str, bodies: dict[str, tuple[np.ndarra
             project=licence,
             models={name: tuple(family.split(": ")) for name, (_, family) in bodies.items()},
             epsg=epsg,
+            vertical_reference=(vertical, "the test's models" if vertical else "none recorded"),
         )
         if not keep_cells:
             next((folder / "package").glob("*_Body_Cells.parquet")).unlink()
@@ -529,6 +589,10 @@ def test_the_command_matches_two_sealed_runs_bodies_by_their_cells(project, monk
     summary = (output / "body_lineage.md").read_text(encoding="utf-8")
     assert bl.MATCH_STATEMENT in summary
     assert "| L001 |" in summary
+    # Neither run records the vertical reference of its cells, so no match is decision-grade.
+    assert {row["match_grade"] for row in table.values()} == {bl.DIAGNOSTIC}
+    assert record["frame"]["match_grade"] == bl.DIAGNOSTIC
+    assert "Match grade: diagnostic only" in summary
 
     same = _lineage(str(after), str(_sealed(project, monkeypatch, "hyp-r3", {
         "mag-r3 S-09": (bar(20, 22), MAGNETIC),
@@ -536,6 +600,43 @@ def test_the_command_matches_two_sealed_runs_bodies_by_their_cells(project, monk
         "ip-r3 IP3D-01": (bar(0, 4), CHARGEABLE),
     })), "--out", str(tmp_path / "same"))  # fmt: skip
     assert same.exit_code == 0, same.output
+
+
+def test_the_command_grades_a_match_by_the_runs_vertical_reference(project, monkeypatch, tmp_path):
+    """GEO-10: runs recording one reference are matched for a decision; a run recording none is
+    matched for a decision only on a reference declared for it with its basis."""
+
+    bodies = {"ip-r1 IP3D-01": (bar(0, 4), CHARGEABLE)}
+    recorded = _sealed(project, monkeypatch, "hyp-r1", bodies, vertical="EGM2008")
+    again = _sealed(project, monkeypatch, "hyp-r2", bodies, vertical="EGM2008")
+    older = _sealed(project, monkeypatch, "hyp-old-r1", bodies)
+    lower = _sealed(project, monkeypatch, "hyp-egm96-r1", bodies, vertical="EGM96")
+
+    def grade(output: Path) -> set[str]:
+        with (output / "body_lineage.csv").open(encoding="utf-8", newline="") as handle:
+            return {row["match_grade"] for row in csv.DictReader(handle)}
+
+    assert _lineage(str(recorded), str(again), "--out", str(tmp_path / "a")).exit_code == 0
+    assert grade(tmp_path / "a") == {bl.DECISION}
+    assert _lineage(str(older), str(recorded), "--out", str(tmp_path / "b")).exit_code == 0
+    assert grade(tmp_path / "b") == {bl.DIAGNOSTIC}
+    declared = _lineage(str(older), str(recorded), "--out", str(tmp_path / "c"),
+                        "--vertical-reference", "EGM2008",
+                        "--vertical-basis", "both read GEDTM30 v1.1")  # fmt: skip
+    assert declared.exit_code == 0, declared.output
+    assert grade(tmp_path / "c") == {bl.DECISION}
+    record = json.loads((tmp_path / "c" / "body_lineage.json").read_text(encoding="utf-8"))
+    assert "both read GEDTM30 v1.1" in record["frame"]["vertical_basis"]
+    for arguments, reason in (
+        ((recorded, lower), "vertical references differ"),
+        ((older, lower, "--vertical-reference", "EGM2008", "--vertical-basis", "x"), "EGM96"),
+        ((older, recorded, "--vertical-reference", "EGM2008"), "given together"),
+    ):
+        out = tmp_path / f"refused-{len(list(tmp_path.iterdir()))}"
+        result = _lineage(*map(str, arguments[:2]), "--out", str(out), *arguments[2:])
+        assert result.exit_code == 2, result.output
+        assert reason in result.output
+        assert not out.exists()
 
 
 def test_the_command_refuses_what_it_cannot_match(project, monkeypatch, tmp_path):

@@ -618,18 +618,38 @@ def runs_body_lineage(
         file_okay=False,
         help="A new or empty folder, outside both runs, for body_lineage.csv, .json and .md.",
     ),
+    vertical_reference: str | None = typer.Option(
+        None,
+        "--vertical-reference",
+        help="The vertical reference (EGM2008, EGM96) of the elevations of a run that records "
+        "none; needs --vertical-basis.",
+    ),
+    vertical_basis: str | None = typer.Option(
+        None,
+        "--vertical-basis",
+        help="Why that run's elevations are heights on --vertical-reference.",
+    ),
 ) -> None:
     """Match the bodies of two sealed deposit-hypotheses runs by the cells they occupy, within
     each model family, never by id, and write body_lineage.csv, .json and .md. A match is shared
-    cells, not the same geological source shown. Exit status 0: every body holds the same cells
-    in both runs; 1: a body contracted, expanded, shifted, split, merged, appeared or went; 2: no
-    lineage (a run unreadable, unfinished, of another operation or without body cells, or the
-    output folder in use)."""
+    cells, not the same geological source shown, and it is decision-grade only where both runs'
+    elevations are on one recorded or declared vertical reference; otherwise every row is graded
+    a diagnostic. Exit status 0: every body holds the same cells in both runs; 1: a body
+    contracted, expanded, shifted, split, merged, appeared or went; 2: no lineage (a run
+    unreadable, unfinished, of another operation or without body cells, the frames differing, or
+    the output folder in use)."""
 
     from mining_pipeline.engine.storage import run_body_lineage
 
     try:
-        report = run_body_lineage.compare(before, after)
+        if (vertical_reference is None) != (vertical_basis is None):
+            raise ValueError("--vertical-reference and --vertical-basis are given together")
+        declared = (
+            None
+            if vertical_reference is None
+            else {"reference": vertical_reference, "basis": vertical_basis}
+        )
+        report = run_body_lineage.compare(before, after, declared=declared)
         written = run_body_lineage.write_report(report, output)
     except (ValueError, OSError, RuntimeError) as exc:
         _abort(exc)
@@ -637,6 +657,7 @@ def runs_body_lineage(
         {
             "written": [str(path) for path in written],
             "counts": report.record["counts"],
+            "match_grade": report.record["frame"]["match_grade"],
             "changed": report.changed,
         }
     )

@@ -16,6 +16,14 @@ shared volume form a lineage, whose status (:data:`STATUSES`) follows from the c
 no intersection over union decides it (:data:`THRESHOLD_BASIS`), and the measured one is given
 beside it. A match is shared cells, not a geological source shown to be the same
 (:data:`MATCH_STATEMENT`).
+
+Shared volume is shared ground only in one frame (:func:`common_frame`): one project and one
+projected coordinate system, and elevations on one vertical reference. A run records that
+reference only where every model that gave its bodies records the same one (older runs, and
+runs with bodies from a magnetic inversion, record none), and two terrain models can place the
+same ground tens of metres apart, so a match where either run records none is graded a
+diagnostic (:data:`DIAGNOSTIC`) unless a reference is declared for it with its basis; only a
+match on one recorded or declared reference is decision-grade (:data:`DECISION`).
 """
 
 from __future__ import annotations
@@ -34,6 +42,8 @@ from mining_pipeline.core.interpretation.body_stability import axial_change
 __all__ = [
     "BEFORE",
     "AFTER",
+    "DECISION",
+    "DIAGNOSTIC",
     "FACE_TOLERANCE_M",
     "FAMILY_BASIS",
     "FRAME_BASIS",
@@ -43,6 +53,7 @@ __all__ = [
     "STATUSES",
     "STATUS_BASIS",
     "THRESHOLD_BASIS",
+    "VERTICAL_UNRECORDED",
     "Body",
     "BodyLineage",
     "Lineage",
@@ -105,14 +116,20 @@ FRAME_BASIS = (
     "axes: shared volume in metres is shared ground only in one frame (equal coordinates in two "
     "UTM zones are far apart), and a body of another project neither persists nor disappears "
     "in this one; the runs' cells are never reprojected, which would need its own numerical "
-    "check. The vertical reference of the cells' elevations must be the same where either run "
-    "records one"
+    "check. The cells' elevations must be heights on one vertical reference: the one both runs "
+    "record, or one declared for the comparison, with its basis, for a run that records none; a "
+    "comparison on neither is a diagnostic, never a decision-grade match (audit GEO-10)"
 )
-#: What a comparison says where neither run records the vertical reference of its cells.
+#: What a comparison says where neither run records the vertical reference of its cells and none
+#: is declared for it.
 VERTICAL_UNRECORDED = (
-    "not recorded by either run: the elevations are compared as each run's source models gave "
-    "them, assumed to share the project's vertical reference, which nothing checks"
+    "not recorded by either run nor declared for the comparison: the elevations are compared as "
+    "each run's source models gave them, on a reference nothing checks, so the statuses are a "
+    "diagnostic and no match is decision-grade; declare the reference with its basis to compare "
+    "them for a decision"
 )
+#: How a lineage grades its matches: on one checked vertical reference, or a diagnostic only.
+DECISION, DIAGNOSTIC = "decision", "diagnostic"
 #: Faces of two cells closer than this are one face. A numerical tolerance, not a scientific
 #: one: the recorded centres are computed in metres to about a micrometre, and a millimetre lies
 #: far below any model cell, so two lattices this close are one lattice, and no sliver of float
@@ -171,6 +188,7 @@ ROW_COLUMNS = (
     "after_evidence",
     "before",
     "after",
+    "match_grade",
 )
 
 
@@ -356,12 +374,25 @@ def families(table: pd.DataFrame) -> dict[str, str]:
     return found
 
 
-def common_frame(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+def common_frame(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    *,
+    declared: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """The coordinate frame two runs' body cells share, from what each run recorded of its
     ``project``, ``epsg`` and, where it records one, ``vertical_reference`` (a run's facts), or
-    a refusal naming what is missing or differs (:data:`FRAME_BASIS`)."""
+    a refusal naming what is missing or differs (:data:`FRAME_BASIS`).
+
+    ``declared`` (``reference`` and ``basis``, why the elevations are heights on it) names the
+    vertical reference of a run that records none; it may not contradict a run that records one.
+    The frame's ``match_grade`` is :data:`DECISION` where both runs' elevations are on one
+    recorded or declared reference, else :data:`DIAGNOSTIC` (:data:`VERTICAL_UNRECORDED`): an
+    older run records none, and its bodies are then compared but not matched for a decision."""
 
     from pyproj import CRS
+
+    from mining_pipeline.core.terrain.global_dem import known_vertical_datum
 
     sides = {BEFORE: before, AFTER: after}
     for side, facts in sides.items():
@@ -385,24 +416,57 @@ def common_frame(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[st
         axis.unit_conversion_factor != 1.0 for axis in crs.axis_info[:2]
     ):
         raise ValueError(f"EPSG:{codes[BEFORE]} is not projected with metre axes")
-    vertical = {side: _text(facts.get("vertical_reference")) for side, facts in sides.items()}
-    if (vertical[BEFORE] is None) != (vertical[AFTER] is None):
-        recorded = BEFORE if vertical[BEFORE] is not None else AFTER
-        raise ValueError(
-            f"only the {recorded} run records the vertical reference of its cells, so the two "
-            "runs' elevations cannot be shown to share one"
-        )
-    if vertical[BEFORE] is not None and vertical[BEFORE] != vertical[AFTER]:
+    vertical = {
+        side: known_vertical_datum(facts.get("vertical_reference")) for side, facts in sides.items()
+    }
+    if None not in vertical.values() and vertical[BEFORE] != vertical[AFTER]:
         raise ValueError(
             f"the runs' vertical references differ ({vertical[BEFORE]} and {vertical[AFTER]})"
         )
+    frame = {"project": projects[BEFORE], "epsg": codes[BEFORE]}
+    recorded = {name for name in vertical.values() if name is not None}
+    unrecorded = [side for side in sides if vertical[side] is None]
+    missing = (
+        "neither run records one"
+        if len(unrecorded) == 2
+        else (f"the {unrecorded[0]} run records none" if unrecorded else "")
+    )
+    if declared is not None:
+        reference = known_vertical_datum(declared.get("reference"))
+        basis = _text(declared.get("basis"))
+        if reference is None or basis is None:
+            raise ValueError(
+                "a vertical reference declared for a comparison names the reference and its "
+                "basis, why the elevations of a run that records none are heights on it"
+            )
+        if recorded - {reference}:
+            raise ValueError(
+                f"a run records its cells' vertical reference as {', '.join(sorted(recorded))}, "
+                f"not the {reference} declared for the comparison"
+            )
+        if unrecorded:
+            return {
+                **frame,
+                "vertical_reference": reference,
+                "vertical_basis": f"declared for the comparison, since {missing}: {basis}",
+                "match_grade": DECISION,
+            }
+    if not unrecorded:
+        return {
+            **frame,
+            "vertical_reference": vertical[BEFORE],
+            "vertical_basis": "recorded by both runs",
+            "match_grade": DECISION,
+        }
     return {
-        "project": projects[BEFORE],
-        "epsg": codes[BEFORE],
-        "vertical_reference": vertical[BEFORE],
-        "vertical_basis": "recorded by both runs"
-        if vertical[BEFORE] is not None
-        else VERTICAL_UNRECORDED,
+        **frame,
+        "vertical_reference": None,
+        "vertical_basis": VERTICAL_UNRECORDED
+        if not recorded
+        else f"recorded as {next(iter(recorded))} by one run only, and {missing}, nor is one "
+        "declared for the comparison, so the statuses are a diagnostic and no match is "
+        "decision-grade",
+        "match_grade": DIAGNOSTIC,
     }
 
 
@@ -640,12 +704,16 @@ def _rounded(value: float | None, digits: int) -> float | None:
 
 
 def rows(
-    result: BodyLineage, before_table: pd.DataFrame, after_table: pd.DataFrame
+    result: BodyLineage, before_table: pd.DataFrame, after_table: pd.DataFrame, *, grade: str
 ) -> list[dict[str, Any]]:
     """One row per link (:data:`ROW_COLUMNS`), carrying each body's depths, bearing, area, rank
     and leading deposit model from its run's sealed dimension table, and the turn of its long
     axis as a line; volumes to the cubic metre and lengths to the decimetre, as the dimension
-    table gives them."""
+    table gives them. Every row carries the comparison's ``grade``, :data:`DECISION` or
+    :data:`DIAGNOSTIC` as :func:`common_frame` gives it."""
+
+    if grade not in (DECISION, DIAGNOSTIC):
+        raise ValueError(f"a lineage is graded {DECISION} or {DIAGNOSTIC}, not {grade!r}")
 
     tables = {
         side: {str(row["target"]): row for row in table.to_dict("records")}
@@ -670,6 +738,7 @@ def rows(
             "lineage_iou": lineage.iou,
             "lineage_volume_ratio": lineage.volume_ratio,
             "lineage_centroid_shift_m": _rounded(lineage.centroid_shift_m, 1),
+            "match_grade": grade,
         }
         for name in ("before_volume_m3", "after_volume_m3", "shared_volume_m3"):
             row[name] = _rounded(getattr(link, name), 0)

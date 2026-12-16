@@ -64,9 +64,10 @@ def _read(run: SealedRun):
     return found
 
 
-def compare(before: Path, after: Path) -> LineageReport:
+def compare(before: Path, after: Path, *, declared: dict[str, Any] | None = None) -> LineageReport:
     """The lineage of the bodies of the deposit-hypotheses run ``before`` into those of
-    ``after``."""
+    ``after``; ``declared`` names the vertical reference of a run that records none
+    (``body_lineage.common_frame``)."""
 
     runs = {
         lineage.BEFORE: read_sealed_run(Path(before), HYPOTHESES),
@@ -77,7 +78,9 @@ def compare(before: Path, after: Path) -> LineageReport:
     ):
         raise ValueError(f"{runs[lineage.BEFORE].run_id} is compared with itself")
     read = {side: _read(run) for side, run in runs.items()}
-    frame = lineage.common_frame(read[lineage.BEFORE].facts, read[lineage.AFTER].facts)
+    frame = lineage.common_frame(
+        read[lineage.BEFORE].facts, read[lineage.AFTER].facts, declared=declared
+    )
     tables, bodies = {}, {}
     for side, found in read.items():
         tables[side] = found.dimensions()
@@ -109,7 +112,9 @@ def compare(before: Path, after: Path) -> LineageReport:
         ],
         "counts": result.counts(),
         "lineages": [item.record() for item in result.lineages],
-        "links": lineage.rows(result, tables[lineage.BEFORE], tables[lineage.AFTER]),
+        "links": lineage.rows(
+            result, tables[lineage.BEFORE], tables[lineage.AFTER], grade=frame["match_grade"]
+        ),
         "overlaps": [asdict(item) for item in result.overlaps],
     }
     return LineageReport(runs, record)
@@ -158,11 +163,21 @@ def _markdown(record: dict[str, Any]) -> str:
         "",
         record["statement"],
         "",
+        f"Match grade: {record['frame']['match_grade']}"
+        + (
+            ""
+            if record["frame"]["match_grade"] == lineage.DECISION
+            else " only: the runs' elevations are on no checked common vertical reference, so "
+            "no match below is decision-grade"
+        )
+        + ".",
+        "",
         "## How the bodies are matched",
         "",
         f"- Frame: {record['basis']['frame']}. Here {record['frame']['project']}, "
         f"EPSG:{record['frame']['epsg']}; vertical reference "
-        f"{record['frame']['vertical_reference'] or record['frame']['vertical_basis']}.",
+        f"{record['frame']['vertical_reference'] or 'none'} "
+        f"({record['frame']['vertical_basis']}).",
         f"- Families: {record['basis']['family']}.",
         f"- Cells: {record['basis']['cells']} ({record['basis']['face_tolerance_m']} m).",
         f"- Statuses: {record['basis']['thresholds']}.",
