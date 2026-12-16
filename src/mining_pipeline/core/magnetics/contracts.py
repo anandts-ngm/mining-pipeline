@@ -60,6 +60,13 @@ POSTERIOR_SD_MODELS = ("off", "scalar", "both")
 POSTERIOR_SCOPES = ("all", "areas")
 #: How a walking reading's total field is screened (``walking_field_range``).
 WALKING_FIELD_RANGES = ("fixed", "main_field")
+#: What a fit may do with observations that average a reading the placement rule cannot place
+#: (``inversion_unplaceable_readings``, ``receiver_heights.disposed``). ``refuse``, the default:
+#: the fit stops, since a bin's mean position hides a reading the rule refuses. ``accepted``:
+#: the scope declares, with its basis, that a review of the campaign's vertical reference
+#: accepted them as recorded, and the scope's record carries it. Dropping such readings or
+#: correcting their heights waits on that vertical reference.
+UNPLACEABLE_DISPOSITIONS = ("refuse", "accepted")
 #: The kinds of survey a campaign may hold, each with its own settings overlay.
 SURVEY_KINDS = ("ground", "airborne")
 #: Licence facts and the overlay machinery itself, which no kind of survey sets for itself.
@@ -290,6 +297,12 @@ class CampaignSettings:
     inversion_ensemble_workers: int | Literal["auto"] = 1
     inversion_validate_original_response: bool = False
     inversion_validation_batch_size: int = 256
+    #: What the fit does with observations that average a reading recorded at or below the
+    #: terrain inside the model's ground (``receiver_heights.UNPLACEABLE_DISPOSITIONS``):
+    #: ``refuse`` stops the fit; ``accepted`` needs ``inversion_unplaceable_readings_basis``, the
+    #: review of the campaign's vertical reference that accepted them (audit MAG-02).
+    inversion_unplaceable_readings: str = "refuse"
+    inversion_unplaceable_readings_basis: str | None = None
     inversion_regularization_scale: float = 1.0
     #: The smoothing lengths across (x and y) and down (z) the model where they differ, in model
     #: cells, the core cell the scope's mesh is built from; each, unset, is
@@ -637,6 +650,19 @@ class CampaignSettings:
             )
         if not isinstance(self.inversion_validate_original_response, bool):
             raise MagneticCampaignError("inversion_validate_original_response must be boolean")
+        if self.inversion_unplaceable_readings not in UNPLACEABLE_DISPOSITIONS:
+            raise MagneticCampaignError(
+                "inversion_unplaceable_readings must be one of "
+                f"{', '.join(UNPLACEABLE_DISPOSITIONS)}"
+            )
+        if self.inversion_unplaceable_readings == "accepted" and not (
+            isinstance(self.inversion_unplaceable_readings_basis, str)
+            and self.inversion_unplaceable_readings_basis.strip()
+        ):
+            raise MagneticCampaignError(
+                "accepted unplaceable readings need inversion_unplaceable_readings_basis, the "
+                "review of the campaign's vertical reference that accepted them"
+            )
         if self.doi_method not in DOI_METHODS:
             raise MagneticCampaignError(f"doi_method must be one of {', '.join(DOI_METHODS)}")
         if (

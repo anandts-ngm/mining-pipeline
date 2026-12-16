@@ -49,7 +49,7 @@ from mining_pipeline.core.magnetics.model_quality import (
     settings_fit_quality,
 )
 from mining_pipeline.core.magnetics.observation_tables import original_support, write_residuals
-from mining_pipeline.core.magnetics.receiver_heights import stand_above_ground
+from mining_pipeline.core.magnetics.receiver_heights import disposed, stand_above_ground
 from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 from mining_pipeline.core.magnetics.response_validation import (
     off_node_planes,
@@ -271,6 +271,11 @@ def _invert_scope(
     )
     prepared["locations"] = off_node_planes(placed, mesh, cell)
     outputs.append(original_support(frame, prepared, mesh, active, cell, scope_dir, name))
+    prepared["receiver_heights"]["original_readings"] = disposed(
+        prepared["receiver_heights"]["original_readings"],
+        settings.inversion_unplaceable_readings,
+        settings.inversion_unplaceable_readings_basis,
+    )
     constraint_model = constraint_models.build_for_scope(
         mesh,
         active,

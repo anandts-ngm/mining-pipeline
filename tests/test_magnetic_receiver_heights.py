@@ -153,3 +153,65 @@ def test_readings_left_out_of_every_observation_are_not_counted():
     assert record["readings"] == len(lifted) - 1
     assert record["not_placeable"] == 0 and record["status"] == "ALL_PLACEABLE"
     assert record["lowest_recorded_height_m"] == pytest.approx(SENSOR + 10.0)
+
+
+def _bin_hiding_an_unplaceable_reading():
+    from mining_pipeline.core.magnetics.receiver_heights import original_readings
+
+    mesh, active, locations, terrain = _walked_block()
+    row = 40
+    pair = np.vstack((locations[row], locations[row])) + np.array(
+        [[0.0, 0.0, 28.0], [3.0, 0.0, 0.0]]
+    )
+    pair[1, 2] = terrain[row] - 20.0
+    others = np.delete(np.arange(len(locations)), row)
+    readings = np.vstack((locations[others], pair))
+    heights = np.concatenate((terrain[others], [terrain[row], terrain[row]]))
+    membership = np.concatenate((np.arange(len(others)), [len(others), len(others)]))
+    lines = np.array(["L1"] * len(others) + ["L7", "L9"])
+    hidden = original_readings(readings, heights, membership, mesh, active, lines=lines)
+    lifted = locations + np.array([0.0, 0.0, 10.0])
+    clean = original_readings(lifted, terrain, np.arange(len(lifted)), mesh, active)
+    return hidden, clean
+
+
+def test_a_fit_uses_a_bin_hiding_an_unplaceable_reading_only_under_a_declared_disposition():
+    """MAG-02 (review of 16 December 2026): recording an unplaceable reading averaged into a bin
+    did not stop the fit using the bin. Now the fit stops unless the scope declares what was
+    decided about such readings, after reviewing the campaign's vertical reference: ``accepted``
+    with the review's basis, carried in the scope's record. No reading is dropped or moved by
+    this; dropping or correcting them waits on the vertical datum."""
+
+    from mining_pipeline.core.magnetics.contracts import CampaignSettings
+    from mining_pipeline.core.magnetics.receiver_heights import disposed
+
+    hidden, clean = _bin_hiding_an_unplaceable_reading()
+    assert hidden["status"] == "UNPLACEABLE_READINGS_AVERAGED"
+    with pytest.raises(MagneticCampaignError, match="inversion_unplaceable_readings") as refused:
+        disposed(hidden, "refuse", None)
+    assert "L9" in str(refused.value) and "1 reading" in str(refused.value)
+    accepted = disposed(hidden, "accepted", "reviewed against the walking readings on the DEM")
+    assert accepted["status"] == "UNPLACEABLE_READINGS_ACCEPTED"
+    assert accepted["disposition"] == {
+        "decision": "accepted",
+        "basis": "reviewed against the walking readings on the DEM",
+    }
+    assert accepted["not_placeable"] == hidden["not_placeable"] == 1
+    assert hidden["status"] == "UNPLACEABLE_READINGS_AVERAGED"
+    assert disposed(clean, "refuse", None)["disposition"] == {"decision": "none needed"}
+    assert disposed(clean, "refuse", None)["status"] == "ALL_PLACEABLE"
+
+    assert CampaignSettings(target_epsg=32649).inversion_unplaceable_readings == "refuse"
+    for wrong in (
+        {"inversion_unplaceable_readings": "exclude"},
+        {"inversion_unplaceable_readings": "accepted"},
+        {"inversion_unplaceable_readings": "accepted", "inversion_unplaceable_readings_basis": " "},
+    ):
+        with pytest.raises(MagneticCampaignError, match="unplaceable"):
+            CampaignSettings(target_epsg=32649, **wrong)
+    declared = CampaignSettings(
+        target_epsg=32649,
+        inversion_unplaceable_readings="accepted",
+        inversion_unplaceable_readings_basis="reviewed",
+    )
+    assert declared.inversion_unplaceable_readings_basis == "reviewed"

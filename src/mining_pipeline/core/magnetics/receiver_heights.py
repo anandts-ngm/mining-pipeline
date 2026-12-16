@@ -12,7 +12,8 @@ A fit of averaged bins places each bin at its readings' mean position, so a bin 
 the ground while one of its readings, recorded at or below the terrain inside a ground cell,
 could not be placed by this rule. :func:`original_readings` applies the rule to every reading
 behind the fitted observations and records those it would refuse, the readings the
-original-response check (``response_validation``) refuses.
+original-response check (``response_validation``) refuses, and :func:`disposed` stops a fit
+whose observations average such readings unless the scope declares what was decided about them.
 """
 
 from __future__ import annotations
@@ -103,6 +104,33 @@ def original_readings(locations, terrain, membership, mesh, active, *, lines=Non
         "lines_with_unplaceable_readings": named,
         "lowest_recorded_height_m": float(finite.min()) if finite.size else None,
         "status": "UNPLACEABLE_READINGS_AVERAGED" if unplaceable.any() else "ALL_PLACEABLE",
+    }
+
+
+def disposed(record: dict, disposition: str, basis: str | None) -> dict:
+    """:func:`original_readings`'s record with the scope's ``disposition`` of its unplaceable
+    readings: a fit whose observations average none needs none; one whose observations average
+    some stops unless the disposition is ``accepted`` with a ``basis``
+    (``contracts.UNPLACEABLE_DISPOSITIONS``)."""
+
+    if record["status"] == "ALL_PLACEABLE":
+        return {**record, "disposition": {"decision": "none needed"}}
+    if disposition != "accepted" or not (basis and basis.strip()):
+        count = record["not_placeable"]
+        raise MagneticCampaignError(
+            f"{count} reading{'s' if count != 1 else ''} recorded at or below the terrain inside "
+            f"the model's ground {'are' if count != 1 else 'is'} averaged into "
+            f"{record['observations_holding_unplaceable_readings']} fitted observations (lines "
+            f"{', '.join(record['lines_with_unplaceable_readings']) or 'not recorded'}; lowest "
+            f"{record['lowest_recorded_height_m']:.2f} m), whose mean positions stand above the "
+            "ground although the placement rule refuses those readings. Review the campaign's "
+            "vertical reference and declare inversion_unplaceable_readings 'accepted' with "
+            "inversion_unplaceable_readings_basis, or correct the heights"
+        )
+    return {
+        **record,
+        "status": "UNPLACEABLE_READINGS_ACCEPTED",
+        "disposition": {"decision": "accepted", "basis": basis.strip()},
     }
 
 
