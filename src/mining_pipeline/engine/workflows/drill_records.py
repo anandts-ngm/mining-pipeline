@@ -24,10 +24,10 @@ __all__ = ["design_grades", "log_rows", "programme_grades", "programme_records",
 def _straight_bins(row: dict, bin_m: float) -> tuple[np.ndarray, np.ndarray]:
     """Bin edges along a design and its direction (east, north, up)."""
 
+    from mining_pipeline.core.drilling.drillholes import hole_bins
     from mining_pipeline.core.drilling.trajectories import directions
 
-    length = float(row["planned_depth_m"])
-    edges = np.append(np.arange(0.0, length, bin_m), length)
+    edges = hole_bins(float(row["planned_depth_m"]), bin_m)
     return edges, directions(float(row["azimuth_deg"]), -float(row["dip_deg"]))
 
 

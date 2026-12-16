@@ -29,6 +29,7 @@ __all__ = [
     "UNIDENTIFIED",
     "beyond_recorded_depth",
     "composites",
+    "hole_bins",
     "intersections",
     "merged_spans",
     "point_supports",
@@ -193,6 +194,25 @@ def coded_spans(intervals) -> list[tuple[float, float, str]]:
         else:
             found.append((start, stop, code))
     return found
+
+
+def hole_bins(length_m: float, step_m: float):
+    """The edges of ``step_m`` bins from the collar down a hole drilled ``length_m``: every bin
+    starts a whole number of steps down and the last ends where the hole does.
+
+    A bin's nominal span is ``step_m`` from its start; its measured span stops at the end of the
+    hole, so the last bin's centre, where a forecast is read, lies within the drilled length.
+    A last bin shorter than :data:`OVERLAP_TOLERANCE_M` is the rounding of a length that is a
+    whole number of steps, not ground, and is not kept."""
+
+    import numpy as np
+
+    if not (np.isfinite(length_m) and length_m > 0 and np.isfinite(step_m) and step_m > 0):
+        raise ValueError("a hole's bins need a positive drilled length and bin length")
+    starts = np.arange(0.0, float(length_m), float(step_m))
+    if len(starts) > 1 and float(length_m) - starts[-1] <= OVERLAP_TOLERANCE_M:
+        starts = starts[:-1]
+    return np.append(starts, float(length_m))
 
 
 def intersections(spans, minimum_m: float = 0.0) -> list[tuple[float, float]]:

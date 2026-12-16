@@ -40,12 +40,10 @@ def test_a_paired_comparison_resamples_holes_together():
 def test_a_bin_reached_only_by_open_composites_is_analysed_but_not_observed():
     from mining_pipeline.core.drilling.validation import binned_outcomes
 
-    centres = np.arange(5.0, 40.0, 10.0)
     observed, analysed = binned_outcomes(
         [[0.0, 4.0], [10.0, 14.0], [16.0, 20.0], [20.0, 24.0]],
         [0.0, np.nan, 1.0, np.nan],
-        centres,
-        step=10.0,
+        np.arange(0.0, 50.0, 10.0),
     )
     # 5 m: known below; 15 m: an open composite and one at the level; 25 m: open only.
     assert observed[:2].tolist() == [0.0, 1.0]
@@ -257,13 +255,13 @@ def test_a_bin_takes_an_outcome_only_from_an_interval_it_shares_length_with():
     # Audit VAL-02: [10, 14) touches the bin [0, 10) only at its edge, which is no length.
     from mining_pipeline.core.drilling.validation import binned_outcomes
 
-    observed, analysed = binned_outcomes([[10.0, 14.0]], [1.0], [5.0, 15.0], step=10.0)
+    observed, analysed = binned_outcomes([[10.0, 14.0]], [1.0], [0.0, 10.0, 20.0])
     assert np.isnan(observed[0]) and observed[1] == 1.0
     assert analysed.tolist() == [False, True]
     # Touching the upper edge of a bin gives it nothing either; a positive overlap does.
-    observed, analysed = binned_outcomes([[0.0, 10.0]], [1.0], [5.0, 15.0], step=10.0)
+    observed, analysed = binned_outcomes([[0.0, 10.0]], [1.0], [0.0, 10.0, 20.0])
     assert observed[0] == 1.0 and np.isnan(observed[1])
-    observed, analysed = binned_outcomes([[9.5, 10.5]], [1.0], [5.0, 15.0], step=10.0)
+    observed, analysed = binned_outcomes([[9.5, 10.5]], [1.0], [0.0, 10.0, 20.0])
     assert observed.tolist() == [1.0, 1.0]
 
 
@@ -271,7 +269,7 @@ def test_a_composite_reaching_past_the_end_of_its_hole_marks_no_bin_beyond_it():
     # Audit VAL-04: a nominal 8-12 m composite of a hole drilled to 10 m.
     from mining_pipeline.core.drilling.validation import binned_outcomes
 
-    observed, analysed = binned_outcomes([[8.0, 12.0]], [1.0], [5.0, 15.0], step=10.0, end_m=10.0)
+    observed, analysed = binned_outcomes([[8.0, 12.0]], [1.0], [0.0, 10.0, 20.0], end_m=10.0)
     assert observed[0] == 1.0 and np.isnan(observed[1])
     assert analysed.tolist() == [True, False]
 
@@ -331,3 +329,145 @@ def test_f1_counts_a_prediction_disjoint_from_the_truth_as_zero_and_leaves_both_
     assert disjoint == {"precision": 0.0, "recall": 0.0, "f1": 0.0}
     empty = validation.precision_recall_f1([False, False], [False, False])
     assert empty == {"precision": None, "recall": None, "f1": None}
+
+
+@pytest.mark.parametrize(
+    "labels", [[0, 2], [0, -1], [0.0, 0.5], [0.0, np.nan], [False, None], ["no", "yes"]]
+)
+def test_every_binary_score_refuses_a_label_that_is_not_yes_or_no(labels):
+    # Audit VAL-17: scores [0.3, 0.7] with labels [0, 2] had a ROC AUC of one, the class 2 read
+    # as a positive. The ranking, precision, programme, calibration and grouped scores share
+    # one check.
+    from mining_pipeline.core.drilling import validation
+
+    scores, groups = [0.3, 0.7], ["A", "B"]
+    calls = [
+        lambda: validation.roc_auc(scores, labels),
+        lambda: validation.average_precision(scores, labels),
+        lambda: validation.precision_at(scores, labels, 1),
+        lambda: validation.lift_at(scores, labels, 1),
+        lambda: validation.cost_per_success_at(scores, labels, [1.0, 1.0], 1),
+        lambda: validation.to_first_success(scores, labels),
+        lambda: validation.precision_recall_f1([True, False], labels),
+        lambda: validation.calibration_table(scores, labels, 2),
+        lambda: validation.within_group_auc(scores, labels, groups),
+        lambda: validation.grouped_auc_interval(scores, labels, groups, groups, draws=5),
+        lambda: validation.holdout_metrics(scores, labels, groups, draws=5),
+        lambda: validation.paired_holdout_comparison(scores, scores, labels, groups, draws=5),
+    ]
+    for call in calls:
+        with pytest.raises(ValueError, match="true or false"):
+            call()
+
+
+def test_yes_or_no_labels_score_alike_as_booleans_or_as_ones_and_zeros():
+    from typing import Any
+
+    from mining_pipeline.core.drilling import validation
+
+    scores = [0.3, 0.7, 0.5, 0.5]
+    for labels in ([False, True, False, True], [0, 1, 0, 1], [0.0, 1.0, 0.0, 1.0]):
+        assert validation.roc_auc(scores, labels) == pytest.approx(0.875)
+        assert validation.precision_at(scores, labels, 1) == 1.0
+    # A programme of no units, or of part of one, is refused; one longer than the units is
+    # undefined, as before.
+    programmes: tuple[Any, ...] = (0, -1, 1.5, True)
+    for k in programmes:
+        with pytest.raises(ValueError, match="whole number"):
+            validation.precision_at(scores, [0, 1, 0, 1], k)
+    assert validation.precision_at(scores, [0, 1, 0, 1], 5) is None
+    # A stated probability outside [0, 1] or missing cannot be calibrated, nor can a bin count
+    # that is not a whole number.
+    for bad in ([np.nan, 0.5], [1.2, 0.5]):
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            validation.calibration_table(bad, [0, 1], 2)
+    with pytest.raises(ValueError, match="whole number of bins"):
+        validation.calibration_table([0.2, 0.5], [0, 1], 0)
+
+
+def test_the_scorecard_refuses_a_malformed_label_and_keeps_abstentions_apart():
+    import pandas as pd
+
+    from mining_pipeline.core.interpretation import hypotheses_scorecard as card
+
+    units = pd.DataFrame(
+        {"score": [0.3, 0.7], "label": [0, 2], "abstained": [False, False], "group": ["A", "B"]}
+    )
+    with pytest.raises(ValueError, match="true or false"):
+        card._roc(units)
+    # An abstention is its own column, never a label sentinel: scored pessimistically, its
+    # label stays what was observed.
+    held = pd.DataFrame(
+        {"score": [0.7, 0.6, 0.5], "label": [False, False, True], "abstained": [False, True, True]}
+    )
+    found = card.pessimistic(held, [False, True, True])
+    assert found.score.tolist() == [0.7, np.inf, -np.inf]
+    assert found.label.tolist() == [False, False, True]
+
+
+@pytest.mark.parametrize("length, centres, ends", [(11.0, [5.0, 10.5], [10.0, 11.0]),
+                                                   (20.0, [5.0, 15.0], [10.0, 20.0]),
+                                                   (15.0, [5.0, 12.5], [10.0, 15.0])])  # fmt: skip
+def test_a_blind_forecast_is_read_within_the_hole_and_keeps_its_nominal_bin_apart(
+    monkeypatch, tmp_path, length, centres, ends
+):
+    # Audit VAL-04: an 11 m hole with 10 m bins was forecast at 5 and 15 m, 4 m past its end,
+    # and its bins written as 0-10 and 10-20 m. A last bin half covered (15 m) and one exactly
+    # full (20 m) are read alike.
+    from pathlib import Path
+    from types import SimpleNamespace
+    from typing import Any
+
+    import pandas as pd
+
+    from mining_pipeline.core.interpretation import evidence_sources
+    from mining_pipeline.engine.workflows import drill_holdout
+    from mining_pipeline.engine.workflows.drill_targeting import Context
+
+    asked: list[list[float]] = []
+
+    def cells_at(_ctx, _position, depths, draws, _rng):
+        asked.append([float(d) for d in depths])
+        return np.ones((draws, len(depths)), dtype=int)
+
+    monkeypatch.setattr(drill_holdout, "_path_cells", cells_at)
+    monkeypatch.setattr(evidence_sources, "downhole_favour", lambda table, _: table)
+    monkeypatch.setattr(evidence_sources, "outcome_known", lambda t, _: t.outcome.to_numpy(float))
+    monkeypatch.setattr(evidence_sources, "outcome_level", lambda _: 0.5)
+    model = SimpleNamespace(
+        count=2, target=np.array([[False, True]] * 2), classes=np.array([[0, 1]]),
+        geology_index=np.array([0, 0]), class_names=("granite", "skarn"),
+        weights=np.array([0.5, 0.5]), below_ground=np.ones(2, bool),
+    )  # fmt: skip
+    holes: Any = SimpleNamespace(
+        records=[{"position": SimpleNamespace(hole_id="T", length_m=length)}],
+        rules=[SimpleNamespace(name="granite"), SimpleNamespace(name="skarn")],
+        classes=pd.DataFrame(
+            {"hole_id": "T", "from_m": [0.0], "to_m": [length], "class_index": [1]}
+        ),  # fmt: skip
+        # The last nominal composite runs past the end of the hole.
+        composites=pd.DataFrame(
+            {"hole_id": "T", "from_m": [0.0, 10.0], "to_m": [10.0, 20.0], "outcome": [0.0, 1.0]}
+        ),  # fmt: skip
+    )
+    ctx = Context(
+        spec={"seed": 1, "holdout": {"bin_m": 10.0, "position_draws": 2},
+              "targets": {"sources": {"downhole": {"elements": {}}}}},
+        spec_dir=Path(tmp_path), output=Path(tmp_path), rng=np.random.default_rng(0),
+    )  # fmt: skip
+    blind = {"model": model, "sources": [], "fits": [], "grade": None}
+    scores, bins, path, held = drill_holdout._score_blind_hole(
+        ctx, holes, blind, "T", rng=np.random.default_rng(1), out=Path(tmp_path)
+    )
+    assert asked == [centres]
+    assert bins.from_m.tolist() == [0.0, 10.0] and bins.to_m.tolist() == ends
+    assert bins.nominal_to_m.tolist() == [10.0, 20.0]
+    written = pd.read_csv(Path(tmp_path) / "Model_Prognosis_T.csv")
+    assert written.to_m.tolist() == ends and written.nominal_to_m.tolist() == [10.0, 20.0]
+    assert path.bin_lengths.tolist() == pytest.approx([10.0, ends[1] - 10.0])
+    # The log reaches the last bin's centre, so its class is scored there; no metre of the
+    # composite past the hole's end is observed.
+    assert path.logged_class.tolist() == [1, 1]
+    assert scores["bins"] == 2 and scores["measured_bins"] == 2
+    assert bins.observed_target.tolist() == [0.0, 1.0]
+    assert held is not None and held.mineralised.tolist() == [False, True]

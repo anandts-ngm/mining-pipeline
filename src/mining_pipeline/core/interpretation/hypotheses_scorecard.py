@@ -212,7 +212,7 @@ class Metric:
 
 
 def _scored(units) -> tuple[np.ndarray, np.ndarray]:
-    return np.asarray(units["score"], dtype=float), np.asarray(units["label"], dtype=bool)
+    return np.asarray(units["score"], dtype=float), validation.binary_labels(units["label"])
 
 
 def _roc(units):
@@ -440,7 +440,7 @@ def pessimistic(units: pd.DataFrame, dropped) -> pd.DataFrame:
     if not held.any():
         return found
     if "label" in found:
-        label = found["label"].to_numpy(bool)
+        label = validation.binary_labels(found["label"])
         found.loc[held & label, "score"] = -np.inf
         found.loc[held & ~label, "score"] = np.inf
     if "p_observed" in found:
@@ -457,8 +457,9 @@ def _support(metric: Metric, units: pd.DataFrame) -> str | None:
     if not len(units):
         return "no place of the benchmark is in this dataset"
     if "label" in units and metric.form == "binary":
-        reaching = units.loc[units["label"].astype(bool), "group"].nunique()
-        not_reaching = units.loc[~units["label"].astype(bool), "group"].nunique()
+        label = validation.binary_labels(units["label"])
+        reaching = units.loc[label, "group"].nunique()
+        not_reaching = units.loc[~label, "group"].nunique()
         if reaching < MINIMUM_HOLES or not_reaching < MINIMUM_HOLES:
             return (
                 f"{reaching} places reach the label and {not_reaching} do not; a metric needs at "

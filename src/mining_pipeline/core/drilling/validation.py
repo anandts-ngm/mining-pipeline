@@ -70,24 +70,25 @@ def event_log_score(p_observed, *, floor: float = 1e-6) -> float:
     return float(-np.mean(np.log(np.maximum(p, _floor(floor)))))
 
 
-def binned_outcomes(intervals, outcomes, centres, *, step: float, end_m: float | None = None):
+def binned_outcomes(intervals, outcomes, edges, *, end_m: float | None = None):
     """The observed outcome in each bin of a hole, and which bins any analysis reached.
 
     ``intervals`` are (N, 2) depths, ``outcomes`` (N,) 1 at the outcome level, 0 known below it
-    and NaN where readings below detection leave it open; ``centres`` are the bin centres
-    ``step`` apart. A bin takes the highest known outcome of the intervals sharing a positive
-    length with it and stays NaN where only open intervals do: an open interval is analysed but
-    not an observation. An interval that only touches a bin's edge shares no length with it and
-    tells it nothing. ``end_m``, the depth the hole was drilled to, cuts every interval there: a
-    composite's nominal span can reach past the end of its hole, but no observation can.
+    and NaN where readings below detection leave it open; ``edges`` are the bins' measured edges
+    down the hole (``drillholes.hole_bins``, the last bin ending where the hole does). A bin
+    takes the highest known outcome of the intervals sharing a positive length with it and stays
+    NaN where only open intervals do: an open interval is analysed but not an observation. An
+    interval that only touches a bin's edge shares no length with it and tells it nothing.
+    ``end_m``, the depth the hole was drilled to, cuts every interval there: a composite's
+    nominal span can reach past the end of its hole, but no observation can.
     """
 
     from mining_pipeline.core.drilling.drillholes import OVERLAP_TOLERANCE_M
 
-    centres = np.asarray(centres, dtype=float)
-    low, high = centres - step / 2, centres + step / 2
-    observed = np.full(len(centres), np.nan)
-    analysed = np.zeros(len(centres), dtype=bool)
+    bounds = np.asarray(edges, dtype=float)
+    low, high = bounds[:-1], bounds[1:]
+    observed = np.full(len(low), np.nan)
+    analysed = np.zeros(len(low), dtype=bool)
     for (start, end), value in zip(np.reshape(intervals, (-1, 2)), outcomes, strict=True):
         if end_m is not None:
             end = min(end, float(end_m))
@@ -126,6 +127,31 @@ def interval_iou(predicted, observed) -> float:
     return overlap / union_length
 
 
+def binary_labels(labels) -> np.ndarray:
+    """``labels`` as yes-or-no outcomes, every one true or false (or 1 or 0); anything else is
+    refused rather than read as a yes.
+
+    Converting to ``bool`` would read a class 2, a -1, a NaN or a fraction as a positive, so a
+    malformed label would score as an observed event. An outcome that is open, or a unit a
+    method abstained on, is not a label of either class: the caller leaves it out before scoring
+    and counts it apart, as the hold-out leaves out the bins its analyses leave open and the
+    scorecard keeps its abstentions in their own column."""
+
+    y = np.asarray(labels)
+    if y.dtype == bool:
+        return y
+    try:
+        values = y.astype(float)
+    except TypeError, ValueError:
+        raise ValueError("every label must be true or false (1 or 0)") from None
+    if not np.isin(values, (0.0, 1.0)).all():
+        raise ValueError(
+            "every label must be true or false (1 or 0); an open outcome or an abstention is "
+            "left out before scoring, not given a label"
+        )
+    return values == 1.0
+
+
 def roc_auc(scores, labels) -> float | None:
     """Chance a randomly chosen positive outranks a randomly chosen negative (ties count half).
 
@@ -133,7 +159,9 @@ def roc_auc(scores, labels) -> float | None:
     """
 
     s = np.asarray(scores, dtype=float)
-    y = np.asarray(labels, dtype=bool)
+    y = binary_labels(labels)
+    if s.shape != y.shape:
+        raise ValueError("one score per label is required")
     positives, negatives = s[y], s[~y]
     if not len(positives) or not len(negatives):
         return None
@@ -149,7 +177,7 @@ def _levels(scores, labels, cost=None):
     likely and give the expected value."""
 
     s = np.asarray(scores, dtype=float)
-    y = np.asarray(labels, dtype=bool)
+    y = binary_labels(labels)
     c = np.ones(len(s)) if cost is None else np.asarray(cost, dtype=float)
     if not (len(s) == len(y) == len(c)) or np.isnan(s).any():
         raise ValueError("one finite or infinite score, label and cost per unit is required")
@@ -189,8 +217,10 @@ def _top(scores, labels, k: int, cost=None) -> tuple[float, float] | None:
     """The expected positives and the expected cost among the ``k`` highest-scored units, ties
     at the cut shared in proportion; ``None`` where there are fewer than ``k`` units."""
 
+    if isinstance(k, bool) or int(k) != k or k < 1:
+        raise ValueError(f"a programme holds a whole number of units, at least one, not {k}")
     levels = _levels(scores, labels, cost)
-    if k < 1 or k > sum(level[0] for level in levels):
+    if k > sum(level[0] for level in levels):
         return None
     room, hits, spent = float(k), 0.0, 0.0
     for count, positives, negative_cost, positive_cost in levels:
@@ -215,7 +245,7 @@ def lift_at(scores, labels, k: int) -> float | None:
     """:func:`precision_at` over the share of positives among all the units: one for a ranking
     no better than chance. ``None`` without a positive."""
 
-    y = np.asarray(labels, dtype=bool)
+    y = binary_labels(labels)
     precision = precision_at(scores, labels, k)
     if precision is None or not y.any():
         return None
@@ -255,8 +285,8 @@ def precision_recall_f1(predicted, labels) -> dict:
     and share no unit, and ``None`` only where there is neither, so a total miss is never left
     out of a comparison."""
 
-    p = np.asarray(predicted, dtype=bool)
-    y = np.asarray(labels, dtype=bool)
+    p = binary_labels(predicted)
+    y = binary_labels(labels)
     if p.shape != y.shape:
         raise ValueError("one prediction per label is required")
     hits = int((p & y).sum())
@@ -314,9 +344,11 @@ def calibration_table(probabilities, outcomes, bins: int) -> list[dict]:
     out."""
 
     p = np.asarray(probabilities, dtype=float)
-    o = np.asarray(outcomes, dtype=bool)
-    if p.shape != o.shape or ((p < 0) | (p > 1)).any():
+    o = binary_labels(outcomes)
+    if p.shape != o.shape or not np.isfinite(p).all() or ((p < 0) | (p > 1)).any():
         raise ValueError("one probability between 0 and 1 per outcome is required")
+    if int(bins) != bins or int(bins) < 1:
+        raise ValueError(f"the calibration needs a whole number of bins, at least one, not {bins}")
     edges = np.linspace(0.0, 1.0, int(bins) + 1)
     index = np.minimum(np.searchsorted(edges, p, side="right") - 1, int(bins) - 1)
     found = []
@@ -338,7 +370,7 @@ def calibration_table(probabilities, outcomes, bins: int) -> list[dict]:
 def within_group_auc(scores, labels, groups) -> tuple[float | None, int]:
     """AUC over positive-negative pairs from the same group only, and how many groups had both."""
 
-    scores, labels, groups = np.asarray(scores, float), np.asarray(labels, bool), np.asarray(groups)
+    scores, labels, groups = np.asarray(scores, float), binary_labels(labels), np.asarray(groups)
     greater = ties = pairs = 0.0
     counted = 0
     for group in np.unique(groups):
@@ -367,7 +399,7 @@ def grouped_auc_interval(
     holds both classes in one group.
     """
 
-    s, y = np.asarray(scores, dtype=float), np.asarray(labels, dtype=bool)
+    s, y = np.asarray(scores, dtype=float), binary_labels(labels)
     _, g = np.unique(np.asarray(groups), return_inverse=True)
     names, h = np.unique(np.asarray(holes), return_inverse=True)
     value, counted = within_group_auc(s, y, g)
@@ -499,7 +531,7 @@ def holdout_metrics(
     """
 
     s = np.asarray(scores, dtype=float)
-    y = np.asarray(labels, dtype=bool)
+    y = binary_labels(labels)
     g = np.asarray(groups)
     keep = np.isfinite(s)
     s, y, g = s[keep], y[keep], g[keep]
@@ -540,7 +572,7 @@ def paired_holdout_comparison(
 
     a = np.asarray(baseline, dtype=float)
     b = np.asarray(candidate, dtype=float)
-    y = np.asarray(labels, dtype=bool)
+    y = binary_labels(labels)
     g = np.asarray(groups)
     if not (a.shape == b.shape == y.shape == g.shape):
         raise ValueError("both runs must score the same held-out intervals")

@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.drilling.backtest import HolePath, path_forecast
+from mining_pipeline.core.drilling.drillholes import hole_bins
 from mining_pipeline.core.drilling.hole_evidence import HoleEvidence
 from mining_pipeline.core.drilling.positions import HolePosition, position_draws
 from mining_pipeline.core.drilling.source_skill import (
@@ -343,6 +344,11 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     cell, and ``draws_inside_grid`` keeps the share of the draws the forecast rests on. A bin's
     observed target is read from the analyses sharing a positive length with it, cut at the
     hole's drilled length (``validation.binned_outcomes``).
+
+    The bins are ``holdout.bin_m`` long from the collar down, the last cut where the hole ends
+    (``drillholes.hole_bins``): its forecast is read at the centre of the drilled part, never
+    past the hole, and ``from_m``/``to_m`` are the measured span while ``nominal_to_m`` keeps
+    where the full bin would have ended.
     """
 
     from mining_pipeline.core.drilling.validation import (
@@ -362,7 +368,7 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     position = record["position"]
     model = blind["model"]
     step = float(spec["bin_m"])
-    edges = np.arange(0.0, position.length_m + step, step)
+    edges = hole_bins(position.length_m, step)
     centres = (edges[:-1] + edges[1:]) / 2
     cells = _path_cells(ctx, position, centres, int(spec["position_draws"]), rng)
     rules = holes.rules
@@ -372,6 +378,7 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
             "hole_id": hole_id,
             "from_m": edges[:-1],
             "to_m": edges[1:],
+            "nominal_to_m": edges[:-1] + step,
             "target_fraction": target,
             **{f"class_{rule.name}": class_shares[:, c] for c, rule in enumerate(rules)},
             "draws_inside_grid": inside,
@@ -402,8 +409,7 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     observed_target, analysed = binned_outcomes(
         analyses[["from_m", "to_m"]].to_numpy(float) if len(analyses) else np.zeros((0, 2)),
         outcome_known(analyses, outcome_level(ctx.spec["targets"])),
-        centres,
-        step=step,
+        edges,
         end_m=position.length_m,
     )
     class_columns = [f"class_{rule.name}" for rule in rules]
@@ -435,19 +441,16 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
         scores["target_brier"] = float(np.mean((predicted[measured] - truth) ** 2))
         scores["target_brier_climatology"] = float(np.mean((truth.mean() - truth) ** 2))
 
-        # The last bin may reach past the end of the hole; the spans stop where it stops.
-        within = np.minimum(edges, position.length_m)
-
         def spans(flags):
             runs, start = [], None
             for b, flag in enumerate(flags):
                 if flag and start is None:
                     start = b
                 if not flag and start is not None:
-                    runs.append((within[start], within[b]))
+                    runs.append((edges[start], edges[b]))
                     start = None
             if start is not None:
-                runs.append((within[start], within[len(flags)]))
+                runs.append((edges[start], edges[len(flags)]))
             return runs
 
         scores["target_interval_iou"] = interval_iou(
@@ -458,7 +461,7 @@ def _score_blind_hole(ctx, holes: HoleEvidence, blind, hole_id: str, *, rng, out
     write_json(out / f"Blind_Test_{hole_id}.json", scores)
     bins = pd.concat(
         [
-            forecast[["hole_id", "from_m", "to_m", "target_fraction"]].assign(
+            forecast[["hole_id", "from_m", "to_m", "nominal_to_m", "target_fraction"]].assign(
                 observed_target=observed_target
             ),
             evidence,
