@@ -132,17 +132,24 @@ def paired_bootstrap(
     }
 
 
-def block_passed(comparison: dict, margin_pct: float | None) -> bool:
-    """Whether a block's held-out comparison passes the leave-lines-out rule.
+def block_passed(comparison: dict) -> bool | None:
+    """Whether a block's held-out comparison passes the leave-lines-out rule: True where the
+    terrain fit is shown better (or, with a non-inferiority margin, within it), False where it is
+    shown worse, and None where the comparison cannot tell (``unresolved``) or was not made
+    (``not_tested``).
 
-    Without a margin (the method of record) a block fails only where the terrain fit is shown
-    worse, so an unresolved difference passes; that is not a demonstration that the fit is no
-    worse. With a margin a block passes only where the fit is better or within the margin.
+    An interval across zero does not show the fit no worse, so it is not a pass; nor is it a
+    failure, since it does not show the fit worse either. Only a non-inferiority margin with a
+    basis can turn such an interval into a pass (``within_margin``); ``paired_bootstrap`` judged
+    the outcome against the margin when it made the comparison.
     """
 
-    if margin_pct is None:
-        return comparison["verdict"] != "worse"
-    return comparison["outcome"] in ("better", "within_margin")
+    outcome = comparison["outcome"]
+    if outcome in ("better", "within_margin"):
+        return True
+    if outcome == "worse":
+        return False
+    return None
 
 
 def block_overlap(frame: pd.DataFrame, coverage) -> dict:
@@ -437,15 +444,20 @@ def leave_lines_out_rule(margin_pct: float | None) -> str:
         "Stage 2 kriging's on the same folds and readings, both carried to the flown scale, as "
         "the 90% interval of their difference in percent of the readings' mean, lines resampled"
     )
+    undecided = (
+        "; a block whose interval spans zero is unresolved and one with no comparison is not "
+        "tested, and either neither passes nor fails (passed is null)"
+    )
     if margin_pct is None:
         return (
-            f"{compared}: a block fails only where the interval lies wholly above zero (shown "
-            "worse). An interval across zero passes but is unresolved (each block's outcome): "
-            "it does not show the terrain fit no worse"
+            f"{compared}: a block passes where the interval lies wholly below zero (better) and "
+            f"fails where it lies wholly above (worse){undecided}. No non-inferiority margin is "
+            "set, so no block is shown to be no worse than the kriging"
         )
     return (
         f"{compared}: a block passes where the interval lies wholly below zero (better) or its "
-        f"upper end lies below the non-inferiority margin of {margin_pct:g}% (within margin)"
+        f"upper end lies below the non-inferiority margin of {margin_pct:g}% (within margin), "
+        f"and fails where it lies wholly above zero (worse){undecided}"
     )
 
 

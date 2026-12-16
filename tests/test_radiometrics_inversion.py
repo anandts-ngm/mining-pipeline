@@ -1381,20 +1381,26 @@ def test_the_pass_rule_keeps_its_sign_below_a_negative_mean_and_names_an_unresol
     tied = compared(twin, near)
     assert tied["verdict"] == "indistinguishable" and tied["outcome"] == "unresolved"
     assert tied["non_inferiority_margin_pct"] is None and tied["non_inferiority_shown"] is None
-    assert not inversion_checks.block_passed(worse, None)
-    # The method of record fails only a fit shown worse.
-    assert inversion_checks.block_passed(tied, None)
+    # Four operational states, none of them merged into another: shown better passes, shown
+    # worse fails, and an unresolved or untested block is neither passed nor failed (review of
+    # 16 December 2026: without a margin an unresolved block had been recorded as passed).
+    assert inversion_checks.block_passed(worse) is False
+    assert inversion_checks.block_passed(compared(near, far)) is True
+    assert inversion_checks.block_passed(tied) is None
     untested = inversion_checks.paired_bootstrap(observed, near, twin, lines, samples=0, seed=0)
     assert untested["outcome"] == "not_tested" and untested["verdict"] is None
+    assert inversion_checks.block_passed(untested) is None
+    assert "neither passes nor fails" in inversion_checks.leave_lines_out_rule(None)
+    assert "neither passes nor fails" in inversion_checks.leave_lines_out_rule(0.3)
 
     # A non-inferiority margin, off unless a specification names one, passes a block only where
     # the interval's upper end lies below it.
     wide = compared(twin, near, margin_pct=10.0)
     assert wide["outcome"] == "within_margin" and wide["non_inferiority_shown"] is True
-    assert inversion_checks.block_passed(wide, 10.0)
+    assert inversion_checks.block_passed(wide) is True
     narrow = compared(twin, near, margin_pct=0.3)
     assert narrow["outcome"] == "unresolved" and narrow["non_inferiority_shown"] is False
-    assert not inversion_checks.block_passed(narrow, 0.3)
+    assert inversion_checks.block_passed(narrow) is None
     assert compared(near, far, margin_pct=0.3)["outcome"] == "better"
 
     scores = inversion_checks.held_out_scores(

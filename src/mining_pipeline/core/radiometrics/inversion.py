@@ -559,9 +559,7 @@ def _leave_lines_out(
                 seed=settings.seed,
                 margin_pct=settings.inversion_non_inferiority_margin_pct,
             )
-            entry["passed"] = block_passed(
-                entry["terrain_minus_kriging"], settings.inversion_non_inferiority_margin_pct
-            )
+            entry["passed"] = block_passed(entry["terrain_minus_kriging"])
         validation.setdefault("blocks", {})[str(block_id)] = entry
     return validation
 
