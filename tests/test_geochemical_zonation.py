@@ -424,8 +424,9 @@ def test_a_held_out_skill_is_compared_with_the_nearest_training_sample_on_the_sa
 
     changed = cu.copy()
     changed[inside] *= 10.0
+    located2, lower2, upper2, measured2 = _fold_arrays(xy, changed)
     _, again = zonation.spatial_fold_validation(
-        xy, *_fold_arrays(xy, changed), FOLD_SETTINGS, block_m=200.0
+        xy, located2, lower2, upper2, measured2, FOLD_SETTINGS, block_m=200.0
     )
     assert np.array_equal(
         table[table.block == block].nearest.to_numpy(float),
