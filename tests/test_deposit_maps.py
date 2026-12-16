@@ -630,8 +630,80 @@ def test_drilled_intervals_are_judged_against_their_cuts_and_label_the_holes():
     assert pd.isna(row.loc[("B", 30.0), "Cu"])
     labels = check.hole_labels(intervals, {"skarn": ("Zn", "Fe"), "gold": ("Au",)})
     # B's Cu is below the cut at 10 m, but its Zn is not judged there and both are open below:
-    # its result depends on what was not judged, so it is open, not barren (audit VAL-10).
-    assert labels == {"skarn": {"A": True, "B": None}}
+    # its result depends on what was not judged, so it is open, not barren (audit VAL-10). A
+    # commodity no composite holds is required all the same, so no hole is judged on it.
+    assert labels == {"skarn": {"A": True, "B": None}, "gold": {"A": None, "B": None}}
+
+
+def test_an_unrelated_hole_never_decides_whether_a_metal_not_judged_is_a_negative():
+    # Audit VAL-10: hole A has Cu judged below the cut and no Zn. Alone it was labelled
+    # negative for the Cu-or-Zn outcome; beside a hole B with a Zn result it was open.
+    both = pd.DataFrame(
+        {
+            "hole_id": ["A", "B"],
+            "from_m": [0.0, 0.0],
+            "to_m": [10.0, 10.0],
+            "Cu": [False, False],
+            "Zn": [None, True],
+        }
+    )
+    outcome = {"either": ("Cu", "Zn")}
+    together = check.hole_labels(both, outcome, minimum_intersection_m=10.0)
+    alone = check.hole_labels(both.iloc[:1], outcome, minimum_intersection_m=10.0)
+    assert together == {"either": {"A": None, "B": True}}
+    assert alone == {"either": {"A": None}}
+    assert pd.isna(check._flags(both.iloc[:1], ["Cu", "Zn"])[0])
+    # Judged in both metals, A is a negative alone and beside B alike.
+    judged = both.assign(Zn=[False, True])
+    assert check.hole_labels(judged.iloc[:1], outcome, minimum_intersection_m=10.0) == {
+        "either": {"A": False}
+    }
+    assert check.hole_labels(judged, outcome, minimum_intersection_m=10.0)["either"]["A"] is False
+
+
+def test_ground_of_the_tested_stretch_no_composite_judges_can_hold_the_intersection():
+    # Audit VAL-10: a hole drilled to 40 m with only its first 12 m judged barren. Without its
+    # stretch the 28 m below counted for nothing and the hole was a negative.
+    top = _metal_runs("H", {"Cu": [False] * 6, "Zn": [False] * 6})
+    outcome = {"either": ("Cu", "Zn")}
+    assert check.hole_labels(top, outcome, minimum_intersection_m=10.0) == {"either": {"H": False}}
+    open_below = check.hole_labels(
+        top, outcome, minimum_intersection_m=10.0, domains={"H": (0.0, 40.0)}
+    )
+    assert open_below == {"either": {"H": None}}
+    # A stretch the composites fill leaves nothing unjudged; 8 m below them cannot hold 10 m.
+    assert check.hole_labels(
+        top, outcome, minimum_intersection_m=10.0, domains={"H": (0.0, 12.0)}
+    ) == {"either": {"H": False}}
+    assert check.hole_labels(
+        top, outcome, minimum_intersection_m=10.0, domains={"H": (0.0, 20.0)}
+    ) == {"either": {"H": False}}
+    # Unjudged ground above the first composite counts as well.
+    low = top.assign(from_m=top.from_m + 28.0, to_m=top.to_m + 28.0)
+    assert check.hole_labels(
+        low, outcome, minimum_intersection_m=10.0, domains={"H": (0.0, 40.0)}
+    ) == {"either": {"H": None}}
+
+
+def test_a_holes_tested_stretch_is_fixed_by_its_collar_and_length_before_any_composite():
+    collars = pd.DataFrame(
+        {
+            "hole_id": ["DEEP", "SHORT", "INCLINED", "SHALLOW"],
+            "easting": 0.0, "northing": 0.0, "elevation_m": 500.0, "azimuth_deg": 0.0,
+            "dip_deg": [90.0, 90.0, 30.0, 90.0], "length_m": [300.0, 105.0, 400.0, 40.0],
+        }
+    )  # fmt: skip
+    found = check.evaluation_domains(collars, depth_from_m=50.0, depth_to_m=100.0, composite_m=10.0)
+    # Composites whose middles lie 50-100 m below the collar: 50-60 to 90-100 m straight down,
+    # 100-110 to 190-200 m along a hole dipping 30 degrees; the short hole's last stops at its end.
+    assert found["DEEP"] == (50.0, 100.0)
+    assert found["SHORT"] == (50.0, 100.0)
+    assert found["INCLINED"] == pytest.approx((100.0, 200.0))
+    assert "SHALLOW" not in found
+    shallow = check.evaluation_domains(
+        collars, depth_from_m=0.0, depth_to_m=200.0, composite_m=10.0
+    )
+    assert shallow["SHORT"] == (0.0, 105.0) and shallow["SHALLOW"] == (0.0, 40.0)
 
 
 def _metal_runs(hole: str, flags: dict[str, list]) -> pd.DataFrame:

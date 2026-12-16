@@ -247,6 +247,12 @@ def execute(
             cuts=cuts,
             minimum_intersection_m=minimum,
             composite_m=drilling.get("composite_m"),
+            domains=check.evaluation_domains(
+                collars,
+                depth_from_m=depth[0],
+                depth_to_m=depth[1],
+                composite_m=float(drilling["composite_m"]),
+            ),
             draws=spec.validation.draws if spec.validation else 999,
             seed=spec.validation.seed if spec.validation else 0,
         )

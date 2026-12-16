@@ -49,6 +49,7 @@ __all__ = [
     "SIGNIFICANCE",
     "drilled_intervals",
     "drilled_places",
+    "evaluation_domains",
     "hole_labels",
     "reaching",
     "open_text",
@@ -103,9 +104,7 @@ def drilled_intervals(
     back-test judges its own: it reaches the cut where the range's lower end does, does not
     where its upper end lies below the cut, and is missing where the range straddles the cut or
     has no upper end. ``reaches_cut`` is any element reaching its cut, and missing where none
-    does and an element is not judged there; an element no composite of the run judges anywhere
-    is left out of that test, since it would leave every interval that does not reach a cut
-    unknown."""
+    does and an element of ``cuts`` is not judged there (:func:`_flags`)."""
 
     from mining_pipeline.core.drilling.hole_analyses import composite_range
     from mining_pipeline.core.drilling.trajectories import trace_points
@@ -163,16 +162,68 @@ def drilled_intervals(
     return found[columns].reset_index(drop=True)
 
 
+def _required(intervals: pd.DataFrame, elements: Sequence[str]) -> pd.DataFrame:
+    """Each interval's judgement of every element in ``elements`` (true, false or missing), an
+    element no column holds judged nowhere."""
+
+    return pd.DataFrame(
+        {
+            element: intervals[element]
+            if element in intervals.columns
+            else pd.Series(pd.NA, index=intervals.index)
+            for element in elements
+        },
+        index=intervals.index,
+    ).astype("boolean")
+
+
 def _flags(intervals: pd.DataFrame, elements: Sequence[str]):
     """Per interval, whether one of ``elements`` reaches its cut, and missing where none does
-    and one judged elsewhere in ``intervals`` is not judged there."""
+    and one of them is not judged there.
 
-    flags = intervals[list(elements)].astype("boolean")
+    ``elements`` are the ones the outcome requires, fixed before any hole is read (a model's
+    commodities with a declared cut). Whether an element was judged in another hole, or
+    anywhere, does not decide whether its absence here is a negative: a Cu-negative interval
+    whose Zn was not judged stays open for a Cu-or-Zn outcome whatever other holes hold."""
+
+    flags = _required(intervals, elements)
     hit = flags.fillna(False).any(axis=1).to_numpy(bool)
-    judged = [element for element in elements if flags[element].notna().any()]
-    known = flags[judged].notna().all(axis=1).to_numpy(bool) if judged else hit
+    known = flags.notna().all(axis=1).to_numpy(bool)
     found = pd.array(hit, dtype="boolean")
     found[~hit & ~known] = pd.NA
+    return found
+
+
+def evaluation_domains(
+    collars: pd.DataFrame, *, depth_from_m: float, depth_to_m: float, composite_m: float
+) -> dict[str, tuple[float, float]]:
+    """Each hole's along-hole stretch the test reads, from its collar and drilled length alone,
+    so it is fixed before any composite is judged: from the top of the first composite whose
+    middle lies between ``depth_from_m`` and ``depth_to_m`` below the collar on the hole's
+    straight trace (the composites :func:`drilled_intervals` keeps, ``composite_m`` long from
+    the collar down) to the bottom of the last, cut at the hole's drilled length. A hole with no
+    such composite has no stretch."""
+
+    from mining_pipeline.core.drilling.trajectories import trace_points
+
+    if not composite_m > 0:
+        raise ValueError("the composite length must be positive")
+    found: dict[str, tuple[float, float]] = {}
+    for collar in collars.to_dict("records"):
+        length = float(collar["length_m"])
+        if not length > 0:
+            continue
+        tops = np.arange(0.0, length, composite_m)
+        middles = tops + composite_m / 2
+        top = (float(collar["easting"]), float(collar["northing"]), float(collar["elevation_m"]))
+        points = trace_points(top, float(collar["azimuth_deg"]), float(collar["dip_deg"]), middles)
+        vertical = top[2] - points[:, 2]
+        inside = np.flatnonzero((vertical >= depth_from_m) & (vertical <= depth_to_m))
+        if len(inside):
+            found[str(collar["hole_id"])] = (
+                float(tops[inside[0]]),
+                min(float(tops[inside[-1]] + composite_m), length),
+            )
     return found
 
 
@@ -181,13 +232,13 @@ def reaching(
 ) -> pd.arrays.BooleanArray:
     """Per interval, whether it lies in an intersection at least ``minimum_intersection_m``
     long of intervals at which one of ``elements`` reaches its cut (``drillholes.intersections``);
-    missing where none of them reaches its cut there and one is not judged there (an element no
-    interval judges is left out). With a minimum of zero an interval reaches where one of its
-    composites does."""
+    missing where none of them reaches its cut there and one is not judged there
+    (:func:`_flags`). With a minimum of zero an interval reaches where one of its composites
+    does."""
 
     from mining_pipeline.core.drilling.drillholes import intersections
 
-    read = [element for element in elements if element in intervals.columns]
+    read = list(elements)
     found = pd.array([pd.NA] * len(intervals), dtype="boolean")
     if not read or not len(intervals):
         return found
@@ -211,19 +262,23 @@ def hole_labels(
     commodities: Mapping[str, Sequence[str]],
     *,
     minimum_intersection_m: float = 0.0,
+    domains: Mapping[str, tuple[float, float]] | None = None,
 ) -> dict[str, dict[str, bool | None]]:
     """Per model, each hole reaching the cut (true), not reaching it (false) or left open
     (``None``) in the model's commodities that have a cut (:func:`reaching`); a hole none of
     whose composites of them can be judged is open, and a model with no such commodity is left
-    out.
+    out. Every commodity listed is required (:func:`_flags`), so a hole's label never depends
+    on which metals the other holes were judged in.
 
     A hole reaches the cut where its composites at the cut run along at least
     ``minimum_intersection_m`` without a break. It does not reach it only where no stretch that
     could still hold such a run is left: its composites at the cut, those left open (a metal
-    not judged there, or a range straddling the cut) and the gaps between its composites taken
-    together never run that long, and without a minimum where none is open at all. Otherwise
-    its outcome depends on what was not judged, and it is open: a judged barren stretch cannot
-    speak for an unjudged one beside it."""
+    not judged there, or a range straddling the cut), the gaps between its composites and,
+    given its ``domains`` entry (the along-hole stretch the test reads,
+    :func:`evaluation_domains`), the ground of that stretch above its first composite and below
+    its last, taken together never run that long, and without a minimum where none is open at
+    all. Otherwise its outcome depends on what was not judged, and it is open: a judged barren
+    stretch cannot speak for an unjudged one beside it."""
 
     from mining_pipeline.core.drilling.drillholes import OVERLAP_TOLERANCE_M, merged_spans
 
@@ -231,12 +286,12 @@ def hole_labels(
     holes = intervals["hole_id"].astype(str).to_numpy()
     starts, ends = intervals["from_m"].to_numpy(float), intervals["to_m"].to_numpy(float)
     for model, elements in commodities.items():
-        read = [element for element in elements if element in intervals.columns]
+        read = list(elements)
         if not read:
             continue
         reached = reaching(intervals, read, minimum_intersection_m).fillna(False).to_numpy(bool)
         barren = np.asarray(_flags(intervals, read).fillna(True), dtype=bool) == False  # noqa: E712
-        judged = intervals[read].notna().any(axis=1).to_numpy(bool)
+        judged = _required(intervals, read).notna().any(axis=1).to_numpy(bool)
         labels: dict[str, bool | None] = {}
         for hole in dict.fromkeys(holes):
             own = holes == hole
@@ -248,6 +303,10 @@ def hole_labels(
                 continue
             spans = merged_spans(np.column_stack([starts[own], ends[own]]))
             gaps = [(stop, start) for (_, stop), (start, _) in zip(spans, spans[1:], strict=False)]
+            if domains is not None and hole in domains:
+                top, bottom = domains[hole]
+                gaps += [(top, spans[0][0]), (spans[-1][1], bottom)]
+                gaps = [(a, b) for a, b in gaps if b - a > OVERLAP_TOLERANCE_M]
             unjudged = own & ~barren
             possible = merged_spans(
                 [*np.column_stack([starts[unjudged], ends[unjudged]]).tolist(), *gaps]
@@ -389,6 +448,7 @@ def validate(
     cuts: Sequence[str],
     minimum_intersection_m: float = 0.0,
     composite_m: float | None = None,
+    domains: Mapping[str, tuple[float, float]] | None = None,
     draws: int = 999,
     seed: int = 0,
 ) -> dict[str, Any]:
@@ -396,7 +456,9 @@ def validate(
 
     ``commodities`` gives each deposit model's commodities and ``cuts`` the elements with a
     declared cut; a model none of whose commodities has one is not tested, and says so.
-    ``composite_m`` is the length of the composites the intervals are, for the rule's words.
+    ``composite_m`` is the length of the composites the intervals are, for the rule's words, and
+    ``domains`` each hole's stretch the test reads (:func:`evaluation_domains`), whose ground
+    no composite judges can still hold an intersection (:func:`hole_labels`).
     Returns per place its holes, intervals, those on the scored grid, its score per model and
     whether it reaches the
     cut for each, and per model and score (``SCORES``) the places of each outcome, the AUC with
@@ -459,6 +521,7 @@ def validate(
         intervals,
         {model: elements for model, elements in cut.items() if elements},
         minimum_intersection_m=minimum_intersection_m,
+        domains=domains,
     )
     reached: dict[str, list[bool | None]] = {}
     for model, held in labels.items():
