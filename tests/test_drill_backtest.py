@@ -507,6 +507,60 @@ def test_a_back_test_names_the_holes_whose_barren_result_is_not_supported(tmp_pa
     assert "H2" not in summary["back_tested"] and summary["without_known_result"] == ["H2"]
 
 
+def test_a_back_test_counts_its_judged_core_and_bounds_each_order_by_its_open_results(tmp_path):
+    """Audit VAL-01: the method of record keeps H2 as barren on 8 judged metres; the summary
+    says how many metres an analysis decides and how far H2's open result could move each
+    order's ROC-AUC, without changing any order."""
+
+    def keep(composites):
+        return (composites.hole_id != "H2") | (composites.to_m <= 8.0)
+
+    ctx, _ = _blind_run(tmp_path, 410.0, settings={"minimum_intersection_m": 10.0}, keep=keep)
+    summary = json.loads(
+        (ctx.output / "07_holdout" / "Backtest_Summary.json").read_text(encoding="utf-8")
+    )
+    coverage = summary["coverage"]
+    assert 0 < coverage["measured_m"] < coverage["drilled_m"]
+    bounds = summary["outcome_bounds"]
+    assert bounds["holes"] == len(summary["back_tested"]) and bounds["open"] == 1
+    for order in ("model", "sequential", "drilled"):
+        auc = bounds["orders"][order]["roc_auc"]
+        assert auc["counted"] == summary["orders"][order]["roc_auc"]
+        values = [value for value in (auc["counted"], auc["open_left_out"]) if value is not None]
+        if auc["lowest"] is not None:
+            assert all(auc["lowest"] - 1e-12 <= value <= auc["highest"] + 1e-12 for value in values)
+    assert any("counted barren without enough judged core" in line for line in summary["sentences"])
+
+
+def test_open_results_bound_an_order_by_every_way_they_could_turn_out():
+    """Four holes drilled in order A, B, C, D: A and D mineralised, B open, C barren. With B
+    counted barren, A is drilled before both barren holes and D before neither, 2 of 4 pairs;
+    B mineralised, A and B come before C and D does not, 2 of 3; B left out, A comes before C
+    and D does not, 1 of 2. Reversed, B mineralised comes after C, 1 of 3. No hole with an
+    intersection may be open."""
+
+    from mining_pipeline.core.drilling.backtest import outcome_bounds
+
+    mineralised = np.array([True, False, False, True])
+    open_results = np.array([False, True, False, False])
+    found = outcome_bounds({"drilled": np.arange(4)}, mineralised, open_results)
+    auc = found["orders"]["drilled"]["roc_auc"]
+    assert auc["counted"] == pytest.approx(1 / 2)
+    assert auc["open_left_out"] == pytest.approx(1 / 2)
+    assert (auc["lowest"], auc["highest"]) == (pytest.approx(1 / 2), pytest.approx(2 / 3))
+    first = found["orders"]["drilled"]["holes_to_first"]
+    assert first["counted"] == first["lowest"] == first["highest"] == 1.0
+    # Reversed, B set mineralised lowers the order's ROC-AUC; with no open hole the bounds meet.
+    reversed_ = outcome_bounds({"drilled": np.arange(4)[::-1]}, mineralised, open_results)
+    auc = reversed_["orders"]["drilled"]["roc_auc"]
+    assert (auc["lowest"], auc["highest"]) == (pytest.approx(1 / 3), pytest.approx(1 / 2))
+    closed = outcome_bounds({"drilled": np.arange(4)}, mineralised, np.zeros(4, bool))
+    auc = closed["orders"]["drilled"]["roc_auc"]
+    assert auc["counted"] == auc["lowest"] == auc["highest"] == auc["open_left_out"]
+    with pytest.raises(ValueError, match="not open"):
+        outcome_bounds({"drilled": np.arange(4)}, mineralised, np.array([True, 0, 0, 0], bool))
+
+
 def test_the_blind_tests_score_at_the_declared_outcome_level(tmp_path):
     counts = {}
     for level in (0.5, 0.95):

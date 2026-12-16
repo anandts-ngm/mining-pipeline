@@ -114,6 +114,16 @@ def test_each_logged_hole_is_classified_by_what_the_other_logged_holes_taught():
     assert test["recall"] == {"granitoid": 1.0, "skarn": 1.0}
     assert set(test["accuracy_by_hole"]) == {"H1", "H2", "H3"}
     assert rock.summary["training_composites"]["H3"] == {"granitoid": 20, "skarn": 8}
+    # Audit ML-05: each hole's test beside the class shares of the other logged holes, which
+    # call every composite granitoid, the majority there.
+    trained = rock.summary["training_composites"]
+    assert trained["H2"]["granitoid"] + 20 > trained["H2"]["skarn"] + 8
+    h1 = test["by_hole"]["H1"]
+    assert test["holes_tested"] == 3
+    assert h1["tested_composites"] + h1["not_tested"] == h1["logged_composites"] == 40
+    assert h1["class_shares_accuracy"] == pytest.approx(trained["H1"]["granitoid"] / 40, abs=1e-3)
+    assert h1["accuracy"] == 1.0 > h1["class_shares_accuracy"]
+    assert h1["brier_score"] < h1["class_shares_brier_score"]
     # The rhyolite was never learnt; it is still named one of the known classes, and said so.
     untrained = rock.untrained.set_index("logged_code")
     assert untrained.loc["RHY", "composites"] == 7
@@ -139,6 +149,10 @@ def test_a_hole_whose_class_nobody_else_logged_cannot_be_held_out():
     by_hole = rock.composites.groupby("hole_id").held_out.all()
     assert not by_hole["H1"] and by_hole["H2"] and by_hole["H3"]
     assert rock.summary["held_out_test"]["recall"]["skarn"] is None
+    # H1 could not be tested: all of its logged composites are counted as not tested.
+    h1 = rock.summary["held_out_test"]["by_hole"]["H1"]
+    assert h1["tested_composites"] == 0 and h1["not_tested"] == h1["logged_composites"] > 0
+    assert "accuracy" not in h1
 
 
 def test_a_composite_needs_every_element_and_a_reading_below_detection_counts_at_half_its_limit():

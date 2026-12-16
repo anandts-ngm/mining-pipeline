@@ -232,6 +232,7 @@ def backtest(
         shuffles=settings.shuffles,
         bootstrap_draws=int(spec.get("bootstrap_draws", 2000)),
         seed=ctx.seed,
+        open_results=[outcome.get(hole) == "inconclusive" for hole in ids],
     )
     table = result.order.assign(
         role=lambda frame: frame.hole_id.map(roles),
@@ -254,6 +255,12 @@ def backtest(
         "without_known_result": left_out,
         "negatives": _negatives_words(settings),
         "inconclusive": inconclusive,
+        "coverage": {
+            "measured_m": float(sum(outcomes.measured_m.get(hole, 0.0) for hole in ids)),
+            "drilled_m": float(drilled.length_m.sum()),
+            "basis": "the metres of the back-tested holes whose outcome an analysis decides, "
+            "against the metres drilled",
+        },
         "outcome_sources": {
             hole: outcomes.outcome_sources.get(hole, "") for hole in names if hole in outcomes.index
         },

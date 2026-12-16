@@ -33,7 +33,7 @@ that a result resting on one lucky hole shows itself.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -59,6 +59,7 @@ __all__ = [
     "masked_log_likelihood",
     "mineralised_intersections",
     "ordered_measures",
+    "outcome_bounds",
     "path_forecast",
     "path_reading",
     "plain_sentences",
@@ -94,6 +95,12 @@ MEASURES = (
 FEWER_IS_BETTER = MEASURES[:6]
 #: The orders compared, by the names the tables give them.
 ORDERS = ("model", "sequential", "drilled")
+#: The measures :func:`outcome_bounds` bounds: those that depend on which holes are mineralised
+#: and not on how many metres, which an open hole does not have.
+BOUNDED = ("holes_to_first", "roc_auc")
+#: The most open results whose every assignment :func:`outcome_bounds` enumerates: 2**16 sets of
+#: flags per order, a fraction of a second.
+OPEN_ENUMERATED = 16
 
 
 def _standard_backtest(key: str):
@@ -672,6 +679,70 @@ def ordered_measures(mineralised_m, length_m) -> dict[str, np.ndarray]:
     return out
 
 
+def outcome_bounds(
+    orders: Mapping[str, np.ndarray], mineralised: np.ndarray, open_results: np.ndarray
+) -> dict[str, Any]:
+    """How far each order's holes to the first mineralised hole and ROC-AUC (:data:`BOUNDED`)
+    can move with the holes whose result is open, which the method of record counts barren.
+
+    ``mineralised`` and ``open_results`` flag the holes in their own order, and ``orders`` gives
+    each order as indices into them. For each order and measure: the value as counted (every
+    open hole barren), with the open holes left out, and the lowest and highest over every
+    assignment of the open holes to mineralised or barren (``None`` where no assignment gives a
+    value, or where more than :data:`OPEN_ENUMERATED` holes are open and the assignments are
+    not enumerated). A hole with an intersection is never open."""
+
+    mineralised = np.asarray(mineralised, dtype=bool)
+    open_results = np.asarray(open_results, dtype=bool)
+    if mineralised.shape != open_results.shape:
+        raise ValueError("every hole needs both a result and whether it is open")
+    if (mineralised & open_results).any():
+        raise ValueError("a hole with an intersection has a result and is not open")
+    count = int(open_results.sum())
+    enumerated = count <= OPEN_ENUMERATED
+    flags = None
+    if enumerated:
+        assignments = (np.arange(2**count)[:, None] >> np.arange(count)) & 1
+        flags = np.tile(mineralised, (len(assignments), 1))
+        flags[:, open_results] = assignments.astype(bool)
+
+    def measured(rows: np.ndarray) -> dict[str, np.ndarray]:
+        rows = np.atleast_2d(rows).astype(float)
+        return ordered_measures(rows, np.ones_like(rows))
+
+    found: dict[str, Any] = {}
+    for name, order in orders.items():
+        order = np.asarray(order, dtype=int)
+        counted = measured(mineralised[order])
+        kept = order[~open_results[order]]
+        left_out = measured(mineralised[kept]) if len(kept) else None
+        every = measured(flags[:, order]) if flags is not None else None
+        found[name] = {
+            measure: {
+                "counted": _value(counted[measure][0]),
+                "open_left_out": _value(left_out[measure][0]) if left_out else None,
+                "lowest": _extreme(every[measure], np.nanmin) if every else None,
+                "highest": _extreme(every[measure], np.nanmax) if every else None,
+            }
+            for measure in BOUNDED
+        }
+    return {
+        "holes": int(len(mineralised)),
+        "open": count,
+        "enumerated": enumerated,
+        "orders": found,
+        "basis": "Each open hole (inconclusive: no intersection found, but judged core too short "
+        "to rule one out) is counted barren, left out, and set each way in turn; the lowest and "
+        "highest bound the order's measure over every assignment. A bound is not an interval of "
+        "chance: it says how much the open results could move the measure.",
+    }
+
+
+def _extreme(values: np.ndarray, pick) -> float | None:
+    finite = values[np.isfinite(values)]
+    return float(pick(finite)) if len(finite) else None
+
+
 def _curve(order, holes: DrilledHoles) -> dict[str, np.ndarray]:
     found = holes.mineralised_m[order]
     total = holes.mineralised_m.sum()
@@ -768,13 +839,16 @@ def run_backtest(
     shuffles: int,
     bootstrap_draws: int,
     seed: int,
+    open_results: Sequence[bool] | None = None,
 ) -> BacktestResult:
     """Order the holes three ways, measure each order against random ones, and resample the
     holes for the holes saved against the drilled order.
 
     ``drilled_rank`` is each hole's place in the order drilled (0 first). Every random draw is
     from a stream of ``seed`` of its own: the tie-breaks ``(seed, 24, 0)``, the shuffles
-    ``(seed, 24, 1)`` and the bootstrap ``(seed, 24, 2)``.
+    ``(seed, 24, 1)`` and the bootstrap ``(seed, 24, 2)``. ``open_results`` flags the holes
+    counted barren whose result is open, which the summary bounds (:func:`outcome_bounds`); it
+    changes no order or measure.
     """
 
     count = len(holes.hole_ids)
@@ -904,6 +978,11 @@ def run_backtest(
         "logs_no_realisation_could_read": [s["hole_id"] for s in steps if not s["log_possible"]],
         "drilled_order_basis": drilled_basis,
         "significance": SIGNIFICANCE,
+        "outcome_bounds": outcome_bounds(
+            orders,
+            holes.mineralised_m > 0,
+            np.zeros(count, bool) if open_results is None else np.asarray(open_results, bool),
+        ),
     }
     summary["sentences"] = plain_sentences(summary)
     return BacktestResult(table, pd.DataFrame(curve_rows), summary)
@@ -1004,6 +1083,15 @@ def plain_sentences(summary: dict[str, Any]) -> list[str]:
             f"order, which does as well in {test['p_value']:.0%} of shuffles"
         )
     sentences.append(sentence + ".")
+    bounds = summary.get("outcome_bounds") or {}
+    if bounds.get("open"):
+        model, drilled = (bounds["orders"][name]["roc_auc"] for name in ("model", "drilled"))
+        sentences.append(
+            f"{bounds['open']} of the {holes} holes are counted barren without enough judged "
+            "core to rule out an intersection; set either way, they put the calculation's "
+            f"ROC-AUC between {_auc(model['lowest'])} and {_auc(model['highest'])} and the "
+            f"drilled order's between {_auc(drilled['lowest'])} and {_auc(drilled['highest'])}."
+        )
     return sentences
 
 

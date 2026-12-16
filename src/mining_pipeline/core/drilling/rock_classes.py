@@ -412,6 +412,57 @@ def classify(
     )
 
 
+def _against_class_shares(trained, tested, classes) -> dict[str, Any]:
+    """Each logged hole's test beside a forecast without chemistry: its composites called by the
+    class shares of the other logged holes' composites (audit ML-05; a tie of shares goes to the
+    class declared first). Per hole, how many of its logged composites were tested and how many
+    were not (no classifier could be learnt without it, or its fold's series did not form them),
+    and the accuracy and Brier score of both; the holes, not the composites, are the independent
+    units, and the pooled baseline is given only to set beside the pooled test."""
+
+    def brier(block, probability) -> float:
+        truth = block.logged_class.to_numpy()
+        observed = np.column_stack([truth == name for name in classes]).astype(float)
+        return float(np.mean(np.sum((probability - observed) ** 2, axis=1)))
+
+    by_hole: dict[str, Any] = {}
+    hits = squares = scored = 0.0
+    for hole, block in trained.groupby("hole_id"):
+        own = tested[tested.hole_id == hole]
+        others = trained.logged_class[trained.hole_id != hole]
+        counts = np.array([np.sum(others == name) for name in classes], dtype=float)
+        entry: dict[str, Any] = {
+            "logged_composites": len(block),
+            "tested_composites": len(own),
+            "not_tested": len(block) - len(own),
+        }
+        if len(own) and counts.sum() > 0:
+            shares = counts / counts.sum()
+            accuracy = float(np.mean(own.logged_class == classes[int(np.argmax(shares))]))
+            baseline = brier(own, np.broadcast_to(shares, (len(own), len(classes))))
+            entry |= {
+                "accuracy": round(float(np.mean(own.rock_class == own.logged_class)), 3),
+                "brier_score": round(brier(own, own[[f"p_{n}" for n in classes]].to_numpy()), 4),
+                "class_shares_accuracy": round(accuracy, 3),
+                "class_shares_brier_score": round(baseline, 4),
+            }
+            hits += accuracy * len(own)
+            squares += baseline * len(own)
+            scored += len(own)
+        by_hole[str(hole)] = entry
+    return {
+        "holes_tested": int(tested.hole_id.nunique()),
+        "by_hole": by_hole,
+        "class_shares": {
+            "accuracy": round(hits / scored, 3) if scored else None,
+            "brier_score": round(squares / scored, 4) if scored else None,
+            "basis": "each tested hole's composites called by the class shares of the other "
+            "logged holes' composites, with no chemistry: the forecast a classifier must beat "
+            "to show the chemistry adds anything",
+        },
+    }
+
+
 def _summary(composites, tested, spec: RockClassSpec, classes, every: _Model) -> dict[str, Any]:
     truth = tested.logged_class.to_numpy()
     called = tested.rock_class.to_numpy()
@@ -451,6 +502,7 @@ def _summary(composites, tested, spec: RockClassSpec, classes, every: _Model) ->
                 for hole, block in tested.groupby("hole_id")
             },
             "brier_score": None if brier is None else round(brier, 4),
+            **_against_class_shares(trained, tested, classes),
         },
         "classified_composites": {
             str(hole): {str(k): int(v) for k, v in block.rock_class.value_counts().items()}
