@@ -254,6 +254,7 @@ def surface_indicators(
                 pairing=plan.infill_pairs,
             )
             tables[f"Surface_{element}_Infill_Pairs"] = infill["pairs"]
+            tables[f"Surface_{element}_Infill_Unresolved"] = infill["unresolved"]
         result, report, element_tables = _indicator(
             element,
             stations,
@@ -429,9 +430,11 @@ def calibrated_infill(
     nearest station with a detected value within ``pair_distance_m``: a neighbour on the ground,
     which may or may not be the same sample, and a station near several readings is paired with
     each. With ``one_per_station`` (:func:`_one_per_station`, the processing standard's since 15
-    December 2026) each station is paired once, with the reading of its own sample where one lies within the
-    distance and otherwise with the nearest reading whose own nearest station it is, so every
-    pair is a separate comparison and the minimum counts independent stations. Each pair says
+    December 2026) each physical station is paired once, with the reading of its own sample where
+    one lies within the distance and otherwise with the nearest reading whose own nearest station
+    it is, so every pair is a separate comparison and the minimum counts independent stations;
+    what an identity or a tie leaves unresolved is withheld and listed in ``unresolved`` (side,
+    sample_id, position, value_ppm, reason and population). Each pair says
     whether the two ids name the same sample (``same_sample``, by ``sample_ids.normalise``) and
     whether its station is paired with more than one reading (``shared_station``), and each
     record counts its distinct stations. The conversion factor is the median ratio of station to
@@ -460,7 +463,7 @@ def calibrated_infill(
         raise ValueError("infill needs measured stations of the element's own population")
     measured_tree = KDTree(measured[["easting", "northing"]].to_numpy(float))
     accepted = [own_xy]
-    converted, pair_frames, records = [], [], []
+    converted, pair_frames, records, unresolved_frames = [], [], [], []
     for fill, observations in fills:
         readings = observations[
             ~observations.censored.astype(bool)
@@ -473,10 +476,12 @@ def calibrated_infill(
         distance, nearest = measured_tree.query(xy) if len(xy) else (np.zeros(0), np.zeros(0, int))
         paired = np.flatnonzero(distance <= fill.pair_distance_m)
         reading_at, station_at, apart = paired, nearest[paired], distance[paired]
+        unresolved = pd.DataFrame(columns=list(UNRESOLVED_COLUMNS))
         if pairing == "one_per_station":
-            reading_at, station_at, apart = _one_per_station(
-                readings, xy, measured, (reading_at, station_at, apart), fill.pair_distance_m
+            reading_at, station_at, apart, unresolved = _one_per_station(
+                readings, xy, measured, fill.pair_distance_m
             )
+        unresolved_frames.append(unresolved.assign(population=fill.population))
         pair = pd.DataFrame(
             {
                 "population": fill.population,
@@ -531,6 +536,8 @@ def calibrated_infill(
                 "pairs": len(pair),
                 "stations_paired": int(pair.station_id.nunique()),
                 "pairs_same_sample": int(pair.same_sample.sum()),
+                "readings_withheld": int(unresolved[unresolved.side == "reading"].sample_id.size),
+                "stations_withheld": int(unresolved[unresolved.side == "station"].sample_id.size),
                 "factor": 10**centre,
                 "scatter_factor": 10**log_sd,
                 "detected_readings": len(readings),
@@ -541,81 +548,220 @@ def calibrated_infill(
     return {
         "stations": pd.concat(converted, ignore_index=True),
         "pairs": pd.concat(pair_frames, ignore_index=True),
+        "unresolved": pd.concat(unresolved_frames, ignore_index=True),
         "records": records,
     }
+
+
+#: Numerical judgement: two distances that differ by less than this (a thousandth of a
+#: millimetre, far below any difference a recorded field coordinate expresses and far above the
+#: rounding of a distance computed from them) are the same distance, so neither station nor
+#: reading is the nearer and the pairing is left unresolved rather than settled by file order.
+DISTANCE_TIE_M = 1e-6
+#: Why a reading or station is withheld from the one-per-station pairing (``Unresolved`` table).
+WITHHELD_VALUES = "one sample recorded with different values at one place"
+WITHHELD_PLACES = "its id is recorded at more than one place"
+WITHHELD_FAR = "its id names a sample of the other population beyond the pair distance"
+WITHHELD_TIE = "equidistant from two or more candidates"
+UNRESOLVED_COLUMNS = ("side", "sample_id", "easting", "northing", "value_ppm", "reason")
+
+
+@dataclass(frozen=True)
+class _Sample:
+    """One physical sample of a population: the rows naming it at one place."""
+
+    key: str | None
+    rows: tuple[int, ...]
+    xy: np.ndarray
+    row: int
+    values_agree: bool
+    places: int = 1
+
+
+def _identity(value) -> str | None:
+    from mining_pipeline.core.geochemistry.sample_ids import normalise
+
+    if value is None or pd.isna(value):
+        return None
+    key = normalise(str(value))
+    return key or None
+
+
+def _samples(frame: pd.DataFrame, xy: np.ndarray, reach: float) -> list[_Sample]:
+    """The physical samples of ``frame``: rows of one id (``sample_ids.normalise``) within
+    ``reach`` of one another are one sample, at the mean of their positions; a row without an id
+    claims no identity and is a sample of its own. Rows of one sample are repeats of one record
+    only where their values agree."""
+
+    ids = frame.sample_id.to_numpy(dtype=object)
+    values = frame.value_ppm.to_numpy(float)
+    found: list[_Sample] = []
+    by_key: dict[str, list[int]] = {}
+    for row, value in enumerate(ids):
+        key = _identity(value)
+        if key is None:
+            found.append(_Sample(None, (row,), xy[row], row, True))
+        else:
+            by_key.setdefault(key, []).append(row)
+    for key in sorted(by_key):
+        rows = by_key[key]
+        # Single-linkage groups of the id's rows within the reach of one another.
+        group = list(range(len(rows)))
+        for a in range(len(rows)):
+            for b in range(a + 1, len(rows)):
+                if np.hypot(*(xy[rows[a]] - xy[rows[b]])) <= reach:
+                    old, new = group[b], group[a]
+                    group = [new if g == old else g for g in group]
+        places = sorted(set(group))
+        for place in places:
+            members = tuple(rows[k] for k in range(len(rows)) if group[k] == place)
+            row = min(members, key=lambda r: (str(ids[r]), r))
+            found.append(
+                _Sample(
+                    key,
+                    members,
+                    xy[list(members)].mean(axis=0),
+                    row,
+                    bool(np.all(values[list(members)] == values[members[0]])),
+                    len(places),
+                )
+            )
+    return found
 
 
 def _one_per_station(
     readings: pd.DataFrame,
     xy: np.ndarray,
     measured: pd.DataFrame,
-    nearest_pairs: tuple[np.ndarray, np.ndarray, np.ndarray],
     reach: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The pairs of ``one_per_station`` (:data:`INFILL_PAIRS`): each station once and each
-    reading once, as (reading positions, station positions, distances).
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, pd.DataFrame]:
+    """The pairs of ``one_per_station`` (:data:`INFILL_PAIRS`): each physical station once and
+    each physical reading once, as (reading rows, station rows, distances), and the readings
+    and stations left unresolved with the reason.
 
-    The candidates are every reading and station of the same sample (``sample_ids.normalise``)
-    within ``reach`` of each other, whether or not the station is the reading's nearest, and the
-    method of record's pairs (``nearest_pairs``: each reading with its nearest station within
-    ``reach``). They are taken same sample first, then nearest first, a candidate skipped where
-    its station or reading is already paired. A tie is broken by the reading's normalised id and
-    value, then the station's, never by the order the files list them in, so reordering the
-    readings or the stations pairs them alike. A same id farther than ``reach`` is not taken:
-    the coordinates of one sample disagree, and which is wrong is not known here.
+    Rows are first gathered into physical samples (:func:`_samples`), so a station or reading
+    listed twice is one comparison. A reading and a station of the same id within ``reach`` are
+    the same sample and are paired first. Every other reading is paired with its nearest
+    station within ``reach`` where that station is not already paired with its own sample and
+    the reading is the nearest of the readings so placed, which makes every pair a separate
+    comparison and the minimum count independent stations.
+
+    Nothing an identity cannot settle is settled another way: a sample whose rows disagree in
+    value, an id recorded at more than one place (unless one place is paired with its own
+    sample), an id that names a sample of the other population beyond ``reach`` (the
+    coordinates of one sample disagree, and which is wrong is not known here), and a reading
+    equidistant from two stations or a station equidistant from two readings (within
+    :data:`DISTANCE_TIE_M`) are withheld and listed. No value and no file order breaks a tie, so
+    reordering the readings or the stations pairs them alike.
     """
 
-    from mining_pipeline.core.geochemistry.sample_ids import normalise
+    from scipy.spatial import KDTree
 
-    reading_keys = np.array([normalise(str(value)) for value in readings.sample_id])
-    station_keys = np.array([normalise(str(value)) for value in measured.sample_id])
     station_xy = measured[["easting", "northing"]].to_numpy(float)
-    by_key: dict[str, list[int]] = {}
-    for position, key in enumerate(station_keys):
-        by_key.setdefault(str(key), []).append(position)
-    same = [
-        (reading, station, float(np.hypot(*(xy[reading] - station_xy[station]))))
-        for reading, key in enumerate(reading_keys)
-        for station in by_key.get(str(key), ())
-    ]
-    candidates = pd.DataFrame(
-        [*same, *zip(*(part.tolist() for part in nearest_pairs), strict=True)],
-        columns=["reading", "station", "distance_m"],
-    ).drop_duplicates(["reading", "station"])
-    candidates = candidates[candidates.distance_m <= reach].astype(
-        {"reading": int, "station": int, "distance_m": float}
-    )
-    if candidates.empty:
-        return np.zeros(0, int), np.zeros(0, int), np.zeros(0)
-    reading_values = readings.value_ppm.to_numpy(float)
-    station_values = measured.value_ppm.to_numpy(float)
-    candidates = candidates.assign(
-        same=reading_keys[candidates.reading] == station_keys[candidates.station],
-        reading_key=reading_keys[candidates.reading],
-        reading_ppm=reading_values[candidates.reading],
-        station_key=station_keys[candidates.station],
-        station_ppm=station_values[candidates.station],
-    ).sort_values(
-        ["same", "distance_m", "reading_key", "reading_ppm", "station_key", "station_ppm"],
-        ascending=[False, True, True, True, True, True],
-        kind="stable",
-    )
+    found_readings = _samples(readings, xy, reach)
+    found_stations = _samples(measured, station_xy, reach)
+    withheld: dict[tuple[str, int], str] = {}
+
+    def distance(r: _Sample, s: _Sample) -> float:
+        return float(np.hypot(*(r.xy - s.xy)))
+
+    reading_keys: dict[str, list[int]] = {}
+    station_keys: dict[str, list[int]] = {}
+    for k, sample in enumerate(found_readings):
+        if sample.key is not None:
+            reading_keys.setdefault(sample.key, []).append(k)
+    for k, sample in enumerate(found_stations):
+        if sample.key is not None:
+            station_keys.setdefault(sample.key, []).append(k)
+    for side, samples in (("reading", found_readings), ("station", found_stations)):
+        for k, sample in enumerate(samples):
+            if not sample.values_agree:
+                withheld[(side, k)] = WITHHELD_VALUES
+
+    pairs: list[tuple[int, int, float]] = []
     taken_readings: set[int] = set()
     taken_stations: set[int] = set()
-    kept = []
-    for reading, station, apart in candidates[["reading", "station", "distance_m"]].itertuples(
-        index=False
+    for key in sorted(set(reading_keys) & set(station_keys)):
+        near = [
+            (r, s, distance(found_readings[r], found_stations[s]))
+            for r in reading_keys[key]
+            for s in station_keys[key]
+        ]
+        within = [item for item in near if item[2] <= reach]
+        if len(within) == 1:
+            r, s, apart = within[0]
+            if ("reading", r) not in withheld and ("station", s) not in withheld:
+                pairs.append((r, s, apart))
+                taken_readings.add(r)
+                taken_stations.add(s)
+                continue
+        for r, s, _ in within if len(within) > 1 else ():
+            withheld.setdefault(("reading", r), WITHHELD_PLACES)
+            withheld.setdefault(("station", s), WITHHELD_PLACES)
+        if not within:
+            for r in reading_keys[key]:
+                withheld.setdefault(("reading", r), WITHHELD_FAR)
+            for s in station_keys[key]:
+                withheld.setdefault(("station", s), WITHHELD_FAR)
+    for side, samples, taken in (
+        ("reading", found_readings, taken_readings),
+        ("station", found_stations, taken_stations),
     ):
-        if reading in taken_readings or station in taken_stations:
+        for k, sample in enumerate(samples):
+            if sample.places > 1 and k not in taken:
+                withheld.setdefault((side, k), WITHHELD_PLACES)
+
+    open_stations = [k for k in range(len(found_stations)) if ("station", k) not in withheld]
+    candidates: dict[int, list[tuple[int, float]]] = {}
+    if open_stations:
+        tree = KDTree(np.array([found_stations[k].xy for k in open_stations]))
+        for r, sample in enumerate(found_readings):
+            if r in taken_readings or ("reading", r) in withheld:
+                continue
+            reached = tree.query_ball_point(sample.xy, reach + DISTANCE_TIE_M)
+            if not reached:
+                continue
+            apart = {
+                open_stations[i]: distance(sample, found_stations[open_stations[i]])
+                for i in reached
+            }
+            nearest = min(apart.values())
+            if nearest > reach:
+                continue
+            tied = [s for s, d in apart.items() if d - nearest <= DISTANCE_TIE_M]
+            if len(tied) > 1:
+                withheld[("reading", r)] = WITHHELD_TIE
+                continue
+            if tied[0] not in taken_stations:
+                candidates.setdefault(tied[0], []).append((r, nearest))
+    for s, near in candidates.items():
+        nearest = min(d for _, d in near)
+        tied = [(r, d) for r, d in near if d - nearest <= DISTANCE_TIE_M]
+        if len(tied) > 1:
+            withheld[("station", s)] = WITHHELD_TIE
             continue
-        taken_readings.add(reading)
-        taken_stations.add(station)
-        kept.append((int(reading), int(station), float(apart)))
-    kept.sort()
+        pairs.append((tied[0][0], s, tied[0][1]))
+    pairs.sort(key=lambda item: (found_readings[item[0]].row, found_stations[item[1]].row))
+    rows = []
+    for (side, k), reason in sorted(withheld.items()):
+        frame = readings if side == "reading" else measured
+        sample = (found_readings if side == "reading" else found_stations)[k]
+        for row in sample.rows:
+            rows.append(
+                {
+                    "side": side,
+                    "sample_id": frame.sample_id.to_numpy(dtype=object)[row],
+                    "easting": float(frame.easting.to_numpy(float)[row]),
+                    "northing": float(frame.northing.to_numpy(float)[row]),
+                    "value_ppm": float(frame.value_ppm.to_numpy(float)[row]),
+                    "reason": reason,
+                }
+            )
     return (
-        np.array([item[0] for item in kept], dtype=int),
-        np.array([item[1] for item in kept], dtype=int),
-        np.array([item[2] for item in kept], dtype=float),
+        np.array([found_readings[r].row for r, _, _ in pairs], dtype=int),
+        np.array([found_stations[s].row for _, s, _ in pairs], dtype=int),
+        np.array([apart for _, _, apart in pairs], dtype=float),
+        pd.DataFrame(rows, columns=list(UNRESOLVED_COLUMNS)),
     )
 
 

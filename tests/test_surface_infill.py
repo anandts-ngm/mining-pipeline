@@ -152,8 +152,10 @@ def _station_case():
 def test_one_pair_per_station_takes_its_own_sample_first_then_its_nearest_reading():
     """CHEM-13: with infill_pairs one_per_station each station is one comparison: its own
     sample's reading where one lies within the pair distance, even where another reading is
-    nearer or the reading lies nearer another station, else its nearest reading; a same id
-    beyond the pair distance is not the same sample here."""
+    nearer or the reading lies nearer another station, else its nearest reading. What an
+    identity or a tie leaves open is withheld and listed: S3's two equidistant readings (no
+    value decides between them) and the id NK26-005SS recorded at two places, whose place
+    beside S4 contradicts it."""
 
     stations, readings = _station_case()
     fill = _fill("first", minimum_pairs=2)
@@ -163,23 +165,102 @@ def test_one_pair_per_station_takes_its_own_sample_first_then_its_nearest_readin
     assert every["NK26-000SS"] == ["NK26-000SS", "NK26-100SS", "NK26-101SS"]
     assert every["NK26-002SS"] == ["nk26-001ss", "NK26-002SS"] and "NK26-001SS" not in every
     assert plain["records"][0]["pairs"] == 9 and plain["records"][0]["stations_paired"] == 5
+    assert plain["unresolved"].empty
     pairs = by_station["pairs"].set_index("station_id")
     assert pairs.sample_id.to_dict() == {
         "NK26-000SS": "NK26-000SS",
         "NK26-001SS": "nk26-001ss",
         "NK26-002SS": "NK26-002SS",
-        "NK26-003SS": "NK26-103SS",
-        "NK26-004SS": "NK26-005SS",
         "NK26-005SS": "NK26-005SS",
     }
-    assert pairs.loc["NK26-004SS", "reading_ppm"] == 100.0
     assert pairs.loc["NK26-005SS", "reading_ppm"] == 120.0
     assert not pairs.shared_station.any()
+    unresolved = by_station["unresolved"]
+    assert sorted(zip(unresolved.side, unresolved.sample_id, unresolved.reason, strict=True)) == [
+        ("reading", "NK26-005SS", "its id is recorded at more than one place"),
+        ("station", "NK26-003SS", "equidistant from two or more candidates"),
+    ]
     (record,) = by_station["records"]
     assert record["pairing"] == "one_per_station"
-    assert (record["pairs"], record["stations_paired"], record["pairs_same_sample"]) == (6, 6, 4)
+    assert (record["pairs"], record["stations_paired"], record["pairs_same_sample"]) == (4, 4, 4)
+    assert (record["readings_withheld"], record["stations_withheld"]) == (1, 1)
     ratio = np.log10(pairs.station_ppm / pairs.reading_ppm)
     assert record["factor"] == pytest.approx(10 ** float(np.median(ratio)))
+
+
+def _line(ids, east, values):
+    return _observations([(600000.0 + x, 5400000.0) for x in east], values, ids)
+
+
+def test_equidistant_stations_are_withheld_and_never_decided_by_file_order_or_grade():
+    """CHEM-13: reading X lies 1 m from station L (10 ppm) and 1 m from station R (100 ppm).
+    Taking the first listed paired X with L for a factor of 3.16, and in reverse order with R
+    for 10. X is withheld either way; the two genuine pairs decide the factor."""
+
+    stations = _line(["L", "R", "C", "D"], [-1.0, 1.0, 30.0, 60.0], [10.0, 100.0, 100.0, 50.0])
+    readings = _line(["X", "C", "D", "free"], [0.0, 30.0, 60.0, 100.0], [10.0, 10.0, 5.0, 10.0])
+    fill = _fill("first", pair_distance_m=3.0, gap_m=5.0, minimum_pairs=2)
+    found = []
+    for flip_stations in (False, True):
+        for flip_readings in (False, True):
+            here = stations.iloc[::-1] if flip_stations else stations
+            there = readings.iloc[::-1] if flip_readings else readings
+            infill = calibrated_infill(here, [(fill, there)])
+            found.append(
+                (
+                    infill["records"][0]["factor"],
+                    sorted(infill["pairs"].station_id),
+                    sorted(
+                        zip(
+                            infill["unresolved"].sample_id, infill["unresolved"].reason, strict=True
+                        )
+                    ),
+                )
+            )
+    assert all(item == found[0] for item in found)
+    factor, paired, unresolved = found[0]
+    assert factor == pytest.approx(10.0) and paired == ["C", "D"]
+    assert unresolved == [("X", "equidistant from two or more candidates")]
+    # Two readings equidistant from one station: whichever holds the higher value, neither is
+    # taken.
+    for values in ([10.0, 50.0, 10.0, 5.0], [50.0, 10.0, 10.0, 5.0]):
+        tied = _line(["P", "Q", "C", "D"], [29.0, 31.0, 300.0, 60.0], values)
+        lone = _line(["C2", "C", "D"], [30.0, 300.0, 60.0], [100.0, 100.0, 50.0])
+        infill = calibrated_infill(lone, [(fill, tied)])
+        assert sorted(infill["pairs"].station_id) == ["C", "D"]
+        assert infill["unresolved"].sample_id.tolist() == ["C2"]
+
+
+def test_a_station_or_sample_listed_twice_is_one_comparison():
+    """CHEM-13: a station row and a reading row repeated made three pairs from two ids."""
+
+    stations = _line(["L", "C", "C", "D"], [-1.0, 30.0, 30.0, 60.0], [10.0, 100.0, 100.0, 50.0])
+    readings = _line(["X", "C", "C", "D"], [0.0, 30.0, 30.0, 60.0], [10.0, 10.0, 10.0, 5.0])
+    fill = _fill("first", pair_distance_m=3.0, gap_m=5.0, minimum_pairs=4)
+    # Paired row by row, C and its repeat made two of four pairs; there are three stations.
+    with pytest.raises(ValueError, match="3 paired samples, fewer than the 4"):
+        calibrated_infill(stations, [(fill, readings)], pairing="one_per_station")
+    infill = calibrated_infill(stations, [(fill.model_copy(update={"minimum_pairs": 2}), readings)])
+    assert sorted(infill["pairs"].station_id) == ["C", "D", "L"]
+    assert infill["records"][0]["stations_paired"] == 3 and infill["unresolved"].empty
+    # The same id at one place with two values is not one record repeated: withheld.
+    clash = readings.assign(value_ppm=[10.0, 10.0, 12.0, 5.0])
+    infill = calibrated_infill(stations, [(fill.model_copy(update={"minimum_pairs": 2}), clash)])
+    assert sorted(infill["pairs"].station_id) == ["D", "L"]
+    assert set(infill["unresolved"].reason) == {
+        "one sample recorded with different values at one place"
+    }
+    # An approved spelling of one id is the same sample; an id naming a station beyond the pair
+    # distance contradicts its place and is withheld with that station.
+    spelled = _line(["l", "C", "D", "far"], [-1.0, 30.0, 60.0, 0.5], [10.0, 10.0, 5.0, 9.0])
+    far = _line(["L", "C", "D", "FAR"], [-1.0, 30.0, 60.0, 200.0], [10.0, 100.0, 50.0, 70.0])
+    infill = calibrated_infill(far, [(fill.model_copy(update={"minimum_pairs": 2}), spelled)])
+    pairs = infill["pairs"].set_index("station_id")
+    assert bool(pairs.loc["L", "same_sample"]) and pairs.loc["L", "sample_id"] == "l"
+    assert sorted(zip(infill["unresolved"].side, infill["unresolved"].sample_id, strict=True)) == [
+        ("reading", "far"),
+        ("station", "FAR"),
+    ]
 
 
 def test_one_pair_per_station_does_not_depend_on_the_order_of_the_files():
@@ -204,7 +285,8 @@ def test_the_minimum_counts_independent_stations_when_one_pair_per_station_is_ta
     stations = _observations(
         laboratory_xy, np.linspace(10.0, 100.0, 10), [f"L{k}" for k in range(10)]
     )
-    near = [(x + 1.0, y) for x, y in laboratory_xy] + [(x, y + 1.0) for x, y in laboratory_xy]
+    # Two readings near each station, the second farther, so each station's nearest is one.
+    near = [(x + 1.0, y) for x, y in laboratory_xy] + [(x, y + 1.5) for x, y in laboratory_xy]
     readings = _observations(near, np.linspace(20.0, 200.0, 20), [f"P{k}" for k in range(20)])
     fill = _fill("first", minimum_pairs=12)
     plain = calibrated_infill(stations, [(fill, readings)], pairing="every_reading")
