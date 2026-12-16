@@ -412,8 +412,29 @@ def validate_original_response(
             "uncertainty_nt": uncertainty[complete],
             "aggregation_error_sigma": normalized,
             "pooled_residual_nt": np.asarray(prepared["observed"])[complete] - pooled[complete],
+            "bin_uncertainty_nt": np.asarray(prepared["uncertainty"], dtype=float)[complete],
         }
     )
+    # Whether the error the fit adds to a bin allows for its centre's bias on this model. The
+    # representation term is the readings' scatter about a plane fitted to them, which a bias
+    # shared by every reading of the bin (a bin set symmetrically about a peak) leaves at nil.
+    representation = prepared.get("representation_uncertainty")
+    if representation is not None:
+        representation = np.asarray(representation, dtype=float)[complete]
+        aggregates["representation_uncertainty_nt"] = representation
+    against_bin_errors = {
+        "complete_bins": len(complete),
+        "beyond_representation_term": None
+        if representation is None
+        else int((np.abs(error) > representation).sum()),
+        "beyond_bin_uncertainty": int(
+            (np.abs(error) > aggregates["bin_uncertainty_nt"].to_numpy()).sum()
+        ),
+        "basis": "bins whose centre's response misses their readings' pooled response by more "
+        "than the representation term the fit adds to them, and by more than their whole "
+        "uncertainty; the representation term is the readings' scatter about a plane fitted to "
+        "them, so a bias every reading of a bin shares is not in it",
+    }
     summary = {
         "status": "COMPLETED",
         "model_type": model_type,
@@ -447,6 +468,7 @@ def validate_original_response(
         else None,
         "centroid_minus_pooled_nt": _stats(error),
         "aggregation_error_sigma": _stats(normalized),
+        "centroid_error_against_bin_errors": against_bin_errors,
         "aggregation_adequacy": {
             "status": "NOT_EVALUATED"
             if not len(complete)

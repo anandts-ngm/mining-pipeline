@@ -323,3 +323,213 @@ def test_declared_local_engineering_metre_frame_is_supported_without_assigned_ep
     assert result.summary["crs"] == str(local)
     assert local.to_epsg() is None
     assert result.summary["validation_scope"] == "ALL_ORIGINAL_OBSERVATIONS"
+
+
+def _known_bins(monkeypatch, locations, *, field, model, model_type="scalar", bin_m=5.0,
+                lower=(-5.0, -5.0, -15.0), lines=None):  # fmt: skip
+    """Readings over one known prism (``lower`` its lower corner, 10 m a side) whose field is
+    geoana's, block-averaged into ``bin_m`` bins, and the original-response check of them on the
+    prism's own model: the exact pooled response of each bin beside its centre's."""
+
+    from discretize import TensorMesh
+    from geoana.em.static import MagneticPrism
+    from scipy.constants import mu_0
+
+    from mining_pipeline.core.magnetics.response_validation import validate_original_response
+    from mining_pipeline.core.magnetics.units import field_unit_vector
+
+    locations = np.asarray(locations, dtype=float)
+    direction = field_unit_vector(field[1], field[2])
+    vector = np.asarray(model, float)[0] if model_type == "vector" else model[0] * direction
+    prism = MagneticPrism(lower, np.add(lower, 10.0), vector * (field[0] * 1e-9 / mu_0))
+
+    def analytic(points):
+        return prism.magnetic_flux_density(np.atleast_2d(points)) @ direction * 1e9
+
+    count = len(locations)
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "levelled_nt": analytic(locations) + 713.0,
+            "gps_altitude_m": locations[:, 2],
+            "terrain_m": np.zeros(count),
+            "agl_m": locations[:, 2],
+            "line_id": lines if lines is not None else ["A"] * count,
+            "uncertainty_nt": np.ones(count),
+            "igrf_total_nt": field[0],
+            "igrf_inclination_deg": field[1],
+            "igrf_declination_deg": field[2],
+            "source_id": ["known-source"] * count,
+            "source_record": [str(row) for row in range(count)],
+        },
+        geometry=gpd.points_from_xy(locations[:, 0], locations[:, 1]),
+        crs=32649,
+    )
+    monkeypatch.setattr(numerical_inversion, "_base_cell", lambda *args, **kwargs: bin_m)
+    prepared = numerical_inversion._prepare(
+        frame, CampaignSettings(target_epsg=32649, inversion_observation_selection="block")
+    )
+    prepared.update(amplitude=field[0], inclination=field[1], declination=field[2])
+    mesh = TensorMesh([[10.0], [10.0], [10.0]], x0=lower)
+    result = validate_original_response(
+        mesh, np.ones(1, bool), np.asarray(model, float), frame, prepared, model_type=model_type
+    )
+    return result, prepared, analytic
+
+
+@pytest.mark.parametrize(
+    ("model_type", "model"), [("scalar", [0.2]), ("vector", [[0.03, -0.06, 0.08]])]
+)
+def test_a_bin_of_readings_taken_at_one_place_reads_its_centre_exactly(monkeypatch, model_type,
+                                                                        model):  # fmt: skip
+    """MAG-01, the identical-position control: where a bin's readings share one position, its
+    centre is that position, and the centre's response is the pooled response, whatever the
+    model."""
+
+    locations = [[2.0, 2.0, 9.0], [2.0, 2.0, 9.0], [12.0, 2.0, 10.0], [12.0, 2.0, 10.0]]
+    result, _, analytic = _known_bins(
+        monkeypatch, locations, field=(59_200.0, 69.0, -8.8), model=model, model_type=model_type
+    )
+    aggregates = result.aggregates
+    np.testing.assert_allclose(aggregates["centroid_minus_pooled_nt"], 0.0, atol=1e-9)
+    np.testing.assert_allclose(
+        aggregates["pooled_predicted_nt"], analytic([[2, 2, 9], [12, 2, 10]]), atol=1e-8
+    )
+    assert result.summary["aggregation_adequacy"]["status"] == "WITHIN_TESTED_TOLERANCE"
+    assert result.summary["centroid_error_against_bin_errors"]["beyond_representation_term"] == 0
+
+
+def test_a_symmetric_bin_over_a_peak_reads_less_than_its_centre_which_its_error_cannot_see(
+    monkeypatch,
+):
+    """MAG-01, curvature across a symmetric bin: four readings set square about the centre of a
+    prism under a vertical field all read the same, below the peak over the centre. The bin's
+    mean is their pooled response, which its centre overstates; the representation term, their
+    scatter about a plane fitted to them, is nil, so the error the fit adds to the bin cannot
+    allow for the centre's bias. The check reports the bin beyond its representation term."""
+
+    centre = np.array([10.0, 10.0, 9.0])
+    offsets = np.array([[-4.0, 0, 0], [4.0, 0, 0], [0, -4.0, 0], [0, 4.0, 0]])
+    readings = centre + offsets
+    result, prepared, analytic = _known_bins(
+        monkeypatch,
+        readings,
+        field=(59_200.0, 90.0, 0.0),
+        model=[0.2],
+        bin_m=20.0,
+        lower=(5.0, 5.0, -15.0),
+    )
+    row = result.aggregates.iloc[0]
+    assert row["pooled_predicted_nt"] == pytest.approx(analytic(readings).mean(), abs=1e-8)
+    assert row["centroid_predicted_nt"] == pytest.approx(analytic(centre)[0], abs=1e-8)
+    assert row["centroid_minus_pooled_nt"] > 1.0
+    assert prepared["representation_uncertainty"][0] == pytest.approx(0.0, abs=1e-9)
+    assert row["representation_uncertainty_nt"] == pytest.approx(0.0, abs=1e-9)
+    against = result.summary["centroid_error_against_bin_errors"]
+    assert against["beyond_representation_term"] == 1
+    assert against["beyond_bin_uncertainty"] == 1
+    assert against["complete_bins"] == 1
+
+
+def test_the_pooled_response_of_a_bin_does_not_depend_on_the_order_of_its_readings(monkeypatch):
+    """MAG-01, original input permutation: the same readings in another order make the same bins
+    with the same centre and pooled responses."""
+
+    rng = np.random.default_rng(11)
+    readings = np.column_stack(
+        (rng.uniform(-9.5, 9.5, 24), rng.uniform(-9.5, 9.5, 24), rng.uniform(8.0, 12.0, 24))
+    )
+    lines = np.array(["A", "B", "C"] * 8)
+    vector = [[0.05, 0.02, -0.04]]
+    field = (59_200.0, 69.0, -8.8)
+
+    def by_place(result, prepared):
+        order = np.lexsort(np.asarray(prepared["locations"])[:, :2].T)
+        rows = result.aggregates.set_index("observation_ordinal").loc[order]
+        return rows[["centroid_predicted_nt", "pooled_predicted_nt"]].to_numpy()
+
+    first = by_place(
+        *_known_bins(
+            monkeypatch, readings, field=field, model=vector, model_type="vector", lines=lines
+        )[:2]  # fmt: skip
+    )
+    order = rng.permutation(len(readings))
+    second = by_place(
+        *_known_bins(
+            monkeypatch,
+            readings[order],
+            field=field,
+            model=vector,
+            model_type="vector",
+            lines=lines[order],
+        )[:2]  # fmt: skip
+    )
+    assert first.shape == second.shape and len(first) >= 4
+    np.testing.assert_allclose(first, second, rtol=0, atol=1e-9)
+
+
+def test_each_reading_of_a_bin_is_placed_by_itself_where_the_ground_lifts_some_of_them():
+    """MAG-01, terrain steps with mixed lift: one reading of a bin lies inside a ground cell and
+    is raised to stand its recorded height over the ground; the other stands clear. The pooled
+    response is the mean of the field at the readings as placed, not as recorded nor at the
+    bin's mean position."""
+
+    import pandas as pd
+    from discretize import TensorMesh
+    from geoana.em.static import MagneticPrism
+    from scipy.constants import mu_0
+
+    from mining_pipeline.core.magnetics.receiver_heights import stand_above_ground
+    from mining_pipeline.core.magnetics.response_validation import validate_original_response
+    from mining_pipeline.core.magnetics.units import field_unit_vector
+
+    field = (59_200.0, 69.0, -8.8)
+    direction = field_unit_vector(field[1], field[2])
+    mesh = TensorMesh([[10.0, 10.0], [10.0], [10.0, 10.0]], x0=(0.0, 0.0, -20.0))
+    active = np.ones(mesh.n_cells, bool)
+    model = np.array([0.0, 0.0, 0.1, 0.0])
+    prism = MagneticPrism([0, 0, -10], [10, 10, 0], 0.1 * direction * field[0] * 1e-9 / mu_0)
+    recorded = np.array([[5.0, 5.0, -3.0], [15.0, 5.0, 8.0]])
+    terrain = np.array([-6.0, -6.0])
+    placed, record = stand_above_ground(recorded, terrain, mesh, active)
+    assert record["raised"] == 1 and placed[0, 2] == pytest.approx(3.0)
+    centre, _ = stand_above_ground(recorded.mean(axis=0, keepdims=True), terrain[:1], mesh, active)
+    assert centre[0, 2] == pytest.approx(2.5)
+
+    def analytic(points):
+        return prism.magnetic_flux_density(points) @ direction * 1e9
+
+    measured = analytic(placed)
+    frame = gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {
+            "levelled_nt": measured,
+            "gps_altitude_m": recorded[:, 2],
+            "terrain_m": terrain,
+            "line_id": ["A", "B"],
+            "uncertainty_nt": [1.0, 1.0],
+            "source_id": ["known-source"] * 2,
+            "source_record": ["1", "2"],
+        },
+        geometry=gpd.points_from_xy(recorded[:, 0], recorded[:, 1]),
+        crs=32649,
+    )
+    prepared = {
+        "observed": np.array([measured.mean()]),
+        "removed_median_nt": 0.0,
+        "locations": centre,
+        "uncertainty": np.array([1.0]),
+        "source_row_to_observation": np.array([0, 0]),
+        "source_weights": np.array([0.5, 0.5]),
+        "amplitude": field[0],
+        "inclination": field[1],
+        "declination": field[2],
+    }
+    result = validate_original_response(mesh, active, model, frame, prepared)
+    original = pd.DataFrame(result.original)
+    np.testing.assert_allclose(original["model_altitude_m"], [3.0, 8.0])
+    np.testing.assert_allclose(original["predicted_nt"], measured, atol=1e-8)
+    row = result.aggregates.iloc[0]
+    assert row["pooled_predicted_nt"] == pytest.approx(measured.mean(), abs=1e-8)
+    assert row["centroid_predicted_nt"] == pytest.approx(analytic(centre)[0], abs=1e-8)
+    assert row["pooled_residual_nt"] == pytest.approx(0.0, abs=1e-8)
+    assert "representation_uncertainty_nt" not in result.aggregates
+    assert result.summary["centroid_error_against_bin_errors"]["beyond_representation_term"] is None
