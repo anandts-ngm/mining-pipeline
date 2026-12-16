@@ -89,14 +89,19 @@ def run_node(
     timeout: float = 20,
     syntax_only: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``script`` (or only parse it) and fail with its output unless Node exits cleanly."""
+    """Run ``script`` (or only parse it) and fail with its output unless Node exits cleanly.
+
+    Node writes UTF-8 whatever the console's code page, so its output is read as UTF-8: read in
+    the locale's encoding (cp1252 on Windows), a Mongolian word in it would leave the output
+    unread and hide Node's own error behind a TypeError."""
 
     path = tmp_path / name
     path.write_text(script, encoding="utf8")
     result = subprocess.run(
         [node, *(["--check"] if syntax_only else []), str(path)],
         capture_output=True,
-        text=True,
+        encoding="utf8",
+        errors="replace",
         timeout=timeout,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
