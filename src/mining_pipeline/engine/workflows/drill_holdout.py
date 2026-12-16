@@ -39,12 +39,12 @@ from mining_pipeline.engine.workflows.drill_deposit_link import (
     deposit_type_link,
 )
 from mining_pipeline.engine.workflows.drill_falsification import variant_test
+from mining_pipeline.engine.workflows.drill_geophysics import geophysical_members
 from mining_pipeline.engine.workflows.drill_targeting import (
     Context,
     SharedEvidence,
     _with_overrides,
     design_programme,
-    geophysical_members,
     satellite_evidence,
     shared_evidence,
     surface_geochemistry,

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from rasterio.transform import from_origin
 
-from mining_pipeline.core.remote_sensing import mineral_inputs
+from mining_pipeline.core.remote_sensing import mineral_inputs, mineral_support
 from mining_pipeline.core.remote_sensing import mineral_systems as ms
 from mining_pipeline.core.remote_sensing import mineral_systems_null as null
 from mining_pipeline.core.remote_sensing.mineral_features import (
@@ -460,9 +460,9 @@ def test_one_observed_three_dependent_and_three_distinct_responses_are_three_sup
         minimum_groups_basis="test", basis="test",
     )  # fmt: skip
     grid = Grid(None, from_origin(0, 4, 1, 1), 9, 4, np.ones(shape, bool))
-    raster, observable = ms.system_support(system, maps, grid)
-    capacity, states = ms.support_states(system, maps, grid, observable)
-    state = ms.support_state(system, capacity, observable)
+    raster, observable = mineral_support.system_support(system, maps, grid)
+    capacity, states = mineral_support.support_states(system, maps, grid, observable)
+    state = mineral_support.support_state(system, capacity, observable)
 
     assert (state[west] == 1).all() and (state[middle] == 2).all() and (state[east] == 3).all()
     assert (capacity[middle] == 1).all() and (capacity[east] == 3).all()
@@ -472,8 +472,8 @@ def test_one_observed_three_dependent_and_three_distinct_responses_are_three_sup
     # Nothing is anomalous: the method of record counts all three strips as observed ground
     # without the system; counted over testable cells only the east strip is.
     assert (raster != 255).all()
-    assert ms.covered_cells(system, raster, capacity, "testable").sum() == east.sum()
-    assert ms.covered_cells(system, raster, capacity, "any_group").sum() == state.size
+    assert mineral_support.covered_cells(system, raster, capacity, "testable").sum() == east.sum()
+    assert mineral_support.covered_cells(system, raster, capacity, "any_group").sum() == state.size
 
 
 def test_a_system_no_cell_can_show_is_untested_and_leaves_the_adjusted_family(tmp_path):

@@ -274,7 +274,7 @@ def permutation_null(
     taken as they come: the mapping calls this module, which therefore does not import it.
 
     ``coverage`` gives the cells each system's coverage is counted over, as the mapping counts
-    them (``mineral_systems.covered_cells``); without it, every cell where any of the system's
+    them (``mineral_support.covered_cells``); without it, every cell where any of the system's
     groups is observed, the method of record. The surrogates keep every reading's footprint, so
     the cells are the same on every surrogate set, and a coverage and its null share one
     denominator."""

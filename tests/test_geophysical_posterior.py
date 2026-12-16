@@ -670,7 +670,8 @@ def test_the_run_records_and_notes_how_the_posterior_was_read():
 
 
 def test_the_geophysics_stage_reads_the_specification_s_choice_and_notes_it(tmp_path):
-    from mining_pipeline.engine.workflows.drill_targeting import Context, geophysical_members
+    from mining_pipeline.engine.workflows.drill_context import Context
+    from mining_pipeline.engine.workflows.drill_geophysics import geophysical_members
 
     _write_line(tmp_path, "L1", 5.0, np.arange(1.0, 11.0), ratio=np.full(10, 0.5))
     geophysics = {

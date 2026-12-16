@@ -169,7 +169,7 @@ def censored(
     ones, which the scorer sums: the response near it is measured, what lies under it is not.
     Every other observation is returned as it is."""
 
-    from mining_pipeline.core.interpretation.evidence_inputs import unobserved
+    from mining_pipeline.core.interpretation.evidence_contract import unobserved
 
     if not observation.observed or kind not in MISSING_RESPONSE_LEVELS:
         return observation

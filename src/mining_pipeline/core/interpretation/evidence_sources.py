@@ -820,7 +820,7 @@ def fixed_sources(
     """IP, magnetics, surface screening and satellite mineral systems: the sources no hold-out
     fold changes. ``halo`` is the specification's ``targets.halo_ground``, by which the magnetic
     halo and the IP's adjacent reading take their high and low ground (the method of record
-    where none is given); ``geophysics`` (the members, ``drill_targeting.geophysical_members``)
+    where none is given); ``geophysics`` (the members, ``drill_geophysics.geophysical_members``)
     carries its ``negative_support``, by which the geophysical readings count quiet ground
     against the target (``value``, the method of record, where it carries none).
 

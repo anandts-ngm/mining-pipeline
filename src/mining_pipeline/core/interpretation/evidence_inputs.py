@@ -23,7 +23,7 @@ from mining_pipeline.core.interpretation.detection_capability import (
     NEGATIVE_SUPPORT,
     NegativeSupport,
 )
-from mining_pipeline.core.interpretation.evidence_contract import Observation
+from mining_pipeline.core.interpretation.evidence_contract import unobserved
 from mining_pipeline.core.processing_standard import operation_standard
 
 __all__ = [
@@ -76,10 +76,6 @@ class Target:
     cell_m: float = 0.0
     selected: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     depths: np.ndarray | None = None
-
-
-def unobserved(reason: str, **measure) -> Observation:
-    return Observation(None, reason, measure)
 
 
 #: The methods whose cells are a 2.5-D section's: each stands for an area in its line's plane,
@@ -238,7 +234,7 @@ class SystemRaster:
     the system and the share of the run's covered cells that reach it. ``coverage`` names what a
     covered cell is: ``observed`` (any of the system's groups is), the method of record, or
     ``testable`` (at least its minimum of groups could count once), where the run was made under
-    the alternative of audit SAT-02 (``mineral_systems.covered_cells``)."""
+    the alternative of audit SAT-02 (``mineral_support.covered_cells``)."""
 
     system: str
     counts: np.ndarray

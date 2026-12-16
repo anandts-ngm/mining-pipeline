@@ -835,7 +835,8 @@ def test_a_section_run_without_an_ensemble_is_refused(tmp_path):
 def test_an_area_no_ip_line_crosses_declares_no_ip_and_has_no_ip_source():
     from mining_pipeline.core.interpretation.evidence_sources import fixed_sources
     from mining_pipeline.core.interpretation.volume_stack import VoxelGrid
-    from mining_pipeline.engine.workflows.drill_targeting import Context, geophysical_members
+    from mining_pipeline.engine.workflows.drill_context import Context
+    from mining_pipeline.engine.workflows.drill_geophysics import geophysical_members
 
     grid = VoxelGrid(origin=(0.0, 0.0, 0.0), cell=25.0, shape=(4, 4, 4))
     magnetics = {"models": [], "maximum_depth_m": 400.0, "doi_threshold": 0.2}

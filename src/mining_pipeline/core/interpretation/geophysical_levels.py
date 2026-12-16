@@ -20,6 +20,7 @@ from mining_pipeline.core.interpretation.evidence_contract import (
     SPLIT_BY_RESISTIVITY,
     Observation,
     Support,
+    unobserved,
 )
 from mining_pipeline.core.interpretation.evidence_inputs import (
     REPRESENTATION,
@@ -28,7 +29,6 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     Target,
     cell_xyz,
     inside_footprint,
-    unobserved,
 )
 from mining_pipeline.core.interpretation.proximity import (
     halo,

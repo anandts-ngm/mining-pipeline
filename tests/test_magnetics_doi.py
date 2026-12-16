@@ -7,6 +7,7 @@ import pytest
 
 from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticCampaignError
 from mining_pipeline.core.magnetics.depth_of_investigation import doi_depth_summary
+from tests.helpers.magnetics import placeable_original_support
 
 
 def test_doi_depth_summary_finds_where_constraint_is_lost():
@@ -194,7 +195,9 @@ def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkey
         base_fits, "estimate_scalar_doi", lambda *a, **k: ({}, {"status": "DISABLED"})
     )
     monkeypatch.setattr(driver, "write_residuals", lambda *a, **k: tmp_path / "residuals.parquet")
-    monkeypatch.setattr(driver, "original_support", lambda *a, **k: tmp_path / "members.parquet")
+    monkeypatch.setattr(
+        driver, "original_support", placeable_original_support(tmp_path / "members.parquet")
+    )
     monkeypatch.setattr(base_fits, "_scalar_inversion", scalar)
     monkeypatch.setattr(base_fits, "_vector_inversion", vector)
     with pytest.raises(VectorReached):

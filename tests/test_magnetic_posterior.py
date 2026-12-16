@@ -19,7 +19,7 @@ from mining_pipeline.core.magnetics.posterior import (
     amplitude_sd,
 )
 from mining_pipeline.core.magnetics.solvers import _scalar_inversion, _vector_inversion
-from tests.helpers.magnetics import synthetic_block
+from tests.helpers.magnetics import placeable_original_support, synthetic_block
 
 EPSG = 32649
 
@@ -199,7 +199,9 @@ def scope_run(tmp_path, monkeypatch):
     monkeypatch.setattr(driver.cache, "prepared_digest", lambda *a: "digest")
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *a, **k: None)
     monkeypatch.setattr(driver, "write_residuals", lambda *a, **k: tmp_path / "residuals.parquet")
-    monkeypatch.setattr(driver, "original_support", lambda *a, **k: tmp_path / "members.parquet")
+    monkeypatch.setattr(
+        driver, "original_support", placeable_original_support(tmp_path / "members.parquet")
+    )
 
     def run(mode, scopes="all"):
         folder = tmp_path / f"{mode}-{scopes}"

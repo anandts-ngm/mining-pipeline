@@ -35,6 +35,7 @@ from mining_pipeline.engine.workflows.drill_context import declared_sites
 from mining_pipeline.engine.workflows.drill_declared import check_declared, declared_holes
 from mining_pipeline.engine.workflows.drill_deposit_link import deposit_type_link
 from mining_pipeline.engine.workflows.drill_falsification import rejuvenate, target_model_test
+from mining_pipeline.engine.workflows.drill_geophysics import geophysical_members
 from mining_pipeline.engine.workflows.drill_holdout import (
     blind_tests,
     check_variants,
@@ -47,7 +48,6 @@ from mining_pipeline.engine.workflows.drill_targeting import (
     build_grid,
     design_programme,
     geology_ensemble,
-    geophysical_members,
     prepare_holes,
     satellite_evidence,
     shared_evidence,

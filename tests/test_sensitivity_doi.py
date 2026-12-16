@@ -16,6 +16,7 @@ from mining_pipeline.core.sensitivity_doi import (
     sensitivity_doi_index,
 )
 from tests.helpers.ip import ELIGIBLE_SUPPORT
+from tests.helpers.magnetics import placeable_original_support
 
 
 def _index(values, *, mode, cutoff, threshold=0.2, volumes=None, population=None):
@@ -510,7 +511,9 @@ def test_a_magnetic_run_gives_both_models_their_own_doi(tmp_path, monkeypatch):
     monkeypatch.setattr(driver.cache, "prepared_digest", lambda *a: "digest")
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *a, **k: None)
     monkeypatch.setattr(driver, "write_residuals", lambda *a, **k: tmp_path / "residuals.parquet")
-    monkeypatch.setattr(driver, "original_support", lambda *a, **k: tmp_path / "members.parquet")
+    monkeypatch.setattr(
+        driver, "original_support", placeable_original_support(tmp_path / "members.parquet")
+    )
     settings = CampaignSettings(
         target_epsg=32649,
         doi_method="sensitivity",

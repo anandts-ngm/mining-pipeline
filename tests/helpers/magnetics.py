@@ -156,3 +156,15 @@ GSM_MALFORMED_ROWS = (
     " 0561699.80  4948536.64  001702  58403.27 99  000000.00`10`R\x02R\x02~C? 0561708.09  "
     "4947776.23  001706  58391.33 99  000000.0",
 )
+
+
+def placeable_original_support(members):
+    """A stand-in for ``observation_tables.original_support`` over readings that all stand above
+    the model's ground: it records them so in the scope's receiver heights, as the real one
+    records every reading's placement, and gives ``members`` as the members table it wrote."""
+
+    def support(frame, prepared, *args, **kwargs):
+        prepared["receiver_heights"]["original_readings"] = {"status": "ALL_PLACEABLE"}
+        return members
+
+    return support

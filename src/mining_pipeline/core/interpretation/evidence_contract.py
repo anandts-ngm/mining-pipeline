@@ -234,6 +234,12 @@ class Observation:
         )
 
 
+def unobserved(reason: str, **measure) -> Observation:
+    """No level of the evidence, with why, and what was measured on the way to saying so."""
+
+    return Observation(None, reason, measure)
+
+
 #: The IP levels that split chargeable ground by the resistivity of the same model.
 SPLIT_BY_RESISTIVITY = ("chargeable_conductive", "chargeable_resistive")
 #: The kinds of evidence a drilled hole does not show, and why: the deposit check reads none of

@@ -41,6 +41,7 @@ from mining_pipeline.core.interpretation.evidence_contract import (
     SATELLITE_SET_ASIDE,
     Observation,
     Support,
+    unobserved,
 )
 from mining_pipeline.core.interpretation.evidence_inputs import (
     BODY,
@@ -52,7 +53,6 @@ from mining_pipeline.core.interpretation.evidence_inputs import (
     SystemRaster,
     Target,
     inside_footprint,
-    unobserved,
 )
 from mining_pipeline.core.interpretation.geophysical_levels import (
     ip_level,
