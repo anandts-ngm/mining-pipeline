@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 from shapely.geometry import LineString
 
+from mining_pipeline.core.datasets.run_folders import run_identity
 from mining_pipeline.core.spatial.model_cells import cell_boxes, cells_around
 
 # Susceptibility classes in SI: non-magnetic, weakly, moderately and strongly magnetic.
@@ -542,7 +543,6 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
         span = (float(stations.station_m.min()), float(stations.station_m.max()))
     else:
         span = (float(line.s.min()), float(line.s.max()))
-    parts = path.parts
     bounds = base_bounds(meta)
     aside = set_aside(model.cells, span, bounds)
     model.paint(IPModel.SET_ASIDE[0], aside.by_rule[OUTSIDE_SPAN])
@@ -557,7 +557,7 @@ def read_ip_line(path: Path, ground, lateral_m: float, doi_level: float, read_st
         chargeable=chargeable,
         weak=weak,
         stations=stations,
-        run=parts[parts.index("runs") + 1] if "runs" in parts else path.parent.name,
+        run=run_identity(path.parent),
         electrode_from=float(span[0]),
         electrode_to=float(span[1]),
         bounds=bounds,

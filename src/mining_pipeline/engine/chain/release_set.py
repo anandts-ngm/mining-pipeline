@@ -18,6 +18,11 @@ left out, since a run reading an earlier run of its own series (a drill calculat
 earlier one's geology, or trenching it again) replaces it. Every product's remaining runs of a
 series in ``RELEASE_OPERATIONS`` must be one run across the set.
 
+Each planned hole and trench is listed by its field identifier, ``<drill run id>/<name>``
+(``core/drilling/field_ids``), unique while no two drill calculations the set stands on share an
+id. A run id is unique only within its runs root, so a set standing on drill runs of one id in two
+work roots is refused too (``shared_ids``).
+
 A run that cannot be traced (no readable manifest, or a sealed run input whose folder is gone) is
 refused rather than passed, since what it binds is then unknown. An entry kept on purpose beside
 the current set, as a delivered view of an earlier round kept to compare, says so in its entry
@@ -56,6 +61,9 @@ RELEASE_OPERATIONS = frozenset(
         "interpretation.area-ranking",
     }
 )
+#: The operations whose runs prefix the field identifiers of the holes and trenches they design
+#: (``core/drilling/field_ids``): a current set may stand on no two of their runs of one id.
+FIELD_ID_OPERATIONS = frozenset({"drilling.calculate"})
 #: How the refusal tells the owner to keep an entry beside the current set on purpose.
 HISTORICAL = '"historical": "<why it is kept>"'
 
@@ -228,12 +236,14 @@ def _heads(
     return heads
 
 
-def mixtures(own: Sequence[Product], others: Sequence[Product] = ()) -> list[Mixture]:
+def mixtures(
+    own: Sequence[Product], others: Sequence[Product] = (), *, reads: _Reads | None = None
+) -> list[Mixture]:
     """Every design series the products of ``own`` and ``others`` stand on in more than one run,
     where a product of ``own`` is among those standing on it."""
 
     operations = RELEASE_OPERATIONS
-    reads = _Reads()
+    reads = reads or _Reads()
     standing: dict[Producer, dict[RunFolder, list[tuple[Product, bool, tuple[RunFolder, ...]]]]]
     standing = {}
     seen: set[RunFolder] = set()
@@ -267,11 +277,56 @@ def mixtures(own: Sequence[Product], others: Sequence[Product] = ()) -> list[Mix
     return sorted(found, key=lambda item: (item.producer.workflow, item.producer.spec))
 
 
+def shared_ids(
+    own: Sequence[Product], others: Sequence[Product] = (), *, reads: _Reads | None = None
+) -> dict[str, list[RunFolder]]:
+    """Each run id naming two or more runs of :data:`FIELD_ID_OPERATIONS`, in different work
+    roots, that the products of ``own`` and ``others`` stand on, where a product of ``own`` stands
+    on one of them, with those runs.
+
+    A field identifier is ``<drill run id>/<name>`` and a run id is unique only within its runs
+    root, so two work roots can each hold a drill run of one id, and one identifier would then
+    name different ground in one set (audit REL-07). Their products are of different series, so
+    :func:`mixtures` does not find them."""
+
+    reads = reads or _Reads()
+    by_id: dict[str, dict[str, RunFolder]] = {}
+    held: set[str] = set()
+    for product, mine in [*((item, True) for item in own), *((item, False) for item in others)]:
+        for run in reads.routes(product.run):
+            producer = reads.producer(run)
+            if producer is None or producer.workflow not in FIELD_ID_OPERATIONS:
+                continue
+            key = os.path.normcase(run.run_id)
+            by_id.setdefault(key, {})[os.path.normcase(os.path.abspath(run.runs_root))] = run
+            if mine:
+                held.add(key)
+    return {
+        next(iter(runs.values())).run_id: sorted(runs.values())
+        for key, runs in sorted(by_id.items())
+        if len(runs) > 1 and key in held
+    }
+
+
 def check_release(own: Sequence[Product], others: Sequence[Product] = (), *, refusal: str) -> None:
     """Refuse a current set in which a product of ``own`` stands on another run of a design step
-    than another product of the set does; ``refusal`` says what is then not done."""
+    than another product of the set does, or on a drill run whose id a drill run of another work
+    root in the set shares (:func:`shared_ids`); ``refusal`` says what is then not done."""
 
-    found = mixtures(own, others)
+    reads = _Reads()
+    shared = shared_ids(own, others, reads=reads)
+    if shared:
+        raise ReleaseError(
+            "the current set would stand on drill runs of one id in different work roots, so one "
+            f"field identifier would name two designs, {refusal}: "
+            + "; ".join(
+                f"{run_id} in " + " and ".join(str(run.runs_root) for run in runs)
+                for run_id, runs in shared.items()
+            )
+            + ". Make one of the designs again under a new run id, or mark an entry kept only to "
+            f"compare with {HISTORICAL} in its register"
+        )
+    found = mixtures(own, others, reads=reads)
     if found:
         raise ReleaseError(
             "the current set would combine products made from different runs of one design step, "

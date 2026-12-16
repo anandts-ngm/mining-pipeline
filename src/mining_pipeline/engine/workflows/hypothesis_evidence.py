@@ -41,7 +41,7 @@ def execute(spec_path: Path, hypotheses_run: Path, output: Path) -> dict[str, An
     """Draw the packages of the deposit-hypotheses run in ``hypotheses_run`` (its scientific
     folder) into ``output/package``."""
 
-    from mining_pipeline.core.datasets.package_lineage import run_root
+    from mining_pipeline.core.datasets.run_folders import run_identity
     from mining_pipeline.core.spatial.vector_io import read_layer_in
     from mining_pipeline.engine.workflows.package_layers import bound_inputs, package_lineage
     from mining_pipeline.products.deposit_hypotheses import read_results
@@ -56,9 +56,7 @@ def execute(spec_path: Path, hypotheses_run: Path, output: Path) -> dict[str, An
     compiled = licence_as_scored(run, beside(spec.hypotheses, base))
     targets = chosen(run, spec)
     named = {
-        key: [
-            ((run_root(folder) or folder).name, folder) for folder in bound_inputs(run.folder, key)
-        ]
+        key: [(run_identity(folder), folder) for folder in bound_inputs(run.folder, key)]
         for key in ("magnetic_runs", "ip_volume_runs")
     }
     inventory = None

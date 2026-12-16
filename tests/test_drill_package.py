@@ -1476,7 +1476,12 @@ def test_a_run_made_on_another_machine_is_drawn_from_the_same_files_where_they_l
         "size_bytes": terrain.stat().st_size,
     }
     (run.parents[2] / "run_manifest.json").write_text(
-        json.dumps({"input_snapshots": [{"phase_id": "11", "entries": [entry]}]}),
+        json.dumps(
+            {
+                "run_id": run.parents[2].name,
+                "input_snapshots": [{"phase_id": "11", "entries": [entry]}],
+            }
+        ),
         encoding="utf-8",
     )
     settings = PackageSettings(area="Test", declination_date="2026-10-28")

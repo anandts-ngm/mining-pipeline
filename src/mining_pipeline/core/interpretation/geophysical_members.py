@@ -57,6 +57,7 @@ from typing import Any
 
 import numpy as np
 
+from mining_pipeline.core.datasets.run_folders import run_identity
 from mining_pipeline.core.interpretation.body_detection import BodyBound
 from mining_pipeline.core.interpretation.posterior_weight import estimate_check, read_posterior
 from mining_pipeline.core.interpretation.section_cells import (
@@ -638,5 +639,4 @@ def _section_least(
 
 
 def _volume_id(path: Path) -> str:
-    parts = path.parts
-    return parts[parts.index("runs") + 1] if "runs" in parts[:-1] else str(path)
+    return run_identity(path, otherwise=str(path))

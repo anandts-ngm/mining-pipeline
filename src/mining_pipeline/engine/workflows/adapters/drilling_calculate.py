@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 
 def _run(operation: OperationPhase, ctx: RunContext, output: Path):
+    from mining_pipeline.core.drilling.field_ids import write_field_ids
     from mining_pipeline.engine.workflows import drill_calculation
 
     params = invocation_parameters(operation)
@@ -33,7 +34,8 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
     if previous is not None and set(params.get("stages") or ()) == {"trenches"}:
         # A run of the trenches stage alone trenches the earlier run again from the layer it
         # stored: every stage folder of it but its sensitivity variants is taken as it was, an
-        # input, and only the trench designs are made here.
+        # input, and only the trench designs are made here (its tables then name every design
+        # by this run, write_field_ids).
         for stage in sorted(previous.glob("0[0-7]_*")):
             if stage.is_dir():
                 clone_input(operation, stage, output / stage.name)
@@ -49,7 +51,10 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
             )
         clone_input(operation, previous / "02_geology", output / "02_geology")
         params.update(reuse=("geology",), reused_from=record)
-    return drill_calculation.execute(native_path(operation), output, **params)
+    result = drill_calculation.execute(native_path(operation), output, **params)
+    # The run's own tables name each design by the run it is made under (audit REL-07).
+    write_field_ids(output / "06_designs", ctx.run_id)
+    return result
 
 
 def _sources(operation: OperationPhase, spec: dict[str, Any], base: Path):

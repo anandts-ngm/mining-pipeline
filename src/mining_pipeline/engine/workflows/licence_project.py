@@ -26,7 +26,7 @@ def execute(
     ``package/`` folder) into ``output/project``; at least one is needed. ``satellite_run``, a
     ``remote-sensing.process`` run, adds its natural colour as the faded background in Base."""
 
-    from mining_pipeline.core.datasets.package_lineage import run_root
+    from mining_pipeline.core.datasets.run_folders import run_identity
     from mining_pipeline.engine.workflows.package_layers import (
         background,
         package_lineage,
@@ -47,7 +47,7 @@ def execute(
     spec = LicenceProjectSpec.model_validate(json.loads(spec_path.read_text(encoding="utf-8")))
     folders = [Path(run).resolve() for run in package_runs]
     packages = [read_package(folder) for folder in folders]
-    run_ids = [(run_root(folder) or folder).name for folder in folders]
+    run_ids = [run_identity(folder) for folder in folders]
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
     layers = presentation_layers(spec, base)
     runs = [*folders, *([Path(satellite_run).resolve()] if satellite_run is not None else [])]

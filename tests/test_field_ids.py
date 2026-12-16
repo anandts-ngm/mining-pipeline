@@ -11,7 +11,9 @@ title.
 
 from __future__ import annotations
 
+import json
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -250,3 +252,237 @@ def test_the_field_id_label_has_its_mongolian_entry():
 
     words = (Path(products.__file__).parent / "viewer" / "scene_i18n.ts").read_text("utf-8")
     assert "'Field id': '" in words
+
+
+def _manifest(run: Path, run_id: str) -> None:
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "run_manifest.json").write_text(json.dumps({"run_id": run_id}), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        ("work", "runs"),
+        # A work root nested in a folder that is itself named like a run, and a run store of
+        # that name above it (the audit's counterexample returned "branch").
+        ("runs", "branch", "work", "runs"),
+        # A runs root spelt with capitals (the audit's counterexample returned "scientific").
+        ("work", "Runs"),
+        ("RUNS", "x", "work", "runs"),
+    ],
+)
+def test_a_folder_s_drill_run_is_the_run_holding_it_whatever_the_folders_above(tmp_path, above):
+    from mining_pipeline.core.datasets.run_folders import recorded_run_id, run_identity
+
+    run = tmp_path.joinpath(*above, "a-r1")
+    scientific = run / "phases" / "11" / "scientific"
+    (scientific / "06_designs").mkdir(parents=True)
+    # Outside the run store (a test's or scratch calculation) the run layout names it.
+    assert recorded_run_id(scientific) is None
+    assert run_identity(scientific) == "a-r1"
+    # A sealed run is named by its own manifest, the nearest one above the folder, even where
+    # a folder further up holds a manifest of its own.
+    _manifest(run, "a-r1")
+    _manifest(tmp_path / above[0] / "branch", "branch")
+    for folder in (run, scientific, scientific / "06_designs"):
+        assert recorded_run_id(folder) == run_identity(folder) == "a-r1"
+
+
+def test_a_run_folder_copied_or_renamed_under_another_id_has_no_identity(tmp_path):
+    from mining_pipeline.core.datasets.run_folders import run_identity
+
+    run = tmp_path / "work" / "runs" / "a-r2"
+    scientific = run / "phases" / "11" / "scientific"
+    scientific.mkdir(parents=True)
+    _manifest(run, "a-r1")
+    with pytest.raises(ValueError, match="a-r1"):
+        run_identity(scientific)
+    (run / "run_manifest.json").write_text("{", encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot be read"):
+        run_identity(scientific)
+
+
+@pytest.mark.skipif(
+    os.name != "nt", reason="only a case-insensitive file system spells one folder two ways"
+)
+def test_a_run_folder_spelt_in_other_capitals_is_named_as_its_manifest_names_it(tmp_path):
+    from mining_pipeline.core.datasets.run_folders import run_identity
+
+    run = tmp_path / "work" / "runs" / "bkh-drill-bt1-r1"
+    (run / "phases" / "11" / "scientific").mkdir(parents=True)
+    _manifest(run, "bkh-drill-bt1-r1")
+    spelt = tmp_path / "WORK" / "Runs" / "BKH-Drill-BT1-r1" / "phases" / "11" / "scientific"
+    assert run_identity(spelt) == "bkh-drill-bt1-r1"
+
+
+def test_every_reader_names_a_drill_run_by_the_one_identity(tmp_path):
+    """The package, the scene's proposals, the hole-value run's reader and the comparison of two
+    runs all name the drill run of a nested, capitalised run store by its own recorded id."""
+
+    from mining_pipeline.core.datasets.run_folders import run_folder
+
+    run = tmp_path / "runs" / "branch" / "work" / "Runs" / "a-r1"
+    scientific = run / "phases" / "11" / "scientific"
+    scientific.mkdir(parents=True)
+    (scientific / "Operation_Native_Spec.json").write_text("{}", encoding="utf-8")
+    _manifest(run, "a-r1")
+    assert run_folder(scientific, "drilling.calculate", "Operation_Native_Spec.json")[1] == "a-r1"
+    for module in (
+        "core/drilling/package_scene.py",
+        "core/drilling/package_models.py",
+        "core/interpretation/geophysical_members.py",
+        "core/ip/package.py",
+        "engine/workflows/deposit_hypotheses.py",
+        "products/drill_package_compare.py",
+    ):
+        import mining_pipeline
+
+        source = (Path(mining_pipeline.__file__).parent / module).read_text(encoding="utf-8")
+        # No reader takes a run's id from the first folder named runs in its path.
+        assert 'index("runs")' not in source, module
+
+
+def _stamped(table: pd.DataFrame, name: str) -> list[str]:
+    columns = list(table.columns)
+    assert columns[columns.index(name) + 1] == FIELD_ID, columns
+    return table[FIELD_ID].fillna("").tolist()
+
+
+def test_a_drill_calculation_s_own_tables_carry_each_design_s_field_id(tmp_path):
+    """The originating tables (audit REL-07: no hole of Drill_Programme.csv and no trench of
+    Trench_Designs.csv carried one) name each design as every package of the run does."""
+
+    import geopandas as gpd
+    from shapely.geometry import LineString, Point
+
+    from mining_pipeline.core.drilling.field_ids import write_field_ids
+
+    designs = tmp_path / "06_designs"
+    designs.mkdir()
+    pd.DataFrame(
+        {"design_id": ["D-1", "D-7"], "drill_hole_id": ["AR-01", "AR-02"], "depth": [1, 2]}
+    ).to_csv(designs / "Drill_Programme.csv", index=False)
+    pd.DataFrame({"design_id": ["D-1", "D-7", "D-3"], "rank": [1, 2, 3]}).to_csv(
+        designs / "Design_Options.csv", index=False
+    )
+    pd.DataFrame({"drill_hole_id": ["AR-01", "AR-01"], "from_m": [0, 10]}).to_csv(
+        designs / "Predicted_Logs.csv", index=False
+    )
+    pd.DataFrame({"body": ["B1", "B2"], "hole": ["AR-02", None]}).to_csv(
+        designs / "Deposit_Body_Holes.csv", index=False
+    )
+    pd.DataFrame({"step": [1, 2], "hole": ["D-3", "stop"]}).to_csv(
+        designs / "Adaptive_Programme.csv", index=False
+    )
+    trenches = pd.DataFrame(
+        {"design_id": ["T-1", "T-2"], "trench_id": ["TR-01", None], "programme": [True, False]}
+    )
+    trenches.to_csv(designs / "Trench_Designs.csv", index=False)
+    lines = [LineString([(0, 0), (10, 0)]), LineString([(0, 5), (10, 5)])]
+    gpd.GeoDataFrame(trenches, geometry=lines, crs="EPSG:32647").to_file(  # ty: ignore[no-matching-overload]
+        designs / "Trench_Designs.gpkg", layer="trench_designs", driver="GPKG"
+    )
+    gpd.GeoDataFrame(  # ty: ignore[no-matching-overload]
+        {"design_id": ["T-2"], "trench_id": [None], "chainage_m": [5.0]},
+        geometry=[Point(5, 5)],
+        crs="EPSG:32647",
+    ).to_file(designs / "Trench_Designs.gpkg", layer="trench_pits", driver="GPKG")
+
+    written = write_field_ids(designs, "drill-r1")
+
+    def read(name: str) -> pd.DataFrame:
+        return pd.read_csv(designs / name)
+
+    assert _stamped(read("Drill_Programme.csv"), "drill_hole_id") == [
+        "drill-r1/AR-01",
+        "drill-r1/AR-02",
+    ]
+    # An option is named by its design id, a programme hole by its drill-hole id.
+    assert _stamped(read("Design_Options.csv"), "design_id") == [
+        "drill-r1/AR-01",
+        "drill-r1/AR-02",
+        "drill-r1/D-3",
+    ]
+    assert _stamped(read("Predicted_Logs.csv"), "drill_hole_id") == ["drill-r1/AR-01"] * 2
+    assert _stamped(read("Deposit_Body_Holes.csv"), "hole") == ["drill-r1/AR-02", ""]
+    # A plan's step that drills nothing names no hole.
+    assert _stamped(read("Adaptive_Programme.csv"), "hole") == ["drill-r1/D-3", ""]
+    assert _stamped(read("Trench_Designs.csv"), "trench_id") == ["drill-r1/TR-01", "drill-r1/T-2"]
+    for layer, expected in (("trench_designs", ["drill-r1/TR-01", "drill-r1/T-2"]),
+                            ("trench_pits", ["drill-r1/T-2"])):  # fmt: skip
+        assert _stamped(
+            gpd.read_file(designs / "Trench_Designs.gpkg", layer=layer), "trench_id"
+        ) == (expected)
+    assert {path.name for path in written} == {
+        "Drill_Programme.csv",
+        "Design_Options.csv",
+        "Predicted_Logs.csv",
+        "Deposit_Body_Holes.csv",
+        "Adaptive_Programme.csv",
+        "Trench_Designs.csv",
+        "Trench_Designs.gpkg",
+    }
+    # Stamping again (a run trenching an earlier run's designs again) names them by this run.
+    write_field_ids(designs, "drill-r2")
+    assert _stamped(read("Drill_Programme.csv"), "drill_hole_id")[0] == "drill-r2/AR-01"
+
+
+def test_the_calculation_s_tables_and_its_packages_give_each_design_one_field_id(
+    tmp_path, monkeypatch
+):
+    """The field ids the run's own tables carry are those its drill package and trench package
+    list, a renumbered hole keeping the run's own name."""
+
+    from mining_pipeline.core.drilling.field_ids import write_field_ids
+    from mining_pipeline.engine.workflows.drill_package import execute as drill_package
+    from mining_pipeline.engine.workflows.trench_package import execute as trench_package
+    from tests.test_drill_package import _synthetic_run, _with_trenches
+    from tests.test_trench_package import AREA, DATE, _searched
+
+    spec, run = _synthetic_run(tmp_path)
+    _with_trenches(run)
+    _searched(run)
+    _manifest(run.parents[2], RUN)
+    write_field_ids(run / "06_designs", RUN)
+    programme = pd.read_csv(run / "06_designs" / "Drill_Programme.csv")
+    trenches = pd.read_csv(run / "06_designs" / "Trench_Designs.csv")
+    drill_package(
+        spec, run, tmp_path / "holes", area="Test Area", declination_date=DATE, dpi=30,
+        renumber_by="hit",
+    )  # fmt: skip
+    design = pd.read_csv(tmp_path / "holes" / "package" / "tables" / "Test_Area_Design_Table.csv")
+    held = design[design[FIELD_ID].isin(programme[FIELD_ID])]
+    assert len(held) == len(programme)
+    trench_package(spec, run, tmp_path / "trenches", dpi=30, area=AREA, declination_date=DATE)
+    listed = pd.read_csv(
+        tmp_path / "trenches" / "package" / "tables" / "Test_Area_Trench_Table.csv"
+    )
+    assert set(listed[FIELD_ID]) <= set(trenches[FIELD_ID])
+
+
+def test_the_drill_calculation_operation_names_its_designs_by_its_own_run(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from mining_pipeline.engine.workflows import drill_calculation
+    from mining_pipeline.engine.workflows.adapters import drilling_calculate
+
+    output = tmp_path / "staging" / "11" / "scientific"
+
+    def calculate(spec, out, **_):
+        (out / "06_designs").mkdir(parents=True)
+        pd.DataFrame({"design_id": ["D-1"], "drill_hole_id": ["AR-01"]}).to_csv(
+            out / "06_designs" / "Drill_Programme.csv", index=False
+        )
+        return {}
+
+    monkeypatch.setattr(drill_calculation, "execute", calculate)
+    operation = SimpleNamespace(
+        source_spec=tmp_path / "spec.json",
+        invocation=SimpleNamespace(parameters={}),
+        path=lambda key, optional=False: None,
+        sealed_run_inputs={},
+        operation=SimpleNamespace(id="drilling.calculate"),
+    )
+    drilling_calculate._run(operation, SimpleNamespace(run_id="bkh-drill-r7"), output)  # ty: ignore[invalid-argument-type]
+    table = pd.read_csv(output / "06_designs" / "Drill_Programme.csv")
+    assert _stamped(table, "drill_hole_id") == ["bkh-drill-r7/AR-01"]

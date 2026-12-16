@@ -21,6 +21,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.datasets.run_folders import run_identity
+
 from .contracts import (
     IP3D_CLASS_SCOPE,
     IP3D_CONDUCTOR_SCOPE,
@@ -140,8 +142,7 @@ def read_run(run: Path, epsg: int) -> list[PackageLine]:
     records = {str(item["line_id"]): item for item in support.get("lines", [])}
     readings_path = run / f"{prefix}_IP_Observations_QC.csv"
     reciprocity = line_reciprocity(readings_path) if readings_path.is_file() else {}
-    parts = run.parts
-    run_id = parts[parts.index("runs") + 1] if "runs" in parts[:-1] else run.name
+    run_id = run_identity(run)
     lines = []
     for name in sorted(collection["files"]):
         if not name.endswith("_Metadata_v01.json"):
@@ -383,8 +384,7 @@ def read_volumes(run: Path) -> list[PackageVolume]:
     doi = (metadata.get("depth_of_investigation") or {}).get("threshold")
     if doi is None:
         raise ValueError(f"{run} records no DOI threshold for its 3-D model")
-    parts = run.parts
-    run_id = parts[parts.index("runs") + 1] if "runs" in parts[:-1] else run.name
+    run_id = run_identity(run)
     lines = tuple(str(line_id) for line_id in collection["line_ids"])
     views = chargeability_views(metadata)
     shared = by_scope.get(IP3D_SCOPE, {})

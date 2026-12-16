@@ -282,9 +282,11 @@ def with_rigs(drill: Path, rigs=RIGS, *, core_size: str = "HQ") -> Path:
         "sha256": sha256_bytes(content),
         "size_bytes": len(content),
     }
-    (drill.parents[2] / "run_manifest.json").write_text(
-        json.dumps({"input_snapshots": [{"phase_id": "11", "entries": [entry]}]}), encoding="utf-8"
-    )
+    manifest = {
+        "run_id": drill.parents[2].name,
+        "input_snapshots": [{"phase_id": "11", "entries": [entry]}],
+    }
+    (drill.parents[2] / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return drill
 
 

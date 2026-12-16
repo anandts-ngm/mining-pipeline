@@ -22,6 +22,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mining_pipeline.core.datasets.paths import beside
+from mining_pipeline.core.datasets.run_folders import run_identity
 from mining_pipeline.core.geology import geology_maps
 from mining_pipeline.core.interpretation.deposit_sources import RockUnits
 from mining_pipeline.core.interpretation.evidence_contract import dependence
@@ -262,16 +263,6 @@ def source_paths(spec: dict[str, Any], base: Path) -> list[Path]:
     return [path for path in dict.fromkeys(found) if path.exists()]
 
 
-def _run_id(folder: Path) -> str:
-    from mining_pipeline.core.datasets.package_lineage import run_root
-
-    root = run_root(Path(folder))
-    if root is not None:
-        return root.name
-    parts = Path(folder).parts
-    return parts[parts.index("runs") + 1] if "runs" in parts[:-1] else Path(folder).name
-
-
 def _withheld(label: str, support, notes: list[str]) -> bool:
     """Whether a model is left out of the evidence: one its own run judged diagnostic only (a fit
     short of its target, or no usable depth of investigation) is drawn for diagnosis, not for
@@ -316,7 +307,7 @@ def read_magnetics(
     cells, bodies, facts = [], [], []
     for run in runs:
         run = Path(run)
-        run_id = _run_id(run)
+        run_id = run_identity(run)
         scopes = block_models(run)
         if not scopes:
             notes.append(f"{run_id} holds no inverted magnetic scope; it gave no evidence")
@@ -441,7 +432,7 @@ def read_ip(
     cells, resistivity, bodies, facts = [], [], [], []
     for run in volume_runs:
         run = Path(run)
-        run_id = _run_id(run)
+        run_id = run_identity(run)
         scope = run / "inversion" / "IP_3D"
         metadata = json.loads((scope / "IP_3D_Inversion_Metadata_v01.json").read_text("utf-8"))
         models = inventory_volumes.ip_volume_models(

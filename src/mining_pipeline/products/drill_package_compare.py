@@ -12,7 +12,8 @@ import numpy as np
 import pandas as pd
 
 from mining_pipeline.core.datasets.renamed_keys import read_table
-from mining_pipeline.core.drilling.field_ids import drill_run_id, field_id
+from mining_pipeline.core.datasets.run_folders import run_identity
+from mining_pipeline.core.drilling.field_ids import field_id
 from mining_pipeline.core.drilling.package_models import num
 from mining_pipeline.core.drilling.package_scene import PackageScene
 from mining_pipeline.core.drilling.target_volumes import region_ranks
@@ -105,7 +106,7 @@ def compare_runs(S: PackageScene, other: Path) -> pd.DataFrame:
         # name may stand for another hole in the other run: each side's field id says which.
         theirs = str(before.get("drill_hole_id") or wanted)
         add("holes", d["name"], "field id", d["field_id"],
-            field_id(drill_run_id(other), theirs) if before else None)  # fmt: skip
+            field_id(run_identity(other), theirs) if before else None)  # fmt: skip
         for quantity in (
             "hit_fraction",
             "deviated_hit_fraction",
@@ -204,8 +205,7 @@ def comparison_pages(S: PackageScene, comparison: pd.DataFrame, other: Path) -> 
         }
         for r in changed.itertuples()
     ]
-    parts = other.parts
-    other_id = parts[parts.index("runs") + 1] if "runs" in parts else other.name
+    other_id = run_identity(other)
     columns = [
         ("Part", 0.12, "part"),
         ("Item", 0.14, "item"),

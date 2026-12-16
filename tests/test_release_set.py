@@ -47,18 +47,18 @@ class Design:
         literal_operation(monkeypatch, work, write_literal_output_with_bindings)
         monkeypatch.setattr(release_set, "RELEASE_OPERATIONS", frozenset({LITERAL_WORKFLOW}))
 
-    def run(self, step: str, run_id: str, *reads: RunFolder) -> RunFolder:
-        spec = self.work / "specs" / run_id / f"{step}.json"
+    def run(self, step: str, run_id: str, *reads: RunFolder, root: str = "design") -> RunFolder:
+        spec = self.work / "specs" / root / run_id / f"{step}.json"
         spec.parent.mkdir(parents=True)
         inputs = {
             key: (run.path / "phases" / "02").as_posix()
             for key, run in zip(READS, reads, strict=False)
         }
         spec.write_text(json.dumps({"inputs": inputs}), encoding="utf-8")
-        _manifest, root = run_under(
-            self.monkeypatch, self.config, self.work / "roots" / "design", spec, run_id
+        _manifest, runs_root = run_under(
+            self.monkeypatch, self.config, self.work / "roots" / root, spec, run_id
         )
-        return RunFolder(root, run_id)
+        return RunFolder(runs_root, run_id)
 
 
 @pytest.fixture
@@ -213,6 +213,28 @@ def test_a_ranking_across_licences_must_read_each_licences_current_hypotheses(bt
     own, others = registered_products(bkh)
     check_release(own, others, refusal="so nothing is recorded")
     assert [item.producer.spec for item in mixtures(others, own)] == ["zuun_drill.json"]
+
+
+def test_two_drill_runs_of_one_id_in_different_work_roots_are_refused_in_one_set(bt1, monkeypatch):
+    """A field identifier is ``<drill run id>/<name>``: unique only while no two drill runs the
+    set stands on share an id, which two work roots can (REL-07). Their products are of different
+    series, so no mixture is found, but the set is refused."""
+
+    design, runs = bt1
+    monkeypatch.setattr(release_set, "FIELD_ID_OPERATIONS", frozenset({LITERAL_WORKFLOW}))
+    elsewhere = design.run("drill", "drill-a-r1", root="parallel")
+    package = design.run("package", "package-x-r1", elsewhere, root="parallel")
+    current = _products(runs["a"]["package"], package)
+
+    assert mixtures(current) == []
+    with pytest.raises(ReleaseError) as refused:
+        check_release(current, refusal="so nothing is recorded")
+    message = str(refused.value)
+    assert "drill-a-r1" in message and "so nothing is recorded" in message
+    assert str(runs["a"]["drill"].runs_root) in message and str(elsewhere.runs_root) in message
+    # Either work root's design alone passes.
+    check_release(_products(*runs["a"].values()), refusal="x")
+    check_release(_products(package), refusal="x")
 
 
 def test_a_bound_run_that_is_gone_or_unreadable_cannot_be_traced(bt1):

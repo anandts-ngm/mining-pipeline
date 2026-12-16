@@ -28,6 +28,7 @@ from shapely.ops import unary_union
 
 from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.datasets.renamed_keys import read_table
+from mining_pipeline.core.datasets.run_folders import run_identity
 from mining_pipeline.core.datasets.run_specification import NATIVE_SPEC, run_specification
 from mining_pipeline.core.drilling.collar_sites import (
     beyond_limits,
@@ -43,7 +44,7 @@ from mining_pipeline.core.drilling.design_records import (
     run_elements,
     sulphides,
 )
-from mining_pipeline.core.drilling.field_ids import FIELD_ID, drill_run_id, field_id
+from mining_pipeline.core.drilling.field_ids import FIELD_ID, field_id
 from mining_pipeline.core.drilling.hole_expectations import along, mineral_lines, model_intervals
 from mining_pipeline.core.drilling.hole_tiers import TARGET, tier_of
 from mining_pipeline.core.drilling.package_ip import read_ip_models
@@ -415,7 +416,7 @@ def load_scene(
     if not S.epsg:
         raise ValueError("the specification declares no epsg")
     S.title = str(S.spec.get("project", settings.area))
-    S.run_id = drill_run_id(S.run)
+    S.run_id = run_identity(S.run)
     # A design numbers its holes and trenches within itself, so every drawing naming one
     # carries the run's id in its title (field_ids).
     S.of_run = f" (run {S.run_id})"
