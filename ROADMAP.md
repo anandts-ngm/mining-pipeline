@@ -47,7 +47,7 @@ These rebuilds carry the source-map geology colours and Nudengiin Khar's final g
 
 ### 4. One coordinated rebuild per licence
 
-*Next: the defaults and renames are merged (16 December 2026).* The owner's "yes to all" of 15 December 2026.
+*Held (16 December 2026) until the review handoff's identity and delivery fixes land (item 7), so the new products carry the run-qualified field IDs and the delivery checks.* The defaults and renames are merged (16 December 2026). The owner's "yes to all" of 15 December 2026.
 
 Every product the audit's corrections and the approved defaults reach, as new sealed runs: deposit hypotheses and maps, the drill calculations (BT-1 and the six of Nudengiin Khar), mineral systems, zonation, every package (each gains its "Terms used" page), the licence projects and the three views; Nergui Undur's database and deposit check, reading the UT-LN2 refit (`urtiin-gol-ip-ut-ln2-ipfix-20261216-r1`, done on the workstation 16 December: all nine ensemble members settle under the corrected trade-off search, so none is dropped); the Zuun geology evaluations on the workstation. No inversion is refitted. Then the views' Chrome check, the deliverables recorded and the site published. Economics is off for now (the owner's decision of 15 December 2026): the processing standard lays the drill calculations' economics off (30c8e1b7), the three graphs run no deposit value, hole value or area ranking and their packages, views and licence projects read none, and the delivered valuations and ranking are kept as historical. Turning it back on restores the graphs and deliverables from `C:\MINING_PIPELINE_WORK\config_backups_20261215\economics_off\` and the standard's default.
 
@@ -72,6 +72,16 @@ One source, in English and Mongolian, covers the terms the 3-D view and the pack
 - The faint colours on the deposit maps' page 04.
 - The naming of cut pieces.
 - Coincidence volumes.
+
+### 7. The review of 16 December 2026: the 66 remaining findings and 49 delivery checks
+
+*In progress (16 December 2026).* BACKLOG: Open items, External audit.
+
+The follow-up review of checkpoint 01 at `31c3a68f` (`C:\Users\anand.ts\Downloads\mining-pipeline-review-0db00dff`, read-only) found 119 findings addressed, 2 retired and 66 still needing work, and flagged 49 addressed ones for a delivery check. The owner handed them over on 16 December 2026; the receipt and work locations are in `C:\MINING_PIPELINE_WORK\design\audit_13cc647d_resolution\REVIEW_HANDOFF_20261216.md`. Six groups work in their own worktrees: retention (REP-08 first), identity and delivery checks (REL-07), caches, observations and validation, evidence support, and geophysics, remote sensing and statistics. Destructive pruning stays on hold until REP-08 and REP-09 pass with no removal reaching a protected run.
+
+### 8. The 3-D viewer: faster interaction and a truer reading
+
+*In progress (16 December 2026), a separate workstream.* The review's viewer plan: a measured baseline, building only the shown representation when switching to blocks, deferring initially hidden surfaces through the scene assets, one redraw per changed frame, then legibility and subtle, cancellable motion with a reduced-motion preference. Exact changes only until a before/after is approved; the report goes to `C:\MINING_PIPELINE_WORK\design\viewer_workstream_20261216`.
 
 ## Done
 
