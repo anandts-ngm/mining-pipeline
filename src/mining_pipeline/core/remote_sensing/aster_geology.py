@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import warnings
 from pathlib import Path
 from typing import Any
@@ -83,8 +84,22 @@ def response_state(classes, generalized):
 #: How a cell's median window treats a neighbour without a measured value (audit SAT-16):
 #: ``filled``, the method of record, gives it the scene's median and mirrors the raster's edge;
 #: ``masked`` takes the median of the measured neighbours only; ``complete`` maps a cell only
-#: where its whole window is measured inside the raster (:func:`window_median`).
-FILTER_WINDOWS = ("filled", "masked", "complete")
+#: where its whole window is measured inside the raster; ``supported`` takes the median of the
+#: measured neighbours where more than ``filter_measured_share`` of the window is measured, and
+#: leaves the cell unmapped otherwise (:func:`window_median`).
+FILTER_WINDOWS = ("filled", "masked", "complete", "supported")
+#: Judgement: under ``supported`` a window is read where more than half its cells are measured,
+#: so its median is the median of a majority of the window; no published source sets the share.
+FILTER_MEASURED_SHARE = 0.5
+
+
+def supported_minimum(size, share=FILTER_MEASURED_SHARE):
+    """The fewest measured cells a ``size`` x ``size`` window needs under ``supported``: more
+    than ``share`` of the window."""
+
+    return math.floor(share * size * size) + 1
+
+
 #: Which traces set the coincidence class "near a trace" (audit SAT-15): ``any``, the method of
 #: record, an edge traced in the same ASTER scene or a supplied trace; ``supplied``, a supplied
 #: trace only, since an edge traced from the readings the responses come from does not
@@ -92,12 +107,14 @@ FILTER_WINDOWS = ("filled", "masked", "complete")
 NEAR_TRACE_ORIGINS = ("any", "supplied")
 
 
-def window_median(values, size, rule="filled"):
+def window_median(values, size, rule="filled", share=FILTER_MEASURED_SHARE):
     """``values`` filtered by the median of each ``size`` x ``size`` window under ``rule``
-    (:data:`FILTER_WINDOWS`). Where a window is measured throughout inside the raster the three
+    (:data:`FILTER_WINDOWS`). Where a window is measured throughout inside the raster the rules
     agree exactly: the median of its nine values. Elsewhere ``filled`` lets the scene's median
     and the mirrored edge stand in for the missing cells, ``masked`` reads the measured cells
-    alone (a cell no window cell measures is NaN), and ``complete`` gives NaN."""
+    alone (a cell no window cell measures is NaN), ``complete`` gives NaN, and ``supported``
+    reads the measured cells alone where more than ``share`` of the window holds them
+    (:func:`supported_minimum`), else gives NaN."""
 
     if rule == "filled":
         return median_filter(np.where(np.isfinite(values), values, np.nanmedian(values)), size=size)
@@ -113,7 +130,20 @@ def window_median(values, size, rule="filled"):
         median = np.nanmedian(windows, axis=-1).astype(values.dtype)
     if rule == "complete":
         return np.where(np.isfinite(windows).all(axis=-1), median, np.nan).astype(values.dtype)
+    if rule == "supported":
+        enough = np.isfinite(windows).sum(axis=-1) >= supported_minimum(size, share)
+        return np.where(enough, median, np.nan).astype(values.dtype)
     return median
+
+
+def _required(rule, size, share):
+    """The measured cells of its ``size`` x ``size`` window, of every index filtered together
+    (:func:`filter_support`), a cell needs to be classified under ``rule``: the whole window
+    under ``complete``, more than ``share`` of it under ``supported``, none otherwise."""
+
+    if rule == "complete":
+        return size * size
+    return supported_minimum(size, share) if rule == "supported" else 0
 
 
 def _near(traces, distance, shape, transform):
@@ -149,10 +179,13 @@ def _settings(spec):
             f"filter_window is one of {FILTER_WINDOWS} and near_trace_origin one of "
             f"{NEAR_TRACE_ORIGINS}, not {rule!r} and {origin!r}"
         )
-    return percentile, lith_percentile, window, minimum_area, rule, origin
+    share = float(spec.get("filter_measured_share", FILTER_MEASURED_SHARE))
+    if not 0 <= share < 1:
+        raise ValueError("filter_measured_share must lie in [0, 1)")
+    return percentile, lith_percentile, window, minimum_area, rule, origin, share
 
 
-def _alternatives(rule, origin):
+def _alternatives(rule, origin, share=FILTER_MEASURED_SHARE):
     """The method choices that differ from the method of record, with what each does; empty
     under the method of record."""
 
@@ -160,11 +193,11 @@ def _alternatives(rule, origin):
     if rule != "filled":
         found["filter_window"] = (
             f"{rule}: the median windows read only measured cells"
-            + (
-                ", and a cell is mapped only where its whole window is measured"
-                if rule == "complete"
-                else ""
-            )
+            + {
+                "complete": ", and a cell is mapped only where its whole window is measured",
+                "supported": f", and a cell is mapped only where more than {share:g} of its "
+                "window is measured",
+            }.get(rule, "")
             + " (audit SAT-16); not the method of record, a comparison the owner has not approved"
         )
     if origin != "any":
@@ -547,7 +580,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     def read(name, target=None):
         return _read_canonical(name, declarations[name], paths[name], epsg, native_grids, target)
 
-    percentile, lith_percentile, window, minimum_area, rule, origin = _settings(spec)
+    percentile, lith_percentile, window, minimum_area, rule, origin, share = _settings(spec)
     q, thermal = read("TIR_Quartz_Index")
     swir_available = "SWIR_AlOH_Proxy" in paths
     _, optical = read("SWIR_AlOH_Proxy" if swir_available else "VNIR_Ferric_Proxy")
@@ -555,9 +588,9 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
     tir = [read(name)[0] for name in ("TIR_Quartz_Index", "TIR_Carbonate_Index", "TIR_Mafic_Index")]
     tir_observed = inside & np.isfinite(np.stack(tir)).all(axis=0)
     tir_support = filter_support(tir, window)
-    valid = tir_observed & (tir_support == window**2) if rule == "complete" else tir_observed
+    valid = tir_observed & (tir_support >= _required(rule, window, share))
     # Do not turn a screened pixel into an interpreted domain through neighbourhood filtering.
-    smoothed = [np.where(valid, window_median(a, window, rule), np.nan) for a in tir]
+    smoothed = [np.where(valid, window_median(a, window, rule, share), np.nan) for a in tir]
     classified = [relative_high(a, lith_percentile) for a in smoothed]
     lithology_responses = response_classes([pair[0] for pair in classified], valid)
     lithology = generalize_classes(
@@ -577,11 +610,11 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         [aoi], out_shape=optical_observed.shape, transform=optical["transform"], invert=True
     )
     optical_support = filter_support(optical_arrays, 3)
-    optical_valid = optical_observed & (optical_support == 9 if rule == "complete" else True)
+    optical_valid = optical_observed & (optical_support >= _required(rule, 3, share))
     thresholds, responses = {}, []
     for name, a in zip(names, optical_arrays, strict=True):
         hit, threshold = relative_high(
-            np.where(optical_valid, window_median(a, 3, rule), np.nan), percentile
+            np.where(optical_valid, window_median(a, 3, rule, share), np.nan), percentile
         )
         responses.append(hit)
         thresholds[name] = threshold
@@ -756,7 +789,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
         "filter_window": rule,
         **(
             {"method_alternatives": alternatives}
-            if (alternatives := _alternatives(rule, origin))
+            if (alternatives := _alternatives(rule, origin, share))
             else {}
         ),
         "response_state": {name: _state_summary(state) for name, state in states.items()},
@@ -775,6 +808,7 @@ def build_mapping(rasters, output, *, aoi, epsg, spec, resolve, fingerprint, ano
                 optical_support, optical_observed, alteration_responses % 255 > 0, 3
             ),
             "window_rule": rule,
+            **({"measured_share_above": share} if rule == "supported" else {}),
             "basis": "Each count is of the cells in a cell's median window that hold a measured value of every index filtered together. The filter fills a window cell without one with the scene's median and mirrors the raster's edge, and the response thresholds are percentiles of the filtered values, so a cell with an incomplete window is less observed than its class suggests.",
         },
         "counts": {k: len(v) for k, v in frames.items()},

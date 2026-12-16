@@ -644,3 +644,64 @@ def test_the_complete_window_rule_leaves_incomplete_windows_unmapped(
     assert set(record["method_alternatives"]) == {"filter_window"}
     assert record["filter_support"]["window_rule"] == "complete"
     assert record["filter_support"]["tir"]["valid_cells"] == 1600 - 9
+
+
+def test_the_supported_rule_reads_a_window_only_where_most_of_it_is_measured():
+    """SAT-16 (review of 16 December 2026): a support-aware median takes the median of a
+    window's measured cells where more than half the window is measured, and leaves the cell
+    unmapped otherwise, so a measured island or a raster corner shows as unsupported instead of
+    as the scene's median or a median of a few cells. Where a window is measured throughout it
+    is every other rule's median."""
+
+    from mining_pipeline.core.remote_sensing.aster_geology import (
+        filter_support,
+        supported_minimum,
+        window_median,
+    )
+
+    assert supported_minimum(3) == 5 and supported_minimum(5) == 13
+    assert supported_minimum(3, 0.0) == 1
+    field, truth, gaps = _ramp_with_gaps()
+    for kind, missing in gaps.items():
+        values = np.where(missing, np.nan, field).astype("float32")
+        support = filter_support([values], 3)
+        supported = window_median(values, 3, "supported")
+        masked = window_median(values, 3, "masked")
+        measured = np.isfinite(values)
+        enough = measured & (support >= 5)
+        assert np.array_equal(supported[enough], masked[enough]), kind
+        assert np.isnan(supported[measured & (support < 5)]).all(), kind
+        interior = np.zeros(field.shape, bool)
+        interior[1:-1, 1:-1] = True
+        complete = measured & interior & (support == 9)
+        assert np.array_equal(supported[complete], truth[complete]), kind
+    islands = np.where(gaps["islands"], np.nan, field).astype("float32")
+    assert np.isnan(window_median(islands, 3, "supported")[np.isfinite(islands)]).all()
+    # A share of nought reads any window with one measured cell, the masked median.
+    np.testing.assert_array_equal(
+        window_median(islands, 3, "supported", 0.0), window_median(islands, 3, "masked")
+    )
+    corner = window_median(field.astype("float32"), 3, "supported")
+    assert np.isnan(corner[[0, 0, -1, -1], [0, -1, 0, -1]]).all()
+    assert np.isfinite(corner[0, 1:-1]).all()
+
+
+def test_the_supported_rule_leaves_unsupported_windows_unmapped_in_the_mapping(
+    tmp_path, mapping_rasters, monkeypatch
+):
+    """Under filter_window supported only the raster's corners, whose windows are four ninths
+    measured, go unmapped; the ground beside the screened block and the edges stay mapped, and
+    the mapping names the rule and its share."""
+
+    after, _, record = _mapping(
+        tmp_path, mapping_rasters, monkeypatch, "supported", filter_window="supported"
+    )
+    domains = after["ASTER_TIR_Index_Domains"]
+    assert (domains[[0, 0, -1, -1], [0, -1, 0, -1]] == 255).all()
+    assert (domains[0, 1:-1] != 255).all() and (domains[9, 9:14] != 255).all()
+    assert set(record["method_alternatives"]) == {"filter_window"}
+    assert "more than 0.5" in record["method_alternatives"]["filter_window"]
+    assert record["filter_support"]["window_rule"] == "supported"
+    assert record["filter_support"]["measured_share_above"] == 0.5
+    with pytest.raises(ValueError, match="filter_measured_share"):
+        _mapping(tmp_path, mapping_rasters, monkeypatch, "bad", filter_measured_share=1.0)
