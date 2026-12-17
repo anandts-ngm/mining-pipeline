@@ -89,6 +89,29 @@ def test_the_view_opens_on_the_licence_filling_four_fifths_beside_the_panels(tmp
     assert result["reset"]["target"] == opening["target"]
 
 
+EMPTY_DRILLING = r"""
+  result.groups=[...document.querySelectorAll('#hud details.layer-group')].map(group=>group.id);
+  done();
+"""
+
+
+def test_a_licence_with_no_drilling_lists_no_drilling_group(tmp_path):
+    """Khetsuu Khutul's view, with no hole, trench, log or drilling document, listed an empty
+    Drilling group (17 December 2026), as does a view whose only holes are proposed, which are
+    listed under their own group; a licence with a recorded hole keeps it."""
+
+    empty = _result(tmp_path, _licence(), EMPTY_DRILLING, "empty-result")
+    assert "layers-drilling" not in empty["groups"], empty
+    proposed = _result(tmp_path, _scene(), EMPTY_DRILLING, "proposed-result")
+    assert "layers-drilling" not in proposed["groups"] and "layers-proposed" in proposed["groups"]
+    scene = _scene()
+    scene["drillholes"] = [
+        {**scene["drillholes"][0], "id": "DDH-02", "label": "DDH-02", "kind": "current"}
+    ]
+    drilled = _result(tmp_path, scene, EMPTY_DRILLING, "drilled-result")
+    assert "layers-drilling" in drilled["groups"], drilled
+
+
 def _terrain(scene, height=0.0, cells=41):
     """A flat terrain over the licence and 200 m beyond it."""
 

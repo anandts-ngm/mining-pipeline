@@ -1302,6 +1302,11 @@ function wireHud(){
  on('alp','input',e=>{groundOpacity=parseFloat((e.target as HTMLInputElement).value);draw();});
  (S.overlays||[]).forEach((_,oi)=>overlayLoadStatus(oi));
  drillLogs.controls(document.getElementById('drill-log-controls')!,()=>{if(inspector)inspector.setIntervals(drillLogs.picks);updateLegend();draw();});
+ // A licence with no holes, trenches, logs or drilling documents lists no Drilling group: the
+ // group is built before the drill logs' controls fill their place in it, so it is taken out once
+ // they have and it is still empty.
+ const drillingGroup=document.getElementById('layers-drilling');
+ if(drillingGroup&&!drillingGroup.querySelector(':scope>:not(summary):not(#drill-log-controls), #drill-log-controls>*'))drillingGroup.remove();
  hud.querySelectorAll<HTMLButtonElement>('button[data-row-action]').forEach(button=>button.addEventListener('click',()=>rowAction(button)));
  hud.querySelectorAll<HTMLInputElement>('input[data-layer-alpha]').forEach(input=>input.addEventListener('input',()=>{layerAlpha[+input.dataset.layerAlpha!]=parseFloat(input.value);requestDraw();}));
  SceneToolbar.relabel(hud);
