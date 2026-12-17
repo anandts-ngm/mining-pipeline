@@ -11,7 +11,12 @@ import pytest
 
 from mining_pipeline.core.interpretation import hypotheses_scorecard as card
 from mining_pipeline.core.interpretation import validation_protocol as vp
-from tests.test_hypotheses_scorecard import _scored_with, said, signed_protocol
+from tests.test_hypotheses_scorecard import (
+    _scored_with,
+    said,
+    signed_protocol,
+    unsigned_protocol,
+)
 
 
 def test_the_protocol_file_is_the_one_frozen_and_every_number_has_a_basis():
@@ -20,6 +25,8 @@ def test_the_protocol_file_is_the_one_frozen_and_every_number_has_a_basis():
     protocol, digest = vp.load_protocol()
     # Changing the file without a new version and registration fails here first.
     assert vp.FROZEN[protocol.version] == digest
+    # Signed 17 December 2026; the signature is outside the frozen digest.
+    assert protocol.signed
     document = json.loads(methodology_resource_bytes(vp.FILE))
     assert set(protocol.applies_to) == {"independent", "prospective"}
     assert set(protocol.applies_to) < set(card.ROLES)
@@ -46,7 +53,7 @@ def test_a_protocol_unfrozen_unsigned_changed_or_not_the_benchmarks_is_refused()
     assert "never frozen" in said(vp.refusal(protocol, digest, frozen, registry={}))
     changed = said(vp.refusal(protocol, digest, frozen, registry={protocol.version: "0" * 64}))
     assert "changed after its freeze" in changed
-    unsigned, _ = vp.load_protocol()
+    unsigned, _ = unsigned_protocol()
     assert "awaits the owner's signature" in said(vp.refusal(unsigned, digest, frozen))
     assert "frozen under no validation protocol" in said(vp.refusal(protocol, digest, None))
     other = {**frozen, "version": "0.9.0", "sha256": "f" * 64}
@@ -77,7 +84,7 @@ def test_an_unsigned_protocol_refuses_the_independent_dataset_before_any_label(
     method = rs._method([{"run_id": "c", "workflow": rs.HYPOTHESES,
                           "finished_at": "2025-12-01T00:00:00+00:00"}])  # fmt: skip
     result, frozen = _scored_with(
-        monkeypatch, tmp_path, frozen_method=method, protocol=vp.load_protocol()
+        monkeypatch, tmp_path, frozen_method=method, protocol=unsigned_protocol()
     )
     independent = [row for row in result["rows"] if row["role"] == "independent"]
     assert independent and all(

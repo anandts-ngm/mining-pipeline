@@ -4,8 +4,8 @@
   "frozen_on": "2026-12-17",
   "status": "Written on 17 December 2026 (audit VAL-06 and VAL-11), before any independent or prospective hole exists and before any result under it was computed; no number in it was chosen from a result. Its digest (everything but the signature) is registered as frozen in code (validation_protocol.FROZEN), and the scorecard refuses an independent or prospective dataset under a protocol that is unsigned, unregistered or changed after its freeze, or under a benchmark frozen with another protocol. A change is a new version with a new freeze date, and binds only holes started after it.",
   "signature": {
-    "signed_by": null,
-    "signed_on": null
+    "signed_by": "The owner (17 December 2026: \"just go with what makes the most sense\"): the protocol adopted as written, its minimum of 10 independence groups kept",
+    "signed_on": "2026-12-17"
   },
   "applies_to": ["independent", "prospective"],
   "endpoint": {

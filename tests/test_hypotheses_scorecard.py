@@ -334,6 +334,15 @@ def signed_protocol():
     return protocol.model_copy(update={"signature": signature}), digest
 
 
+def unsigned_protocol():
+    """The protocol in force with its signature taken off: what the scorecard refuses."""
+
+    from mining_pipeline.core.interpretation import validation_protocol as vp
+
+    protocol, digest = vp.load_protocol()
+    return protocol.model_copy(update={"signature": vp.Signature()}), digest
+
+
 def _scored_with(monkeypatch, tmp_path, *, frozen_method=None, fail=False, protocol=None):
     from mining_pipeline.core.interpretation import validation_protocol as vp
     from mining_pipeline.engine.storage import run_scorecard as rs
