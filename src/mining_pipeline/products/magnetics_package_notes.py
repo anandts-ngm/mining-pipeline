@@ -73,8 +73,9 @@ def _rtp_note(run: MagneticRun, scope: str, name: str) -> tuple[str, ...]:
     if not _rtp_supported(run, scope):
         notes.append(
             "That assumption is not accepted for this survey (rtp_assumption_supported is false: "
-            "a walking survey has no measured magnetic properties or tie lines to test it), so "
-            "remanent magnetisation may move or invert the anomalies on this sheet."
+            "no measured magnetic properties of the survey's rocks, such as their remanence, "
+            "support it), so remanent magnetisation may move or invert the anomalies on this "
+            "sheet."
         )
     flagged = run.metrics.get("anomaly_picks_remanence_indicated")
     if flagged:

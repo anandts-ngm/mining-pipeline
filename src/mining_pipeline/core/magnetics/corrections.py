@@ -482,6 +482,17 @@ def _read_base_file(path: Path, pd, record_date: tuple[str, str] | None = None):
     return frame
 
 
+def _base_record_count(base) -> int:
+    """How many base records corrected the survey: one per content read, so byte-identical
+    copies count once while records that share a file name (every day's ``Base.txt``) each
+    count."""
+
+    column = "base_source_ids" if "base_source_ids" in base else "base_source"
+    if column not in base:
+        return 0
+    return len(_join_source_names(base[column]).split(";"))
+
+
 def _join_source_names(values) -> str:
     tokens = set()
     for value in values:
@@ -626,7 +637,6 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
     basis = (
         _join_unique_text(base["base_time_basis"]) if "base_time_basis" in base else "unspecified"
     )
-    sources = _join_source_names(base["base_source"]) if "base_source" in base else "unspecified"
     metrics = {
         "base_cadence_s": cadence,
         "base_max_interpolation_gap_s": maximum_gap,
@@ -649,7 +659,7 @@ def apply_base_correction(observations, base, settings: CampaignSettings):
             sort_keys=True,
         ),
         "base_noise_nt": _robust_noise(base["mag_nt"].to_numpy(float)),
-        "base_source_count": len(sources.split(";")) if sources != "unspecified" else 0,
+        "base_source_count": _base_record_count(base),
         "base_time_basis": basis,
     }
     metrics.update(base.attrs.get("base_qc", {}))

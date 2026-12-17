@@ -264,3 +264,32 @@ def test_each_base_record_is_taken_about_the_level_its_station_stood_at(tmp_path
     levels = json.loads(metrics["base_record_levels_nt"])
     assert levels == pytest.approx({"base_a.txt": 59_010.0, "base_b.txt": 59_290.0}, abs=0.05)
     assert metrics["base_reference_nt"] == pytest.approx(59_150.0, abs=0.05)
+
+
+def test_base_records_are_counted_by_content_not_by_file_name(tmp_path):
+    """Three days' records all named Base.txt count three; a byte copy of one counts once.
+
+    Khetsuu Khutul names nearly every day's record Base.txt or base.txt, and counting names
+    reported its 32 records as 7.
+    """
+
+    ramp = np.linspace(0.0, 5.0, 120)
+    days = [
+        _gsm(tmp_path / f"2026.09.0{day}" / "Base.txt", 59_000.0 + 10 * day + ramp, day=day)
+        for day in (1, 2, 3)
+    ]
+    copy = tmp_path / "2026.09.01" / "Base-copy.txt"
+    shutil.copy2(days[0], copy)
+    base = parse_base_files((*days, copy))
+    readings = pd.DataFrame(
+        {
+            "timestamp_utc": pd.to_datetime(
+                [f"2026-09-0{day}T00:01:00Z" for day in (1, 2, 3)], utc=True
+            ),
+            "platform_corrected_nt": [58_900.0] * 3,
+        }
+    )
+
+    _corrected, metrics = apply_base_correction(readings, base, CampaignSettings(target_epsg=32649))
+
+    assert metrics["base_source_count"] == 3

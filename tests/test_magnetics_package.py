@@ -695,6 +695,10 @@ def test_a_ground_only_run_is_summarised_and_matched_to_its_areas_as_the_walking
 
     rtp = " ".join(magnetics_package_notes._rtp_note(read, "ground", "reduced_to_pole"))
     assert "inclination of 66.5 degrees" in rtp and "rtp_assumption_supported is false" in rtp
+    # The reason holds for a flown survey too: no rock properties test the assumption; tie
+    # lines, which level the field, have no bearing on it.
+    assert "measured magnetic properties" in rtp
+    assert "walking" not in rtp and "tie lines" not in rtp
     context = SimpleNamespace(run=read, terrain=None, geology=())
     resolution = magnetics_package_notes._resolution_note(context, "ground")  # ty: ignore[invalid-argument-type]
     assert "10 m cells along the lines" in resolution and "50 m apart" in resolution
