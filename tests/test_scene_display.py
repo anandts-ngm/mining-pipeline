@@ -240,7 +240,8 @@ for(let k=1;k<order.length;k++)if(!(order[k-1].width+2*order[k-1].casing>order[k
 for(const k of ['boundary','area'])if(W[k].casing!==0||W[k].width>1.5||SceneLines.ORDER.includes(k))fail('not thin and uncased: '+k);
 if(SceneLines.weightOf({label_role:'area'})!==W.area||SceneLines.weightOf({label_role:'line'})!==W.survey||SceneLines.weightOf({})!==W.track)fail('weightOf');
 const numbered=SceneLines.stationNumbers([0,50,100,150,200,250,300],1);if(numbered.step!==100||numbered.indices.join()!=='0,2,4,6')fail(JSON.stringify(numbered));
-const words=['Focus','Leave focus','Display','Opacity of bodies and shells','Licence boundary','Sub-areas'];
+const words=['Focus','Leave focus','Display','Opacity of bodies and shells','Licence boundary','Sub-areas','Animate camera moves',
+ 'On: the camera glides to a body it focuses on and back. Off, as when the computer asks for reduced motion: it moves there at once.'];
 SceneI18n.set('mn');const missing=words.filter(w=>SceneI18n.t(w)===w);if(missing.length)fail('no Mongolian: '+missing.join(' | '));
 if(SceneI18n.t('Sub-areas')!=='Участик')fail('Sub-areas reads '+SceneI18n.t('Sub-areas'));
 """
@@ -278,8 +279,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const actions=()=>[...document.querySelectorAll('#feature-inspector .actions button')].map(b=>b.textContent);
   result.offered=actions();[...document.querySelectorAll('#feature-inspector .actions button')].find(b=>b.textContent==='Focus').click();
   result.focused=[!!focused,isolated&&isolated.index,openFeature(),actions()];
-  pass(300);result.halfway=pose();pass(400);result.there=pose();
-  window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));result.left=[focused,isolated];pass(700);result.back=pose();
+  pass(130);result.halfway=pose();pass(200);result.there=pose();
+  window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));result.left=[focused,isolated];pass(300);result.back=pose();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='display';out.textContent=JSON.stringify(result);document.body.append(out);
 },300));
@@ -293,6 +294,19 @@ REMOVED += ["look-haze", "look-ground-light", "look-hidden-lines", "look-tubes",
 DISPLAY = DISPLAY.replace("__REMOVED__", json.dumps(REMOVED))
 
 
+def _display_scene() -> dict:
+    """The licence view with one body of four cells, its sub-areas and an IP line."""
+    scene = _licence()
+    body = scene["bodies"][0]
+    centres = np.array([[x, y, z] for x in (12.5, 37.5) for y in (12.5,) for z in (-37.5, -12.5)])
+    scene["bodies"] = [{**body, "cell_mask": cell_record(centres, 25.0)}]
+    areas = licence_scene.area_overlay([("North", box(-900, 0, 900, 450))])
+    ip = licence_scene.line_overlay([_ip_line()])
+    assert areas is not None and ip is not None
+    scene["overlays"] = [{**areas, "category": "context"}, {**ip, "category": "ip"}]
+    return scene
+
+
 def test_display_holds_the_aids_the_boundary_and_the_sub_areas(tmp_path):
     """Display holds the view's aids in their order, the licence boundary and the sub-areas among
     them (the owner's request of 9 December 2026, where they were a group of their own, Areas and
@@ -303,15 +317,7 @@ def test_display_holds_the_aids_the_boundary_and_the_sub_areas(tmp_path):
     and moved colours off their legends), and the opacity of bodies and shells opens at 100 %."""
 
     browser = require_browser("the Display group")
-    scene = _licence()
-    body = scene["bodies"][0]
-    centres = np.array([[x, y, z] for x in (12.5, 37.5) for y in (12.5,) for z in (-37.5, -12.5)])
-    scene["bodies"] = [{**body, "cell_mask": cell_record(centres, 25.0)}]
-    areas = licence_scene.area_overlay([("North", box(-900, 0, 900, 450))])
-    ip = licence_scene.line_overlay([_ip_line()])
-    assert areas is not None and ip is not None
-    scene["overlays"] = [{**areas, "category": "context"}, {**ip, "category": "ip"}]
-    page = before_first_draw(render_scene_html(scene), DISPLAY)
+    page = before_first_draw(render_scene_html(_display_scene()), DISPLAY)
     result = browser_result(browser, tmp_path, page, "display")
     assert "error" not in result and result["glError"] == 0, result
     rows = result["rows"]
@@ -322,6 +328,7 @@ def test_display_holds_the_aids_the_boundary_and_the_sub_areas(tmp_path):
         "Ground grid and coordinates",
         "Floor: RL -60",
         "Depth-to-top droppers",
+        "Animate camera moves",
     ], rows
     assert result["groupTick"] is False, result
     assert "layers-context" not in result["groups"] and "layers-ip" in result["groups"], result
@@ -338,6 +345,97 @@ def test_display_holds_the_aids_the_boundary_and_the_sub_areas(tmp_path):
     before, halfway, there = (np.array(result[k]) for k in ("before", "halfway", "there"))
     assert there[0] < halfway[0] < before[0], result
     assert result["left"] == [None, None] and result["back"] == result["before"], result
+
+
+#: Focus and leave it with Animate camera moves on, stop a glide with a press, then the same with
+#: it off; and a turn across due south. The page's clock and frames are the test's. Every pose is
+#: read whole, unrounded, as the camera holds it.
+MOTION = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ const exact=()=>[camera.distance,camera.yaw,camera.pitch,...camera.target,...camera.shift];
+ try{
+  let clock=performance.now();const frames=[];performance.now=()=>clock;window.requestAnimationFrame=f=>frames.push(f);
+  const pass=ms=>{clock+=ms;frames.splice(0).forEach(f=>f(clock));};
+  const box=document.getElementById('motion');
+  result.opened=[box.checked,cameraMotion];result.start=exact();
+  focusOn('body:0');result.moved=exact();pass(130);result.halfway=exact();pass(200);result.there=exact();
+  leaveFocus();pass(400);result.back=exact();
+  focusOn('body:0');pass(100);const stopped=exact();window.dispatchEvent(new PointerEvent('pointerdown'));
+  pass(100);pass(400);result.stopped=[stopped,exact()];leaveFocus();pass(400);
+  box.click();result.off=cameraMotion;
+  focusOn('body:0');result.atOnce=exact();leaveFocus();result.backAtOnce=exact();
+  box.click();
+  const across={...poseNow(),yaw:Math.PI-0.1};camera.place(across);glideTo({...across,yaw:-Math.PI+0.1});
+  pass(130);result.turning=camera.yaw;pass(200);result.turned=camera.yaw;
+  result.glError=canvas.getContext('webgl2').getError();
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='motion-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},300));
+"""
+
+#: Before the page's scripts: a computer that asks for reduced motion.
+REDUCED = """<script>window.matchMedia=query=>({matches:/prefers-reduced-motion: *reduce/.test(query),media:query,
+addEventListener(){},removeEventListener(){}});</script>"""
+
+#: The same computer: the page opens with the camera moving at once, and the reader may still
+#: switch the glide on.
+REDUCED_CHECKS = r"""
+window.addEventListener('load',()=>setTimeout(()=>{
+ const result={};
+ const exact=()=>[camera.distance,camera.yaw,camera.pitch,...camera.target,...camera.shift];
+ try{
+  let clock=performance.now();const frames=[];performance.now=()=>clock;window.requestAnimationFrame=f=>frames.push(f);
+  const pass=ms=>{clock+=ms;frames.splice(0).forEach(f=>f(clock));};
+  const box=document.getElementById('motion');result.opened=[box.checked,cameraMotion];
+  const start=exact();focusOn('body:0');result.atOnce=exact();leaveFocus();result.back=exact();
+  box.click();focusOn('body:0');result.chosen=[cameraMotion,JSON.stringify(exact())===JSON.stringify(start)];
+  pass(400);result.there=exact();result.start=start;
+ }catch(e){result.error=String(e&&e.stack||e);}
+ const out=document.createElement('pre');out.id='motion-result';out.textContent=JSON.stringify(result);document.body.append(out);
+},300));
+"""
+
+
+def test_the_camera_glides_only_while_motion_is_wanted_ends_where_it_was_sent_and_stops_at_a_press(
+    tmp_path,
+):
+    """Focus glides the camera over 260 ms to the pose it frames and Esc back to the pose it left,
+    each ending on that pose exactly; a press stops a glide where it is; with Animate camera moves
+    off (Display), or on a computer that asks for reduced motion, the camera moves there at once,
+    to the same pose; and a glide turns the shorter way round."""
+
+    browser = require_browser("the camera's glide")
+    page = render_scene_html(_display_scene())
+    result = browser_result(
+        browser,
+        tmp_path,
+        before_first_draw(page, MOTION),
+        "motion-result",
+        path=tmp_path / "motion.html",
+    )
+    assert "error" not in result and result["glError"] == 0, result
+    assert result["opened"] == [True, True], result
+    start, there = np.array(result["start"]), np.array(result["there"])
+    assert result["moved"] == result["start"], result
+    halfway = np.array(result["halfway"])
+    assert not np.array_equal(halfway, start) and not np.array_equal(halfway, there), result
+    assert result["back"] == result["start"], result
+    stopped, later = result["stopped"]
+    assert stopped == later and stopped not in (result["start"], result["there"]), result
+    assert result["off"] is False, result
+    assert result["atOnce"] == result["there"] and result["backAtOnce"] == result["start"], result
+    # From 10 degrees short of due south to 10 degrees past it: through south, not round north.
+    assert abs(result["turning"]) > np.pi - 0.1 and result["turned"] == -np.pi + 0.1, result
+
+    reduced = before_first_draw(page.replace("<head>", "<head>" + REDUCED, 1), REDUCED_CHECKS)
+    result = browser_result(
+        browser, tmp_path, reduced, "motion-result", path=tmp_path / "reduced.html"
+    )
+    assert "error" not in result, result
+    assert result["opened"] == [False, False], result
+    assert result["atOnce"] == there.tolist() and result["back"] == result["start"], result
+    assert result["chosen"] == [True, True] and result["there"] == there.tolist(), result
 
 
 #: The overlap of a red sheet over a blue one 300 m below it, both see-through, seen from straight

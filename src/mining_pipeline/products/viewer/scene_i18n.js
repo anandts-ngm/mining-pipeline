@@ -159,6 +159,8 @@ const SceneI18n = (() => {
         'Vertical exaggeration': 'Босоо томруулалт', 'Opacity of bodies and shells': 'Биет ба бүрхүүлийн тод байдал',
         'Ground grid and coordinates': 'Газрын тор ба координат', 'Floor': 'Ёроол',
         'Depth-to-top droppers': 'Оройн гүний шугам',
+        'Animate camera moves': 'Камерын шилжилтийг зөөлөн харуулах',
+        'On: the camera glides to a body it focuses on and back. Off, as when the computer asks for reduced motion: it moves there at once.': 'Асаалттай: камер төвлөрөх биет рүү болон буцахдаа зөөлөн гулсана. Унтраалттай (компьютер хөдөлгөөнийг багасгахыг хүссэн үед мөн адил): шууд шилжинэ.',
         'below ground': 'газраас доош', 'Other': 'Бусад',
         'Geology': 'Геологи', 'LOCAL metres': 'ДОТООД метр', 'no geospatial alignment': 'газарзүйн уялдаагүй',
         'Relative origin grid (not ground)': 'Харьцангуй эхлэлийн тор (газар биш)',

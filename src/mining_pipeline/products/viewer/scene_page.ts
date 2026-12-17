@@ -307,15 +307,27 @@ function isolationActions(key: string): DetailAction[]{const [kind,index]=key.sp
 // fades as when it is isolated, its details open (so it is outlined), and the ground over it is
 // cut open, a disc FOCUS_MARGIN times as wide as its footprint, so it is seen from above as from
 // the side. Esc, or Leave focus, glides back to where the camera was and shows all.
-const FOCUS_MARGIN=1.3,GLIDE_MS=600;
+const FOCUS_MARGIN=1.3,GLIDE_MS=260;
 type Pose={target: number[]; yaw: number; pitch: number; distance: number; shift: [number, number]};
 let gliding=0;
 const poseNow=(): Pose=>({target:camera.target,yaw:camera.yaw,pitch:camera.pitch,distance:camera.distance,shift:camera.shift});
+// Whether the camera glides (Display, Animate camera moves) or moves at once. It glides when the
+// page opens unless the computer asks for reduced motion, which it follows until the reader
+// chooses.
+const reducedMotion=typeof matchMedia==='function'?matchMedia('(prefers-reduced-motion: reduce)'):null;
+let cameraMotion=!reducedMotion?.matches,motionChosen=false;
+reducedMotion?.addEventListener('change',()=>{if(motionChosen)return;cameraMotion=!reducedMotion.matches;
+ const box=document.getElementById('motion') as HTMLInputElement | null;if(box)box.checked=cameraMotion;});
+// A press, the wheel or a key stops a glide where it is, and the reader moves the camera on from
+// there; what the key or press does next may start a glide of its own.
+for(const type of ['pointerdown','wheel','keydown'])window.addEventListener(type,()=>{gliding++;},{capture:true,passive:true});
 function glideTo(to: Pose){const from=poseNow(),start=performance.now(),run=++gliding;
- // The yaw turns the shorter way round.
+ if(!cameraMotion){camera.place(to);draw();return;}
+ // The yaw turns the shorter way round, and the last step puts the camera on ``to`` itself,
+ // which the sums of the steps before it may miss by a rounding.
  const turn=Math.atan2(Math.sin(to.yaw-from.yaw),Math.cos(to.yaw-from.yaw));
  const step=()=>{if(run!==gliding)return;const t=Math.min(1,(performance.now()-start)/GLIDE_MS),s=t*t*(3-2*t),mix=(a: number,b: number)=>a+(b-a)*s;
-  camera.place({target:from.target.map((v,k)=>mix(v,to.target[k])),yaw:from.yaw+turn*s,pitch:mix(from.pitch,to.pitch),distance:Math.exp(mix(Math.log(from.distance),Math.log(to.distance))),shift:[mix(from.shift[0],to.shift[0]),mix(from.shift[1],to.shift[1])]});
+  camera.place(t<1?{target:from.target.map((v,k)=>mix(v,to.target[k])),yaw:from.yaw+turn*s,pitch:mix(from.pitch,to.pitch),distance:Math.exp(mix(Math.log(from.distance),Math.log(to.distance))),shift:[mix(from.shift[0],to.shift[0]),mix(from.shift[1],to.shift[1])]}:to);
   draw();if(t<1)requestAnimationFrame(step);};
  requestAnimationFrame(step);}
 function focusOn(key: string){const points=featurePoints(key),i=+key.split(':')[1];if(!points||!points.length)return;
@@ -1239,6 +1251,7 @@ function treeHtml(){
  display+=`<div class="row"><label><input id="grd" type="checkbox" ${showGround?'checked':''}> ${escapeHTML(say(localHole?'Relative origin grid (not ground)':'Ground grid and coordinates'))}</label></div>`;
  if(floorGrid)display+=`<div class="row"><label title="${escapeHTML(floorNote())}"><input id="flr" type="checkbox" ${showFloor?'checked':''}> ${escapeHTML(say('Floor'))}: ${escapeHTML(say('RL'))} ${FLOOR_RL.toFixed(0)}</label></div>`;
  display+=`<div class="row"><label><input id="dep" type="checkbox" ${showDepths?'checked':''}> ${escapeHTML(say('Depth-to-top droppers'))}</label></div>`;
+ display+=`<div class="row"><label title="${escapeHTML(say('On: the camera glides to a body it focuses on and back. Off, as when the computer asks for reduced motion: it moves there at once.'))}"><input id="motion" type="checkbox" ${cameraMotion?'checked':''}> ${escapeHTML(say('Animate camera moves'))}</label></div>`;
   display+='<div id="transparency-status" class="grpnote" role="status"></div>';
  html+=group('layers-display','Display',display,'aids');
  return html;}
@@ -1249,6 +1262,7 @@ function wireHud(){
  on('vex','input',e=>{vexag=parseFloat((e.target as HTMLInputElement).value);draw();});
  on('body-alpha','input',e=>{bodyAlpha=parseFloat((e.target as HTMLInputElement).value);draw();});
  toggleOf('by-model',v=>{colourByModel=v;recolourDeposits();});toggleOf('label-all',v=>{labelEverything=v;});toggleOf('body-blocks',v=>{bodiesAsBlocks=v;});toggleOf('grd',v=>{showGround=v;});toggleOf('flr',v=>{showFloor=v;});toggleOf('dep',v=>{showDepths=v;});
+ toggleOf('motion',v=>{cameraMotion=v;motionChosen=true;});
  toggleOf('hol',v=>{showHoles=v;});toggleOf('hlab',v=>{labelHistorical=v;});toggleOf('bnd',v=>{showBoundary=v;});
  // A choice unticked (by the legend, a link or a restored view) leaves the grey relief.
  hud.querySelectorAll<HTMLInputElement>('input[name="ground-picture"]').forEach(radio=>radio.addEventListener('change',()=>{const k=radio.id==='pic-none'?-1:+radio.id.slice(4);
