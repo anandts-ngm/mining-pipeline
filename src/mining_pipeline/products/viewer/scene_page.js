@@ -3493,16 +3493,19 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
     // A lost context stops the drawing; once restored, the page is opened again with its controls,
     // camera and panel as they were.
     canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); contextLost = true; (S.overlays || []).forEach((_, index) => releaseOverlay(index)); const warning = document.getElementById('warn'); warning.hidden = false; warning.textContent = say('The graphics context was lost. The view will recover when the device is available.'); });
-    canvas.addEventListener('webglcontextrestored', () => {
-        // The shaders, textures and mesh buffers went with the context. A fresh document rebuilds
-        // them and the event handlers from the unchanged shared payload.
+    // Opens the page again with its controls, camera and panel as they are: after a lost context,
+    // and when ``mining-pipeline site preview`` has drawn the page again with changed code.
+    function reopen() {
         const controls = Array.from(hud.querySelectorAll('input,select')).map(control => ({ selector: tickSelector(control), value: control.value, checked: control.checked })).filter(item => item.selector);
         try {
             sessionStorage.setItem(restoreKey, JSON.stringify({ run_id: S.run_id, project: S.project, controls, cameraActions, panel: panels.open }));
         }
         catch { }
         window.location.reload();
-    });
+    }
+    // The shaders, textures and mesh buffers went with the context. A fresh document rebuilds them
+    // and the event handlers from the unchanged shared payload.
+    canvas.addEventListener('webglcontextrestored', reopen);
     window.addEventListener('resize', draw);
     draw();
     SceneLoading.ready();

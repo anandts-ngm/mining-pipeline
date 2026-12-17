@@ -425,7 +425,8 @@ def next_steps(graph: RunGraph, chain: Chain, runs: dict[str, RunFolder]) -> lis
     steps = [
         f'mining-pipeline site publish "{runs[step.name].path}" --licence {licence}'
         for step in chain.steps
-        if step.workflow == "interpretation.scene" and step.name in runs
+        if step.workflow in ("interpretation.scene", "interpretation.scene-reissue")
+        and step.name in runs
     ]
     return [
         *steps,

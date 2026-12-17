@@ -245,24 +245,32 @@ def _apply_spec(scene, spec):
         scene["element_scales"] = spec.element_scales
 
 
+def carried_scene(scene_path: Path, folder: Path) -> tuple[dict, str, dict[str, str]]:
+    """The scene of ``scene_path`` (a scene's JSON or a page) as a page written into ``folder``
+    carries it, the digest of its value as read, and the files it links to that were copied."""
+
+    scene = read_scene_payload(scene_path)
+    original = sha256_value(scene)
+    # The scene is written again with today's viewer, which reads its keys under their current
+    # names; one written before a key was renamed holds it under the old name.
+    scene = current_keys(scene)
+    # Written to another folder, the scene takes copies of everything it links to, so the
+    # export does not depend on the folder it came from.
+    scene, linked = copy_scene_links(scene, scene_path.parent, folder)
+    return scene, original, linked
+
+
 def execute(
     scene_path: Path,
     output: Path,
     *,
     specification: Path | None = None,
 ):
-    scene = read_scene_payload(scene_path)
     assets = scene_asset_dependencies(
         read_scene_payload(scene_path, hydrate=False), scene_path.parent
     )
-    original_scene = sha256_value(scene)
     input_hash = sha256_file(scene_path)
-    # The scene is written again with today's viewer, which reads its keys under their current
-    # names; one written before a key was renamed holds it under the old name.
-    scene = current_keys(scene)
-    # Written to another folder, the scene takes copies of everything it links to, so the
-    # export does not depend on the folder it came from.
-    scene, linked = copy_scene_links(scene, scene_path.parent, output.parent)
+    scene, original_scene, linked = carried_scene(scene_path, output.parent)
     if specification:
         _apply_spec(
             scene, LogSpecification.model_validate_json(specification.read_text(encoding="utf8"))

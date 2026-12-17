@@ -888,6 +888,46 @@ def site_check(
         raise typer.Exit(1)
 
 
+@site_app.command("preview")
+def site_preview(
+    view: Path = typer.Argument(
+        ...,
+        exists=True,
+        help="A run's folder, or its scientific folder, holding one 3-D view; or a view's page.",
+    ),
+    port: int = typer.Option(8765, "--port", help="The port on this machine to serve it at."),
+    compile_typescript: bool = typer.Option(
+        True,
+        "--compile/--no-compile",
+        help="Compile the viewer's TypeScript (npm run build) whenever a .ts file changes.",
+    ),
+) -> None:
+    """Serve a 3-D view on this machine with the viewer as the working tree holds it, and draw it
+    again on every change to the viewer: its TypeScript, its compiled scripts, the page's
+    template, colours, drill-hole style or glossary. The open page then opens again with its
+    camera, layers and panel as they were. The view's scene is read once and never changes; the
+    run is not touched and nothing is sealed or published. Stop it with Ctrl+C."""
+
+    import tempfile
+
+    from mining_pipeline.engine.publication.view_preview import serve
+
+    def ready(address: str) -> None:
+        _echo({"address": address, "view": str(view), "stop": "Ctrl+C"})
+
+    with tempfile.TemporaryDirectory(prefix="mining-pipeline-preview-") as folder:
+        try:
+            serve(
+                view,
+                Path(folder),
+                port=port,
+                compile_typescript=compile_typescript,
+                ready=ready,
+            )
+        except (ValueError, OSError) as exc:
+            _abort(exc)
+
+
 @site_app.command("documents")
 def site_documents(
     deliverables: str = typer.Argument(

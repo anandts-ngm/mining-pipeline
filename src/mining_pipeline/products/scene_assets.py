@@ -225,6 +225,27 @@ def package_scene_assets(
     return result
 
 
+def transported_scene(
+    path: Path,
+    scene: dict,
+    *,
+    source_parent: Path | None = None,
+    asset_threshold_bytes: int = DEFAULT_ASSET_THRESHOLD_BYTES,
+) -> dict:
+    """``scene`` as the document at ``path`` carries it, its larger fields written as assets
+    beside the document."""
+
+    transported = package_scene_assets(
+        scene, Path(path), source_parent=source_parent, asset_threshold_bytes=asset_threshold_bytes
+    )
+    if _exceeds_manifest_budget(transported, MAX_SCENE_MANIFEST_BYTES):
+        raise ValueError(
+            f"scene manifest exceeds byte budget {MAX_SCENE_MANIFEST_BYTES}; "
+            "source metadata and visible geometry are not simplified"
+        )
+    return transported
+
+
 def write_scene_document(
     path: Path,
     scene: dict,
@@ -236,14 +257,9 @@ def write_scene_document(
     from mining_pipeline.products.scene_browser import render_scene_html
 
     path = Path(path)
-    transported = package_scene_assets(
-        scene, path, source_parent=source_parent, asset_threshold_bytes=asset_threshold_bytes
+    transported = transported_scene(
+        path, scene, source_parent=source_parent, asset_threshold_bytes=asset_threshold_bytes
     )
-    if _exceeds_manifest_budget(transported, MAX_SCENE_MANIFEST_BYTES):
-        raise ValueError(
-            f"scene manifest exceeds byte budget {MAX_SCENE_MANIFEST_BYTES}; "
-            "source metadata and visible geometry are not simplified"
-        )
     content = (
         render_scene_html(transported)
         if path.suffix.casefold() == ".html"

@@ -4,6 +4,7 @@ import html
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from mining_pipeline.core.datasets.scene_transport import CONTINUES
@@ -229,11 +230,21 @@ def _assemble(before: str, after: list[str | None]) -> str:
     return "".join(page)
 
 
-def render_scene_html(scene: dict) -> str:
-    """Render existing models with shared drill symbols and source-preserving logs."""
+@dataclass(frozen=True)
+class PageData:
+    """What a page holds of its scene, written once: the scene as the page carries it, its JSON
+    and its drill logs' JSON. Everything else on the page comes from the code that draws it
+    (:func:`scene_page`)."""
+
+    scene: dict
+    payload: str
+    logs: str
+
+
+def scene_page_data(scene: dict) -> PageData:
+    """The data of the page of ``scene``: the scene with its surfaces compressed, as the page
+    reads them, and the scene's and its drill logs' JSON."""
     from mining_pipeline.core.drilling.interval_logs import build_scene_logs
-    from mining_pipeline.products import glossary
-    from mining_pipeline.products.color_ramps import scene_style
     from mining_pipeline.products.drill_style import drillhole_path, drillhole_style
 
     if scene.get("coordinate_mode") == "local_hole":
@@ -271,13 +282,24 @@ def render_scene_html(scene: dict) -> str:
     logs_payload["unlocated_hole_indices"] = [
         index for index in range(len(scene.get("drillholes", []))) if str(index) not in paths
     ]
-    log_data = json.dumps(logs_payload, allow_nan=False).replace("<", "\\u003c")
-    style_data = json.dumps(style, allow_nan=False).replace("<", "\\u003c")
+    logs = json.dumps(logs_payload, allow_nan=False).replace("<", "\\u003c")
+    return PageData(scene, payload, logs)
+
+
+def scene_page(data: PageData) -> str:
+    """The page of ``data``: the viewer's template, scripts, notices and licences, the drill
+    holes' and the scene's styles and the glossary, as the code reads them now, around the
+    scene's data."""
+    from mining_pipeline.products import glossary
+    from mining_pipeline.products.color_ramps import scene_style
+    from mining_pipeline.products.drill_style import drillhole_style
+
+    style_data = json.dumps(drillhole_style(data.scene), allow_nan=False).replace("<", "\\u003c")
     scene_style_data = json.dumps(scene_style(), allow_nan=False)
     glossary_data = json.dumps(glossary.payload(), ensure_ascii=False, allow_nan=False).replace(
         "<", "\\u003c"
     )
-    names = html.escape(json.dumps(licence_names(scene), ensure_ascii=False), quote=True)
+    names = html.escape(json.dumps(licence_names(data.scene), ensure_ascii=False), quote=True)
     filled = {
         "PAGE_NAMES": names,
         "CREDITS": _credits(),
@@ -291,9 +313,9 @@ def render_scene_html(scene: dict) -> str:
 
     before, rest = _SCENE_TEMPLATE.split("__PAGE_BYTES__")
     head, tail = rest.split("__DATA__")
-    data = [
-        *_data("scene", payload),
-        *_data("drill-log-data", log_data),
+    parts = [
+        *_data("scene", data.payload),
+        *_data("drill-log-data", data.logs),
         f'<script id="drillhole-style" type="application/json">{style_data}</script>\n',
         f'<script id="scene-style" type="application/json">{scene_style_data}</script>\n',
         # The glossary the page explains its words by (scene_glossary.ts), written as every page
@@ -302,7 +324,12 @@ def render_scene_html(scene: dict) -> str:
         f'<script id="glossary-data" type="application/json">{glossary_data}</script>\n',
         _PREPARE,
     ]
-    return _assemble(before, [fill(head), *data, fill(tail)])
+    return _assemble(before, [fill(head), *parts, fill(tail)])
+
+
+def render_scene_html(scene: dict) -> str:
+    """Render existing models with shared drill symbols and source-preserving logs."""
+    return scene_page(scene_page_data(scene))
 
 
 #: The page around the viewer scripts. Its chrome (toolbar, action bar and panel, menus, tooltip,

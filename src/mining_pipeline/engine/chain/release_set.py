@@ -57,6 +57,7 @@ RELEASE_OPERATIONS = frozenset(
         "interpretation.deposit-hypotheses",
         "interpretation.deposit-value",
         "interpretation.scene",
+        "interpretation.scene-reissue",
         "interpretation.licence-project",
         "interpretation.area-ranking",
     }
