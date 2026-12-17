@@ -64,6 +64,26 @@ QUANTIZATION_STEPS = 65535
 QUANTIZATION_GRID_M = 2.0**-10
 
 
+def quantization_frame(low, high) -> tuple[np.ndarray, np.ndarray]:
+    """The corner and each axis's step of 16-bit positions spanning the box from ``low`` to
+    ``high``: each a whole multiple of ``QUANTIZATION_GRID_M``, the step the least such multiple
+    that spans the box in ``QUANTIZATION_STEPS`` steps, so a position moves at most half a step
+    (``quantized_steps``)."""
+
+    grid = QUANTIZATION_GRID_M
+    corner = np.floor(np.asarray(low, dtype=float) / grid) * grid
+    step = np.ceil((np.asarray(high, dtype=float) - corner) / QUANTIZATION_STEPS / grid) * grid
+    return corner, step
+
+
+def quantized_steps(points, corner, step) -> np.ndarray:
+    """``points`` as whole steps of ``step`` from ``corner`` (``quantization_frame``), 16-bit."""
+
+    points = np.asarray(points, dtype=float)
+    scaled = np.divide(points - corner, step, out=np.zeros_like(points), where=step > 0)
+    return np.clip(np.rint(scaled), 0, QUANTIZATION_STEPS).astype("<u2")
+
+
 def _world_vector(record, key):
     value = np.asarray(record.get(key), dtype=float)
     if value.shape != (3,) or not np.isfinite(value).all():
@@ -82,12 +102,9 @@ def encode_display_surface(points, faces):
     points, faces = triangle_arrays(points, faces)
     low = points.min(axis=0) if len(points) else np.zeros(3)
     high = points.max(axis=0) if len(points) else np.zeros(3)
-    grid = QUANTIZATION_GRID_M
-    corner = np.floor(low / grid) * grid
-    step = np.ceil((high - corner) / QUANTIZATION_STEPS / grid) * grid
+    corner, step = quantization_frame(low, high)
     if len(points) and (step <= MAX_QUANTIZATION_STEP_M).all():
-        scaled = np.divide(points - corner, step, out=np.zeros_like(points), where=step > 0)
-        steps = np.clip(np.rint(scaled), 0, QUANTIZATION_STEPS).astype("<u2")
+        steps = quantized_steps(points, corner, step)
         decoded = corner + steps * step
         packed_points = steps.tobytes()
         placement = {

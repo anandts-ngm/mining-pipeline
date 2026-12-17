@@ -745,6 +745,31 @@ const SceneI18n = (() => {
         'Chainage': 'Сувгийн дагуух зай', 'Chainage drawn': 'Зурсан хэсгийн зай', 'Code': 'Код', 'Name': 'Нэр', 'Intensity': 'Эрчим',
         'Dip direction/dip': 'Уналын азимут/өнцөг', 'Wall': 'Хана', 'Description': 'Тайлбар',
         'Georeference checks': 'Байршуулалтын шалгалт', 'Check points': 'Шалгах цэг',
+        // A dug trench's drone point cloud (scene_inspection cloudDetails, products/scene_clouds
+        // CLOUD_NOTE), 17 December 2026; drafts.
+        'Drone point cloud': 'Нисгэгчгүй онгоцны цэгэн үүл', 'Drone point cloud flown': 'Цэгэн үүлийн нислэг',
+        'Points drawn': 'Зурсан цэг',
+        '{0} of {1} recorded points, one in each {2} cm cube': 'Бүртгэсэн {1} цэгээс {0}, {2} cm шоо бүрт нэг',
+        'Cloud heights': 'Үүлийн өндөр',
+        "{0} m added to its heights in {1} to give {2}, the view's heights": '{1} дахь өндөрт нь {0} m нэмж харагдацын өндөр болох {2}-г гаргасан',
+        'PPK coverage': 'PPK-ийн хамрах хүрээ', 'Not recorded': 'Бүртгээгүй',
+        "{0} % of the points timed within the base station's log, over {1} recordings": 'Цэгийн {0} % нь суурь станцын бүртгэлийн хугацаанд хэмжигдсэн, {1} бичлэгт',
+        'Cloud against control points': 'Үүл ба хяналтын цэгүүд', 'None inside the cloud': 'Үүл дотор байхгүй',
+        '{0} control points: the cloud lies {1}–{2} cm below them': '{0} хяналтын цэг: үүл тэдгээрээс {1}–{2} cm доор',
+        '{0} control points: the cloud lies {1}–{2} cm above them': '{0} хяналтын цэг: үүл тэдгээрээс {1}–{2} cm дээр',
+        '{0} control points: the cloud lies from {1} cm below to {2} cm above them': '{0} хяналтын цэг: үүл тэдгээрээс {1} cm доороос {2} cm дээш',
+        'median {0} cm below': 'медиан нь {0} cm доор', 'median {0} cm above': 'медиан нь {0} cm дээр',
+        "within DPP's limit of {0} cm": 'DPP-ийн {0} cm хязгаарт багтана', "beyond DPP's limit of {0} cm": 'DPP-ийн {0} cm хязгаараас хэтэрнэ',
+        'Cloud source': 'Үүлийн эх сурвалж', 'DPP manifest {0}, block {1}': 'DPP-ийн манифест {0}, блок {1}',
+        'Block': 'Блок', 'Recorded frame': 'Бүртгэсэн координатын систем', 'Step to EGM2008': 'EGM2008 хүртэлх зөрүү',
+        'The median over {0} control points within {1} m (NMAD {2} cm)': '{1} m дотор орших {0} хяналтын цэгийн медиан (NMAD {2} cm)',
+        'The recorded point nearest the centre of each {0} cm cube, in its recorded colour: a picture of the ground, not data':
+            '{0} cm шоо бүрийн төвд хамгийн ойр бүртгэсэн цэг, бүртгэсэн өнгөөрөө: газрын дүрслэл, өгөгдөл биш',
+        'Left out': 'Хассан', '{0} withheld and {1} noise points': 'Хасахаар тэмдэглэсэн {0}, шуугианы {1} цэг',
+        'PPK log warning': 'PPK бүртгэлийн анхааруулга', '{0} of {1} recordings: {2}': '{1} бичлэгээс {0}: {2}',
+        'Producer': 'Бэлтгэсэн', 'Manifest SHA-256': 'Манифестийн SHA-256', 'Cloud SHA-256': 'Үүлийн SHA-256',
+        "A dug trench flown by drone carries the point cloud the drone photogrammetry pipeline (DPP) delivered for it. The cloud is read from its files only when it is first shown: opening the trench's details shows it, and a switch there or its tick under the trench in Drilling hides or shows it. It is drawn in its recorded colours, one point in each cube of the display spacing (the recorded point nearest the cube's centre), and its details say how many of the recorded points are drawn: a picture of the ground, not a measurement the view reads. Its heights are the cloud's raised by the step DPP measured from them to EGM2008, the view's heights. The ground is cut away over the cloud's footprint while it is shown, so where the cloud and the view's terrain model differ its edge shows a step. Its difference from DPP's control points is given as DPP measured it; the cloud is not moved to fit them.":
+            'Нисгэгчгүй онгоцоор зураглагдсан ухсан суваг нь дроны фотограмметрийн боловсруулалтын системийн (DPP) түүнд хүлээлгэн өгсөн цэгэн үүлтэй. Үүлийг анх харуулах үед л файлаас нь уншина: сувгийн дэлгэрэнгүйг нээхэд харагдах бөгөөд тэнд байгаа унтраалга эсвэл Өрөмдлөг хэсэгт сувгийн доорх тэмдэглэгээгээр нууж, харуулна. Үүлийг бүртгэсэн өнгөөр нь, харуулах алхмын шоо бүрт нэг цэгээр (шооны төвд хамгийн ойр бүртгэсэн цэг) зурах бөгөөд дэлгэрэнгүйд нь бүртгэсэн цэгийн хэд нь зурагдсаныг заана: энэ нь газрын дүрслэл бөгөөд харагдацын уншдаг хэмжилт биш. Өндөр нь үүлийн өндрийг DPP-ийн хэмжсэн, харагдацын өндөр болох EGM2008 хүртэлх зөрүүгээр өргөсөн утга. Үүл харагдаж байх үед түүний талбайн дээрх газрын гадаргыг огтолж авдаг тул үүл болон харагдацын рельефийн загвар зөрүүтэй газарт ирмэг дээр нь шат харагдана. DPP-ийн хяналтын цэгүүдээс зөрөх зөрүүг DPP-ийн хэмжсэнээр өгнө; үүлийг тэдгээрт тааруулж зөөгөөгүй.',
         'Start': 'Эхлэл', 'End': 'Төгсгөл', 'Files': 'Файлууд', 'File': 'Файл', 'Measured': 'Хэмжсэн',
         'Logged': 'Бүртгэсэн', 'Logged panel': 'Бүртгэсэн хэсэг',
         'At one chainage only ({0}–{1} m): no line can be drawn through it, so a square pit marks its logged panel':

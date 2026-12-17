@@ -995,6 +995,14 @@
         "terrain_cells": "No fixed count: the ground mesh takes the terrain raster's own cell, one node per raster column and row over the view (19.6 by 27.8 m on Nudengiin Khar's GEDTM30 of 0.00025 degrees, 142,896 nodes, where 256 nodes a side gave 48 by 25 m facets), so every image draped on it follows all the relief the raster resolves. Judgement: it is coarsened evenly only beyond 262,144 nodes (bodies.MAX_TERRAIN_VERTICES), which keeps the ground within about 6.3 MB of the page. A licence that declares a count names it under standard_exceptions.",
         "elements": "Owner's decision of 11 November 2026: the view's surface and drill-hole elements are the union of the licences' sets, Cu Zn Pb Mo Au As Fe, drawn where a population reports them and the laboratory gate lets a pXRF element through."
       }
+    },
+    "interpretation.scene-clouds": {
+      "specification": {
+        "display_spacing_m": 0.1
+      },
+      "basis": {
+        "display_spacing_m": "Judgement: the 3-D view draws a drone point cloud (interpretation.scene-clouds) as one point in each cube of 0.10 m, the recorded point nearest the cube's centre. A hand-dug trench is about 1 m wide (interpretation.scene trench_dimensions), so its floor and each wall are drawn about ten points across, enough to read the channel and the spoil beside it, and 0.10 m is coarser than the clouds' own spacing (0.93 cm on Trench-7's walls and 2.8 cm on its level ground, DPP's manifest), so a cube keeps a recorded point wherever the cloud has one. Measured on Trench-7 on 17 December 2026: 2,397,207 of its 35,385,408 points kept at 0.10 m (14.3 MB in the page's codec), 574,442 at 0.20 m (3.6 MB) and 8,608,927 at 0.05 m (49.0 MB). It is presentation: nothing reads the copy as data, and the view says how many of the recorded points it draws and at what spacing."
+      }
     }
   },
   "pxrf_laboratory_gate": {

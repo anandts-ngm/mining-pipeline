@@ -207,5 +207,8 @@ void main(){if(lineFar.x>0.&&lineFar.x>=lineFar.y*lineEye*linePixel)discard;vec2
         return { step, indices: [...chosen.values()].sort((a, b) => a - b) };
     }
     return { WEIGHTS, ORDER,
-        dark, geometry, frame, materials, reach, weightOf, stationNumbers };
+        dark, geometry, frame, materials, reach, weightOf, stationNumbers,
+        /** The uniforms ``frame`` sets, for a layer that keeps a size on the screen as the lines
+            keep their widths (SceneClouds). */
+        uniforms: shared };
 })();

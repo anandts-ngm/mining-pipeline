@@ -38,7 +38,7 @@ const SceneThree = (() => {
     type Lambert3 = InstanceType<typeof THREE.MeshLambertMaterial>;
     type Lines3 = InstanceType<typeof THREE.LineSegments>;
     type Target3 = import("three").WebGLRenderTarget;
-    type Object3 = Mesh3 | Lines3 | InstanceType<typeof THREE.Line>;
+    type Object3 = Mesh3 | Lines3 | InstanceType<typeof THREE.Line> | InstanceType<typeof THREE.Points>;
     type Uniform = {value: unknown};
 
     // The stencil's bits. MARKED where a solid or a see-through body is drawn, which the ground
@@ -1009,12 +1009,12 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // it, and pulled toward the eye by SLEEVE_PULL of its half width, less than the line's
         // PULL of its own, so the line lies nearer the eye and over it.
         const SLEEVE_PULL = 2;
-        let cutKey = "", rims: LineSet[] = [];
+        let cutKey = "|", rims: LineSet[] = [];
         const trenchShown = (built: Textured | "loading" | "error" | undefined, i: number): built is Textured => typeof built === "object" && built.trench && texturedShown.has(i);
         function syncCut() {
             const drawn: number[] = [];
             texturedLayers.forEach((built, i) => { if (trenchShown(built, i)) drawn.push(i); });
-            const key = drawn.sort((a, b) => a - b).join(",");
+            const key = `${drawn.sort((a, b) => a - b).join(",")}|${T.key?.() ?? ""}`;
             if (key === cutKey) return;
             cutKey = key;
             for (const rim of rims) dropLines(rim);

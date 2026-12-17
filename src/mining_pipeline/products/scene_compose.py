@@ -57,6 +57,7 @@ def write_scene_html(
     models: Sequence[dict] = (),
     collar_rules: Sequence[dict] = (),
     surfaces: Sequence[dict] = (),
+    clouds: Sequence[dict] = (),
 ) -> Path:
     """An offline WebGL view: bodies drawn from their model cells at true coordinates under the
     terrain, drawn as grey shaded relief.
@@ -77,7 +78,8 @@ def write_scene_html(
     drawn asks of a collar and a hole (``scene_sites.collar_rules``), which the page's hole
     sketch reads a sketched hole by. ``surfaces`` are the pictures laid on the ground, at most
     the satellite natural colour (``licence_scene.ground_picture``), which the page lights by
-    the relief.
+    the relief. ``clouds`` are the drone point clouds drawn over the dug trenches
+    (``scene_clouds.cloud_records``), whose points wait beside the page until a trench is opened.
     """
 
     from mining_pipeline.core.datasets.scientific_scene import (
@@ -183,6 +185,7 @@ def write_scene_html(
         # angle and its volumes (``scene_model_cells``); kept beside the page until asked for.
         **({"models": [dict(model) for model in models]} if models else {}),
         **({"collar_rules": [dict(rules) for rules in collar_rules]} if collar_rules else {}),
+        **({"clouds": [dict(cloud) for cloud in clouds]} if clouds else {}),
         # What each inverted block is, so the reader knows which survey a surface came from.
         "blocks": [
             {

@@ -25,6 +25,7 @@ from mining_pipeline.core.datasets.paths import beside
 from mining_pipeline.core.geology.geology_maps import GeologyMap, MapsOverDeclaredAreas
 from mining_pipeline.core.geology.trench_logs import TrenchLogSource
 from mining_pipeline.core.processing_standard import read_specification
+from mining_pipeline.products.scene_clouds import TrenchCloud
 from mining_pipeline.products.scene_geology import (
     GeologyLayerSpec,
     IntrusiveContacts,
@@ -102,7 +103,9 @@ class SceneSpec(MapsOverDeclaredAreas):
     map's source gives beside its own descriptions (``GeologyMap.description_en``) is added where
     the licence gives none. ``trench_logs`` are the dug
     trenches drawn as channels in the ground (``products.dug_trenches``), each at its log's depth
-    and width, else at ``trench_dimensions``. The processing standard (``interpretation.scene``)
+    and width, else at ``trench_dimensions``. ``trench_clouds`` names the drone point cloud of
+    the view's ``cloud_run`` drawn over each dug trench flown (``products.scene_clouds``). The
+    processing standard (``interpretation.scene``)
     sets the elements, the margin, the terrain cells, the magnetic shells and the trench
     dimensions; ``standard_exceptions`` names a licence's departures from it.
     """
@@ -130,6 +133,7 @@ class SceneSpec(MapsOverDeclaredAreas):
     translations: dict[str, dict[str, str]] = Field(default_factory=dict)
     trench_logs: tuple[TrenchLogSource, ...] = ()
     trench_dimensions: TrenchDimensions = TrenchDimensions()
+    trench_clouds: tuple[TrenchCloud, ...] = ()
     satellite_image_shown: bool = True
     standard_exceptions: dict[str, str] = Field(default_factory=dict)
 
@@ -167,6 +171,7 @@ def execute(
     hole_value_runs: Sequence[Path] = (),
     deposit_hypotheses_run: Path | None = None,
     geology_run: Path | None = None,
+    cloud_run: Path | None = None,
     run_id: str | None = None,
 ) -> dict[str, Any]:
     """Draw the given sealed runs (their scientific folders) into one view in ``output``.
@@ -201,7 +206,8 @@ def execute(
     a time. The view lays no other image on its ground (the owner's decisions of 9 December
     2026): the satellite run's other layers, the mineral-system, zonation and deposit maps, the
     other magnetic grids, the IP grids and their outlines stay in their packages and QGIS
-    projects. ``run_id`` is the
+    projects. ``cloud_run``, an ``interpretation.scene-clouds`` run, holds the drone point clouds
+    ``trench_clouds`` draws over the dug trenches (``products.scene_clouds``). ``run_id`` is the
     view's own run, which the page names; a view drawn outside a run names its output folder.
     """
 
@@ -210,9 +216,11 @@ def execute(
     from mining_pipeline.core.terrain.global_dem import declared_vertical_datum
     from mining_pipeline.core.terrain.terrain_sampling import SceneRasterTerrain
     from mining_pipeline.engine.workflows import drill_logs, scene_trenches
+    from mining_pipeline.engine.workflows.scene_clouds import read_run as read_cloud_run
     from mining_pipeline.products import (
         color_ramps,
         licence_scene,
+        scene_clouds,
         scene_compose,
         scene_omf,
         scene_sites,
@@ -284,6 +292,15 @@ def execute(
         drill_runs, hole_value_runs, drawn_ground, areas, deposit_hypotheses_run, models["deposits"]
     )
     textured += [*past["dug"], *planned["layers"], *past["historical"]]
+    vertical_datum = declared_vertical_datum(terrain_path)
+    clouds, cloud_facts = scene_clouds.cloud_records(
+        spec.trench_clouds,
+        read_cloud_run(Path(cloud_run)) if cloud_run is not None else None,
+        _run_id(cloud_run) if cloud_run is not None else None,
+        past["dug"],
+        epsg=spec.epsg,
+        vertical_datum=vertical_datum,
+    )
     from mining_pipeline.products.scene_geology import geology_overlays
 
     geology, geology_facts, geology_notes = geology_overlays(
@@ -315,7 +332,7 @@ def execute(
     )
     notes += _not_drawn_notes(register)
     notes += _proposal_notes(proposed, proposals, planned["runs"]) + models["notes"]
-    notes += past["notes"] + geology_notes
+    notes += past["notes"] + geology_notes + ([scene_clouds.CLOUD_NOTE] if clouds else [])
     layers: dict[str, Any] = {
         "project_name": spec.project,
         "run_id": run_id or _run_id(output),
@@ -335,11 +352,12 @@ def execute(
         "ground": ground_grid,
         "terrain_name": terrain_path.name,
         "terrain_cells": spec.terrain_cells,
-        "vertical_datum": declared_vertical_datum(terrain_path),
+        "vertical_datum": vertical_datum,
         "method": "licence",
         "scene_notes": notes,
         "textured": textured,
         "surfaces": [*([picture] if picture is not None else []), *magnetic],
+        "clouds": clouds,
         "geology": modelled_faults(drill_runs),
         "title": title,
         "focus_areas": focus_areas,
@@ -407,6 +425,7 @@ def execute(
             "pxrf": _run_id(pxrf_run) if pxrf_run is not None else None,
             "model_check": _run_id(model_check_run) if model_check_run is not None else None,
             "satellite": _run_id(satellite_run) if satellite_run is not None else None,
+            "clouds": _run_id(cloud_run) if cloud_run is not None else None,
             "drill": [item["run"] for item in proposals],
             "hole_value": [_run_id(run) for run in hole_value_runs],
         },
@@ -414,6 +433,7 @@ def execute(
         **planned["facts"],
         "collar_rules": collar_rules,
         **past["facts"],
+        "trench_clouds": cloud_facts,
         "deposit_crossings": crossings,
         "geology": geology_facts,
         "satellite_image": _picture_facts(picture),
@@ -439,6 +459,7 @@ def execute(
             "proposed_holes": len(proposed),
             **planned["counts"],
             **past["counts"],
+            "trench_clouds": len(clouds),
             "deposit_crossings": sum(len(items) for items in crossings.values()),
         },
     }

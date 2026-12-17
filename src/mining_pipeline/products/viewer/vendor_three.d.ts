@@ -7,7 +7,7 @@ type VendorThreeNames =
     | "DepthTexture" | "DirectionalLight" | "DoubleSide" | "EqualStencilFunc" | "FloatType" | "FrontSide" | "Group" | "HalfFloatType"
     | "HemisphereLight" | "InstancedBufferAttribute" | "InstancedMesh" | "IntType" | "Line" | "LineSegments" | "LinearFilter" | "LinearMipmapLinearFilter"
     | "LinearSRGBColorSpace" | "Matrix4" | "Mesh" | "MeshLambertMaterial" | "NearestFilter" | "NoBlending" | "NotEqualStencilFunc"
-    | "OneFactor" | "OneMinusSrcAlphaFactor" | "PerspectiveCamera" | "Plane" | "RGBAFormat" | "RGBAIntegerFormat" | "RGFormat"
+    | "OneFactor" | "OneMinusSrcAlphaFactor" | "PerspectiveCamera" | "Plane" | "Points" | "RGBAFormat" | "RGBAIntegerFormat" | "RGFormat"
     | "RawShaderMaterial" | "Raycaster" | "RedIntegerFormat"
     | "ReplaceStencilOp" | "Scene" | "ShaderMaterial" | "ShapeUtils" | "Texture" | "UnsignedByteType" | "UnsignedInt248Type" | "Vector2"
     | "WebGLRenderTarget" | "WebGLRenderer" | "ZeroFactor";

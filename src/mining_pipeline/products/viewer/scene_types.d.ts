@@ -15,7 +15,7 @@ type Extent = [number, number, number, number];
 type SceneAssetFile = {path: string; sha256: string; payload_sha256: string};
 type SceneAssetReference = {
     scene_asset: {
-        kind: "raster_image" | "vector_rings" | "layer_geometry" | "model_cells";
+        kind: "raster_image" | "vector_rings" | "layer_geometry" | "model_cells" | "point_cloud";
         parts?: SceneAssetFile[];
         /** The record fields a layer's geometry file holds. */
         fields?: string[];
@@ -896,6 +896,35 @@ type SceneDocument = {
     /** The cells of each 3-D model the shells are drawn from (scene_model_cells.model_cells),
         which the page's sections and volumes are drawn from. */
     models?: SceneModel[];
+    /** The drone point clouds drawn over the dug trenches (products/scene_clouds), each read
+        from its files beside the page when its trench is first opened. */
+    clouds?: SceneCloud[];
+};
+
+/** A part of a drone point cloud's display copy (scene_clouds._parts): its points, and as base64
+    text in meshoptimizer's vertex codec each point's three 16-bit steps from the cloud's
+    quantisation origin and two bytes of zeros, and its recorded colour (sRGB bytes) and a byte
+    of zeros. */
+type SceneCloudPart = {count: number; positions: string; colours: string};
+/** A drone point cloud the drone photogrammetry pipeline (DPP) delivered for a dug trench, as
+    the view draws it (products/scene_clouds): the trench (its id) it is drawn over, the run that
+    thinned it, when it was flown, how many points it records and draws at what spacing, its
+    frame, the step DPP measured from its heights to the view's (applied to its quantisation
+    origin), its PPK coverage and control-point check as DPP measured them, its source, the rows
+    the ground is cut in over its footprint while it is shown (each a northing and the eastings
+    where its middle line enters and leaves the footprint, in pairs), and its points. */
+type SceneCloud = {
+    block_id: string; trench: string; run: string | null; flown_utc: string | null;
+    points_recorded: number; points_drawn: number; points_withheld: number; points_noise: number; spacing_m: number;
+    frame: {horizontal_epsg: number; vertical_epsg: number | null; horizontal_name?: string | null; vertical_name?: string | null};
+    datum: {to: string; add_for_egm2008_m: number; definition?: string; nmad_m?: number | null; pairs?: number | null; radius_m?: number | null};
+    ppk: {points_timed: number | null; points_in_recordings: number | null; points_with_base: number | null; recordings: number; warnings: {text: string; recordings: number}[]};
+    markers: {count: number; difference_m: number[]; least_m: number | null; greatest_m: number | null; median_m: number | null; limit_m: number | null; radius_m?: number | null};
+    source: {manifest: string; manifest_sha256: string; cloud_sha256: string; producer: string};
+    quantization_origin_m: Vec3; quantization_step_m: Vec3;
+    cut: {row_m: number; rows: number[][]};
+    visible_default: boolean;
+    points: SceneCloudPart[] | SceneAssetReference;
 };
 
 /** A 3-D model's cells as the scene carries them (scene_model_cells): its octree's lowest
@@ -1332,8 +1361,9 @@ type InspectionState = {
     blocks?: boolean;
 };
 
-/** Something the details of a feature offer to do, as a button under their heading. */
-type DetailAction = {label: string; run: () => void};
+/** Something the details of a feature offer to do, as a button under their heading; with
+    ``checked``, a switch that is on or off, ``run`` called as it is switched. */
+type DetailAction = {label: string; run: () => void; checked?: boolean};
 
 type InspectionOptions = {
     canvas: HTMLCanvasElement;
@@ -1346,8 +1376,8 @@ type InspectionOptions = {
     overlays: OverlayFeature[];
     intervals?: DrillPick[];
     /** The dug trenches' channels, by their index among the scene's textured meshes, with
-        whether each is shown. */
-    trenches?: {index: number; shown: () => boolean}[];
+        whether each is shown and the drone point cloud drawn over it, where it has one. */
+    trenches?: {index: number; shown: () => boolean; cloud?: SceneCloud}[];
     state: () => InspectionState;
     /** The key of the feature scene_three finds drawn at a point on the screen among those
         ``accept`` takes, the first SceneEngineApi.under finds there. */
@@ -1377,14 +1407,16 @@ type InspectionOptions = {
     the height is read from was filled for display or read between the DEM's cells. */
 type DrawnGround = {z: number; drawn: boolean; filled: boolean; interpolated: boolean};
 
-/** An embedded image as a data URI, vector rings, a layer's geometry or a 3-D model's cells. */
-type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneModelCellsRecord;
+/** An embedded image as a data URI, vector rings, a layer's geometry, a 3-D model's cells or a
+    point cloud's parts. */
+type SceneAssetPayload = string | OverlayRing[] | SceneLayerGeometry | SceneModelCellsRecord | SceneCloudPart[];
 
 declare var SceneAssets: {
     /** ``T`` is the payload the reference's kind declares: a data URI for ``raster_image``,
         rings for ``vector_rings``, the geometry fields for ``layer_geometry``, a model's cells
-        for ``model_cells``. An inline value resolves as it is. */
-    load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T>;
+        for ``model_cells``, a cloud's parts in order for ``point_cloud``. An inline value
+        resolves as it is. */
+    load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneCloudPart[] | SceneAssetReference): Promise<T>;
     receive(payloadHash: unknown, jsonText: unknown): void;
     /** Base64 text as its bytes. */
     bytes(text: string): Uint8Array;
@@ -1622,8 +1654,9 @@ type ThreeEngineOptions = {
     textured: {uvs: (record: SceneMeshRecord & {uv?: string}) => Float32Array; markerOffsets: (vertices: ArrayLike<number>) => Float32Array; markerGlsl: string; markerPx: number; stretched: () => boolean};
     /** The trenches' cut in the ground (TRENCH_CUT_GLSL) and their rims, for the trenches shown
         (their indices among the textured layers), laid in textures of at most ``most`` texels a
-        side. */
-    trenches: {glsl: string; cut: (shown: number[], most: number) => TrenchCut};
+        side, and the ground the page cuts open of its own beyond them (a drone point cloud
+        shown), ``key`` naming it, so the cut is made again when it changes. */
+    trenches: {glsl: string; cut: (shown: number[], most: number) => TrenchCut; key?: () => string};
     /** The drill logs and core pXRF tracks the page holds now (SceneDrillLogs), drawn and picked,
         and the holes' stretches inside the deposit bodies, by their place in ``crossing:<i>``. */
     logs: () => {meshes: (DrillMesh | null)[]; picks: DrillPick[]};

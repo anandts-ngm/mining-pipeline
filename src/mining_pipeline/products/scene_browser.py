@@ -50,6 +50,7 @@ VIEWER_SCRIPTS = (
     "scene_model_cells.js",
     "scene_section.js",
     "scene_volume.js",
+    "scene_clouds.js",
     "scene_search.js",
     "scene_link.js",
     "scene_linked_views.js",
@@ -98,6 +99,7 @@ PROVENANCE_ASSETS = (
     "viewer/scene_model_cells.js",
     "viewer/scene_section.js",
     "viewer/scene_volume.js",
+    "viewer/scene_clouds.js",
     "viewer/scene_search.js",
     "viewer/scene_link.js",
     "viewer/scene_linked_views.js",
@@ -548,7 +550,7 @@ select optgroup{padding:4px 0 0;background:none;color:var(--muted);font:600 var(
 #legend .sw.line.stepped{background:var(--bar) 0 3px/7px 1.5px no-repeat,var(--bar) 5.5px 3px/1.5px 6px no-repeat,var(--bar) 100% 7.5px/6.5px 1.5px no-repeat}
 #legend .sw.line.chip{background-color:var(--line-chip)}
 #legend .sw.icon{box-shadow:none;border-radius:0;background:var(--icon);-webkit-mask:var(--icon-image) center/12px no-repeat;mask:var(--icon-image) center/12px no-repeat}
-#hud .proposed-hole{padding-left:24px}#hud .proposed-hole .sw{margin:0}
+#hud .proposed-hole,#hud .trench-cloud{padding-left:24px}#hud .proposed-hole .sw{margin:0}
 #hud small,#legend small{color:var(--muted);font-size:var(--fs-note)}
 #hud label.shell small{display:block;margin-top:1px}
 #hud button[data-inspect]{padding:0;border:0;border-radius:2px;background:none;color:var(--accent);font:inherit;cursor:pointer;text-align:left;text-decoration:underline transparent;text-underline-offset:2px}

@@ -1099,13 +1099,13 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // it, and pulled toward the eye by SLEEVE_PULL of its half width, less than the line's
         // PULL of its own, so the line lies nearer the eye and over it.
         const SLEEVE_PULL = 2;
-        let cutKey = "", rims = [];
+        let cutKey = "|", rims = [];
         const trenchShown = (built, i) => typeof built === "object" && built.trench && texturedShown.has(i);
         function syncCut() {
             const drawn = [];
             texturedLayers.forEach((built, i) => { if (trenchShown(built, i))
                 drawn.push(i); });
-            const key = drawn.sort((a, b) => a - b).join(",");
+            const key = `${drawn.sort((a, b) => a - b).join(",")}|${T.key?.() ?? ""}`;
             if (key === cutKey)
                 return;
             cutKey = key;

@@ -41,6 +41,7 @@ def _run(operation: OperationPhase, ctx: RunContext, output: Path):
         hole_value_runs=operation.paths("hole_value_runs"),
         deposit_hypotheses_run=operation.path("deposit_hypotheses_run", optional=True),
         geology_run=operation.path("geology_run", optional=True),
+        cloud_run=operation.path("cloud_run", optional=True),
         run_id=ctx.run_id,
     )
 
@@ -114,6 +115,7 @@ OPERATION = ScientificOperation(
         "hole_value_runs",
         "deposit_hypotheses_run",
         "geology_run",
+        "cloud_run",
     ),
     run_folder_inputs=(
         "database_run",
@@ -128,6 +130,7 @@ OPERATION = ScientificOperation(
         "hole_value_runs",
         "deposit_hypotheses_run",
         "geology_run",
+        "cloud_run",
     ),
     native_spec=True,
     native_keys=frozenset(
@@ -150,6 +153,7 @@ OPERATION = ScientificOperation(
             "translations",
             "trench_logs",
             "trench_dimensions",
+            "trench_clouds",
             "satellite_image_shown",
         }
     ),  # fmt: skip

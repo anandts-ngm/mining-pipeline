@@ -341,7 +341,8 @@ function leaveFocus(){if(!focused)return;const back=focused.pose;focused=null;th
 // The layers shown whose geometry is still in its file are loaded once, the first time they are
 // shown (SceneEngineApi.state); a load that failed is tried again once its layer has been switched
 // off and on. The status line under the tree says what is loading or failed.
-function layerLoadStatus(){const states=[...[...meshes.filter((_,i)=>visible[i]),...textured.filter(m=>texturedVisible[m.toggle])].map(m=>m.geometry),...pictureStates];
+const cloudState=(k: number): GeometryState=>cloudShown[k]?clouds?.state(k)??'idle':'idle';
+function layerLoadStatus(){const states=[...[...meshes.filter((_,i)=>visible[i]),...textured.filter(m=>texturedVisible[m.toggle])].map(m=>m.geometry),...pictureStates,...CLOUDS.map((_,k)=>cloudState(k))];
  const text=states.includes('error')?say('A layer switched on could not be loaded or verified. Switch it off and on to retry.'):states.includes('loading')?say('Loading the layers switched on…'):'';
  const panel=document.getElementById('layer-status');if(panel&&panel.textContent!==text)panel.textContent=text;
  markLoadingRows();}
@@ -352,11 +353,11 @@ function layerLoadStatus(){const states=[...[...meshes.filter((_,i)=>visible[i])
 // when some layer's state has changed (loadMarks), or once the tree is built again.
 let loadMarks='';
 const loadState=(states: GeometryState[])=>states.includes('error')?'error':states.includes('loading')?'loading':'';
-function markLoadingRows(){const marks=[...meshes.map((m,i)=>visible[i]?loadState([m.geometry]):''),...Object.keys(texturedToggles).map(t=>texturedVisible[t]?loadState(texturedToggles[t].map(k=>textured[k].geometry)):'')].join(',');
+function markLoadingRows(){const marks=[...meshes.map((m,i)=>visible[i]?loadState([m.geometry]):''),...Object.keys(texturedToggles).map(t=>texturedVisible[t]?loadState(texturedToggles[t].map(k=>textured[k].geometry)):''),...CLOUDS.map((_,k)=>loadState([cloudState(k)]))].join(',');
  if(marks===loadMarks)return;loadMarks=marks;
- hud.querySelectorAll<HTMLInputElement>('input[data-i],input[data-tx]').forEach(tick=>{const row=tick.closest<HTMLElement>('.layer-row,.row');if(!row)return;
-  const i=tick.dataset.i,toggle=tick.dataset.tx??'';
-  const state=i!=null?(visible[+i]?loadState([meshes[+i].geometry]):''):(texturedVisible[toggle]?loadState((texturedToggles[toggle]||[]).map(k=>textured[k].geometry)):'');
+ hud.querySelectorAll<HTMLInputElement>('input[data-i],input[data-tx],input[data-cloud]').forEach(tick=>{const row=tick.closest<HTMLElement>('.layer-row,.row');if(!row)return;
+  const i=tick.dataset.i,toggle=tick.dataset.tx??'',cloud=tick.dataset.cloud;
+  const state=cloud!=null?loadState([cloudState(+cloud)]):i!=null?(visible[+i]?loadState([meshes[+i].geometry]):''):(texturedVisible[toggle]?loadState((texturedToggles[toggle]||[]).map(k=>textured[k].geometry)):'');
   if((row.dataset.load||'')===state)return;
   if(state)row.dataset.load=state;else delete row.dataset.load;
   if(state==='loading')row.setAttribute('aria-busy','true');else row.removeAttribute('aria-busy');});}
@@ -459,6 +460,31 @@ const isTrench=(m: TexturedMesh)=>!!S.textured![m.index].trench;
 // A trench a drill calculation proposes: a channel at its design's dimensions in one colour, lit so
 // its walls and floor read apart, never a dug and logged one (proposed_trenches.trench_channels).
 const isProposedTrench=(m: TexturedMesh)=>!!S.textured![m.index].trench?.proposed;
+// The drone point clouds drawn over the dug trenches (SceneClouds), each with the index of its
+// trench among the textured layers. None is shown as the page opens: a cloud is read from its
+// files beside the page when its trench's details are first opened, which shows it, or when its
+// tick under the trench is ticked; the group's tick leaves the clouds alone, so a group switched
+// on reads no cloud.
+const CLOUDS=S.clouds??[];
+const cloudTrench=CLOUDS.map(cloud=>(S.textured||[]).findIndex(t=>!!t.trench&&!t.trench.proposed&&!t.trench.historical&&t.trench.id===cloud.trench));
+const cloudShown: boolean[]=CLOUDS.map(()=>false),cloudOpened=new Set<number>();
+let clouds: ReturnType<typeof SceneClouds.create> | null=null;
+function syncClouds(){if(!clouds&&!cloudShown.some(Boolean))return;
+ clouds??=SceneClouds.create(threeEngine().layers,CLOUDS,O,decoderReady,()=>{layerLoadStatus();requestDraw();});
+ clouds.sync(new Set(CLOUDS.flatMap((_,k)=>cloudShown[k]?[k]:[])));}
+// The clouds whose points are drawn, whose footprints the ground is cut open over.
+const cloudsDrawn=()=>CLOUDS.flatMap((_,k)=>cloudShown[k]&&clouds?.state(k)==='ready'?[k]:[]);
+// A cloud switched on or off through its tick, as a click would, so the tree, the link and the
+// details follow.
+function switchCloud(k: number,on: boolean){const tick=hud.querySelector<HTMLInputElement>(`input[data-cloud="${k}"]`);
+ if(tick){if(tick.checked!==on){tick.checked=on;tick.dispatchEvent(new Event('change'));}return;}
+ cloudShown[k]=on;inspector?.refresh();draw();}
+// What a dug trench's details offer for the cloud drawn over it: a switch showing or hiding it.
+function cloudActions(key: string): DetailAction[]{const match=/^trench:(\d+)$/.exec(key);if(!match)return [];
+ return CLOUDS.flatMap((_,k)=>cloudTrench[k]===+match[1]?[{label:'Drone point cloud',checked:cloudShown[k],run:()=>switchCloud(k,!cloudShown[k])}]:[]);}
+// A trench's details opened for the first time show the cloud drawn over it.
+function openCloud(){const match=/^trench:(\d+)$/.exec(openFeature()??'');if(!match)return;
+ CLOUDS.forEach((_,k)=>{if(cloudTrench[k]!==+match[1]||cloudOpened.has(k))return;cloudOpened.add(k);if(!cloudShown[k])switchCloud(k,true);});}
 // Whether the sections are drawn each on its own stretch (their ``stretch_image``), and a 3-D
 // model's section or volume on the model's own (SceneModel.stretch), rather than on the fixed
 // scale of their quantity's shells, the reader's choice in the legend; three.js reads each
@@ -547,6 +573,9 @@ function trenchCutOf(shown: number[],most: number): TrenchCut{
    widest=Math.max(widest,f.half_width_m);
    lines.push({paths:[onGround(footprintRing(f.line,f.half_width_m),RIM_LIFT_M)],colour,weight:'track',dashed,key});}
   lines.push(...trenchLines(trench,colour,key,trench.cut===false?0:widest));}
+ // The ground over a cloud drawn is cut open too, so the cloud is seen where the ground model
+ // would cover it.
+ for(const k of cloudsDrawn())legs.push(...SceneClouds.cutLegs(CLOUDS[k],O));
  legs.splice(most);
  if(!legs.length)return {textures:null,grid:[0,0,1,0],size:[1,1,1,1],rows:1,lines};
  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
@@ -716,7 +745,7 @@ function threeEngine(){return three??=SceneThree.create({canvas,context,scene:S,
  rank:{body:i=>GROUND_RANK-BODY_RANK[i],beyond:i=>2*GROUND_RANK-BODY_RANK[i]},
  installed:(i,bounds,cells)=>{Object.assign(meshes[i],{bounds,geometry:'ready',cells});},changed:now=>now?draw():requestDraw(),rested:()=>hover.again(),
  textured:{uvs:record=>b64f(record.uv!),markerOffsets,markerGlsl:MARKER_GLSL,markerPx:MARKER_PX,stretched:()=>sectionStretch},
- trenches:{glsl:TRENCH_CUT_GLSL,cut:trenchCutOf},
+ trenches:{glsl:TRENCH_CUT_GLSL,cut:trenchCutOf,key:()=>cloudsDrawn().join(',')},
  logs:()=>({meshes:[...drillLogs.meshes,...drillLogs.trackMeshes],picks:drillLogs.picks}),crossings:crossings.map(x=>x.mesh)});}
 // The key of the feature whose details are open, which three.js outlines.
 function openFeature(){const open=document.getElementById('feature-inspector');return open&&!open.hidden?open.dataset.feature??null:null;}
@@ -751,7 +780,7 @@ function draw(){frameDraw.cancel();syncIsolation();if(contextLost||applyingResto
  (S.overlays||[]).forEach((_,oi)=>engine.show(`overlay:${oi}`,!!overlayVisible[oi]));
  engine.show('boundary',showBoundary);engine.show('ground',groundOpacity>0&&GROUND_CELLS>0);engine.opacity('ground',groundOpacity);PICTURES.forEach((record,k)=>{engine.show(`picture:${k}`,isPhoto(record)?pictureChosen===k:!!gridShown[k]);if(!isPhoto(record))engine.opacity(`picture:${k}`,gridOpacity[k]);});
  engine.show('grid',showGround);engine.show('floor',showFloor);engine.show('blocks',bodiesAsBlocks);engine.droppers(droppers());
- engine.clip(clip);engine.measure(measurePoints.length===2?measurePoints:null);syncModels();
+ engine.clip(clip);engine.measure(measurePoints.length===2?measurePoints:null);syncModels();syncClouds();
  engine.sketch(sketch.drawings());
  engine.outline(openFeature());engine.hover(hoveredBody);
  engine.setCamera({view,projection:proj,near,far,eye:drill.eye,right:drill.right,pxm:drill.pxm,vexag,distance:camera.distance,width:canvas.clientWidth,height:canvas.clientHeight});
@@ -1050,7 +1079,8 @@ function trenchTags(p: SceneProposedTrench | undefined){if(p?.ground_kind!=='dep
  const tier=` <small>${escapeHTML(say(SceneInspection.TIER_TAGS['deposit body']))}</small>`;
  return p.trench_class?`${tier} <small>${escapeHTML(say(SceneInspection.TRENCH_CLASSES[p.trench_class]??p.trench_class))}</small>`:tier;}
 function trenchRows(area: string | null){const own=textured.filter(m=>isTrench(m)&&(area===null||m.area===area));
- const row=(m: TexturedMesh)=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button>${trenchTags(S.textured![m.index].trench!.proposed)}</div>`;
+ const cloudRows=(m: TexturedMesh)=>CLOUDS.map((_,k)=>cloudTrench[k]===m.index?`<div class="row trench-cloud"><label><input type="checkbox" data-cloud="${k}" ${cloudShown[k]?'checked':''}> ${escapeHTML(say('Drone point cloud'))}</label></div>`:'').join('');
+ const row=(m: TexturedMesh)=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(m.toggle)}" aria-label="${escapeHTML(m.name)}" ${texturedVisible[m.toggle]?'checked':''}></label> <button type="button" data-inspect="trench:${m.index}">${escapeHTML(m.name)}</button>${trenchTags(S.textured![m.index].trench!.proposed)}</div>${cloudRows(m)}`;
  return ([['Proposed trenches','proposed'],['Dug trenches','dug'],['Historical trenches','historical']] as const).map(([heading,kind])=>{const members=own.filter(m=>trenchKind(m)===kind);
   return members.length?`<div class="grp">${escapeHTML(say(heading))}</div>`+members.map(row).join(''):'';}).join('');}
 function texturedRows(category: string,area: string | null=null){return (texturedByCategory[category]||[]).filter(t=>area===null||textured[texturedToggles[t][0]].area===area).map(t=>`<div class="row"><label><input type="checkbox" data-tx="${escapeHTML(t)}" ${texturedVisible[t]?'checked':''}> ${escapeHTML(say(textured[texturedToggles[t][0]].group))} (${texturedToggles[t].length})</label>${rowActions(`tx:${t}`)}</div>`).join('');}
@@ -1079,7 +1109,7 @@ function areaGroups(category: string,rows: (area: string | null)=>string){if(!AR
  return [...AREAS,''].map((area,k)=>group(`${category}-area-${k}`,area||'Licence-wide',rows(area),'area-group')).join('');}
 // How an area is named in an id of the tree: every area, one of the view's, or licence-wide.
 function areaKey(area: string | null){return area===null?'all':area===''?'licence':`a${AREAS.indexOf(area)}`;}
-function tickSelector(control: HTMLInputElement | HTMLSelectElement){return control.id?'#'+control.id:['i','g','ov','tx','holes','proposed'].filter(key=>control.dataset[key]!=null).map(key=>`input[data-${key}="${control.dataset[key]}"]`)[0];}
+function tickSelector(control: HTMLInputElement | HTMLSelectElement){return control.id?'#'+control.id:['i','g','ov','tx','holes','proposed','cloud'].filter(key=>control.dataset[key]!=null).map(key=>`input[data-${key}="${control.dataset[key]}"]`)[0];}
 // A group's tick is on where every layer in it is shown, off where none is, and shows a dash
 // where some are (Blueprint's indeterminate checkbox). Pressing it while any of its layers is
 // shown hides them and remembers which they were; pressing it while none is shows those again,
@@ -1295,6 +1325,7 @@ function wireHud(){
  hud.querySelectorAll<HTMLInputElement>('input[data-ov]').forEach(cb=>cb.addEventListener('change',e=>{const oi=+(e.target as HTMLInputElement).dataset.ov!;overlayVisible[oi]=(e.target as HTMLInputElement).checked;if(overlayVisible[oi])ensureOverlay(oi);else releaseOverlay(oi);updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-g]').forEach(cb=>cb.addEventListener('change',e=>{geoVisible[parseInt((e.target as HTMLInputElement).dataset.g!,10)]=(e.target as HTMLInputElement).checked;updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-tx]').forEach(cb=>cb.addEventListener('change',e=>{texturedVisible[(e.target as HTMLInputElement).dataset.tx!]=(e.target as HTMLInputElement).checked;updateLegend();draw();}));
+ hud.querySelectorAll<HTMLInputElement>('input[data-cloud]').forEach(cb=>cb.addEventListener('change',()=>{cloudShown[+cb.dataset.cloud!]=cb.checked;inspector?.refresh();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-proposed]').forEach(cb=>cb.addEventListener('change',e=>{proposedAreaOn[(e.target as HTMLInputElement).dataset.proposed!]=(e.target as HTMLInputElement).checked;rebuildHoles();updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-holes]').forEach(cb=>cb.addEventListener('change',e=>{holeAreaOn[(e.target as HTMLInputElement).dataset.holes!]=(e.target as HTMLInputElement).checked;rebuildHoles();updateLegend();draw();}));
  hud.querySelectorAll<HTMLInputElement>('input[data-i]').forEach(cb=>cb.addEventListener('change',e=>{const tick=e.target as HTMLInputElement;visible[+tick.dataset.i!]=tick.checked;
@@ -1928,10 +1959,10 @@ function pieceUnder(key: string,x: number,y: number,hit?: ScenePick | null){cons
  if(!S.bodies[i]?.solid_pieces||meshes[i].geometry!=='ready'||!engine)return null;
  hit??=threePick(x,y,picked=>picked===key);const p=hit?.point;
  const k=hit?.piece??(p?engine.pieceAt(i,[p[0]+O[0],p[1]+O[1],p[2]+O[2]]):null);return k==null?null:`piece:${i}:${k}`;}
-inspector=SceneInspection.install({canvas,scene:S,meshes,geoMeshes,holes,overlays:overlayFeatures,intervals:drillLogs.picks,narrow:pieceUnder,trenches:textured.filter(isTrench).map(m=>({index:m.index,shown:()=>!!texturedVisible[m.toggle]})),
- state:()=>({visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,ghost:ghostKey,blocks:bodiesAsBlocks}),sidebar:panel,active:()=>!measuring,actions:isolationActions,go:goToFeature,
+inspector=SceneInspection.install({canvas,scene:S,meshes,geoMeshes,holes,overlays:overlayFeatures,intervals:drillLogs.picks,narrow:pieceUnder,trenches:textured.filter(isTrench).map(m=>({index:m.index,shown:()=>!!texturedVisible[m.toggle],cloud:CLOUDS[cloudTrench.indexOf(m.index)]})),
+ state:()=>({visible,geoVisible,showHoles,holeShown:holeAreaShown,overlayVisible,ghost:ghostKey,blocks:bodiesAsBlocks}),sidebar:panel,active:()=>!measuring,actions:key=>[...cloudActions(key),...isolationActions(key)],go:goToFeature,
  // The open feature is outlined in the view, so opening or closing its details draws it again.
- onOpen:()=>{inspecting=true;openDetails();updateLegend();draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}updateLegend();draw();},
+ onOpen:()=>{inspecting=true;openCloud();openDetails();updateLegend();draw();},onClose:()=>{if(inspecting){inspecting=false;closeDetails();}updateLegend();draw();},
  pick:(x: number,y: number,accept?: (key: string)=>boolean)=>threePick(x,y,accept??(()=>true))?.key??null,chosen:(x,y)=>hover.chosen(x,y),ground:drawnGroundAt});
 // What lies under the pointer (SceneHover) is read with the status bar's point, once a frame: a
 // card of the feature highlighted, its name, kind and key values, and of every feature with
@@ -2067,6 +2098,7 @@ function linkLayers(){const out: {tag: string; tick: string; shown: boolean}[]=[
  S.bodies.forEach((bd,i)=>add(bodyLinkKey(bd),`input[data-i="${i}"]`,!!visible[i]));
  geoMeshes.forEach((m,i)=>add(`g|${m.name}`,`input[data-g="${i}"]`,!!geoVisible[i]));
  Object.keys(texturedToggles).forEach(t=>add(`t|${t}`,`input[data-tx="${CSS.escape(t)}"]`,!!texturedVisible[t]));
+ CLOUDS.forEach((cloud,k)=>add(`c|${cloud.block_id}`,`input[data-cloud="${k}"]`,!!cloudShown[k]));
  (S.overlays||[]).forEach((ov,oi)=>add(`o|${ov.name||ov.title||''}|${layerArea(ov)}`,`input[data-ov="${oi}"]`,!!overlayVisible[oi]));
  if(AREAS.length)Object.keys(holeAreaOn).forEach(area=>add(`h|${area}`,`input[data-holes="${CSS.escape(area)}"]`,holeAreaOn[area]!==false));else add('holes','#hol',showHoles);
  Object.keys(proposedAreaOn).forEach(area=>add(`p|${area}`,`input[data-proposed="${CSS.escape(area)}"]`,proposedAreaOn[area]!==false));

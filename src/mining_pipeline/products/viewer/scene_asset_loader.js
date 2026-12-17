@@ -2,7 +2,9 @@
 "use strict";
 window.SceneAssets = (() => {
     const pending = new Map(), scripts = new WeakMap();
-    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "model_cells"]);
+    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "model_cells", "point_cloud"]);
+    // The kinds a list held in several files may be (scene_transport.MULTIPART_KINDS).
+    const multipart = new Set(["vector_rings", "point_cloud"]);
     // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
     // textured mesh's vertices, triangles and texture coordinates. A body carries its cells
     // (cell_mask) on its record; one that opens hidden keeps the points and triangles of each
@@ -128,7 +130,21 @@ window.SceneAssets = (() => {
             whole(cells.depth) && whole(cells.count) &&
             ["tree", "values", "flags"].every(field => typeof cells[field] === "string" && base64Pattern.test(cells[field]));
     }
+    // A part of a point cloud (scene_transport.POINT_CLOUD_FIELDS): its count of points and its
+    // positions and colours as base64 text.
+    function validCloudPart(value) {
+        if (!value || typeof value !== "object" || Array.isArray(value))
+            return false;
+        const part = value;
+        return Object.keys(part).join() === "count,positions,colours" && Number.isInteger(part.count) && part.count > 0 &&
+            encoded(part.positions) && encoded(part.colours);
+    }
     function validateShape(value, kind) {
+        if (kind === "point_cloud") {
+            if (!validCloudPart(value))
+                throw new Error("Scene point cloud payload has an invalid shape");
+            return value;
+        }
         if (kind === "model_cells") {
             if (!validModelCells(value))
                 throw new Error("Scene model cells payload has an invalid shape");
@@ -229,10 +245,16 @@ window.SceneAssets = (() => {
             entry.finish(null, validateShape(JSON.parse(jsonText), entry.kind));
         }).catch(error => entry.finish(error));
     }
-    async function orderedParts(parts) {
+    // A list kept in several files, read one file after another and joined in their order: an
+    // outline layer's rings, each file a run of them, or a point cloud's parts, each file one.
+    async function orderedParts(parts, kind) {
         const records = [];
         for (const part of parts) {
-            const verified = await request(part, "vector_rings");
+            const verified = await request(part, kind);
+            if (kind !== "vector_rings") {
+                records.push(verified);
+                continue;
+            }
             for (const record of verified)
                 records.push(record);
         }
@@ -246,12 +268,15 @@ window.SceneAssets = (() => {
             if (!reference || !kinds.has(reference.kind))
                 throw new Error("Unknown scene asset kind");
             if (Object.hasOwn(reference, "parts")) {
-                if (reference.kind !== "vector_rings" || !Array.isArray(reference.parts) || !reference.parts.length ||
+                if (!multipart.has(reference.kind) || !Array.isArray(reference.parts) || !reference.parts.length ||
                     ["path", "sha256", "payload_sha256"].some(key => Object.hasOwn(reference, key))) {
-                    throw new Error("Scene vector rings multipart declaration has an invalid shape");
+                    throw new Error("Scene multipart declaration has an invalid shape");
                 }
-                return orderedParts(reference.parts.map(descriptor));
+                return orderedParts(reference.parts.map(descriptor), reference.kind);
             }
+            // A cloud of one part is a list of one, as the scene restores it.
+            if (reference.kind === "point_cloud")
+                return request(descriptor(reference), reference.kind).then(part => [part]);
             if (reference.kind === "layer_geometry") {
                 // The reference names the record fields its file holds; the file must hold
                 // exactly those, so a layer is never drawn from another layer's geometry.

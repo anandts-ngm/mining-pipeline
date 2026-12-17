@@ -8,7 +8,9 @@ window.SceneAssets = (() => {
         promise: Promise<unknown>; finish: (error: unknown, value?: unknown) => void; timeout: ReturnType<typeof setTimeout>;
     };
     const pending = new Map<string, Entry>(), scripts = new WeakMap<object, Entry>();
-    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "model_cells"]);
+    const kinds = new Set(["raster_image", "vector_rings", "layer_geometry", "model_cells", "point_cloud"]);
+    // The kinds a list held in several files may be (scene_transport.MULTIPART_KINDS).
+    const multipart = new Set(["vector_rings", "point_cloud"]);
     // The record fields a layer's geometry asset may hold (scene_transport.GEOMETRY_FIELDS): a
     // textured mesh's vertices, triangles and texture coordinates. A body carries its cells
     // (cell_mask) on its record; one that opens hidden keeps the points and triangles of each
@@ -126,7 +128,20 @@ window.SceneAssets = (() => {
             ["tree", "values", "flags"].every(field => typeof cells[field] === "string" && base64Pattern.test(cells[field] as string));
     }
 
+    // A part of a point cloud (scene_transport.POINT_CLOUD_FIELDS): its count of points and its
+    // positions and colours as base64 text.
+    function validCloudPart(value: unknown) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+        const part = value as Record<string, unknown>;
+        return Object.keys(part).join() === "count,positions,colours" && Number.isInteger(part.count) && (part.count as number) > 0 &&
+            encoded(part.positions) && encoded(part.colours);
+    }
+
     function validateShape(value: unknown, kind: string) {
+        if (kind === "point_cloud") {
+            if (!validCloudPart(value)) throw new Error("Scene point cloud payload has an invalid shape");
+            return value;
+        }
         if (kind === "model_cells") {
             if (!validModelCells(value)) throw new Error("Scene model cells payload has an invalid shape");
             return value;
@@ -221,27 +236,32 @@ window.SceneAssets = (() => {
         }).catch(error => entry.finish(error));
     }
 
-    async function orderedParts(parts: Descriptor[]) {
-        const records: OverlayRing[] = [];
+    // A list kept in several files, read one file after another and joined in their order: an
+    // outline layer's rings, each file a run of them, or a point cloud's parts, each file one.
+    async function orderedParts(parts: Descriptor[], kind: string) {
+        const records: unknown[] = [];
         for (const part of parts) {
-            const verified = await request(part, "vector_rings") as OverlayRing[];
-            for (const record of verified) records.push(record);
+            const verified = await request(part, kind);
+            if (kind !== "vector_rings") { records.push(verified); continue; }
+            for (const record of verified as OverlayRing[]) records.push(record);
         }
         return records;
     }
 
-    function load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneAssetReference): Promise<T> {
+    function load<T extends SceneAssetPayload = SceneAssetPayload>(value: string | OverlayRing[] | SceneCloudPart[] | SceneAssetReference): Promise<T> {
         if (typeof value === "string" || Array.isArray(value)) return Promise.resolve(value) as Promise<T>;
         try {
             const reference = value?.scene_asset;
             if (!reference || !kinds.has(reference.kind)) throw new Error("Unknown scene asset kind");
             if (Object.hasOwn(reference, "parts")) {
-                if (reference.kind !== "vector_rings" || !Array.isArray(reference.parts) || !reference.parts.length ||
+                if (!multipart.has(reference.kind) || !Array.isArray(reference.parts) || !reference.parts.length ||
                     ["path", "sha256", "payload_sha256"].some(key => Object.hasOwn(reference, key))) {
-                    throw new Error("Scene vector rings multipart declaration has an invalid shape");
+                    throw new Error("Scene multipart declaration has an invalid shape");
                 }
-                return orderedParts(reference.parts.map(descriptor)) as Promise<T>;
+                return orderedParts(reference.parts.map(descriptor), reference.kind) as Promise<T>;
             }
+            // A cloud of one part is a list of one, as the scene restores it.
+            if (reference.kind === "point_cloud") return request(descriptor(reference as SceneAssetFile), reference.kind).then(part => [part]) as Promise<T>;
             if (reference.kind === "layer_geometry") {
                 // The reference names the record fields its file holds; the file must hold
                 // exactly those, so a layer is never drawn from another layer's geometry.

@@ -38,6 +38,7 @@ export {
   OneFactor,
   OneMinusSrcAlphaFactor,
   PerspectiveCamera,
+  Points,
   Plane,
   RGBAFormat,
   RGBAIntegerFormat,

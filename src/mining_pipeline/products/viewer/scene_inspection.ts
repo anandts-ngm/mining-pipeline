@@ -724,7 +724,46 @@ const SceneInspection = (() => {
         if (item.default_m != null) parts.push(format(range ? "{0} m, the view's default, where the log records none" : "{0} m, the view's default: the log records none", number(item.default_m, 2)));
         return parts.join("; ");
     }
-    function trenchDetails(trench: SceneTrench, epsg: number | null | undefined): Details {
+    // A drone point cloud drawn over a dug trench (products/scene_clouds), in its trench's details:
+    // its essentials among the trench's rows, the rest in a section of its own. The control
+    // points are given as DPP measured them, each the cloud's median height near the point less
+    // the point's own; the cloud is not moved by them.
+    const centimetres = (metres: number) => number(Math.abs(metres) * 100, 1);
+    function cloudMarkers(markers: SceneCloud["markers"]) {
+        const {count, least_m: least, greatest_m: greatest, median_m: median, limit_m: limit} = markers;
+        if (!count || least == null || greatest == null || median == null) return say("None inside the cloud");
+        const lies = greatest <= 0 ? format("{0} control points: the cloud lies {1}–{2} cm below them", count, centimetres(greatest), centimetres(least))
+            : least >= 0 ? format("{0} control points: the cloud lies {1}–{2} cm above them", count, centimetres(least), centimetres(greatest))
+            : format("{0} control points: the cloud lies from {1} cm below to {2} cm above them", count, centimetres(least), centimetres(greatest));
+        const middle = format(median <= 0 ? "median {0} cm below" : "median {0} cm above", centimetres(median));
+        const within = limit == null ? "" : format(Math.max(Math.abs(least), Math.abs(greatest)) <= limit ? "within DPP's limit of {0} cm" : "beyond DPP's limit of {0} cm", centimetres(limit));
+        return [lies, middle, within].filter(Boolean).join("; ");
+    }
+    function cloudDetails(cloud: SceneCloud): {rows: DetailRow[]; section: DetailSection} {
+        const flown = cloud.flown_utc ? `${cloud.flown_utc.replace("T", " ").replace(/:\d\d(\.\d+)?Z$/, "")} UTC` : say("Unknown");
+        const ppk = cloud.ppk, base = ppk.points_timed ? (ppk.points_with_base ?? 0) / ppk.points_timed : null;
+        const step = cloud.datum.add_for_egm2008_m, vertical = cloud.frame.vertical_name || (cloud.frame.vertical_epsg ? `EPSG:${cloud.frame.vertical_epsg}` : say("Unknown"));
+        const left = cloud.points_withheld + cloud.points_noise;
+        const rows: DetailRow[] = [
+            ["Drone point cloud flown", flown],
+            ["Points drawn", format("{0} of {1} recorded points, one in each {2} cm cube", cloud.points_drawn.toLocaleString("en-US"), cloud.points_recorded.toLocaleString("en-US"), number(cloud.spacing_m * 100, 1))],
+            ["Cloud heights", format("{0} m added to its heights in {1} to give {2}, the view's heights", `${step >= 0 ? "+" : "−"}${number(Math.abs(step), 3)}`, vertical, cloud.datum.to)],
+            ["PPK coverage", base == null ? say("Not recorded") : format("{0} % of the points timed within the base station's log, over {1} recordings", number(100 * base, 1), ppk.recordings)],
+            ["Cloud against control points", cloudMarkers(cloud.markers)],
+            ["Cloud source", format("DPP manifest {0}, block {1}", cloud.source.manifest, cloud.block_id)],
+        ];
+        const more: DetailRow[] = [
+            ["Block", cloud.block_id], ["Run", cloud.run ?? say("Unknown")],
+            ["Recorded frame", `EPSG:${cloud.frame.horizontal_epsg}${cloud.frame.vertical_epsg ? ` + EPSG:${cloud.frame.vertical_epsg}` : ""}`],
+            ["Step to EGM2008", cloud.datum.pairs ? format("The median over {0} control points within {1} m (NMAD {2} cm)", cloud.datum.pairs, number(cloud.datum.radius_m, 0), number((cloud.datum.nmad_m ?? NaN) * 100, 2)) : say("Not recorded")],
+            ["Drawn", format("The recorded point nearest the centre of each {0} cm cube, in its recorded colour: a picture of the ground, not data", number(cloud.spacing_m * 100, 1))],
+            ...(left ? [["Left out", format("{0} withheld and {1} noise points", cloud.points_withheld.toLocaleString("en-US"), cloud.points_noise.toLocaleString("en-US"))] as DetailRow] : []),
+            ...ppk.warnings.map((warning): DetailRow => ["PPK log warning", format("{0} of {1} recordings: {2}", warning.recordings, ppk.recordings, warning.text)]),
+            ["Producer", cloud.source.producer], ["Manifest SHA-256", cloud.source.manifest_sha256], ["Cloud SHA-256", cloud.source.cloud_sha256],
+        ];
+        return {rows, section: {title: "Drone point cloud", rows: more}};
+    }
+    function trenchDetails(trench: SceneTrench, epsg: number | null | undefined, cloud?: SceneCloud): Details {
         const georeference = trench.georeference, sd = georeference.position_sd_m;
         const chainage = (row: TrenchInterval) => row.from_m === row.to_m ? `${number(row.from_m, 2)} m` : `${number(row.from_m, 2)}–${number(row.to_m, 2)} m`;
         const attitude = (row: TrenchInterval) => row.attitude ? `${row.attitude}${row.structure_type ? ` (${say(STRUCTURE_TYPES[row.structure_type] || row.structure_type)})` : ""}` : row.attitude_check ? say(row.attitude_check) : "";
@@ -739,8 +778,9 @@ const SceneInspection = (() => {
             ? [["Placed by", georeference.basis], ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated")]]
             : [["Georeference", say(georeference.status === "unverified" ? "Unverified: placed by hand from its drawing" : "Measured")],
                 ["Position uncertainty", sd != null ? format("about {0} m", number(sd, 1)) : say("Not estimated: the file records no check point")], ["Planes drawn", String(trench.planes)]];
+        const flown = cloud ? cloudDetails(cloud) : null;
         const rows: DetailRow[] = [...placed, ["Depth", trenchDimension(trench.depth)], ["Width", trenchDimension(trench.width)],
-            ...placement, ["Source", trench.source], ["Layout", trench.layout]];
+            ...placement, ["Source", trench.source], ["Layout", trench.layout], ...(flown?.rows ?? [])];
         const intervals: DetailSection = {title: format("Logged intervals ({0})", trench.intervals.length), open: true, table: {
             columns: [["kind", "Record"], ["chainage", "Chainage"], ["code", "Code"], ["name", "Name"], ["intensity", "Intensity"], ["thickness", "Thickness"], ["attitude", "Dip direction/dip"], ["wall", "Wall"], ["description", "Description"], ["source", "Source"]],
             records: trench.intervals.map(row => ({kind: say(TRENCH_KINDS[row.kind]), chainage: chainage(row), code: row.code, name: row.name ?? "—", intensity: row.intensity ?? "—",
@@ -753,7 +793,7 @@ const SceneInspection = (() => {
         const files: DetailSection = {title: "Files", rows: trench.files.map((file): DetailRow => ["File", file])};
         if (trench.one_chainage) return {title: trench.id, id: trench.id, subtitle: "Dug trench", rows, sections: [intervals, {title: "Logged panel", rows: start}, files]};
         if (trench.historical) return {title: trench.id, id: trench.id, subtitle: "Historical trench", rows, sections: [intervals, {title: "Start", rows: start}, {title: "End", rows: end}, files]};
-        return {title: trench.id, id: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, {title: "Start", rows: start}, {title: "End", rows: end}, files]};
+        return {title: trench.id, id: trench.id, subtitle: "Dug trench", rows, sections: [intervals, checks, ...(flown ? [flown.section] : []), {title: "Start", rows: start}, {title: "End", rows: end}, files]};
     }
 
     // The standing note on a deposit body's, a shell's and a drill or trench design's details (the
@@ -781,7 +821,7 @@ const SceneInspection = (() => {
     // What a row's copy button copies: an identifier as written; a coordinate of a point (a hole's
     // collar) as its bare figures, without the thousands' commas or the unit, so it pastes into a
     // spreadsheet or a GIS as a number. A range (a box's extent) has no button.
-    const IDENTIFIERS = new Set(["Body", "Model", "Drill run", "Field id", "Design", "Hole-value run", "Deposit-hypotheses run", "Target", "Deposit-hypothesis body", "Deposit-body hole through it"]);
+    const IDENTIFIERS = new Set(["Body", "Model", "Drill run", "Field id", "Design", "Hole-value run", "Deposit-hypotheses run", "Target", "Deposit-hypothesis body", "Deposit-body hole through it", "Block", "Manifest SHA-256", "Cloud SHA-256"]);
     const COORDINATES = new Set(["Easting", "Northing", "Elevation", "Local X", "Local Y"]);
     function copyText(label: string, text: string): string | null {
         if (text === say("Unknown")) return null;
@@ -817,7 +857,7 @@ const SceneInspection = (() => {
         }));
         for (const trench of options.trenches || []) add(`trench:${trench.index}`, trench.shown, () => {
             const record = scene.textured![trench.index].trench!;
-            return record.proposed ? proposedTrenchDetails(record.proposed) : trenchDetails(record, scene.epsg);
+            return record.proposed ? proposedTrenchDetails(record.proposed) : trenchDetails(record, scene.epsg, trench.cloud);
         });
         // A piece of a shell's cells (piece:<shell>:<piece>, its place among the shell's
         // solid_pieces) is made the first time it is asked for, since a licence's shells hold
@@ -884,7 +924,16 @@ const SceneInspection = (() => {
             const actions = options.actions?.(entry.key) || [];
             if (actions.length) {
                 const row = document.createElement("div"); row.className = "actions";
-                for (const action of actions) { const button = document.createElement("button"); button.type = "button"; button.textContent = say(action.label); button.addEventListener("click", action.run); row.append(button); }
+                for (const action of actions) {
+                    // A switch: on or off as the page holds it, ``run`` called as it is switched.
+                    if (action.checked !== undefined) {
+                        const label = document.createElement("label"), tick = document.createElement("input");
+                        label.className = "switch"; tick.type = "checkbox"; tick.checked = action.checked; tick.addEventListener("change", action.run);
+                        label.append(tick, say(action.label)); row.append(label);
+                        continue;
+                    }
+                    const button = document.createElement("button"); button.type = "button"; button.textContent = say(action.label); button.addEventListener("click", action.run); row.append(button);
+                }
                 panel.append(row);
             }
             function rows(items: DetailRow[], parent: HTMLElement) {

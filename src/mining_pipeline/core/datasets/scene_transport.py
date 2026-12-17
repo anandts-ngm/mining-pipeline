@@ -34,7 +34,16 @@ _FIELDS = (
     ("bodies", "geometry", "layer_geometry"),
     ("textured", "geometry", "layer_geometry"),
     ("models", "cells", "model_cells"),
+    ("clouds", "points", "point_cloud"),
 )
+#: The kinds whose field is a list kept in several files beside the page, in order: an outline
+#: layer's rings, each file holding a run of them, and a drone point cloud's display copy
+#: (``products.scene_clouds``), each file holding one part of its points.
+MULTIPART_KINDS = ("vector_rings", "point_cloud")
+#: The fields of a part of a point cloud's display copy: its points, and as base64 text each
+#: point's three 16-bit steps and two bytes of zeros and its colour and a byte of zeros, each in
+#: meshoptimizer's vertex codec.
+POINT_CLOUD_FIELDS = ("count", "positions", "colours")
 #: How a 3-D model's cells are written (``products.scene_model_cells``), and the fields of the
 #: record: the encoding, the octree's lowest corner, finest side, root cells along each axis,
 #: depth and cell count, and as base64 text its node codes and each cell's value, flags and
@@ -98,8 +107,8 @@ def _parts(value, kind):
     if set(value) != {"scene_asset"} or not isinstance(asset, dict) or asset.get("kind") != kind:
         raise ValueError("scene asset kind disagrees with its display field")
     if "parts" in asset:
-        if kind != "vector_rings" or set(asset) != {"kind", "parts"}:
-            raise ValueError("only vector rings support multipart scene assets")
+        if kind not in MULTIPART_KINDS or set(asset) != {"kind", "parts"}:
+            raise ValueError("only vector rings and point clouds support multipart scene assets")
         parts = asset["parts"]
         if not isinstance(parts, list) or not parts:
             raise ValueError("multipart scene asset requires ordered nonempty parts")
@@ -247,7 +256,21 @@ def _validate_model_cells(value):
             raise ValueError("model cell arrays must be base64 text")
 
 
+def _validate_point_cloud(value):
+    if not isinstance(value, dict) or tuple(value) != POINT_CLOUD_FIELDS:
+        raise ValueError("point cloud asset requires exactly a part's count, positions and colours")
+    count = value["count"]
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError("point cloud asset requires a positive whole count of points")
+    for name in ("positions", "colours"):
+        if not isinstance(value[name], str) or not _BASE64.fullmatch(value[name]):
+            raise ValueError("point cloud arrays must be base64 text")
+
+
 def _validate_payload(value, kind):
+    if kind == "point_cloud":
+        _validate_point_cloud(value)
+        return
     if kind == "layer_geometry":
         _validate_geometry(value)
         return
@@ -376,7 +399,7 @@ def resolve_scene_assets(scene: dict, parent: Path) -> dict:
                         values.extend(loaded)
                     else:
                         values.append(loaded)
-                record[field] = values if kind == "vector_rings" else values[0]
+                record[field] = values if kind in MULTIPART_KINDS else values[0]
             records.append(record)
         result[collection] = records
     return result

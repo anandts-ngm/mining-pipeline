@@ -61,6 +61,11 @@ dependencies = [
     # the code the page decodes them with (core/spatial/meshopt.py). Its wheel is py3-none: one
     # library per platform, loaded through ctypes, so it needs no build for a new Python.
     "wasmtime==51.0.0",
+    # interpretation.scene-clouds reads the drone point clouds the drone photogrammetry pipeline
+    # delivers (LAS 1.4 compressed as LAZ) to thin them for the 3-D view; the pipeline processes
+    # no drone data itself. laspy is BSD-2-Clause and its lazrs decompressor MIT; lazrs ships
+    # compiled wheels for Python 3.14, so no LAZ library has to be built.
+    "laspy[lazrs]==2.7.0",
 ]
 
 [project.optional-dependencies]

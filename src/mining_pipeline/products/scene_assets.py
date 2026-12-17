@@ -69,7 +69,26 @@ def _copy_part(part, parent, directory, kind):
     return {**part, "path": f"Scene_Assets/{target.name}"}
 
 
+def _pack_cloud(parts, directory):
+    """A point cloud's display copy, each of its parts in a file of its own, in order."""
+
+    written = []
+    for part in parts:
+        _validate_payload(part, "point_cloud")
+        text = _encoded(part)
+        if len(text.encode("utf8")) > MAX_SCENE_ASSET_PAYLOAD_BYTES:
+            raise ValueError("a part of a point cloud exceeds the scene asset byte budget")
+        written.append(_write_part(text, directory))
+    if not written:
+        raise ValueError("a point cloud is drawn from at least one part of its points")
+    if len(written) == 1:
+        return {"scene_asset": {"kind": "point_cloud", **written[0]}}
+    return {"scene_asset": {"kind": "point_cloud", "parts": written}}
+
+
 def _pack_field(value, kind, directory):
+    if kind == "point_cloud":
+        return _pack_cloud(value, directory)
     _validate_payload(value, kind)
     if kind in ("raster_image", "model_cells"):
         text = _encoded(value)
@@ -203,6 +222,11 @@ def package_scene_assets(
     for record in result.get("bodies", []):
         if record.get("visible_default") is False:
             _pack_geometry(record, "bodies", "geometry", directory, nested=True)
+    # A drone point cloud is read only once the reader opens its trench, so its points wait
+    # beside the page however small the scene is (``products.scene_clouds``).
+    for record in result.get("clouds", []):
+        if isinstance(record.get("points"), list):
+            record["points"] = _pack_cloud(record["points"], directory)
     if not packed and not _exceeds_manifest_budget(result, asset_threshold_bytes):
         return result
     for collection, field, kind in _FIELDS:
