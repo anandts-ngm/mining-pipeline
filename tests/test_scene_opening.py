@@ -127,7 +127,7 @@ def test_the_ground_is_grey_relief_and_its_opacity_fades_all_of_it(tmp_path):
     """The ground is the terrain's grey relief wherever the terrain is drawn, with no image laid
     on it (the owner's decision of 9 December 2026); the page opens at ground opacity 1, the
     relief drawn whole where nothing lies beneath it and at the view's 30 % over a body under
-    the ground; the backdrop is black, top and foot alike. The ground opacity control
+    the ground; the backdrop is a slate gradient, lighter at the top. The ground opacity control
     fades the whole ground (the owner's report of 25 November 2026 that at 0 the ground still
     showed): at 0.5 every pixel of the ground lies half way between its colour and the
     backdrop's, at 0 no ground is drawn or picked and the body shows whole."""
@@ -149,9 +149,11 @@ def test_the_ground_is_grey_relief_and_its_opacity_fades_all_of_it(tmp_path):
     # Over the body the ground is 30 % of its colour: the body's blue shows through it.
     red, green, blue = result["body"]
     assert blue > 90 and red < 200 and blue - 30 > green / 2, result
-    assert result["backdrop"] == [[0, 0, 0], [0, 0, 0]], result
-    # At nothing no ground is drawn: the relief shows the backdrop; half way every pixel of the
-    # ground lies half way between its colour and the backdrop's.
+    top, bottom = result["backdrop"]
+    assert np.mean(top) > np.mean(bottom) + 15 and np.mean(bottom) > 20, result
+    # At nothing no ground is drawn: the relief shows the backdrop (one row of the screen, so one
+    # shade of its gradient); half way every pixel of the ground lies half way between its colour
+    # and the backdrop's.
     half, none = result["half"], result["none"]
     assert np.abs(np.array(none["relief"]) - np.array(result["relief"])).max() > 20, result
     for point in ("relief", "edge"):

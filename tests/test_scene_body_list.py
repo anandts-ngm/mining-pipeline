@@ -43,12 +43,13 @@ window.addEventListener('load',()=>setTimeout(async()=>{
   result.headings=[...host.querySelectorAll('thead th')].map(th=>[th.textContent,th.getAttribute('aria-sort'),th.className]);
   result.tip=host.querySelector('th[data-column="factor"] button').getAttribute('aria-description');
   result.tables=tables();
-  // The rank each row gives, under its group's heading, and the one each body's label carries.
+  // The rank each row gives, under its group's heading, and the one each body's label carries,
+  // every body named (Label every anomaly body; the page opens naming only those that glow).
   result.rowRanks=[...host.querySelectorAll('tbody')].flatMap(group=>[...group.querySelectorAll('tr[data-key]')].map(row=>[row.dataset.key,group.querySelector('tr.area th').textContent,row.cells[0].textContent]));
   const place=SceneLabels.place;
   const labelled=()=>{let asked=[];SceneLabels.place=(candidates,...rest)=>{asked=candidates;return place(candidates,...rest);};
    draw();SceneLabels.place=place;return asked.filter(c=>c.kind==='deposit').map(c=>[c.key,c.text]);};
-  result.labelRanks=labelled();
+  labelEverything=true;result.labelRanks=labelled();labelEverything=false;
   result.note=host.querySelector('.note').textContent;
   result.first=[...host.querySelector('tbody tr[data-key]').cells].map(cell=>cell.textContent);
   result.gold=[...host.querySelector('tr[data-key="body:6"]').cells].map(cell=>cell.textContent);

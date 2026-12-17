@@ -700,7 +700,8 @@ def _ground_note(terrain: Path, *, satellite: bool, magnetic: bool) -> str:
     if satellite and magnetic:
         return (
             f"{ground}, with the satellite image laid on it (the owner's decision of 11 December "
-            "2026) or, in its place, one of the magnetic grids (the owner's decision of 14 "
+            "2026) and over it the magnetic grids the reader shows, each at its own opacity, the "
+            "one reduced to the pole shown when the page opens (the owner's decision of 17 "
             f"December 2026). {_INTERPOLATED}; the satellite image, a picture, and the magnetic "
             "grids, data, are drawn pixel by pixel like the model cells. The satellite run's "
             "other layers, the mineral-system, zonation and deposit maps, the other magnetic "
@@ -709,8 +710,9 @@ def _ground_note(terrain: Path, *, satellite: bool, magnetic: bool) -> str:
         )
     if magnetic:
         return (
-            f"{ground}, with one of the magnetic grids laid on it where the reader chooses one "
-            f"(the owner's decision of 14 December 2026). {_INTERPOLATED}; the magnetic grids, "
+            f"{ground}, with the magnetic grids the reader shows laid on it, each at its own "
+            "opacity, the one reduced to the pole shown when the page opens (the owner's decision "
+            f"of 17 December 2026). {_INTERPOLATED}; the magnetic grids, "
             "data, are drawn pixel by pixel like the model cells. The satellite, mineral-system, "
             "zonation and deposit maps, the other magnetic grids and the IP grids, interpolated "
             "surfaces, and their outlines stay in their packages and QGIS projects."
@@ -742,8 +744,8 @@ def _magnetic_notes(magnetic: dict | None) -> list[str]:
         "the magnetics package's licence sheets draw them, on the same colour scale, a merged "
         "cell the run marked inferred left blank. They are data, gridded from the readings or "
         "computed from that grid, not measurements at a point: each cell is drawn as a block of "
-        "its colour, and the view quotes no value from them. Grey relief, under Ground, takes "
-        "them off."
+        "its colour, and the view quotes no value from them. Each is shown and hidden by its own "
+        "tick under Ground."
     ]
     if magnetic["not_drawn"]:
         notes.append(

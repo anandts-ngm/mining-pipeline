@@ -653,8 +653,8 @@ MAGNETIC_PICTURES = ("residual_tmi", "reduced_to_pole", "tilt_derivative")
 
 
 def magnetic_pictures(runs: Sequence[Path], epsg: int, extent) -> tuple[list[dict], dict]:
-    """The magnetic grids of :data:`MAGNETIC_PICTURES` the view lays on its ground, one at a
-    time, and what the view records of them.
+    """The magnetic grids of :data:`MAGNETIC_PICTURES` the view may lay on its ground, over its
+    picture of the ground, and what the view records of them.
 
     They are the licence field of the first of ``runs`` (``magnetics.process`` runs' scientific
     folders, in the order the view is given them) that gridded one, read as the magnetics
@@ -665,7 +665,9 @@ def magnetic_pictures(runs: Sequence[Path], epsg: int, extent) -> tuple[list[dic
     cells holding a value, one pixel a cell. A grid longer than :data:`GROUND_PICTURE_SIDE` cells
     a side is drawn every k-th cell, never blended, and says so. Each is data
     (``ImageKind.SURFACE``, role ``derived``: gridded from the readings or computed from that
-    grid), which the page draws pixel by pixel as it draws every image and opens hidden; its
+    grid), which the page draws pixel by pixel as it draws every image, each at its own opacity;
+    the page decides which it shows at opening (``GRID_OPENING`` in scene_page.ts, so a view drawn
+    again by ``interpretation.scene-reissue`` opens as a new one does); its
     legend is that scale and its ``notes`` those its sheet gives it: where the grid was predicted
     and how it meets that surface, the inferred cells left blank and the reduction to the pole's
     inclination and assumption.
@@ -718,7 +720,6 @@ def magnetic_pictures(runs: Sequence[Path], epsg: int, extent) -> tuple[list[dic
                 "grid": field.path.name,
                 "legend": legend(field.scale),
                 "notes": [note for note in (*field.notes, thinned) if note],
-                "visible_default": False,
             }
         )
     facts = {

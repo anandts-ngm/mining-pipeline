@@ -22,9 +22,7 @@ from mining_pipeline.products import (
 )
 from mining_pipeline.products.scene_browser import render_scene_html
 from mining_pipeline.products.scene_compose import shell_colour
-from tests.helpers.browser import FIRST_DRAW, browser_result, require_browser
 from tests.helpers.colour_vision import ciede2000, simulated
-from tests.helpers.scenes import _scene
 
 VIEWER = Path(color_ramps.__file__).parent / "viewer"
 
@@ -113,8 +111,8 @@ def drawn_hole_colours() -> dict[str, tuple[float, float, float]]:
 def fills() -> dict[str, tuple[float, float, float]]:
     """Every colour a picked feature, or the view behind it, can be drawn in: the solids, the
     holes, the trenches (the dug trench's rim, floor and uncoded walls, its walls' geological
-    units and a proposed trench), the relief, the licence boundary, the Areas outlines and the
-    backdrop."""
+    units and a proposed trench), the relief, the licence boundary, the Areas outlines and both
+    ends of the backdrop."""
 
     trenches = {
         "trench rim": hex_rgb(color_ramps.TRENCH_COLOUR),
@@ -128,7 +126,8 @@ def fills() -> dict[str, tuple[float, float, float]]:
         "relief": hex_rgb(color_ramps.RELIEF_COLOUR),
         "licence boundary": hex_rgb(color_ramps.LICENCE_BOUNDARY_SCENE_COLOUR),
         "Areas outlines": hex_rgb(licence_scene.AREA_OUTLINE_COLOUR),
-        "backdrop": hex_rgb(color_ramps.BACKDROP_COLOUR),
+        "backdrop top": hex_rgb(color_ramps.BACKDROP_TOP_COLOUR),
+        "backdrop bottom": hex_rgb(color_ramps.BACKDROP_BOTTOM_COLOUR),
     }
     return body_colours() | drawn_hole_colours() | trenches | walls | context
 
@@ -160,7 +159,8 @@ def test_each_reserved_colour_is_one_meaning_of_its_own():
         ("selection_line", color_ramps.SELECTION_ACCENT_COLOUR),
         ("selection_rim", color_ramps.SELECTION_RIM_COLOUR),
         ("boundary", color_ramps.LICENCE_BOUNDARY_SCENE_COLOUR),
-        ("backdrop", color_ramps.BACKDROP_COLOUR),
+        ("backdrop_top", color_ramps.BACKDROP_TOP_COLOUR),
+        ("backdrop_bottom", color_ramps.BACKDROP_BOTTOM_COLOUR),
     ):
         assert style[key] == pytest.approx(hex_rgb(colour), abs=1e-6), key
     style = drill_style.drillhole_style({})
@@ -170,35 +170,6 @@ def test_each_reserved_colour_is_one_meaning_of_its_own():
         ("planned_color", color_ramps.PROPOSED_HOLE_COLOUR),
     ):
         assert style[key] == pytest.approx(hex_rgb(colour)), key
-
-
-def test_the_view_is_drawn_on_a_black_backdrop(tmp_path):
-    """Wherever nothing is drawn the view is black, the backdrop's one colour (the owner's
-    decision of 17 December 2026), across the whole frame: its corners and the middle of its top
-    and foot, where the slate gradient before it was lightest and darkest. The ground and its
-    floor are hidden, so nothing stands in front of the backdrop."""
-
-    assert color_ramps.BACKDROP_COLOUR == "#000000"
-    browser = require_browser("black backdrop")
-    scene = _scene()
-    scene["bodies"], scene["drillholes"], scene["geology"] = [], [], []
-    script = r"""
-window.addEventListener('load',()=>setTimeout(function run(){
- if(three?.pending()!==0){draw();setTimeout(run,20);return;}
- const result={};
- try{
-  showGround=showFloor=false;draw();const context=canvas.getContext('webgl2');
-  const w=canvas.width,h=canvas.height,data=new Uint8Array(w*h*4);
-  context.readPixels(0,0,w,h,context.RGBA,context.UNSIGNED_BYTE,data);
-  result.pixels=[[1,1],[w-2,1],[1,h-2],[w-2,h-2],[w>>1,1],[w>>1,h-2]].map(([x,y])=>Array.from(data.slice(4*(y*w+x),4*(y*w+x)+3)));
- }catch(e){result.error=String(e&&e.stack||e);}
- const out=document.createElement('pre');out.id='backdrop-result';out.textContent=JSON.stringify(result);document.body.append(out);
-},300));
-"""
-    page = render_scene_html(scene).replace(FIRST_DRAW, script + FIRST_DRAW)
-    result = browser_result(browser, tmp_path, page, "backdrop-result")
-    assert "error" not in result, result
-    assert result["pixels"] == [[0, 0, 0]] * 6, result["pixels"]
 
 
 def test_the_selection_mark_reads_on_every_fill_for_every_reader():
@@ -248,8 +219,8 @@ def test_the_body_fills_say_one_quantity_each_apart_from_everything_kept():
     of 7 December 2026): chargeability yellow, magnetic red and resistivity green, the high ends
     of their palettes in the solids' band. The three lie 15 CIEDE2000 or more from one another and
     from every colour the view keeps for one meaning, the trench brown, the proposed trenches'
-    blue, the licence boundary's red and the backdrop, and above the colour-blind floor for every
-    reader."""
+    blue, the licence boundary's red and both ends of the backdrop, and above the colour-blind
+    floor for every reader."""
 
     fills = {fill: hex_rgb(colour) for fill, colour in color_ramps.BODY_FILL_COLOURS.items()}
     for (first, a), (second, b) in combinations(fills.items(), 2):
@@ -261,7 +232,8 @@ def test_the_body_fills_say_one_quantity_each_apart_from_everything_kept():
         "trench brown": hex_rgb(color_ramps.TRENCH_COLOUR),
         "proposed trench": hex_rgb(color_ramps.PROPOSED_TRENCH_COLOUR),
         "licence boundary": hex_rgb(color_ramps.LICENCE_BOUNDARY_SCENE_COLOUR),
-        "backdrop": hex_rgb(color_ramps.BACKDROP_COLOUR),
+        "backdrop top": hex_rgb(color_ramps.BACKDROP_TOP_COLOUR),
+        "backdrop bottom": hex_rgb(color_ramps.BACKDROP_BOTTOM_COLOUR),
     }
     for fill, colour in fills.items():
         for name, other in kept.items():

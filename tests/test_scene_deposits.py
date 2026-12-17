@@ -665,6 +665,8 @@ window.addEventListener('load',()=>setTimeout(()=>{
   // switched off again leaves the bodies drawn.
   const shells=S.bodies.map((_,i)=>i).filter(i=>!S.bodies[i].deposit&&!S.bodies[i].certainty&&S.bodies[i].quantity!=='coincidence');
   result.shellsOpen=[shells.filter(i=>visible[i]).length,shells.length];
+  // Each method's group says where its anomaly bodies are listed.
+  result.treeNotes=[...document.querySelectorAll('#layers-geophysics .tree-note')].map(n=>[n.closest('details').id,n.textContent]);
   const shell=shells.find(i=>S.bodies[i].scope.startsWith('ip: '));
   const shellTick=document.querySelector(`#layers-geophysics input[data-i="${shell}"]`);
   shellTick.click();result.shellOn=[visible[shell],bodyOpacity(shell)];
@@ -785,6 +787,12 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     opened, shells = result["shellsOpen"]
     assert opened == 0 and shells > 0
     assert result["shellOn"] == [True, 1] and result["shellOff"] == [False, True]
+    # The shells' groups say where the anomaly bodies cut from them are, since a reader finding
+    # Magnetics with nothing ticked took the magnetics to be off (17 December 2026).
+    assert result["treeNotes"] == [
+        ["layers-magnetics", "The magnetic anomaly bodies cut from these models are under Deposit hypotheses; listed here are the models themselves."],
+        ["layers-ip", "The IP anomaly bodies cut from these models are under Deposit hypotheses; listed here are the models themselves."],
+    ], result["treeNotes"]  # fmt: skip
     shell_is = (
         "Model shell: the model drawn at this level, not an anomaly body; it carries no deposit "
         "hypothesis."

@@ -423,26 +423,36 @@ window.addEventListener('load',()=>setTimeout(async()=>{
  const result={};
  try {
   const context=canvas.getContext('webgl2');
-  const settle=async()=>{for(let k=0;k<200;k++){draw();if(three.pending()===0&&three.state('picture')!=='loading')break;await new Promise(r=>setTimeout(r,25));}};
+  const settle=async()=>{for(let k=0;k<200;k++){draw();if(three.pending()===0&&three.state('picture:0')!=='loading'&&[1,2,3].every(k=>three.state(`picture:${k}`)!=='loading'))break;await new Promise(r=>setTimeout(r,25));}};
   const legend=()=>document.getElementById('legend-layers')?.textContent??'';
   const chosen=()=>[...document.querySelectorAll('input[name="ground-picture"]')].filter(radio=>radio.checked).map(radio=>radio.id);
+  const grids=()=>[...document.querySelectorAll('input[data-pic-grid]')].filter(tick=>tick.checked).map(tick=>tick.id);
+  const tick=(id,on)=>{const box=document.getElementById(id);box.checked=on;box.dispatchEvent(new Event('change'));};
+  const slide=(k,value)=>{const input=document.querySelector(`input[data-pic-alpha="${k}"]`);input.value=String(value);input.dispatchEvent(new Event('input'));};
   await settle();
-  result.choices=[...document.querySelectorAll('input[name="ground-picture"]')].map(radio=>[radio.id,radio.parentElement.textContent.trim()]);
-  result.opened=chosen();
+  result.choices=[...document.querySelectorAll('input[name="ground-picture"], input[data-pic-grid]')].map(input=>[input.id,input.type,input.parentElement.textContent.trim()]);
+  result.opened={chosen:chosen(),grids:grids(),states:[0,1,2,3].map(k=>three.state(`picture:${k}`)),
+   sliders:[1,2,3].map(k=>!document.getElementById(`pic-alpha-${k}`).hidden),opacity:+document.querySelector('input[data-pic-alpha="2"]').value,
+   legend:legend().includes('Reduced to the pole (nT)')&&legend().includes('Satellite image (Sentinel-2 natural colour)'),mixed:legend().includes('Drawn at 60% opacity over the ground')};
   const pixel=(e,n)=>{const z=terrainZ(e,n);camera.frame([e-O[0],n-O[1],(z-O[2])*vexag],12);draw();
    const data=new Uint8Array(canvas.width*canvas.height*4);context.readPixels(0,0,canvas.width,canvas.height,context.RGBA,context.UNSIGNED_BYTE,data);
    const p=project(e,n,z),x=Math.round(p.x),y=canvas.height-1-Math.round(p.y),i=4*(y*canvas.width+x);return [data[i],data[i+1],data[i+2]];};
   showGround=showFloor=false;camera.orient(0,0);
   result.atOpening=pixel(__CELL__);
-  // The residual field chosen: the satellite picture gives way to it.
-  document.getElementById('pic-1').click();await settle();
-  result.residual={chosen:chosen(),state:three.state('picture'),cell:pixel(__CELL__),inferred:pixel(__INFERRED__),
+  // The reduction to the pole at full opacity: its own colour, the legend saying nothing of mixing.
+  slide(2,1);await settle();result.rtpFull={cell:pixel(__CELL__),mixed:legend().includes('opacity over the ground')};
+  // Hidden, the satellite picture alone; the residual field shown over it instead, at full
+  // opacity, and beyond its measured cells the picture beneath.
+  tick('pic-2',false);await settle();result.satellite={cell:pixel(__CELL__),inferred:pixel(__INFERRED__),state:three.state('picture:2'),slider:!document.getElementById('pic-alpha-2').hidden};
+  tick('pic-1',true);slide(1,1);await settle();
+  result.residual={grids:grids(),state:three.state('picture:1'),cell:pixel(__CELL__),inferred:pixel(__INFERRED__),
    legend:legend().includes('Residual total magnetic intensity (nT)'),satellite:legend().includes('Satellite image (Sentinel-2 natural colour)'),
    note:legend().includes('Taken from the equivalent-source model on the terrain draped 40 m above the smoothed DEM.')};
-  document.getElementById('pic-3').click();await settle();
-  result.tilt={chosen:chosen(),state:three.state('picture'),cell:pixel(__CELL__)};
-  document.getElementById('pic-none').click();await settle();
-  result.none={chosen:chosen(),state:three.state('picture'),cell:pixel(__CELL__),legend:legend().includes('Tilt derivative (degrees)')};
+  // Two grids shown: the later in the list over the earlier.
+  tick('pic-3',true);slide(3,1);await settle();
+  result.tilt={grids:grids(),state:three.state('picture:3'),cell:pixel(__CELL__)};
+  tick('pic-1',false);tick('pic-3',false);document.getElementById('pic-none').click();await settle();
+  result.none={chosen:chosen(),grids:grids(),states:[0,1,2,3].map(k=>three.state(`picture:${k}`)),cell:pixel(__CELL__),legend:legend().includes('Tilt derivative (degrees)')};
   result.glError=context.getError();
  }catch(e){result.error=String(e&&e.stack||e);}
  const out=document.createElement('pre');out.id='magnetic-result';out.textContent=JSON.stringify(result);document.body.append(out);
@@ -450,13 +460,14 @@ window.addEventListener('load',()=>setTimeout(async()=>{
 """
 
 
-def test_the_view_lays_the_magnetic_grids_on_the_ground_one_at_a_time_as_the_package_draws_them(
+def test_the_view_lays_the_magnetic_grids_over_the_ground_picture_as_the_package_draws_them(
     tmp_path,
 ):
     """Given magnetics runs, the view offers the residual field, its reduction to the pole and the
-    tilt derivative of the first run that gridded a field as the ground's image, one at a time
-    beside the satellite picture and the grey relief, the satellite picture shown at opening (the
-    owner's decision of 14 December 2026). Each is the run's licence field as the magnetics
+    tilt derivative of the first run that gridded a field, each laid over the satellite picture or
+    the grey relief by its own tick at its own opacity, and opens with the satellite picture and
+    the reduction to the pole over it at 60% (the owner's decision of 17 December 2026; from 14
+    December one image lay on the ground at a time). Each is the run's licence field as the magnetics
     package's licence sheet reads it, its inferred cells blank, coloured on that sheet's colour
     scale cell by cell, with that sheet's notes; the analytic signal the run also made is not
     offered, and a later run's grids are named as not drawn."""
@@ -494,7 +505,7 @@ def test_the_view_lays_the_magnetic_grids_on_the_ground_one_at_a_time_as_the_pac
     for picture in magnetic:
         name = picture["quantity"]
         assert picture["category"] == "ground" and picture["image_kind"] == "surface"
-        assert picture["role"] == "derived" and picture["visible_default"] is False
+        assert picture["role"] == "derived" and "visible_default" not in picture
         assert (
             picture["run_id"] == "mag-first" and picture["survey"] == "Merged UAV and walking field"
         )
@@ -548,14 +559,16 @@ def test_the_view_lays_the_magnetic_grids_on_the_ground_one_at_a_time_as_the_pac
         "not_drawn": ["mag-second"],
     }  # fmt: skip
     scene_notes = payload["scene_notes"]
-    assert "or, in its place, one of the magnetic grids" in scene_notes[0]
+    assert (
+        "and over it the magnetic grids the reader shows, each at its own opacity" in scene_notes[0]
+    )
     assert any(
         note.startswith("Magnetic grids under Ground: those of run mag-first")
         for note in scene_notes
     )
     assert any(note.endswith("gridded a field being drawn: mag-second.") for note in scene_notes)
-    # In the page: one choice at a time, the satellite picture at opening, then a magnetic grid
-    # in its place, its legend the grid's bar and notes, then the grey relief.
+    # In the page: the satellite picture or the grey relief, one at a time, and a tick and an
+    # opacity for each grid, the reduction to the pole over the picture at 60% at opening.
     centre = (MAGNETIC_WEST + 310.0, MAGNETIC_NORTH - 310.0)
     corner = (MAGNETIC_WEST + 30.0, MAGNETIC_NORTH - 30.0)
     checks = MAGNETIC_CHECKS.replace("__CELL__", f"{centre[0]:.1f},{centre[1]:.1f}").replace(
@@ -570,37 +583,55 @@ def test_the_view_lays_the_magnetic_grids_on_the_ground_one_at_a_time_as_the_pac
     )  # fmt: skip
     assert "error" not in result, result
     assert result["glError"] == 0
-    assert [choice for choice, _ in result["choices"]] == [
-        "pic-0",
-        "pic-none",
-        "pic-1",
-        "pic-2",
-        "pic-3",
-    ]
-    labels = [" ".join(label.split()) for _, label in result["choices"]]
+    assert [(choice, kind) for choice, kind, _ in result["choices"]] == [
+        ("pic-0", "radio"), ("pic-none", "radio"),
+        ("pic-1", "checkbox"), ("pic-2", "checkbox"), ("pic-3", "checkbox"),
+    ]  # fmt: skip
+    labels = [" ".join(label.split()) for _, _, label in result["choices"]]
     assert labels[1:] == [
         "Grey relief",
         "Residual total magnetic intensity (nT) Merged UAV and walking field",
         "Reduced to the pole (nT) Merged UAV and walking field",
         "Tilt derivative (degrees) Merged UAV and walking field",
     ]
-    assert result["opened"] == ["pic-0"]
+    opened = result["opened"]
+    assert opened["chosen"] == ["pic-0"] and opened["grids"] == ["pic-2"], opened
+    assert opened["states"] == ["ready", "idle", "ready", "idle"], opened
+    assert opened["sliders"] == [False, True, False] and opened["opacity"] == 0.6, opened
+    assert opened["legend"] and opened["mixed"], opened
+
+    def expected(name):
+        measured = field[name].astype("float32").astype(float)
+        measured[:5, :5] = np.nan
+        return color_ramps.colourize(measured, magnetic_grids.scale(name, measured))[15, 15, :3]
+
+    # Each grid at full opacity in its own colour on the package's scale (the gentle slope lights
+    # it within a few levels); at 60% the mix of that colour with the picture beneath.
+    satellite_only = np.array(result["satellite"]["cell"], float)
+    rtp = np.array(result["rtpFull"]["cell"], float)
+    assert rtp == pytest.approx(expected("reduced_to_pole").tolist(), abs=8)
+    assert not result["rtpFull"]["mixed"]
+    assert result["atOpening"] == pytest.approx((0.4 * satellite_only + 0.6 * rtp).tolist(), abs=6)
+    assert result["atOpening"] != pytest.approx(rtp.tolist(), abs=8)
+    assert result["atOpening"] != pytest.approx(satellite_only.tolist(), abs=8)
+    # Hidden, a grid lets its image go and hides its opacity.
+    assert result["satellite"]["state"] == "idle" and not result["satellite"]["slider"]
     residual = result["residual"]
-    assert residual["chosen"] == ["pic-1"] and residual["state"] == "ready"
-    assert residual["legend"] and not residual["satellite"] and residual["note"]
-    # The cell at the point in its colour on the package's scale (the gentle slope lights it
-    # within a few levels); the inferred corner the grey relief.
-    measured = field["residual_tmi"].astype("float32").astype(float)
-    measured[:5, :5] = np.nan
-    expected = color_ramps.colourize(measured, magnetic_grids.scale("residual_tmi", measured))
-    assert residual["cell"] == pytest.approx(expected[15, 15, :3].tolist(), abs=8)
-    assert residual["cell"] != pytest.approx(result["atOpening"], abs=8)
-    assert residual["inferred"] == pytest.approx(result["none"]["cell"], abs=3)
-    assert result["tilt"]["chosen"] == ["pic-3"] and result["tilt"]["state"] == "ready"
+    assert residual["grids"] == ["pic-1"] and residual["state"] == "ready"
+    assert residual["legend"] and residual["satellite"] and residual["note"]
+    assert residual["cell"] == pytest.approx(expected("residual_tmi").tolist(), abs=8)
+    # Where the run marked a cell inferred, the picture beneath shows.
+    assert residual["inferred"] == pytest.approx(result["satellite"]["inferred"], abs=3)
+    # The tilt derivative, shown after the residual field, lies over it.
+    assert result["tilt"]["grids"] == ["pic-1", "pic-3"] and result["tilt"]["state"] == "ready"
+    assert result["tilt"]["cell"] == pytest.approx(expected("tilt_derivative").tolist(), abs=8)
     assert result["tilt"]["cell"] != pytest.approx(residual["cell"], abs=3)
-    assert result["none"]["chosen"] == ["pic-none"] and result["none"]["state"] == "idle"
-    assert max(result["none"]["cell"]) - min(result["none"]["cell"]) < 25
-    assert not result["none"]["legend"]
+    none = result["none"]
+    assert (
+        none["chosen"] == ["pic-none"] and none["grids"] == [] and set(none["states"]) == {"idle"}
+    )
+    assert max(none["cell"]) - min(none["cell"]) < 25
+    assert not none["legend"]
 
 
 def _stepped_line(chargeable: float = 20.0):

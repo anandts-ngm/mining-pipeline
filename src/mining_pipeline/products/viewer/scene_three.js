@@ -17,10 +17,10 @@
    It draws what the view's drawing standard lets it draw (the owner's decisions of 9 December
    2026): model cells, measurements and mapped or designed vectors as they are, every body on its
    cells' faces (SceneCellBodies); only the terrain (triangles between the DEM's cell heights), the
-   holes' paths and the relief's shading are interpolated, and nothing is smoothed. One image at a
-   time is laid on the ground: the satellite picture (the owner's decision of 11 December 2026),
-   a picture of the ground and not data, or one of the magnetic grids (the owner's decision of 14
-   December 2026), each drawn pixel by pixel as every image is. It draws with the
+   holes' paths and the relief's shading are interpolated, and nothing is smoothed. The ground
+   takes one picture of the ground at a time, the satellite picture (the owner's decision of 11
+   December 2026), and over it any of the magnetic grids, each at its own opacity (the owner's
+   decision of 17 December 2026), each drawn pixel by pixel as every image is. It draws with the
    GLSL the rest of the view holds: every line, a hole's trace and sleeves, the outlines, the
    boundary, the trenches' lines and rims, the frame and the measured line (SceneLines), a hole's
    tracks (SceneDrillLogs.GLSL), the sample markers' growth far off and the trenches' cut in the
@@ -231,11 +231,13 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
             return object;
         }
         const pickable = (key) => !!key && /^(body|fill|geology|ground|textured|trench|section)(:|$)/.test(key);
-        // The backdrop: the scene style's one colour behind everything, writing no depth. Its
-        // shader writes the style's values as they are, as every colour of the style reaches the
-        // screen.
+        // The backdrop: the scene style's gradient from slate at the top of the view to a dark
+        // foot (backdrop_top and backdrop_bottom), behind everything and writing no depth.
+        // ``rows`` places a tile of a snapshot (tileRow) in the frame: the frame's height at the
+        // tile's middle and the tile's share of the frame's height; (0, 1) on the screen.
         const fullScreen = () => geometry(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]));
-        const backdrop = new THREE.Mesh(fullScreen(), material("void main(){gl_Position=vec4(position.xy,1.,1.);}", "uniform vec3 colour;void main(){gl_FragColor=vec4(colour,1.);}", { colour: { value: o.style.backdrop } }, { depthTest: false, depthWrite: false, clipping: false }));
+        const backdropRows = { value: [0, 1] };
+        const backdrop = new THREE.Mesh(fullScreen(), material("uniform vec2 rows;varying float t;void main(){t=(rows.x+position.y*rows.y)*.5+.5;gl_Position=vec4(position.xy,1.,1.);}", "uniform vec3 top;uniform vec3 foot;varying float t;void main(){gl_FragColor=vec4(mix(foot,top,t),1.);}", { top: { value: o.style.backdrop_top }, foot: { value: o.style.backdrop_bottom }, rows: backdropRows }, { depthTest: false, depthWrite: false, clipping: false }));
         backdrop.frustumCulled = false;
         backdrop.renderOrder = ORDER.backdrop;
         scene.add(backdrop);
@@ -286,40 +288,52 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
         // The ground is the grey relief, unlit by anything but the sun, which shades it. Its normal
         // is taken at the vertical exaggeration (its height's slope stretched by it).
         //
-        // One image at a time is laid on it, the one the reader chose: the satellite picture
-        // (licence_scene.ground_picture, the owner's decision of 11 December 2026) or a magnetic
-        // grid in its colours (licence_scene.magnetic_pictures, the owner's decision of 14
-        // December 2026), over its extent (``box``, west, south, east, north, scene-relative),
-        // read north row first as it is stored, the grey relief beyond it and wherever it holds
-        // no value. It is lit by the same sun as the
-        // relief, in linear light over the light flat ground receives, as the packages shade
-        // their satellite backgrounds (satellite_background): flat ground keeps the picture's
-        // colours, a slope turned to the sun brightens and one turned away darkens, so the relief
-        // still reads through it. Its colours are stored times their opacity, so a clear pixel
-        // adds no colour to those filtered with it, and the shader divides the opacity out again.
+        // Laid on it are the picture of the ground the reader chose, the satellite picture
+        // (licence_scene.ground_picture, the owner's decision of 11 December 2026), and over that
+        // each magnetic grid shown, in its colours (licence_scene.magnetic_pictures) and at its own
+        // opacity, in the order they are listed (the owner's decision of 17 December 2026): one
+        // slot each (``PictureSlot``), the first the picture of the ground's. Each lies over its
+        // extent (``box``, west, south, east, north, scene-relative), read north row first as it
+        // is stored, what lies beneath it showing beyond it and wherever it holds no value. Each
+        // is lit by the same sun as the relief, in linear light over the light flat ground
+        // receives, as the packages shade their satellite backgrounds (satellite_background):
+        // flat ground keeps the image's colours, a slope turned to the sun brightens and one
+        // turned away darkens, so the relief still reads through it. Its colours are stored times
+        // their opacity, so a clear pixel adds no colour to those filtered with it, and the shader
+        // divides the opacity out again. A grid laid at less than full opacity is mixed with what
+        // lies beneath it, so its colours then match its scale only at full opacity.
         const GROUND_VERTEX = "uniform float vexag;varying vec3 wp;varying vec3 gn;void main(){vec4 world=modelMatrix*vec4(position,1.);wp=vec3(world.xy,world.z/vexag);gn=vec3(normal.xy,normal.z/vexag);gl_Position=projectionMatrix*viewMatrix*world;}";
         const relief = o.relief, flatLight = relief.shadow + (1 - relief.shadow) * Math.max(relief.sun[2], 0);
+        // The pictures that may lie on the ground (``picture:k``): the pictures of the ground,
+        // of which one at a time takes the first slot, and the magnetic grids, a slot each.
+        const PICTURES = (S.surfaces ?? []).filter(record => record.category === "ground" && !!record.image);
+        const isPhoto = (record) => record.image_kind === "picture";
+        const GRIDS = PICTURES.flatMap((record, k) => isPhoto(record) ? [] : [k]);
+        const slotOf = (k) => isPhoto(PICTURES[k]) ? 0 : 1 + GRIDS.indexOf(k);
+        const SLOTS = 1 + GRIDS.length;
+        // Each slot's image is sampled wherever the ground is drawn and its weight is zero where
+        // it is not laid, so every sample is taken in uniform control flow and the mipmap level is
+        // read as the neighbouring pixels read it.
         const GROUND_FRAGMENT = `${T.glsl}
-uniform sampler2D map;uniform int hasMap;uniform vec4 box;uniform vec3 relief;uniform vec3 sun;uniform float alpha;uniform int transparencyPass;uniform vec4 focusCut;varying vec3 wp;varying vec3 gn;
+${Array.from({ length: SLOTS }, (_, k) => `uniform sampler2D map${k};uniform vec4 box${k};uniform float weight${k};`).join("")}
+uniform vec3 relief;uniform vec3 sun;uniform float alpha;uniform int transparencyPass;uniform vec4 focusCut;varying vec3 wp;varying vec3 gn;
 vec3 linearOf(vec3 c){return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(.04045,c));}
 vec3 srgbOf(vec3 c){return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c));}
+vec3 laid(vec3 rgb,sampler2D map,vec4 box,float weight,float light){vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(wp.y-box.y)/(box.w-box.y));
+ vec4 c=texture2D(map,clamp(uv,0.,1.));
+ if(weight<=0.||c.a<=0.||uv.x<0.||uv.x>1.||uv.y<0.||uv.y>1.)return rgb;
+ return mix(rgb,srgbOf(min(linearOf(min(c.rgb/c.a,1.))*(light/${flatLight.toFixed(4)}),1.)),c.a*weight);}
 void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy)<focusCut.z)discard;
  float light=${relief.shadow.toFixed(3)}+${(1 - relief.shadow).toFixed(3)}*max(dot(normalize(gn),sun),0.);
  vec3 rgb=relief*light;
- if(hasMap==1){vec2 uv=vec2((wp.x-box.x)/(box.z-box.x),1.-(wp.y-box.y)/(box.w-box.y));
-  if(uv.x>=0.&&uv.x<=1.&&uv.y>=0.&&uv.y<=1.){vec4 c=texture2D(map,uv);
-   if(c.a>0.)rgb=mix(rgb,srgbOf(min(linearOf(min(c.rgb/c.a,1.))*(light/${flatLight.toFixed(4)}),1.)),c.a);}}
+ ${Array.from({ length: SLOTS }, (_, k) => `rgb=laid(rgb,map${k},box${k},weight${k},light);`).join("")}
  float a=alpha;if(a<=0.)discard;${SEE_OUTPUT}}`;
-        // The pictures that may lie on the ground (``picture:k``), of which the one chosen
-        // (``pictureChosen``, none at -1) is read the first time it is shown and let go while it
-        // is hidden, another is chosen or the ground is not drawn (syncGround): only one is held
-        // at a time. Meanwhile, or where it could not be read, the ground is the grey relief. One
-        // that could not be read is read again once it has been hidden and shown. A fill of the
-        // mapped geology takes no picture.
-        const PICTURES = (S.surfaces ?? []).filter(record => record.category === "ground" && !!record.image);
-        let pictureChosen = -1, pictureHeld = -1, pictureFailed = false, pictureLoad = null;
-        const look = { map: { value: null }, hasMap: { value: 0 }, box: { value: [0, 0, 1, 1] } };
-        const noPicture = () => ({ map: { value: null }, hasMap: { value: 0 }, box: { value: [0, 0, 1, 1] } });
+        const slots = Array.from({ length: SLOTS }, () => ({ map: { value: null }, box: { value: [0, 0, 1, 1] }, weight: { value: 0 },
+            want: -1, held: -1, failed: false, load: null, opacity: 1 }));
+        const uniformsOf = (made) => Object.fromEntries(made.flatMap((slot, k) => [[`map${k}`, slot.map], [`box${k}`, slot.box], [`weight${k}`, slot.weight]]));
+        const look = uniformsOf(slots);
+        const noPicture = () => uniformsOf(Array.from({ length: SLOTS }, () => ({ map: { value: null }, box: { value: [0, 0, 1, 1] }, weight: { value: 0 },
+            want: -1, held: -1, failed: false, load: null, opacity: 1 })));
         const anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
         // Drawn as a section's image is (texturedTexture): close up each pixel is a block of its
         // own colour, never blended with its neighbours, as every image in the view is (the
@@ -336,34 +350,34 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
             texture.anisotropy = anisotropy;
             return uploadedOnce(texture, image);
         }
-        function loadPicture() {
-            if (pictureHeld !== pictureChosen) {
-                releasePicture();
-                pictureFailed = false;
+        function loadPicture(slot) {
+            if (slot.held !== slot.want) {
+                releasePicture(slot);
+                slot.failed = false;
             }
-            const record = PICTURES[pictureChosen];
-            if (!record || look.map.value || pictureLoad || pictureFailed)
+            const record = PICTURES[slot.want];
+            if (!record || slot.map.value || slot.load || slot.failed)
                 return;
             const token = {}, [west, south, east, north] = record.extent;
-            pictureLoad = token;
-            pictureHeld = pictureChosen;
+            slot.load = token;
+            slot.held = slot.want;
             loading++;
             const finish = (image) => {
                 loading--;
-                if (pictureLoad === token) {
-                    pictureLoad = null;
+                if (slot.load === token) {
+                    slot.load = null;
                     if (image) {
-                        look.map.value = pictureTexture(image);
-                        look.hasMap.value = 1;
-                        look.box.value = [west - O[0], south - O[1], east - O[0], north - O[1]];
+                        slot.map.value = pictureTexture(image);
+                        slot.weight.value = slot.opacity;
+                        slot.box.value = [west - O[0], south - O[1], east - O[0], north - O[1]];
                     }
                     else
-                        pictureFailed = true;
+                        slot.failed = true;
                 }
                 o.changed();
             };
             SceneAssets.load(record.image).then(uri => {
-                if (pictureLoad !== token) {
+                if (slot.load !== token) {
                     finish(null);
                     return;
                 }
@@ -373,12 +387,15 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
                 image.src = uri;
             }, () => finish(null));
         }
-        function releasePicture() {
-            pictureLoad = null;
-            pictureHeld = -1;
-            look.map.value?.dispose();
-            look.map.value = null;
-            look.hasMap.value = 0;
+        function releasePicture(slot) {
+            slot.load = null;
+            slot.held = -1;
+            slot.map.value?.dispose();
+            slot.map.value = null;
+            slot.weight.value = 0;
+        }
+        function pictureState(slot) {
+            return slot.load ? "loading" : slot.failed ? "error" : slot.map.value ? "ready" : "idle";
         }
         // The ground's shape: the page's ground mesh over the terrain (its nodes, normals and the
         // cells the terrain covers); none without terrain.
@@ -449,10 +466,13 @@ void main(){if(inCut(wp.xy))discard;if(focusCut.w>.5&&distance(wp.xy,focusCut.xy
             }
             if (ground)
                 placeGround(ground, groundShown, seeing);
-            if (ground && groundShown && pictureChosen >= 0)
-                loadPicture();
-            else
-                releasePicture();
+            for (const slot of slots) {
+                if (ground && groundShown && slot.want >= 0)
+                    loadPicture(slot);
+                else
+                    releasePicture(slot);
+                slot.weight.value = slot.map.value ? slot.opacity : 0;
+            }
         }
         function bodyMaterial(look) {
             const made = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, flatShading: true });
@@ -1518,12 +1538,13 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 boundaryShown = on;
             else if (key === "ground")
                 groundShown = on;
-            else if (kind === "picture") {
+            else if (kind === "picture" && PICTURES[index]) {
+                const slot = slots[slotOf(index)];
                 if (on)
-                    pictureChosen = index;
-                else if (pictureChosen === index) {
-                    pictureChosen = -1;
-                    pictureFailed = false;
+                    slot.want = index;
+                else if (slot.want === index) {
+                    slot.want = -1;
+                    slot.failed = false;
                 }
             }
             else if (kind === "geology")
@@ -1543,9 +1564,14 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                 texturedLayers.delete(index);
         }
         function state(key) {
-            if (key === "picture")
-                return pictureLoad ? "loading" : pictureFailed ? "error" : look.map.value ? "ready" : "idle";
             const [kind, first] = key.split(":");
+            // ``picture`` alone is the picture of the ground's slot, whichever picture it holds.
+            if (key === "picture")
+                return pictureState(slots[0]);
+            if (kind === "picture") {
+                const slot = PICTURES[+first] ? slots[slotOf(+first)] : undefined;
+                return slot && slot.want === +first ? pictureState(slot) : "idle";
+            }
             const built = kind === "body" ? bodies.get(+first) : kind === "textured" ? texturedLayers.get(+first) : undefined;
             // A textured layer written into the page and shown waits for the surface decoder
             // (readable).
@@ -1556,9 +1582,11 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
         // ghost among them, ``ghost`` true, which takes no glow); the ground below full opacity
         // is laid see-through over what lies beneath it.
         function opacity(key, alpha, ghost = false) {
-            const match = /^(body|geology):(\d+)$/.exec(key);
+            const match = /^(body|geology):(\d+)$/.exec(key), picture = /^picture:(\d+)$/.exec(key);
             if (key === "ground")
                 groundAlpha = alpha;
+            if (picture && PICTURES[+picture[1]])
+                slots[slotOf(+picture[1])].opacity = alpha;
             if (!match)
                 return;
             (match[1] === "body" ? bodyAlpha : geologyAlpha).set(+match[2], alpha);
@@ -1875,9 +1903,11 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     tile[4 * c + 1] = k * (P[4 * c + 1] - cy * P[4 * c + 3]);
                 }
                 setCamera({ ...whole, projection: tile });
+                backdropRows.value = [cy, 1 / k];
                 paint(see);
                 copy(column);
             }
+            backdropRows.value = [0, 1];
             // The screen's frame back on the canvas, so the last tile is never shown.
             setCamera(whole);
             redraw();
