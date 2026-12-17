@@ -154,7 +154,7 @@ def _dropper_view() -> dict:
 
 
 DROPPERS = r"""
-  // Label every anomaly body, on when the page opens, off: the weak body named only as below.
+  // Label every anomaly body off, as the page opens: the weak body named only as below.
   groundOpacity=0;showGround=showFloor=false;showDepths=false;labelEverything=false;
   camera.orient(0,1.25);camera.frame([0-O[0],0-O[1],(-150-O[2])*vexag],1400);
   // Half way up each body's dropper, over the top it rises from.

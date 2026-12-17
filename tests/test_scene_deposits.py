@@ -671,20 +671,20 @@ window.addEventListener('load',()=>setTimeout(()=>{
   shellTick.click();result.shellOff=[visible[shell],visible[top]];
   const depositLabels=()=>[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent,l.title,l.className]);
   result.labels=depositLabels();
-  // Every body is named at opening, the barren-first one too weak to glow too, while Label every
-  // anomaly body (under Display) is on, as it opens. Switched off, the barren-first body is named
-  // only while the pointer is over it or its details are open; a link records the switch only
-  // while it is off, and opens the page with it off.
+  // The page opens with Label every anomaly body (under Display) off: the barren-first body, too
+  // weak to glow, is named only while the pointer is over it or its details are open. Switched on,
+  // every body is named; a link records the switch only while it is on, and opens the page with
+  // it on.
   const named=()=>{draw();return [...document.querySelectorAll('#labels .deposit')].map(l=>l.textContent.slice(0,2)).sort();};
   const everything=document.getElementById('label-all');result.labelAllOn=!!everything&&everything.checked;
   const labelsTag=SceneLink.tag('labels'),recorded=()=>{const state=linkState();return [state.on.includes(labelsTag),state.off.includes(labelsTag)];};
-  result.linkOn=recorded();
-  everything.checked=false;everything.dispatchEvent(new Event('change'));result.namedOff=named();result.linkOff=recorded();
+  result.linkOpening=recorded();result.namedOff=named();
   highlightUnder('body:'+other);result.namedHover=named();highlightUnder(null);result.namedAway=named();
   inspector.inspect('body:'+other);result.namedOpen=named();window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));result.namedClosed=named();
-  const offLink=linkState();everything.checked=true;everything.dispatchEvent(new Event('change'));
-  applyLink(offLink);result.linkApplied=[everything.checked,labelEverything,named()];
-  everything.checked=true;everything.dispatchEvent(new Event('change'));draw();result.labelsAll=depositLabels();
+  everything.checked=true;everything.dispatchEvent(new Event('change'));result.namedOn=named();result.linkOn=recorded();
+  const onLink=linkState();everything.checked=false;everything.dispatchEvent(new Event('change'));
+  applyLink(onLink);result.linkApplied=[everything.checked,labelEverything,named()];
+  draw();result.labelsAll=depositLabels();
   result.labelStyles=[...document.querySelectorAll('#labels .deposit')].map(l=>[l.textContent.slice(0,2),parseFloat(getComputedStyle(l).fontSize),parseFloat(getComputedStyle(l).opacity)]);
   // A barren-first body that glows is named in the same style, its band in its label.
   const glow=S.bodies[other].deposit.glow;S.bodies[other].deposit.glow='positive';draw();
@@ -799,17 +799,17 @@ def test_the_page_lists_the_bodies_by_rank_shows_them_all_and_describes_each(tmp
     label, named = holding["rows"][0]
     assert label == "Holds anomaly body" and named == text, holding
     assert not any(row[0].startswith("Holds") for row in [*lower["rows"], *whole["rows"]])
-    # At opening both bodies are named, the barren-first one too weak to glow too (the owner's
-    # decision of 14 December 2026). With Label every anomaly body off the barren-first one is
-    # named only while the pointer is over it and while its details are open (the owner's request
-    # of 9 December 2026). A link records the switch only when it is off and opens with it off.
-    assert sorted(label[0][:2] for label in result["labels"]) == ["#1", "#2"], result["labels"]
-    assert result["labelAllOn"], result
-    assert result["linkOn"] == [False, False] and result["linkOff"] == [False, True], result
-    assert result["namedOff"] == ["#1"], result
+    # At opening only the body that glows is named; the barren-first one, too weak to glow, is
+    # named only while the pointer is over it and while its details are open (the owner's decision
+    # of 17 December 2026). Label every anomaly body names both; a link records the switch only
+    # when it is on and opens with it on.
+    assert sorted(label[0][:2] for label in result["labels"]) == ["#1"], result["labels"]
+    assert result["labelAllOn"] is False, result
+    assert result["linkOpening"] == [False, False] and result["linkOn"] == [True, False], result
+    assert result["namedOff"] == ["#1"] and result["namedOn"] == ["#1", "#2"], result
     assert result["namedHover"] == result["namedOpen"] == ["#1", "#2"], result
     assert result["namedAway"] == result["namedClosed"] == ["#1"], result
-    assert result["linkApplied"] == [False, False, ["#1"]], result
+    assert result["linkApplied"] == [True, True, ["#1", "#2"]], result
     # With the switch on both are named alike, each by its leading deposit model's support ratio
     # and band; the barren-first one's hover says barren ground is first, with its weight, and
     # what its model and band mean (tests/test_scene_glossary.py). The checks below run with it on.

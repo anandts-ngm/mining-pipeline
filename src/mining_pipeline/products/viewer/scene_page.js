@@ -123,11 +123,12 @@
     // This switch, under Display and on when the page opens (the owner's request of 9 December
     // 2026), fills it in that model's colour instead.
     let colourByModel = true;
-    // Every deposit body shown is named, whatever its support ratio (the owner's decision of 14
-    // December 2026); this switch, under Display and on when the page opens, thins the names off to
-    // those of the bodies that glow, one too weak to glow then named only while the pointer is over it
-    // or its details are open (the owner's request of 9 December 2026).
-    let labelEverything = true;
+    // The page opens naming only the deposit bodies that glow, one too weak to glow named while the
+    // pointer is over it or its details are open (the owner's decision of 17 December 2026, as asked
+    // on 9 December; from 14 December every body was named at opening, and a view of a hundred weak
+    // magnetic bodies was then more names than ground). This switch, under Display, names every body
+    // shown, whatever its support ratio.
+    let labelEverything = false;
     // Every shell and body is drawn as the surface where its model's values cross its level between
     // the cell centres, nothing smoothed; this switch, under Display and off when the page opens,
     // draws each as its model's cells as inverted instead (the owner's decision of 10 December 2026).
@@ -1941,7 +1942,7 @@ bool inCut(vec2 w){if(cutGrid.w<.5)return false;vec2 c=floor((w-cutGrid.xy)/cutG
         if (S.bodies.some((_, i) => modelColour(i)))
             display += `<div class="row"><label title="${escapeHTML(say("Off: each deposit-hypothesis body is filled in the colour of the quantity it was found in, and its leading deposit model's colour is the dot on its label."))}"><input id="by-model" type="checkbox" ${colourByModel ? 'checked' : ''}> ${escapeHTML(say('Colour bodies by deposit model'))}</label></div>`;
         if (S.bodies.some(bd => bd.deposit))
-            display += `<div class="row"><label title="${escapeHTML(say("On when the page opens: every deposit-hypothesis body is named, whatever its support ratio. Off: a body too weak to glow is named only while the pointer is over it or its details are open."))}"><input id="label-all" type="checkbox" ${labelEverything ? 'checked' : ''}> ${escapeHTML(say('Label every anomaly body'))}</label></div>`;
+            display += `<div class="row"><label title="${escapeHTML(say("Off when the page opens: a body too weak to glow is named only while the pointer is over it or its details are open. On: every deposit-hypothesis body is named, whatever its support ratio."))}"><input id="label-all" type="checkbox" ${labelEverything ? 'checked' : ''}> ${escapeHTML(say('Label every anomaly body'))}</label></div>`;
         display += boundary + overlayRows('context');
         display += `<div class="row"><label><input id="grd" type="checkbox" ${showGround ? 'checked' : ''}> ${escapeHTML(say(localHole ? 'Relative origin grid (not ground)' : 'Ground grid and coordinates'))}</label></div>`;
         if (floorGrid)
