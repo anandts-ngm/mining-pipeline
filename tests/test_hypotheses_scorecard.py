@@ -324,8 +324,22 @@ def _level_units(prefix: str, role: str, p: float) -> list[dict]:
     ]  # fmt: skip
 
 
-def _scored_with(monkeypatch, tmp_path, *, frozen_method=None, fail=False):
+def signed_protocol():
+    """The protocol in force, signed: the owner's signature changes no digest."""
+
+    from mining_pipeline.core.interpretation import validation_protocol as vp
+
+    protocol, digest = vp.load_protocol()
+    signature = vp.Signature(signed_by="test owner", signed_on=protocol.frozen_on)
+    return protocol.model_copy(update={"signature": signature}), digest
+
+
+def _scored_with(monkeypatch, tmp_path, *, frozen_method=None, fail=False, protocol=None):
+    from mining_pipeline.core.interpretation import validation_protocol as vp
     from mining_pipeline.engine.storage import run_scorecard as rs
+
+    protocol, protocol_digest = protocol or signed_protocol()
+    monkeypatch.setattr(vp, "load_protocol", lambda: (protocol, protocol_digest))
 
     name = "logged levels · licence priors"
     base = pd.DataFrame(
@@ -350,6 +364,7 @@ def _scored_with(monkeypatch, tmp_path, *, frozen_method=None, fail=False):
                     "has_cost": False, "units": base.to_dict("records")}],
         "baseline": {}, "frozen_at": "2026-12-01T00:00:00+00:00",
         "settings": {"sha256": digest},
+        "protocol": vp.record(protocol, protocol_digest),
     }  # fmt: skip
     candidate = card.Series("deposit check", name, "logged_level", "level_probability", changed)
     record = {"check": {"leading": {"D0": "a", "I0": "b"}, "falsified": {"uniform": ["b"]}}}
@@ -413,8 +428,9 @@ def test_a_prospective_series_is_dated_by_its_own_prediction_run():
         "maps": {"finished_at": "2026-03-01T00:00:00+00:00"},
         "hypotheses": {"finished_at": "2026-01-01T00:00:00+00:00"},
     }
+    protocol, _ = signed_protocol()
     guards = rs._role_guards(maps, frozen_method=None, method="m", looks=[],
-                             identities=identities, lineage=[])  # fmt: skip
+                             identities=identities, lineage=[], protocol=protocol)  # fmt: skip
     assert "postdates its label" in said(guards["prospective"])
     # A prediction whose lineage reaches its labels is refused in every dataset.
     development = card.Series("deposit maps", "m · s", "core_pxrf_cut", "log10_support_ratio",

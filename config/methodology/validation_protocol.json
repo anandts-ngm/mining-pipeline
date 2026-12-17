@@ -1,0 +1,61 @@
+{
+  "schema": "mining-pipeline.validation-protocol.v1",
+  "version": "1.0.0",
+  "frozen_on": "2026-12-17",
+  "status": "Written on 17 December 2026 (audit VAL-06 and VAL-11), before any independent or prospective hole exists and before any result under it was computed; no number in it was chosen from a result. Its digest (everything but the signature) is registered as frozen in code (validation_protocol.FROZEN), and the scorecard refuses an independent or prospective dataset under a protocol that is unsigned, unregistered or changed after its freeze, or under a benchmark frozen with another protocol. A change is a new version with a new freeze date, and binds only holes started after it.",
+  "signature": {
+    "signed_by": null,
+    "signed_on": null
+  },
+  "applies_to": ["independent", "prospective"],
+  "endpoint": {
+    "name": "within_model_auc",
+    "source": "deposit maps",
+    "score": "against_barren",
+    "label_kind": "core_pxrf_cut",
+    "abstained_score": 0.0
+  },
+  "independence": {
+    "unit": "hole",
+    "links": ["place", "evidence_window", "acquisition_group"],
+    "evidence_window_factor": 2.0
+  },
+  "null": {
+    "kind": "matched_coverage_group_permutation",
+    "draws": 2000,
+    "seed": 0
+  },
+  "resampling": {
+    "kind": "group_bootstrap",
+    "draws": 2000,
+    "seed": 0,
+    "confidence": 0.95
+  },
+  "acceptance": {
+    "minimum_groups": 10,
+    "minimum_groups_per_outcome": 3,
+    "significance": 0.05
+  },
+  "basis": {
+    "frozen_on": "The day the protocol was written and registered. A prospective hole started before it is refused, since the protocol could have been written knowing it.",
+    "applies_to": "The datasets whose holes have not chosen a method (hypotheses_scorecard.ROLES). Development holes (Zuun since 10 December 2026, and every hole used to choose a method) are scored by the scorecard's descriptive comparisons, which this protocol does not replace.",
+    "endpoint.name": "One primary endpoint, fixed before any independent result, so that no metric can be chosen after the results are seen (CONSORT 2010, item 6a; Moher et al. 2010, BMJ 340:c869): the ROC AUC over drilled places of each model the deposit maps test, pooled over pairs of places within the same model (validation.within_group_auc with the model as the group), so a model's scale never ranks against another's. It is the statistic the maps' own drilled test reports (deposit_map_validation.validate) and the only label the pipeline holds that is independent of the catalogue (hypotheses_scorecard.LABEL_KINDS).",
+    "endpoint.source": "The deposit maps' places, the only predictions scored at every drilled place whatever bodies a run draws.",
+    "endpoint.score": "The support ratio against barren ground ranks a place by how far its evidence favours the model over no mineralisation, the question the core pXRF cut answers; the support ratio against the other models together answers which model, which the cut does not.",
+    "endpoint.label_kind": "Core pXRF at the model's declared cut over the declared length of core (the maps' drilled test): a screening-grade proxy, not an assayed intercept (JORC Code).",
+    "endpoint.abstained_score": "A place the candidate does not score takes a support ratio of one (log10 zero), the scorecard's own fallback, so a method cannot gain by declining hard places; the abstention pattern is fixed by the matched null below.",
+    "independence.unit": "The hole: a place's composites are one hole's, correlated along it, and two holes of one place share cells (deposit_map_validation.PLACE_OVERLAP).",
+    "independence.links": "Holes are joined into one independence group, transitively, where they are one place of the maps' drilled test, where their scored evidence windows overlap, or where a benchmark declares them one acquisition group (holes logged, sampled or assayed in one batch, or placed on one survey); places in one group are resampled and permuted together.",
+    "independence.evidence_window_factor": "A map cell's evidence is read over a disc of the maps' window_radius_m about its centre, so two holes whose straight traces come within twice that radius in plan read some of the same evidence; the factor is the geometry of two such discs, not a judgement.",
+    "null.kind": "Labels stay with their places and whole independence groups exchange their labels only with groups of the same size, models and abstention pattern (a restricted permutation: Good 2005, Permutation, Parametric and Bootstrap Tests of Hypotheses, 3rd ed., Springer, ch. 3 and 5), so the null keeps what the coverage of the evidence and the drilling choice give the score and tests only whether the scores rank the outcomes. Its p-value counts the observed arrangement among the draws (Phipson and Smyth 2010, Statistical Applications in Genetics and Molecular Biology 9(1):39), and with fewer distinct arrangements than one over the significance level no arrangement can reach it, so the test is then insufficient, derived, not a further setting.",
+    "null.draws": "The draws of the maps' own chance references (deposit_map_validation) and of the scorecard: a p-value of 0.05 then rests on 100 draws at or above the observed.",
+    "null.seed": "A fixed seed, so the same runs give the same p-value.",
+    "resampling.kind": "Whole independence groups are resampled with replacement (validation.cluster_bootstrap), never places or composites, since rows of one group are correlated.",
+    "resampling.draws": "As null.draws: a 2.5 % tail then rests on 50 resamples (the scorecard's bootstrap.draws).",
+    "resampling.seed": "A fixed seed, as null.seed.",
+    "resampling.confidence": "The 95 % interval the deposit maps' drilled test and the scorecard quote.",
+    "acceptance.minimum_groups": "A bootstrap over fewer than about ten independent groups understates its interval (Cameron, Gelbach and Miller 2008, Review of Economics and Statistics 90, 414-427; the scorecard's minimum_groups), so fewer groups give insufficient, not a verdict.",
+    "acceptance.minimum_groups_per_outcome": "Judgement: the maps' drilled test's MINIMUM_HOLES of three, counted in independence groups: with one or two groups of an outcome the AUC is the rank of that group, so one hole decides it.",
+    "acceptance.significance": "Judgement: the one-sided 5 % level the maps' drilled test and the back-test call distinguishable from chance (deposit_map_validation.SIGNIFICANCE, backtest.SIGNIFICANCE). The endpoint is met only where the p-value is at most this and the lower bound of its interval lies above the median of the null, so that a ranking significant only by its point value is not accepted."
+  }
+}

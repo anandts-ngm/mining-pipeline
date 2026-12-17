@@ -21,6 +21,15 @@ probability the prediction (licence priors, area or body) gave the level shown. 
 holes are grouped into places by the deposit maps' rule (``deposit_map_validation.
 drilled_places``) on samples of their straight traces at the maps' cell size, joined with the
 maps' own places. Nothing is written inside a run.
+
+An independent or prospective dataset is scored only under the frozen validation protocol
+(``validation_protocol``; audit VAL-06 and VAL-11): its one primary endpoint over the deposit
+maps' places, grouped into independence groups, against its matched-coverage null, and every
+other metric is refused on it. The frozen benchmark records the protocol in force, and a
+dataset is refused under a protocol that is unsigned, unregistered or changed since, or under
+a benchmark frozen with another; a prospective hole started before the protocol's freeze is
+refused too. Development holes are scored as before, and their independence groups are reported
+for information.
 """
 
 from __future__ import annotations
@@ -43,6 +52,7 @@ from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_json
 from mining_pipeline.core.datasets.renamed_keys import current_text
 from mining_pipeline.core.datasets.value_comparison import Rules, Tolerance, compare_tables
 from mining_pipeline.core.interpretation import hypotheses_scorecard as card
+from mining_pipeline.core.interpretation import validation_protocol as protocols
 from mining_pipeline.core.interpretation.deposit_map_validation import SCORES
 from mining_pipeline.engine.storage.run_comparison import SealedRun, read_sealed_run
 from mining_pipeline.engine.storage.run_storage import ProcessLock
@@ -124,6 +134,17 @@ class Baseline(BaseModel):
     approved: str = Field(min_length=1)
 
 
+class AcquisitionGroup(BaseModel):
+    """Holes whose labels share their acquisition (logged, sampled or assayed in one batch, or
+    placed on one survey), which the validation protocol joins into one independence group,
+    and why."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    holes: tuple[str, ...] = Field(min_length=2)
+    basis: str = Field(min_length=1)
+
+
 class BenchmarkDeclaration(BaseModel):
     """A licence's benchmark (``config/validation/<licence>_hypotheses_benchmark.json``)."""
 
@@ -136,6 +157,7 @@ class BenchmarkDeclaration(BaseModel):
     roles: Roles
     independent: Independent = Field(default_factory=Independent)
     cost_per_metre: Cost | None = None
+    acquisition_groups: dict[str, AcquisitionGroup] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -655,6 +677,7 @@ def freeze(declaration_path: Path, output: Path) -> dict[str, Any]:
     raw = load_json(declaration_path)
     declaration = BenchmarkDeclaration.model_validate(raw)
     settings, digest = card.load_settings()
+    protocol, protocol_digest = protocols.load_protocol()
     base = declaration_path.parent
     side = Side(
         _read(declaration.baseline.maps_run, MAPS, base),
@@ -671,6 +694,7 @@ def freeze(declaration_path: Path, output: Path) -> dict[str, Any]:
         "declaration": raw,
         "declaration_sha256": sha256_bytes(declaration_path.read_bytes()),
         "settings": {"file": card.SETTINGS_FILE, "version": settings.version, "sha256": digest},
+        "protocol": protocols.record(protocol, protocol_digest),
         "tolerance": {"absolute": Tolerance().absolute, "relative": Tolerance().relative},
         "baseline": {
             name: identity(run)
@@ -816,12 +840,16 @@ def _role_guards(
     looks: list[card.Look],
     identities: dict[str, dict[str, Any]],
     lineage: list[str],
+    protocol: protocols.Protocol | None = None,
+    protocol_refusal: str | None = None,
 ) -> dict[str, str | None]:
     """Why each dataset of ``base`` other than development cannot be read by the candidate,
     ``None`` where it can, decided before any label is read. An independent dataset needs the
     frozen method (``hypotheses_scorecard.independent_refusal``); a prospective one needs the
     series' own prediction run (:data:`PREDICTED_BY`) finished before each hole was started;
-    both need a lineage that was read in full. A prediction whose lineage reaches the run its
+    both need a lineage that was read in full and the frozen validation protocol
+    (``protocol_refusal``, ``validation_protocol.refusal``), and a prospective hole started
+    before the protocol's freeze is refused. A prediction whose lineage reaches the run its
     labels come from is refused in every dataset (``label_source_refusal``)."""
 
     read = [item for item in lineage if "(unchecked)" not in item]
@@ -835,6 +863,9 @@ def _role_guards(
         if role == "development":
             guards[role] = None
             continue
+        if protocol is None or protocol_refusal is not None:
+            guards[role] = protocol_refusal or "no validation protocol is in force"
+            continue
         if role == "independent":
             reason = card.independent_refusal(frozen_method, method, looks)
         else:
@@ -845,6 +876,18 @@ def _role_guards(
                 if "started" in base.units
                 else {card.prospective_refusal(finished, None)}
             )  # fmt: skip
+            frozen_on = datetime.combine(protocol.frozen_on, datetime.min.time(), UTC)
+            early = sorted(
+                str(start)[:10]
+                for start in base.units.loc[mine, "started"]
+                if "started" in base.units and (when := _date(start)) and when < frozen_on
+            )
+            if early:
+                reasons.add(
+                    f"{len(early)} of its holes were started before the validation protocol was "
+                    f"frozen on {protocol.frozen_on:%Y-%m-%d} (from {early[0]}), so it could have "
+                    "been written knowing them"
+                )
             reason = "; ".join(sorted(filter(None, reasons))) or None
         if reason is None and leaked:
             reason = f"the prediction's lineage was not read in full: {leaked}"
@@ -866,6 +909,8 @@ def score(
     content = read_frozen(frozen_path)
     declaration = BenchmarkDeclaration.model_validate(content["declaration"])
     settings, digest = card.load_settings()
+    protocol, protocol_digest = protocols.load_protocol()
+    protocol_refusal = protocols.refusal(protocol, protocol_digest, content.get("protocol"))
     tolerance = Tolerance(**content["tolerance"])
     side = Side(_read(maps, MAPS), _read(hypotheses, HYPOTHESES), _read(check, CHECK))
     identities = {name: identity(run) for name, run in (("maps", side.maps),
@@ -885,12 +930,14 @@ def score(
         guards = {
             (base.source, base.name): _role_guards(
                 base, frozen_method=declaration.independent.frozen_method, method=method,
-                looks=looks, identities=identities, lineage=lineage,
+                looks=looks, identities=identities, lineage=lineage, protocol=protocol,
+                protocol_refusal=protocol_refusal,
             )
             for base in base_series
         }  # fmt: skip
         if any(found.get("independent", "refused") is None for found in guards.values()):
-            looks.append(card.Look(datetime.now(UTC).isoformat(), method))
+            looks.append(card.Look(datetime.now(UTC).isoformat(), method,
+                                   protocol=protocol_digest))  # fmt: skip
             atomic_bytes(looks_path, json.dumps([look.__dict__ for look in looks]).encode("utf-8"))
     refused_holes = {
         hole
@@ -945,8 +992,18 @@ def score(
                     "mixed_label_sources": bool(base.provenance.get("mixed_sources")),
                     "grouping": "places (deposit_map_validation.drilled_places)",
                 }  # fmt: skip
-                reason = guard or card.refusal(
-                    metric, base.label_kind, base.prediction_kind, has_cost=base.has_cost
+                reason = (
+                    guard
+                    or (
+                        f"{metric.name} is not the endpoint of the frozen validation protocol "
+                        f"{protocol.version} ({protocol.endpoint.name}), the one measure scored on "
+                        f"the {role} dataset"
+                        if role in protocol.applies_to
+                        else None
+                    )
+                    or card.refusal(
+                        metric, base.label_kind, base.prediction_kind, has_cost=base.has_cost
+                    )
                 )
                 if reason:
                     rows.append({**common, "status": "refused", "reason": reason})
@@ -972,6 +1029,9 @@ def score(
                     "abstentions_counted_wrong": paired.get("abstentions_counted_wrong", 0),
                     "reason": paired["reason"],
                 })  # fmt: skip
+    validation = _validation(
+        protocol, base_series, found, guards, side, declaration, protocol_refusal, protocol_digest
+    )
     interpretive = _interpretive(content["record"] or {}, record, refused_holes)
     numerical = [item for item in regression if item["changed"] or item["shape"]]
     return {
@@ -982,6 +1042,7 @@ def score(
         "settings": {"version": settings.version, "sha256": digest, "confidence":
                      settings.confidence, "draws": settings.draws, "seed": settings.seed},
         "tolerance": content["tolerance"],
+        "validation": validation,
         "baseline": content["baseline"],
         "candidate": identities,
         "candidate_method": method,
@@ -1003,6 +1064,61 @@ def score(
             for item in frozen_series
         ],
     }  # fmt: skip
+
+
+def _validation(
+    protocol: protocols.Protocol,
+    base_series: list[card.Series],
+    found: list[card.Series],
+    guards: dict[tuple[str, str], dict[str, str | None]],
+    side: Side,
+    declaration: BenchmarkDeclaration,
+    refusal: str | None,
+    digest: str,
+) -> dict[str, Any]:
+    """The frozen validation protocol's primary endpoint for the candidate on each dataset it
+    applies to whose guard is open, and every drilled hole's independence group (reported for
+    the development holes for information only)."""
+
+    held = {"protocol": {**protocols.record(protocol, digest), "refusal": refusal},
+            "endpoints": {}}  # fmt: skip
+    if side.maps is None:
+        return held
+    folder = side.maps.scientific
+    maps = json.loads((folder / "Deposit_Maps.json").read_text("utf-8"))
+    places = [[str(hole) for hole in place["holes"]]
+              for place in (maps.get("validation") or {}).get("places") or []]  # fmt: skip
+    _, collars = _database(folder)
+    groups = protocols.independence_groups(
+        collars,
+        places,
+        window_m=protocol.independence.evidence_window_factor
+        * float(maps["grid"]["window_radius_m"]),
+        acquisition={name: item.holes for name, item in declaration.acquisition_groups.items()},
+        links=protocol.independence.links,
+    )
+    held["groups"] = {"holes": len(groups), "groups": len(set(groups.values())),
+                      "members": sorted(set(groups.values()))}  # fmt: skip
+    wanted = f" · {protocol.endpoint.score}"
+    for role in protocol.applies_to:
+        rows = []
+        for base in base_series:
+            if base.source != protocol.endpoint.source or not base.name.endswith(wanted):
+                continue
+            if guards[(base.source, base.name)].get(role, "absent") is not None:
+                continue
+            mine = (base.units["role"] == role).to_numpy()
+            units = _fixed(base, found)[mine]
+            rows += [
+                {"model": base.name.split(" · ")[0], "unit": unit["unit"],
+                 "group": groups[str(unit["holes"]).split("; ")[0]],
+                 "label": bool(unit["label"]), "score": float(unit["score"]),
+                 "abstained": bool(unit["abstained"])}
+                for _, unit in units.iterrows()
+            ]  # fmt: skip
+        if rows:
+            held["endpoints"][role] = protocols.evaluate(pd.DataFrame(rows), protocol)
+    return held
 
 
 def _interpretive(

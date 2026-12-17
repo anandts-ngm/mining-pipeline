@@ -714,11 +714,13 @@ def label_source_refusal(
 @dataclass(frozen=True)
 class Look:
     """One reading of the independent places: when, by which method (a digest of the
-    prediction runs' code and the catalogue and priors they bound) and what it found."""
+    prediction runs' code and the catalogue and priors they bound), under which validation
+    protocol (its digest) and what it found."""
 
     when: str
     method: str
     scorecard: str = ""
+    protocol: str = ""
 
 
 def independent_refusal(
