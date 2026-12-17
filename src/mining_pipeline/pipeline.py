@@ -36,6 +36,7 @@ from mining_pipeline.engine.input_snapshot import (
     build_input_snapshot,
 )
 from mining_pipeline.engine.run_context import RunContext
+from mining_pipeline.engine.storage.content_store import ContentStore
 from mining_pipeline.engine.storage.run_inventory import runs_read_by_path
 from mining_pipeline.engine.storage.run_manifest import (
     PhaseOutcome,
@@ -297,12 +298,15 @@ def _execute(
         outcome.gate_reason = decision.reason
         outcome.gate_provisional = decision.provisional
         outcome.advance_allowed = decision.can_advance
+        store = ContentStore.configured()
         sealed_outputs, artifacts, sealed = seal_and_finalize_phase(
-            layout, operation.id, [*result.outputs, qaqc_path]
+            layout, operation.id, [*result.outputs, qaqc_path], store=store
         )
         # From here the phase is immutably sealed. A later failure is bookkeeping and must not
         # rewrite the outcome into one that contradicts the seal.
         finalized = True
+        if store is not None:
+            outcome.facts = _strict_facts({**outcome.facts, "content_store": store.record()})
         outcome.outputs, outcome.output_artifacts, outcome.sealed_files = (
             [path.relative_to(layout.run_dir).as_posix() for path in sealed_outputs],
             list(artifacts),

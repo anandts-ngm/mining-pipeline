@@ -32,6 +32,7 @@ from mining_pipeline.core.datasets.run_records import (
 )
 from mining_pipeline.engine.input_snapshot import InputHashCache, InputSnapshotError
 from mining_pipeline.engine.processes import process_running
+from mining_pipeline.engine.storage.content_store import ContentStore
 
 RUN_MANIFEST_FORMAT_VERSION: Final[str] = "4.0.0"
 SUPPORTED_RUN_MANIFEST_FORMAT_VERSIONS: Final[frozenset[str]] = frozenset(
@@ -423,12 +424,18 @@ def seal_and_finalize_phase(
     layout: RunLayout,
     phase_id: str,
     outputs: Iterable[Path],
+    *,
+    store: ContentStore | None = None,
 ) -> tuple[
     tuple[Path, ...],
     tuple[RunOutputArtifact, ...],
     tuple[RunOutputArtifact, ...],
 ]:
-    """Seal completed declared outputs, then atomically move staging into ``phases/NN``."""
+    """Seal completed declared outputs, then atomically move staging into ``phases/NN``.
+
+    With a ``store``, each staged file is offered to it once its digest is recorded and before
+    the phase moves into place, so a file the store shares is checked by the same seal check
+    below as every other."""
 
     stage = layout.staging_phase(phase_id)
     sealed = layout.sealed_phase(phase_id)
@@ -482,6 +489,8 @@ def seal_and_finalize_phase(
         )
         for candidate in paths.iter_file_paths(stage)
     )
+    if store is not None:
+        store.seal(stage, sealed_files, run=layout.run_id)
     os.replace(stage, sealed)
     finalized_outputs = tuple(sealed / relative for relative in relative_outputs)
     artifacts = tuple(

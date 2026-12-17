@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import gettempdir
 from typing import Any
 
+from mining_pipeline.core.datasets import paths
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.run_artifacts import has_symlink_component
 
@@ -126,7 +127,10 @@ def _recover(destination: Path, journal: Path) -> None:
         if backup.exists():
             if any(p.is_symlink() for p in backup.rglob("*")):
                 raise DirectoryTransactionError("backup contains a symlink")
-            shutil.rmtree(backup)
+            # A delivery may hold a run's read-only file shared with the content store
+            # (``files.adopt_file``), which only ``remove_tree`` removes without lifting the
+            # attribute from the run's own name.
+            paths.remove_tree(backup)
         journal.unlink()
         return
 

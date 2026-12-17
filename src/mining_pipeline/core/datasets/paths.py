@@ -178,7 +178,8 @@ def remove_tree(root: Path) -> None:
     """Delete the folder ``root`` and everything in it without following any link.
 
     Each link inside (``is_link``) is removed itself and what it points at is left as it was; a
-    ``root`` that is itself a link is refused. A read-only file is made writable and removed.
+    ``root`` that is itself a link is refused. A read-only file is made writable and removed,
+    unless it has other names (``_remove_writable``).
     On 14 December 2026 a cleanup that walked folders with ``os.walk`` followed junctions a
     preview folder had made into a sealed run and deleted 35 of that run's files.
     """
@@ -197,7 +198,9 @@ def remove_tree(root: Path) -> None:
 
 def _remove_writable(remove, path: Path, *, link: bool) -> None:
     """Remove ``path``; a read-only file or folder is made writable first. A link is never made
-    writable, since that would change what it points at."""
+    writable, since that would change what it points at, and nor is a file with other names (a
+    copy shared through a hard link, ``engine/storage/content_store.py``): only this name of it
+    goes, and it stays read-only under the others."""
 
     access = windows_long_path(path, resolve=False)
     try:
@@ -205,8 +208,65 @@ def _remove_writable(remove, path: Path, *, link: bool) -> None:
     except PermissionError:
         if link:
             raise
+        if remove is os.unlink and os.lstat(access).st_nlink > 1:
+            unlink_one_name(Path(access))
+            return
         os.chmod(access, stat.S_IWRITE)
         remove(access)
+
+
+def unlink_one_name(path: Path) -> None:
+    """Remove the name ``path`` of a file, even a read-only one, leaving the file's attributes as
+    they are under any other name it has.
+
+    Windows refuses to delete a read-only name, and clearing the attribute to delete it would
+    clear it for every other name of the file, since the attribute belongs to the file. Since
+    Windows 10 1809 a name can be deleted with the attribute ignored (``FileDispositionInfoEx``
+    with ``FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE``). Elsewhere removing a name never
+    depends on the file's mode."""
+
+    access = windows_long_path(path, resolve=False)
+    if os.name != "nt":
+        os.unlink(access)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    )
+    kernel32.SetFileInformationByHandle.argtypes = (
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    )
+    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    delete, share_all, open_existing, open_reparse_point = 0x00010000, 0x7, 3, 0x00200000
+    handle = kernel32.CreateFileW(
+        access, delete, share_all, None, open_existing, open_reparse_point, None
+    )
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # FILE_DISPOSITION_FLAG_DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE, set through
+        # FileDispositionInfoEx (21).
+        flags = ctypes.c_ulong(0x1 | 0x2 | 0x10)
+        if not kernel32.SetFileInformationByHandle(
+            handle, 21, ctypes.byref(flags), ctypes.sizeof(flags)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def as_roots(source) -> tuple[Path, ...]:
