@@ -375,8 +375,8 @@ RELIEF_COLOUR = "#8f8a80"
 #: red than the sheets', which keep theirs, ``map_sheets.BOUNDARY_COLOUR``). It is drawn on the
 #: ground, where it has a WCAG 2 contrast of 6.1:1 against the relief grey and lies 44 CIEDE2000
 #: from it; off the ground, against the black backdrop, 1:1, so where the ground is hidden the
-#: line is not seen. It lies 4.7
-#: from the selection's rim, which is told from it by its shape round the picked feature.
+#: line is not seen. It lies 4.7 from the selection's rim, which is told from it by its shape
+#: round the picked feature.
 LICENCE_BOUNDARY_SCENE_COLOUR = "#000000"
 #: The measured line in the 3-D view, drawn through whatever lies in front of it: a yellow green
 #: no layer draws data in.
