@@ -256,7 +256,8 @@ PROPOSED_SURVEY_COLOURS = {"ip": "#550011", "magnetics": "#119966", "soil": "#ff
 #: aquamarine, 53, 44 and 27 from the maroon, jade and salmon proposed surveys, 43 from the licence
 #: boundary's red, 51 from the areas' green and 47 from the magnetic coverage navy; 37 from YlOrRd,
 #: 35 from viridis, 24 from plasma (chargeability), 26 from the geophysics rainbow, 24 from RdBu_r,
-#: 22 from the hillshade greys and 21 from the terrain palette; and 35 from the view's backdrop. For
+#: 22 from the hillshade greys and 21 from the terrain palette; and 60 from the view's black
+#: backdrop (35 from the slate one it had before 17 December 2026). For
 #: protan and deutan readers (Machado, Oliveira and Fernandes 2009) it stays 16 and 11 from the
 #: nearest line colour, the magenta. The drill packages' purple lay 6 from plasma, so on a
 #: chargeability map it could pass for a value. It lies near some geology unit and deposit-model
@@ -317,7 +318,8 @@ COINCIDENCE_COLOUR = "#40c8ff"
 #: or more from the white glow, 15.0 from the coincidence blue, 15.1 from the current holes'
 #: magenta, 15.3 from the historical holes' sage, 17.8 from the proposed holes' aquamarine, 15.3
 #: from the trench brown, 27.2 from the proposed trenches' brown, 24.8 from the barren grey, 22.7
-#: from the relief grey, 17.3 from the licence boundary's red, 30.0 from the backdrop's top and
+#: from the relief grey, 17.3 from the licence boundary's red, 30.0 from the backdrop's top then
+#: (47.2 from the black backdrop since 17 December 2026) and
 #: 21.3 from the natural-colour terrain's median. The shells take every hue of their scales
 #: (:data:`SHELL_SCALES`), so some lie near a model's colour as drawn (:func:`solid_colour`):
 #: 0.01 SI 6.2 from the copper and 0.02 SI 6.0 from the Fe-Zn skarn, 60 mV/V 6.9 from the gold,
@@ -372,7 +374,8 @@ RELIEF_COLOUR = "#8f8a80"
 #: outlines are black and dashed (the owner's request of 9 December 2026, where it was a lighter
 #: red than the sheets', which keep theirs, ``map_sheets.BOUNDARY_COLOUR``). It is drawn on the
 #: ground, where it has a WCAG 2 contrast of 6.1:1 against the relief grey and lies 44 CIEDE2000
-#: from it; off the ground, against the backdrop's top and foot, 2.9:1 and 1.3:1. It lies 4.7
+#: from it; off the ground, against the black backdrop, 1:1, so where the ground is hidden the
+#: line is not seen. It lies 4.7
 #: from the selection's rim, which is told from it by its shape round the picked feature.
 LICENCE_BOUNDARY_SCENE_COLOUR = "#000000"
 #: The measured line in the 3-D view, drawn through whatever lies in front of it: a yellow green
@@ -384,9 +387,12 @@ OUTLINE_FALLBACK_COLOUR = "#e6801a"
 #: section cut through a 3-D model's alike: black, which lies apart from every colour of the
 #: shells' band the sections are coloured in.
 DOI_LINE_COLOUR = "#000000"
-#: The 3-D view's backdrop, a gradient from slate at the top of the view to a dark foot.
-BACKDROP_TOP_COLOUR = "#4a5868"
-BACKDROP_BOTTOM_COLOUR = "#1b222a"
+#: The 3-D view's backdrop: black, the one colour behind everything the view draws (the owner's
+#: decision of 17 December 2026; a vertical gradient from slate, #4a5868, to a dark foot, #1b222a,
+#: before it). Every body and shell colour lies further from it than from that slate, the
+#: nearest deposit-model colour 47 CIEDE2000; the black licence boundary and Areas outlines are
+#: seen only on the ground.
+BACKDROP_COLOUR = "#000000"
 #: The colours the 3-D view keeps for one meaning each (architecture.md, Drawing standard of the
 #: 3-D view): no layer draws data in them, and each is kept apart from the others and from what
 #: is drawn beside it (``tests/test_scene_drawing_standard.py``).
@@ -418,8 +424,7 @@ def scene_style() -> dict[str, list[float]]:
         "measure": MEASURE_COLOUR,
         "outline_fallback": OUTLINE_FALLBACK_COLOUR,
         "doi_line": DOI_LINE_COLOUR,
-        "backdrop_top": BACKDROP_TOP_COLOUR,
-        "backdrop_bottom": BACKDROP_BOTTOM_COLOUR,
+        "backdrop": BACKDROP_COLOUR,
     }
     return {
         key: [round(channel, 6) for channel in hex_to_rgb(colour)]
@@ -467,7 +472,7 @@ def deposit_colour(model: str | None, *, barren: bool = False) -> str:
 #: other two, to every colour the view keeps for one meaning (:data:`RESERVED_SCENE_COLOURS`), to
 #: the trench brown, the proposed trenches' colour, the licence boundary's line (red when they
 #: were searched, black since 9 December 2026, :data:`LICENCE_BOUNDARY_SCENE_COLOUR`) and the
-#: backdrop's two ends (:data:`BACKDROP_TOP_COLOUR`, :data:`BACKDROP_BOTTOM_COLOUR`), for normal
+#: backdrop's two ends (the slate gradient the view drew then, #4a5868 and #1b222a), for normal
 #: vision and for protan and deutan vision as Machado, Oliveira and Fernandes (2009) simulate it.
 #: The red, the nearest to anything, was then searched again among the sRGB codes about it, since
 #: rounding to a code moves a colour by a few tenths.

@@ -1560,11 +1560,10 @@ type GlossaryPayload = {groups: {id: string; name: GlossaryWords}[]; terms: Glos
     its ``scene-style`` element), each red, green and blue from 0 to 1: the glow of a
     deposit-hypothesis body and its halo, the terrain's relief where the ground has no image, the
     mark round the feature whose details are open (a dark rim and a light line outside it), the
-    licence boundary, the measured line, an outline whose class has no colour, and the backdrop's
-    gradient from its top to its foot. */
+    licence boundary, the measured line, an outline whose class has no colour, and the backdrop. */
 type SceneStyle = {
     glow: Colour; relief: Colour; selection_rim: Colour; selection_line: Colour; boundary: Colour;
-    measure: Colour; outline_fallback: Colour; backdrop_top: Colour; backdrop_bottom: Colour;
+    measure: Colour; outline_fallback: Colour; backdrop: Colour;
     /** A section's line of the depth of investigation (color_ramps.DOI_LINE_COLOUR). */
     doi_line: Colour;
 };

@@ -231,13 +231,11 @@ void main(){vec4 world=modelMatrix*vec4(position,1.);vec3 n=normalize(vec3(norma
             return object;
         }
         const pickable = (key) => !!key && /^(body|fill|geology|ground|textured|trench|section)(:|$)/.test(key);
-        // The backdrop: the scene style's gradient from slate at the top of the view to a dark
-        // foot (backdrop_top and backdrop_bottom), behind everything and writing no depth.
-        // ``rows`` places a tile of a snapshot (tileRow) in the frame: the frame's height at the
-        // tile's middle and the tile's share of the frame's height; (0, 1) on the screen.
+        // The backdrop: the scene style's one colour behind everything, writing no depth. Its
+        // shader writes the style's values as they are, as every colour of the style reaches the
+        // screen.
         const fullScreen = () => geometry(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]));
-        const backdropRows = { value: [0, 1] };
-        const backdrop = new THREE.Mesh(fullScreen(), material("uniform vec2 rows;varying float t;void main(){t=(rows.x+position.y*rows.y)*.5+.5;gl_Position=vec4(position.xy,1.,1.);}", "uniform vec3 top;uniform vec3 foot;varying float t;void main(){gl_FragColor=vec4(mix(foot,top,t),1.);}", { top: { value: o.style.backdrop_top }, foot: { value: o.style.backdrop_bottom }, rows: backdropRows }, { depthTest: false, depthWrite: false, clipping: false }));
+        const backdrop = new THREE.Mesh(fullScreen(), material("void main(){gl_Position=vec4(position.xy,1.,1.);}", "uniform vec3 colour;void main(){gl_FragColor=vec4(colour,1.);}", { colour: { value: o.style.backdrop } }, { depthTest: false, depthWrite: false, clipping: false }));
         backdrop.frustumCulled = false;
         backdrop.renderOrder = ORDER.backdrop;
         scene.add(backdrop);
@@ -1877,11 +1875,9 @@ void main(){vec4 c=texture2D(map,vuv);if(c.a>0.)c.rgb/=c.a;float a=clamp(alpha*c
                     tile[4 * c + 1] = k * (P[4 * c + 1] - cy * P[4 * c + 3]);
                 }
                 setCamera({ ...whole, projection: tile });
-                backdropRows.value = [cy, 1 / k];
                 paint(see);
                 copy(column);
             }
-            backdropRows.value = [0, 1];
             // The screen's frame back on the canvas, so the last tile is never shown.
             setCamera(whole);
             redraw();

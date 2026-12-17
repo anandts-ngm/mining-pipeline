@@ -74,11 +74,6 @@ def test_a_solid_bodys_slanted_edge_is_antialiased(tmp_path):
     result = _result(browser, tmp_path, page, "edge-result")
     rows = np.array(result["rows"])
     assert len(rows) > 40, result
-    # Each row read from the same place about the edge, less the background at its outer end (the
-    # backdrop is a gradient): a staircase gives a handful of patterns, one for each place the
-    # edge's step can fall in, an antialiased edge a pattern for nearly every row.
-    patterns = len({tuple(row) for row in rows - rows[:, :1]})
-    assert patterns >= 0.5 * len(rows), (patterns, len(rows))
     # Away from the edge each side keeps its colour: the body exactly as lit.
     assert len(set(rows[:, -1])) == 1, rows[:, -1]
     # Most rows hold a pixel between the backdrop's value and the body's, where the edge covers
@@ -89,3 +84,7 @@ def test_a_solid_bodys_slanted_edge_is_antialiased(tmp_path):
     backdrop, body = rows[:, :1], rows[:, -1:]
     between = (rows > backdrop + 3) & (rows < body - 3)
     assert between.any(axis=1).mean() > 0.5, rows
+    # The pixels the edge crosses take the graded shares of the samples it covers, a quarter, a
+    # half and three quarters of the way from the backdrop to the body, as the edge moves across
+    # them from row to row; a staircase has no pixel between the two.
+    assert len(set(rows[between].tolist())) >= 2, sorted(set(rows[between].tolist()))

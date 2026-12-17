@@ -504,7 +504,7 @@ def test_the_deposit_colours_stay_apart_for_every_reader_and_from_what_they_are_
         color_ramps.DEPOSIT_BARREN_COLOUR: 24.5,
         map_sheets.BOUNDARY_COLOUR: 17.0,
         color_ramps.RELIEF_COLOUR: 22.0,
-        "#4a5868": 29.0,  # the top of the page's backdrop
+        color_ramps.BACKDROP_COLOUR: 47.0,
     }
     for colour, least in beside.items():
         nearest = min(ciede2000(hex_rgb(colour), model) for model in models)
