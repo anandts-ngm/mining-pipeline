@@ -1,9 +1,10 @@
 """The trenches ``interpretation.scene`` cuts into the ground the page draws: those dug before,
-from the declared trench logs and the historical drawings (:func:`past_trenches`), and those the
-drill programmes propose, with the stretches each opens a deposit body over
-(:func:`programme_trenches`); each with what the facts record of them and the notes behind
-About. The products draw them (``products.dug_trenches``, ``products.proposed_trenches``); this
-reads what the view's specification and runs declare."""
+from the declared trench logs and the historical drawings, with the drone point clouds flown over
+them (:func:`past_trenches`), and those the drill programmes propose, with the stretches each
+opens a deposit body over (:func:`programme_trenches`); each with what the facts record of them
+and the notes behind About. The products draw them (``products.dug_trenches``,
+``products.scene_clouds``, ``products.proposed_trenches``); this reads what the view's
+specification and runs declare."""
 
 from __future__ import annotations
 
@@ -35,28 +36,50 @@ def past_trenches(
     table: Path | None,
     tables,
     geology_run: Path | None = None,
+    cloud_run: Path | None = None,
 ) -> dict[str, Any]:
     """The trenches dug before that the view of ``spec`` (read from ``base``) draws, hung from
     ``ground``, the ground the page draws: the dug trenches of its trench logs (``dug``), their
     walls in the colours the view draws its maps' units in (with the licence's geology package
     run ``geology_run``), and the historical trenches inside ``extent`` of the drilling
     specifications' ``supports`` and the end-point ``table``, their logged zones read from
-    ``tables`` (``historical``, with each channel's record in ``records``); with the ``notes``
-    behind About and what the facts record (``facts``) and count (``counts``) of them."""
+    ``tables`` (``historical``, with each channel's record in ``records``); the drone point
+    clouds of the ``interpretation.scene-clouds`` run ``cloud_run`` the specification draws over
+    its dug trenches (``clouds``, ``products.scene_clouds``), lifted to the heights of the view's
+    terrain; with the ``notes`` behind About and what the facts record (``facts``) and count
+    (``counts``) of them."""
+
+    from mining_pipeline.core.datasets.paths import beside
+    from mining_pipeline.core.terrain.global_dem import declared_vertical_datum
+    from mining_pipeline.engine.workflows.scene_clouds import read_run
+    from mining_pipeline.products.scene_clouds import CLOUD_NOTE, cloud_records
 
     dug = _dug(spec, base, ground, areas, geology_run)
     historical, records = _historical(spec, supports, table, tables, ground, areas, extent)
     one_chainage = (dug["facts"] or {}).get("one_chainage", [])
+    clouds, cloud_facts = cloud_records(
+        spec.trench_clouds,
+        read_run(Path(cloud_run)) if cloud_run is not None else None,
+        dug["layers"],
+        epsg=spec.epsg,
+        vertical_datum=declared_vertical_datum(beside(spec.terrain, base)),
+    )
     return {
         "dug": dug["layers"],
         "historical": historical,
         "records": records,
-        "notes": [*([HISTORICAL_TRENCH_NOTE] if historical else []), *dug["notes"]],
-        "facts": {"dug_trenches": dug["facts"]},
+        "clouds": clouds,
+        "notes": [
+            *([HISTORICAL_TRENCH_NOTE] if historical else []),
+            *dug["notes"],
+            *([CLOUD_NOTE] if clouds else []),
+        ],
+        "facts": {"dug_trenches": dug["facts"], "trench_clouds": cloud_facts},
         "counts": {
             "trenches": len(historical),
             "dug_trenches": len(dug["layers"]) - len(one_chainage),
             "dug_trenches_one_chainage": len(one_chainage),
+            "trench_clouds": len(clouds),
         },
     }
 

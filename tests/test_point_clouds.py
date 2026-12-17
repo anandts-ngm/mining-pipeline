@@ -221,6 +221,7 @@ def test_the_run_thins_each_block_and_a_changed_copy_is_refused(tmp_path):
     assert summary["points_drawn"] == 16
     assert facts["manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
     run = scene_clouds.read_run(tmp_path / "run")
+    assert run["run_id"] == "run"
     (cloud,) = run["clouds"]
     # The run keeps the cloud's own heights: block B lies at 901 m in its own datum.
     display = cloud["display"]
@@ -243,6 +244,11 @@ def test_the_run_thins_each_block_and_a_changed_copy_is_refused(tmp_path):
     data[-1] ^= 1
     file.write_bytes(bytes(data))
     with pytest.raises(ValueError, match="differs"):
+        scene_clouds.read_run(tmp_path / "run")
+    (tmp_path / "run" / "Operation_Facts.json").write_text(
+        json.dumps({"operation": "interpretation.scene"}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="not a interpretation.scene-clouds run"):
         scene_clouds.read_run(tmp_path / "run")
 
 

@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from mining_pipeline.core.datasets.atomic import atomic_bytes
 from mining_pipeline.core.datasets.fingerprints import sha256_bytes, sha256_file
 from mining_pipeline.core.datasets.paths import portable_component
+from mining_pipeline.core.datasets.run_folders import run_folder
 from mining_pipeline.core.processing_standard import read_specification
 from mining_pipeline.strict_json import load_json, write_json
 
@@ -220,13 +221,13 @@ def execute(spec_path: Path, output: Path) -> dict[str, Any]:
 def read_run(folder: Path) -> dict[str, Any]:
     """The clouds a sealed ``interpretation.scene-clouds`` run in ``folder`` prepared, each with
     its display copy read back and checked against the SHA-256 the run recorded: ``positions``
-    and ``colours`` beside its record."""
+    and ``colours`` beside its record, and the run's id (``run_id``)."""
 
-    folder = Path(folder)
-    record = load_json(folder / FACTS, label="scene clouds") if (folder / FACTS).is_file() else None
+    folder, run_id = run_folder(Path(folder), OPERATION_ID, FACTS)
+    record = load_json(folder / FACTS, label="scene clouds")
     if not isinstance(record, dict) or not isinstance(record.get("clouds"), list):
-        raise ValueError(f"{folder} holds no {FACTS}: a cloud is drawn from a scene-clouds run")
-    record = cast(dict[str, Any], record)
+        raise ValueError(f"{folder / FACTS} lists no clouds")
+    record = cast(dict[str, Any], {**record, "run_id": run_id})
     for cloud in record["clouds"]:
         display = cloud["display"]
         for name in ("positions", "colours"):

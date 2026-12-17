@@ -77,7 +77,7 @@ def _records(run_folder: Path, dug=None, **options):
     declared = options.pop("declared", (TrenchCloud(block_id=BLOCK, trench=TRENCH),))
     run = options.pop("run", read_run(run_folder))
     settings = {"epsg": EPSG, "vertical_datum": "EGM2008/EPSG:3855", **options}
-    return cloud_records(declared, run, "clouds-r1", _dug() if dug is None else dug, **settings)
+    return cloud_records(declared, run, _dug() if dug is None else dug, **settings)
 
 
 def test_the_step_to_egm2008_is_added_once_and_upward(tmp_path):

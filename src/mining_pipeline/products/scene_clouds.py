@@ -124,15 +124,14 @@ def _parts(steps: np.ndarray, colours: np.ndarray) -> list[dict[str, Any]]:
 def cloud_records(
     declared: Sequence[TrenchCloud],
     run: dict[str, Any] | None,
-    run_id: str | None,
     dug: Sequence[dict[str, Any]],
     *,
     epsg: int,
     vertical_datum: str | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Each declared cloud's record for the page and what the view's facts record of it, from
-    ``run``, the record of the ``interpretation.scene-clouds`` run ``run_id`` with its display
-    copies read back (``scene_clouds.read_run``).
+    ``run``, the record of an ``interpretation.scene-clouds`` run with its display copies read
+    back and its id (``scene_clouds.read_run``).
 
     ``dug`` are the dug trenches the view draws (``scene_trenches.past_trenches``). A cloud the
     run did not prepare, a trench the view does not draw (or draws twice), a trench whose ground
@@ -197,7 +196,7 @@ def cloud_records(
             {
                 "block_id": item.block_id,
                 "trench": item.trench,
-                "run": run_id,
+                "run": run["run_id"],
                 "flown_utc": cloud.get("flown_utc"),
                 "points_recorded": cloud["points_recorded"],
                 "points_drawn": cloud["points_drawn"],
@@ -225,7 +224,7 @@ def cloud_records(
             {
                 "block_id": item.block_id,
                 "trench": item.trench,
-                "run": run_id,
+                "run": run["run_id"],
                 "manifest_sha256": manifest["sha256"],
                 "cloud_sha256": cloud["cloud"]["sha256"],
                 "points_recorded": cloud["points_recorded"],
