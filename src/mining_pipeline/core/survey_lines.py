@@ -41,6 +41,7 @@ __all__ = [
     "line_spacings",
     "measured_line_spacing",
     "network_parts",
+    "parallel_lines",
     "rms",
     "solve_offsets",
     "tie_crossings",
@@ -937,3 +938,48 @@ def campaign_level_verdict(blocks) -> str:
     if verdicts == {LEVEL_ACCEPTED}:
         return LEVEL_ACCEPTED
     return LEVEL_PARTLY_ACCEPTED
+
+
+def parallel_lines(
+    area,
+    *,
+    azimuth_deg: float,
+    spacing_m: float,
+    origin: Sequence[float],
+    minimum_length_m: float = 0.0,
+) -> list:
+    """Lines at ``azimuth_deg`` (degrees clockwise from north) ``spacing_m`` apart across ``area``,
+    on the grid of lines through ``origin`` (a point of an existing line, so new lines continue
+    the old ones' positions across them), each clipped to ``area``; pieces shorter than
+    ``minimum_length_m`` are left out. Returned in order across the lines, as LineStrings."""
+
+    import shapely
+    from shapely.geometry import LineString
+
+    if spacing_m <= 0:
+        raise ValueError("the line spacing must be positive")
+    if area.is_empty:
+        return []
+    theta = math.radians(azimuth_deg)
+    along = np.array([math.sin(theta), math.cos(theta)])
+    across = np.array([along[1], -along[0]])
+    start = np.asarray(origin, float)[:2]
+    corners = shapely.get_coordinates(area.envelope) - start
+    a, c = corners @ along, corners @ across
+    reach = float(np.hypot(np.ptp(a), np.ptp(c))) + spacing_m
+    lines = []
+    for k in range(math.floor(c.min() / spacing_m), math.ceil(c.max() / spacing_m) + 1):
+        offset = k * spacing_m
+        probe = LineString(
+            [
+                start + (a.min() - reach) * along + offset * across,
+                start + (a.max() + reach) * along + offset * across,
+            ]
+        ).intersection(area)
+        for piece in getattr(probe, "geoms", [probe]):
+            # A line that misses the area or grazes it at a point leaves no piece to fly.
+            if piece.geom_type != "LineString" or piece.is_empty or piece.length <= 0.0:
+                continue
+            if piece.length >= minimum_length_m:
+                lines.append(LineString(piece.coords))
+    return lines
