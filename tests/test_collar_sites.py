@@ -571,3 +571,57 @@ def test_a_deposit_body_hole_kept_beyond_the_limits_names_each_one_it_breaks():
     assert "the licence boundary, which is never set aside" in outside
     no_path = beyond_reason({"sites": 40, "outside_boundary": 10, "kept": 30, "designs": 0}, 10.0)
     assert no_path.startswith("no path from the 30 collar sites inside the licence reaches")
+
+
+def test_the_bilinear_terrain_read_is_a_setting_off_by_default():
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    standard = operation_standard("drilling.calculate")["designs?"]["search"]
+    assert standard["bilinear_terrain"] is False
+    assert TrajectorySearch().bilinear_terrain is False
+    assert TrajectorySearch.declared({"bilinear_terrain": True}).bilinear_terrain is True
+    with pytest.raises(ValueError, match="bilinear_terrain must be true or false"):
+        TrajectorySearch.declared({"bilinear_terrain": "yes"})
+
+
+def test_off_the_sites_stand_on_the_extent_s_terrain_as_read_and_record_what_they_did(tmp_path):
+    """With ``designs.search.bilinear_terrain`` off or left out, the sites stand on the very
+    terrain object the calculation read (so every collar, slope and trench reads what it read
+    before the setting existed) and a declared site terrain is read cell by cell; their record
+    and rules say nothing of the setting. On, the extent's terrain and the site terrain are both
+    read bilinearly, and the record and rules say so."""
+
+    from mining_pipeline.core.terrain.terrain_sampling import RasterTerrain
+
+    _raster(tmp_path / "dem.tif", np.add.outer(np.arange(100.0), np.arange(100.0)) + 400.0)
+    base = RasterTerrain(tmp_path / "dem.tif", epsg=EPSG, fallback=np.nan)
+    block = _site_terrain(tmp_path, np.full((10, 10), 501.0))
+    search = TrajectorySearch.declared(SPEC["designs"]["search"])
+
+    def sites(**declared) -> Sites:
+        spec = {"epsg": EPSG, "vertical_datum": "EGM2008", "designs": {"search": declared}}
+        return declared_sites(spec, resolve=lambda value: tmp_path / value, base=base)
+
+    for off in (sites(), sites(bilinear_terrain=False)):
+        assert off.terrain is base and not off.bilinear
+        assert "bilinear_terrain" not in off.record(search)
+        assert "bilinearly" not in off.rules(search)
+    for off in (sites(site_terrain=block), sites(site_terrain=block, bilinear_terrain=False)):
+        assert off.terrain.base is base and not off.terrain.inset.bilinear
+        assert "bilinear_terrain" not in off.record(search)
+        assert off.rules(search).startswith(
+            "inside the licence within the analysis extent; where the declared site terrain "
+            "where it covers and the extent's terrain elsewhere has an elevation; "
+        )
+
+    on = sites(bilinear_terrain=True)
+    assert on.bilinear and on.terrain.bilinear
+    assert on.record(search)["bilinear_terrain"] is True
+    assert "read bilinearly between the cell centres (designs.search.bilinear_terrain)" in (
+        on.rules(search)
+    )
+    x, y = np.array([505.0, 512.5]), np.array([497.5, 503.0])
+    np.testing.assert_allclose(on.terrain(x, y), base(x, y), atol=1.0)
+    assert not np.array_equal(on.terrain(x, y), base(x, y))
+    inset = sites(site_terrain=block, bilinear_terrain=True).terrain
+    assert inset.inset.bilinear and inset.base.bilinear

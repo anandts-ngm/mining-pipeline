@@ -114,6 +114,12 @@ class TrajectorySearch:
     # counted by 2 m samples whose centres lie in a cell, so a 9.4 m graze reads 10 m. On, they
     # are measured exactly along the planned straight path (crossings.path_in_cells).
     exact_crossings: bool = False
+    # The audit of 13 December 2026 (TRN-02), a numerical-method alternative off by default: the
+    # surface collars and trenches stand on is read from the raster cell holding each point, so
+    # a steady slope reads as flat steps and risers a cell wide, and a collar's 25 m slope and a
+    # trench's ground length depend on where the point falls in its cell. On, it is read
+    # bilinearly between the cell centres (collar_sites.collar_surface).
+    bilinear_terrain: bool = False
     # Judgement: a default no measurement stands behind. How often a log names the wrong class
     # in a bin has not been measured (it would take core logged twice, independently). One bin
     # in ten keeps a single bin from settling between two interpretations on its own while the
@@ -205,6 +211,8 @@ class TrajectorySearch:
                 f"{self.shallowest_inclination_deg:g} degrees below horizontal the drillers accept "
                 "(designs.search.shallowest_inclination_deg)"
             )
+        if not isinstance(self.bilinear_terrain, bool):
+            raise ValueError("designs.search.bilinear_terrain must be true or false")
         if not 0 < self.logging_error < 0.5:
             raise ValueError("logging error must lie in (0, 0.5)")
         if not 0 <= self.mineralised_base_rate < 1 or not 0 <= self.target_reliability <= 1:

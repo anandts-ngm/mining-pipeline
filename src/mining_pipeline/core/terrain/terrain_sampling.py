@@ -216,15 +216,23 @@ def read_bilinear(terrain):
     Points read at a spacing near a raster's cell, each from the cell holding it, alias: two
     neighbours read one cell, or two cells a cell apart, so a steady slope reads as flat steps and
     risers up to a cell's width steeper than it is. A slope read between neighbouring points is
-    read bilinearly to be the slope of the ground."""
+    read bilinearly to be the slope of the ground. A surface already so read is returned as it
+    is."""
 
     if isinstance(terrain, InsetTerrain):
-        return InsetTerrain(read_bilinear(terrain.inset), read_bilinear(terrain.base))
+        inset, base = read_bilinear(terrain.inset), read_bilinear(terrain.base)
+        if inset is terrain.inset and base is terrain.base:
+            return terrain
+        return InsetTerrain(inset, base)
     if isinstance(terrain, SceneRasterTerrain):
         native = terrain.native
+        if native.bilinear:
+            return terrain
         return SceneRasterTerrain(native.path, epsg=terrain.epsg, fallback=terrain.fallback,
                                   offset=terrain.offset, bilinear=True)  # fmt: skip
     if isinstance(terrain, RasterTerrain):
+        if terrain.bilinear:
+            return terrain
         return RasterTerrain(terrain.path, epsg=terrain.epsg, fallback=terrain.fallback,
                              offset=terrain.offset, cache_bytes=terrain.cache_bytes,
                              bilinear=True)  # fmt: skip

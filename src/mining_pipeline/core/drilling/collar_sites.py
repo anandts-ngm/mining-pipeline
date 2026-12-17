@@ -24,6 +24,14 @@ elevation, the slope and the check that a path stays below the ground read it. T
 state its coordinate reference system and its elevation unit, and its vertical datum is declared
 and must match the extent terrain's or be shifted onto it by a declared ``vertical_offset_m``.
 
+The surface sites stand on (:func:`collar_surface`) is read as the calculation reads its terrain,
+from the raster cell holding each point. ``designs.search.bilinear_terrain`` (the audit of 13
+December 2026, TRN-02; a numerical-method alternative off by default in the processing standard)
+reads it bilinearly between the cell centres instead, the extent's terrain and a declared site
+terrain alike: read cell by cell, a steady slope reads as flat steps and risers a cell wide, so a
+collar's slope across the 25 m baseline and a trench's ground length depend on where each point
+falls in its cell. The model's grid and the drilled holes keep the extent's terrain as read.
+
 What each rule removed is counted per searched ground (``Collar_Sites.csv``, :class:`Sites`).
 
 A hole is kept where its evidence says even where no site meets the slope limit and the vehicle
@@ -50,6 +58,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from mining_pipeline.core.drilling.contracts import TrajectorySearch
 from mining_pipeline.core.drilling.site_reach import REACH_FIELDS, Reach
 
 __all__ = [
@@ -73,6 +82,7 @@ __all__ = [
     "marked",
     "read_access",
     "read_site_terrain",
+    "reads_bilinearly",
     "site_flag",
     "site_footnote",
     "site_paths",
@@ -513,20 +523,36 @@ def extent_terrain(spec: dict[str, Any], resolve):
     )
 
 
+def reads_bilinearly(spec: dict[str, Any]) -> bool:
+    """Whether the specification reads the surface its collars and trenches stand on bilinearly
+    between the rasters' cell centres (``designs.search.bilinear_terrain``)."""
+
+    search = (spec.get("designs") or {}).get("search") or {}
+    return TrajectorySearch.declared(search).bilinear_terrain
+
+
 def collar_surface(spec: dict[str, Any], *, resolve, base):
     """The surface a drill calculation's collars and trenches stand on, and the record of its
     declared site terrain: ``base`` (the extent's terrain) where ``designs.search.site_terrain``
     is not declared (record None), else that finer terrain laid over ``base``
-    (:func:`read_site_terrain`). The hole search reads each collar's elevation and slope on it,
-    and the 3-D view draws the collar slope from it (``scene_sites``)."""
+    (:func:`read_site_terrain`). The hole search reads each collar's elevation and slope on it
+    and checks that a path stays below it; a trench is laid on it.
+
+    Each raster is read as ``base`` reads it, from the cell holding each point, unless
+    ``designs.search.bilinear_terrain`` is on (:func:`reads_bilinearly`), when every raster of the
+    surface is read bilinearly between its cell centres (``terrain_sampling.read_bilinear``). The
+    model's grid and the drilled holes keep the extent's terrain as the calculation reads it."""
 
     block = ((spec.get("designs") or {}).get("search") or {}).get("site_terrain")
-    if block is None:
-        return base, None
-    return read_site_terrain(
+    terrain, record = (base, None) if block is None else read_site_terrain(
         block, epsg=int(spec["epsg"]), resolve=resolve, base=base,
         extent_datum=extent_vertical_datum(spec, resolve),
     )  # fmt: skip
+    if reads_bilinearly(spec):
+        from mining_pipeline.core.terrain.terrain_sampling import read_bilinear
+
+        terrain = read_bilinear(terrain)
+    return terrain, record
 
 
 def licence_area(spec: dict[str, Any], resolve):
@@ -581,6 +607,9 @@ class Sites:
     site_terrain: dict[str, Any] | None = None
     tally: list[dict[str, Any]] = field(default_factory=list)
     reach: Reach | None = None
+    #: Whether ``terrain`` is read bilinearly between its rasters' cell centres
+    #: (``designs.search.bilinear_terrain``) rather than from the cell holding each point.
+    bilinear: bool = False
 
     @property
     def declared(self) -> bool:
@@ -621,6 +650,10 @@ class Sites:
             if self.site_terrain is not None
             else "the extent's terrain"
         )
+        if self.bilinear:
+            surface += (
+                ", read bilinearly between the cell centres (designs.search.bilinear_terrain),"
+            )
         rules = [
             "inside the licence within the analysis extent",
             f"where {surface} has an elevation",
@@ -642,9 +675,13 @@ class Sites:
 
         from mining_pipeline.core.drilling.planning import SLOPE_BASELINE_M
 
+        # Only a run that turns the bilinear read on says so, so a run of the method of record
+        # writes the record it wrote before the setting existed.
+        bilinear = {"bilinear_terrain": True} if self.bilinear else {}
         return {
             "file": SITES_FILE,
             "rules": self.rules(search),
+            **bilinear,
             "slope_baseline_m": SLOPE_BASELINE_M,
             "maximum_terrain_slope_deg": float(search.maximum_terrain_slope_deg),
             # The hole's limits a deposit-body hole kept beyond them is flagged against, which
@@ -977,8 +1014,9 @@ def declared_sites(spec: dict[str, Any], *, resolve, base, extent=None, grid=Non
 
     search = (spec.get("designs") or {}).get("search") or {}
     rule = read_reachability(search.get("reachability"), resolve=resolve)
+    bilinear = reads_bilinearly(spec)
     if search.get("access") is None and search.get("site_terrain") is None and rule is None:
-        return Sites(terrain=base)
+        return Sites(terrain=collar_surface(spec, resolve=resolve, base=base)[0], bilinear=bilinear)
     epsg = int(spec["epsg"])
     access = read_access(search.get("access"), epsg=epsg, resolve=resolve)
     terrain, record = collar_surface(spec, resolve=resolve, base=base)
@@ -989,7 +1027,9 @@ def declared_sites(spec: dict[str, Any], *, resolve, base, extent=None, grid=Non
         reach = build_reach(
             terrain, rule=rule, licence=licence_area(spec, resolve), access=access, epsg=epsg
         )
-    return Sites(terrain=terrain, access=access, site_terrain=record, reach=reach)
+    return Sites(
+        terrain=terrain, access=access, site_terrain=record, reach=reach, bilinear=bilinear
+    )
 
 
 def _coverage(terrain, extent, grid) -> dict[str, Any]:

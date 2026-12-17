@@ -954,3 +954,46 @@ def test_a_trench_that_would_settle_nothing_is_considered_and_not_proposed():
     assert set(table[table.programme.astype(bool)].trench_id) == {"TR-NM01", "TR-SA01"}
     with pytest.raises(ValueError, match="minimum information"):
         TrenchSearch(minimum_information_nats=-1.0)
+
+
+def test_on_a_known_plane_a_trench_measures_its_ground_only_when_read_bilinearly(tmp_path):
+    """TRN-02 (audit of 13cc647d): trenches laid on a 17 degree plane rising east, stored at 30 m
+    cells, on the surface the sites stand on (``collar_sites.declared_sites``). Read
+    bilinearly (``designs.search.bilinear_terrain``), every trench's ground length is its dug
+    length times the plane's secant along its azimuth, and its ends stand at the plane's height.
+    Read from the cell holding each point, the method of record, a line rising across the plane
+    climbs a riser at every cell edge and measures more ground than there is."""
+
+    import math
+
+    from rasterio.transform import from_origin
+
+    from mining_pipeline.core.drilling.collar_sites import declared_sites, extent_terrain
+    from tests.helpers.rasters import write_raster
+
+    cell, cells, rise = 30.0, 40, math.tan(math.radians(17.0))
+    path = tmp_path / "plane.tif"
+    write_raster(
+        path, np.tile(GROUND + rise * (np.arange(cells) + 0.5) * cell, (cells, 1)),
+        crs="EPSG:32647", transform=from_origin(0, cells * cell, cell, cell),
+    )  # fmt: skip
+    base = extent_terrain({"terrain": path, "epsg": 32647}, lambda named: named)
+    model, depth = _model(_target(BLOCK))
+
+    def trenches(bilinear):
+        spec = {"epsg": 32647, "designs": {"search": {"bilinear_terrain": bilinear}}}
+        terrain = declared_sites(spec, resolve=lambda named: named, base=base).terrain
+        table, _ = _trench(model, depth, terrain=terrain)
+        assert len(table)
+        secant = np.hypot(1.0, rise * np.sin(np.radians(table.azimuth_deg.to_numpy(float))))
+        return table, table.length_m.to_numpy(float) * secant
+
+    smooth, plane = trenches(True)
+    np.testing.assert_allclose(smooth.ground_length_m, plane, rtol=1e-6)
+    np.testing.assert_allclose(smooth.start_rl_m, GROUND + rise * smooth.start_easting, atol=1e-4)
+    np.testing.assert_allclose(smooth.end_rl_m, GROUND + rise * smooth.end_easting, atol=1e-4)
+
+    stepped, plane = trenches(False)
+    across = np.abs(np.sin(np.radians(stepped.azimuth_deg.to_numpy(float)))) > 0.5
+    assert across.any()
+    assert (stepped.ground_length_m.to_numpy(float)[across] > 1.05 * plane[across]).all()
