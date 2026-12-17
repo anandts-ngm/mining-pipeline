@@ -29,8 +29,8 @@ def configured_commands(project, monkeypatch):
     return work / "config/areas/buduunkhad.json", work
 
 
-def _run(config, work, workflow, parameters, *, run_id="inversion-controls"):
-    inputs = {"source_roots": []}
+def _run(config, work, workflow, parameters, *, run_id="inversion-controls", source_roots=()):
+    inputs = {"source_roots": [str(path) for path in source_roots]}
     if workflow == "magnetics.process":
         inputs.update(boundary=str(work / "boundary.gpkg"), dem=None)
     spec = work / "operation.json"
@@ -315,6 +315,13 @@ FLOWN_ACCEPTANCE = {
     "flights_until": "2026-12-10",
     "basis": "Owner decision: a drone survey is accepted without a base station.",
 }
+NOT_ACQUISITION = [
+    {
+        "file": "KH-MAG-2025/1. Raw_Data/raw_all.csv",
+        "sha256": "f50b689653a49e95bd6dc7ffaf30ecad7e160e7c9b71340cc84fce2a884d4d9e",
+        "basis": "the contractor's compilation of the flights the folders hold",
+    }
+]
 
 
 def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_campaign(
@@ -328,6 +335,7 @@ def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_c
         "base_record_dates": {"base_0824.txt": "2025-08-24"},
         "base_record_dates_basis": "the walking records of that day name the 24th",
         "delivered_table_columns": {"corrected": ["TMI_diurnal_coreected", "TMI_dc"]},
+        "not_acquisition": NOT_ACQUISITION,
         "provisional_decision_use": ACCEPTANCE,
         "flown_decision_use": FLOWN_ACCEPTANCE,
     }
@@ -356,6 +364,7 @@ def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_c
     assert settings.base_record_dates == (("base_0824.txt", "2025-08-24"),)
     assert settings.base_record_dates_basis == "the walking records of that day name the 24th"
     assert settings.delivered_table_columns == (("corrected", ("TMI_diurnal_coreected", "TMI_dc")),)
+    assert settings.not_acquisition == tuple(NOT_ACQUISITION)
     assert settings.provisional_decision_use == ACCEPTANCE
     # Held with its checks in production-check order, the network after the levelling it
     # qualifies, as its checker returns them.
@@ -373,6 +382,7 @@ def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_c
         (
             ("base_record_dates", {"base_0824.txt": "2025-08-23"}),
             ("delivered_table_columns", {"raw": "TMI_raw"}),
+            ("not_acquisition", NOT_ACQUISITION),
             ("provisional_decision_use", ACCEPTANCE),
             ("flown_decision_use", FLOWN_ACCEPTANCE),
         )
@@ -385,6 +395,50 @@ def test_the_licence_s_magnetic_survey_declarations_reach_each_area_s_magnetic_c
         assert "declared in the area config's magnetic_survey" in restated.output
         assert key in restated.output
         assert not [path for path in output.rglob(f"restated{index}") if path.is_dir()]
+
+
+def test_a_declared_file_is_checked_when_the_operation_binds(configured_commands, monkeypatch):
+    """Discovery runs while the operation is bound, with the licence's declaration, so a file
+    whose bytes are not the declared ones starts no run."""
+
+    import hashlib
+
+    from mining_pipeline.engine.workflows import magnetics
+
+    config, output = configured_commands
+    root = output / "campaign"
+    (root / "flights").mkdir(parents=True)
+    (root / "flights" / "flight.csv").write_text("Time,Mag\n0,58321\n", encoding="utf8")
+    compilation = root / "raw_all.csv"
+    compilation.write_text("Time,Mag\n0,58321\n1,58322\n", encoding="utf8")
+    document = json.loads(config.read_text(encoding="utf8"))
+    document["magnetic_survey"] = {
+        "not_acquisition": [
+            {
+                **NOT_ACQUISITION[0],
+                "file": "raw_all.csv",
+                "sha256": hashlib.sha256(compilation.read_bytes()).hexdigest(),
+            }
+        ]
+    }
+    config.write_text(json.dumps(document), encoding="utf8")
+    received = {}
+
+    def process(**kwargs):
+        received.update(kwargs)
+        return _magnetic_result(kwargs, output)
+
+    monkeypatch.setattr(magnetics, "process_campaign", process)
+    result = _run(config, output, "magnetics.process", {}, run_id="declared", source_roots=[root])
+    assert result.exit_code == 0, result.output
+    assert [entry["file"] for entry in received["settings"].not_acquisition] == ["raw_all.csv"]
+
+    monkeypatch.setattr(magnetics, "process_campaign", lambda **kw: pytest.fail("refuse first"))
+    compilation.write_text("Time,Mag\n0,58321\n", encoding="utf8")
+    changed = _run(config, output, "magnetics.process", {}, run_id="changed", source_roots=[root])
+    assert changed.exit_code == 2, changed.output
+    assert "holds bytes with SHA-256" in changed.output
+    assert not [path for path in output.rglob("changed") if path.is_dir()]
 
 
 def test_a_base_record_date_without_its_basis_fails_when_the_configuration_loads(

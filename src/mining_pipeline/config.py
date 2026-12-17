@@ -424,6 +424,29 @@ class MeasuredHeadingCompensation(BaseModel):
         return checked_measured_heading_compensation(value)
 
 
+class NotAcquisition(BaseModel):
+    """A file under the licence's magnetic campaign folders that is not acquisition, such as a
+    contractor's compilation of readings that differs from the recorded ones.
+
+    ``file`` is its path relative to a campaign root, with ``/`` between its folders, or its bare
+    name, which names every file of that name; ``sha256`` is the SHA-256 of the bytes the
+    declaration was made on; ``basis`` says how they were found not to be acquisition.
+    ``core.magnetics.not_acquisition`` holds the rules, which the campaign settings apply too.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    file: str
+    sha256: str
+    basis: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _checked(cls, value):
+        from mining_pipeline.core.magnetics.not_acquisition import checked_entry
+
+        return checked_entry(value)
+
+
 class BaseStation(BaseModel):
     """Where a licence's base magnetometer stood, which sets the diurnal correction's datum.
 
@@ -456,7 +479,9 @@ class MagneticSurveyConfig(BaseModel):
     was established. ``delivered_table_columns`` says which columns of the contractor's processed
     tables hold what (``core.magnetics.delivered_columns.ROLES``: the raw and diurnal-corrected
     fields, the position, time and line), for names the diurnal-correction comparison does not
-    recognise. They describe the delivered files, not a processing choice.
+    recognise. ``not_acquisition`` names the files under the campaign folders that are not
+    acquisition (``NotAcquisition``), which discovery reads as nothing while each holds the bytes
+    it was declared on. They describe the delivered files, not a processing choice.
 
     ``provisional_decision_use`` is the owner's acceptance of the licence's walking surveys for
     decision use while their campaigns are provisional (``PROVISIONAL_NON_SCORING``). The
@@ -502,6 +527,11 @@ class MagneticSurveyConfig(BaseModel):
     base_record_dates: dict[str, str] = Field(default_factory=dict)
     base_record_dates_basis: str = ""
     delivered_table_columns: dict[str, str | list[str]] = Field(default_factory=dict)
+    # Left out of the dump while empty, so the identity of a licence that declares no file is the
+    # one it had before the declaration could be made.
+    not_acquisition: list[NotAcquisition] = Field(
+        default_factory=list, exclude_if=lambda entries: not entries
+    )
     provisional_decision_use: ProvisionalDecisionUse | None = None
     flown_decision_use: FlownDecisionUse | None = None
     sensor_qaqc_acceptance: Acceptance | None = None
@@ -516,10 +546,12 @@ class MagneticSurveyConfig(BaseModel):
     @model_validator(mode="after")
     def _valid_declarations(self):
         from mining_pipeline.core.magnetics.delivered_columns import checked_table_columns
+        from mining_pipeline.core.magnetics.not_acquisition import checked_not_acquisition
         from mining_pipeline.core.magnetics.record_dates import checked_base_record_dates
 
         checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
         checked_table_columns(self.delivered_table_columns)
+        checked_not_acquisition(entry.model_dump() for entry in self.not_acquisition)
         self._valid_standard()
         return self
 
@@ -562,6 +594,8 @@ class MagneticSurveyConfig(BaseModel):
             settings["base_record_dates_basis"] = self.base_record_dates_basis
         if self.delivered_table_columns:
             settings["delivered_table_columns"] = dict(self.delivered_table_columns)
+        if self.not_acquisition:
+            settings["not_acquisition"] = [entry.model_dump() for entry in self.not_acquisition]
         for name in (
             "provisional_decision_use",
             "flown_decision_use",

@@ -21,6 +21,7 @@ from mining_pipeline.core.magnetics.contracts import (
     ExportSet,
     MagneticCampaignError,
 )
+from mining_pipeline.core.magnetics.not_acquisition import checked_not_acquisition, names_file
 from mining_pipeline.core.magnetics.processing import (
     _run_converter,
     _validate_export,
@@ -50,6 +51,9 @@ NOT_READ_UNRECOGNISED = (
     "no row reads as a located walking reading or a base reading, and no column names a "
     "magnetic field"
 )
+#: Why discovery reads a file the licence declares is not acquisition as nothing, followed by
+#: the declaration's basis.
+NOT_READ_DECLARED = "declared not acquisition in the licence's magnetic_survey.not_acquisition"
 
 
 def is_delivered_processing_table(path: str | Path) -> bool:
@@ -69,15 +73,25 @@ def is_delivered_processing_table(path: str | Path) -> bool:
     return tmi_export or ddip_inversion or repeat_line
 
 
-def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
+def discover_campaign(
+    root: Path | Sequence[Path], *, not_acquisition: Sequence[Mapping] = ()
+) -> CampaignInputs:
     """Classify every file under one or several campaign folders.
 
     A campaign may be delivered in more than one folder (a survey block per folder, a
     contractor's copy beside the operator's). Complete datasets are deduplicated within
     their acquisition role. Base exports retain every path until their dates and readings
     are reconciled by the base reader.
+
+    ``not_acquisition`` lists the files the licence declares are not acquisition
+    (``CampaignSettings.not_acquisition``), each read as nothing with its basis as the reason
+    once its bytes are found to be the declared ones (:func:`_declared_not_acquisition`).
     """
 
+    try:
+        declared = checked_not_acquisition(not_acquisition)
+    except ValueError as exc:
+        raise MagneticCampaignError(str(exc)) from exc
     roots = as_roots(root)
     if not roots:
         raise MagneticCampaignError("no magnetic campaign root given")
@@ -86,6 +100,8 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
             raise MagneticCampaignError(f"magnetic campaign root does not exist: {candidate}")
     root = roots[0]
     files, derived = _campaign_files(roots)
+    set_aside = _declared_not_acquisition([*files, *derived], declared, roots)
+    files = [(path, path_root) for path, path_root in files if path not in set_aside]
     duplicates: list[Path] = []
     from mining_pipeline.core.magnetics import points
 
@@ -96,7 +112,8 @@ def discover_campaign(root: Path | Sequence[Path]) -> CampaignInputs:
     navigation: list[Path] = []
     ground_survey: list[Path] = []
     reports: list[Path] = []
-    ignored: dict[Path, str] = dict.fromkeys(derived, NOT_READ_DERIVED)
+    ignored: dict[Path, str] = {path: NOT_READ_DERIVED for path, _ in derived}
+    ignored.update(set_aside)
     for path, path_root in files:
         suffix = path.suffix.casefold()
         relative = path.relative_to(path_root).as_posix().casefold()
@@ -257,9 +274,50 @@ def _is_magnetic_table(path: Path) -> bool:
     return bool(names & {"mag", "magnt", "totalfieldnt", "fieldnt"})
 
 
+def _declared_not_acquisition(
+    listed: Sequence[tuple[Path, Path]],
+    declared: Sequence[Mapping[str, str]],
+    roots: Sequence[Path],
+) -> dict[Path, str]:
+    """The files under the campaign folders that the licence declares are not acquisition, each
+    with its reason, which quotes the declaration's basis.
+
+    ``listed`` holds every file with the root it lies under. An entry names its files by path or
+    name, and only those files are hashed. Every file an entry names must hold the declared
+    bytes, and every entry must name a file: a declaration that names nothing, or whose file has
+    changed since it was made, is refused rather than left to set aside content nobody examined
+    or to stop applying unnoticed.
+    """
+
+    found: dict[Path, str] = {}
+    for entry in declared:
+        named = [
+            path for path, root in listed if names_file(entry, path.relative_to(root).as_posix())
+        ]
+        if not named:
+            raise MagneticCampaignError(
+                f"magnetic_survey.not_acquisition declares {entry['file']}, which is not under "
+                + ", ".join(str(r) for r in roots)
+            )
+        for path in named:
+            digest = sha256_file(path)
+            if digest != entry["sha256"]:
+                raise MagneticCampaignError(
+                    f"magnetic_survey.not_acquisition declares {entry['file']} with SHA-256 "
+                    f"{entry['sha256']}, but {path} holds bytes with SHA-256 {digest}; the "
+                    "declaration was made on other content and must be reviewed"
+                )
+            if path in found:
+                raise MagneticCampaignError(
+                    f"magnetic_survey.not_acquisition declares {path} in more than one entry"
+                )
+            found[path] = f"{NOT_READ_DECLARED}: {entry['basis']}"
+    return found
+
+
 def _campaign_files(roots: Sequence[Path]):
     candidates: list[tuple[Path, Path]] = []
-    derived: list[Path] = []
+    derived: list[tuple[Path, Path]] = []
     seen: set[Path] = set()
     for root in roots:
         for path in sorted(item for item in root.rglob("*") if item.is_file()):
@@ -268,7 +326,7 @@ def _campaign_files(roots: Sequence[Path]):
             seen.add(path.resolve())
             folder = path.parent.relative_to(root).as_posix().casefold()
             if any(token in folder for token in _DERIVED_FOLDER_TOKENS):
-                derived.append(path)
+                derived.append((path, root))
                 continue
             candidates.append((path, root))
     return candidates, derived

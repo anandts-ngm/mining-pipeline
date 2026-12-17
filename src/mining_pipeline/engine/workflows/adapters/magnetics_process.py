@@ -114,7 +114,7 @@ def _bind(operation: OperationPhase, config, register) -> None:
     # Checked here, while the operation is bound, so a misplaced declaration or an unexplained
     # departure from the licence's standard starts no run.
     parameters = invocation_parameters(operation)
-    _settings(config, parameters)
+    settings, _used = _settings(config, parameters)
     inversion_areas(operation, parameters, config.target_epsg)
     operation.inputs.setdefault("source_roots", list(config.phase11_magnetic_roots))
     if any(key not in operation.inputs for key in ("boundary", "dem")):
@@ -123,7 +123,9 @@ def _bind(operation: OperationPhase, config, register) -> None:
         operation.inputs.setdefault("dem", dem)
     roots = tuple(operation.paths("source_roots"))
     if roots and all(path.is_dir() for path in roots):
-        inputs = acquisition.discover_campaign(roots)
+        inputs = acquisition.discover_campaign(
+            roots, not_acquisition=settings.get("not_acquisition", ())
+        )
         if any(path.suffix.casefold() == ".magdata" for path in inputs.survey):
             operation.inputs["converter"] = processing.discover_magarrow_converter(
                 operation.path("converter", optional=True)

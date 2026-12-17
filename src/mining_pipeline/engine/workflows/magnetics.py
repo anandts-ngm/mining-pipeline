@@ -114,7 +114,7 @@ def process_campaign(
     boundary = boundary.to_crs(epsg=target_epsg)
     drill_sources = magnetic_context.drill_spec_sources(drill_spec, target_epsg)
     roots = as_roots(source_root)
-    inputs = acquisition.discover_campaign(roots)
+    inputs = acquisition.discover_campaign(roots, not_acquisition=settings.not_acquisition)
     vertical_alignment_metrics: dict[str, float | int | str | bool] = {}
     if settings.dem_vertical_offset_m is None:
         vertical_offset, vertical_alignment_metrics = ground.estimate_dem_vertical_alignment(

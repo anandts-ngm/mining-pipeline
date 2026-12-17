@@ -16,6 +16,7 @@ from mining_pipeline.core.magnetics.decision_acceptance import (
     checked_provisional_decision_use,
 )
 from mining_pipeline.core.magnetics.delivered_columns import checked_table_columns
+from mining_pipeline.core.magnetics.not_acquisition import checked_not_acquisition
 from mining_pipeline.core.magnetics.record_dates import checked_base_record_dates
 from mining_pipeline.core.output_profile import OutputProfile
 from mining_pipeline.core.sensitivity_doi import (
@@ -84,6 +85,7 @@ NOT_PER_KIND = frozenset(
         "base_record_dates",
         "base_record_dates_basis",
         "delivered_table_columns",
+        "not_acquisition",
         "provisional_decision_use",
         "flown_decision_use",
         "sensor_qaqc_validated",
@@ -150,6 +152,12 @@ class CampaignSettings:
     #: are recognised by their common names. ``magnetics.process`` fills it from the area
     #: config's ``magnetic_survey``. Held as sorted (role, names) pairs.
     delivered_table_columns: Any = ()
+    #: Files under the campaign folders that the licence declares are not acquisition, each
+    #: ``{"file", "sha256", "basis"}`` (``not_acquisition.checked_entry``), which discovery reads
+    #: as nothing once their bytes are the declared ones (``acquisition.discover_campaign``).
+    #: ``magnetics.process`` fills it from the area config's ``magnetic_survey``. Held sorted by
+    #: file.
+    not_acquisition: Any = ()
     #: The licence owner's acceptance of the licence's provisional walking surveys for decision
     #: use, ``{"accepted_on": YYYY-MM-DD, "basis": text}`` (``decision_acceptance``), or ``None``.
     #: ``magnetics.process`` fills it from the area config's ``magnetic_survey``; the record of
@@ -472,6 +480,7 @@ class CampaignSettings:
         try:
             dates = checked_base_record_dates(self.base_record_dates, self.base_record_dates_basis)
             columns = checked_table_columns(self.delivered_table_columns)
+            set_aside = checked_not_acquisition(self.not_acquisition)
             acceptance = checked_provisional_decision_use(self.provisional_decision_use)
             flown_acceptance = checked_flown_decision_use(self.flown_decision_use)
             declared = {
@@ -487,6 +496,7 @@ class CampaignSettings:
             raise MagneticCampaignError(str(exc)) from exc
         object.__setattr__(self, "base_record_dates", dates)
         object.__setattr__(self, "delivered_table_columns", columns)
+        object.__setattr__(self, "not_acquisition", set_aside)
         object.__setattr__(self, "provisional_decision_use", acceptance)
         object.__setattr__(self, "flown_decision_use", flown_acceptance)
         for name, value in declared.items():
@@ -859,6 +869,10 @@ class CampaignSettings:
         }
         if self.inversion_sensitivity_directory is not None:
             document["inversion_sensitivity_directory"] = str(self.inversion_sensitivity_directory)
+        # Recorded only where declared, so that a licence declaring no file records the same
+        # settings, and compares equal to runs made before the declaration could be made.
+        if not self.not_acquisition:
+            del document["not_acquisition"]
         return document
 
 
