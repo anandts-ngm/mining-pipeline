@@ -61,6 +61,17 @@ def read_rigs(path: Path) -> tuple[list[Rig], dict[str, Any]]:
     return [Rig(**item) for item in document["rigs"]], document
 
 
+def _standard_switch(key: str) -> bool:
+    """A search switch the processing standard declares for every drill calculation."""
+
+    from mining_pipeline.core.processing_standard import operation_standard
+
+    value = operation_standard("drilling.calculate")["designs?"]["search"][key]
+    if not isinstance(value, bool):
+        raise ValueError(f"the processing standard's designs.search.{key} must be true or false")
+    return value
+
+
 def _standard_search(key: str) -> float:
     """A search setting the processing standard declares for every drill calculation."""
 
@@ -114,12 +125,12 @@ class TrajectorySearch:
     # counted by 2 m samples whose centres lie in a cell, so a 9.4 m graze reads 10 m. On, they
     # are measured exactly along the planned straight path (crossings.path_in_cells).
     exact_crossings: bool = False
-    # The audit of 13 December 2026 (TRN-02), a numerical-method alternative off by default: the
-    # surface collars and trenches stand on is read from the raster cell holding each point, so
-    # a steady slope reads as flat steps and risers a cell wide, and a collar's 25 m slope and a
-    # trench's ground length depend on where the point falls in its cell. On, it is read
-    # bilinearly between the cell centres (collar_sites.collar_surface).
-    bilinear_terrain: bool = False
+    # The audit of 13 December 2026 (TRN-02), on by the owner's decision of 17 December 2026 and
+    # given by the processing standard with its reason: off, the surface collars and trenches
+    # stand on is read from the raster cell holding each point, so a steady slope reads as flat
+    # steps and risers a cell wide; on, it is read bilinearly between the cell centres
+    # (collar_sites.collar_surface).
+    bilinear_terrain: bool = field(default_factory=lambda: _standard_switch("bilinear_terrain"))
     # Judgement: a default no measurement stands behind. How often a log names the wrong class
     # in a bin has not been measured (it would take core logged twice, independently). One bin
     # in ten keeps a single bin from settling between two interpretations on its own while the

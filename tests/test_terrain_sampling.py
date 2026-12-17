@@ -107,8 +107,8 @@ def test_on_a_known_plane_collars_and_trenches_read_the_plane_only_when_read_bil
     than the plane (51 of 300 random sites at or under the 15 degree collar limit), and a line
     300 m long on the level, laid metre by metre as a trench is, measures 382.26 m of ground.
     With ``designs.search.bilinear_terrain`` on, every site reads the plane's 17.00 degrees and
-    the line its 313.71 m (300 m over the cosine of 17 degrees). Off is the default and leaves
-    the extent's terrain as it is."""
+    the line its 313.71 m (300 m over the cosine of 17 degrees). On is the processing standard's
+    default since 17 December 2026; off leaves the extent's terrain as it is."""
 
     import math
 
@@ -128,7 +128,7 @@ def test_on_a_known_plane_collars_and_trenches_read_the_plane_only_when_read_bil
     def ground_length(terrain):
         return float(np.hypot(1.0, np.diff(terrain(along, level))).sum())
 
-    for terrain in (surface(), surface(bilinear_terrain=False)):
+    for terrain in (surface(bilinear_terrain=False),):
         assert terrain is cellwise
         read = collar_slopes(terrain, east, north)
         assert read.min() == pytest.approx(0.0, abs=1e-9)
@@ -139,6 +139,7 @@ def test_on_a_known_plane_collars_and_trenches_read_the_plane_only_when_read_bil
         assert set(np.round(steps, 6)) == {0.0, round(rise * 30.0, 6)}
 
     smooth = surface(bilinear_terrain=True)
+    np.testing.assert_allclose(surface()(along, level), smooth(along, level))
     read = collar_slopes(smooth, east, north)
     np.testing.assert_allclose(read, 17.0, atol=0.01)
     assert not (read <= 15.0).any()
