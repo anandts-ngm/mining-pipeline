@@ -58,6 +58,8 @@ OPERATION = ScientificOperation(
             "logged_support",
             "interval_availability",
             "checked_logs_only",
+            "body_stretch",
+            "body_allowance",
             "historical",
             "archive_root",
             "provenance",

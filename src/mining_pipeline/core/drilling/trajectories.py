@@ -170,6 +170,23 @@ class DeviationModel:
             raise ValueError("deviation station spacing must be positive")
 
 
+def deviation_sd_m(depth_m, dip_deg, model: DeviationModel) -> np.ndarray:
+    """The standard deviation, in metres, of how far a point ``depth_m`` along an unsurveyed
+    hole lies off its nominal straight path under ``model``: the root sum of squares of the
+    offsets across the path that the dip's walk and the azimuth's walk make.
+
+    A direction whose spread after ``s`` m is ``sd * sqrt(s / 100)`` moves the point ``d`` m down
+    by the integral of the walk, whose variance is ``sd^2 d^3 / 300`` (the angle in radians; the
+    walk's continuous limit, which :func:`deviation_draws` steps at its stations). The azimuth
+    turns only the path's horizontal part, the cosine of the dip, so it moves a vertical hole
+    not at all. The angles are taken as small, as the draws' spreads of a few degrees are."""
+
+    depth = np.maximum(np.asarray(depth_m, dtype=float), 0.0)
+    across = np.cos(np.deg2rad(np.asarray(dip_deg, dtype=float)))
+    spread = np.deg2rad(np.hypot(model.sd_dip_deg_per_100m, model.sd_azimuth_deg_per_100m * across))
+    return spread * np.sqrt(depth**3 / 300.0)
+
+
 def deviation_draws(azimuth_deg, dip_deg, length_m, model: DeviationModel, *, draws, rng):
     """Station depths and (draws, stations) azimuth and dip for a nominal straight hole."""
 

@@ -25,11 +25,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from pydantic import Field
 
 from mining_pipeline.core.datasets.paths import beside
-from mining_pipeline.core.drilling.crossings import TRACE_STEP_M
+from mining_pipeline.core.drilling.crossings import IN_BODY, OUTSIDE_BODIES, TRACE_STEP_M
 from mining_pipeline.core.drilling.deposit_check import CheckSettings
 from mining_pipeline.core.drilling.historical_check import HistoricalHoles
 from mining_pipeline.products.sheet_package import ProvenanceRegister
@@ -122,10 +123,10 @@ def reference_readings(database, unusable) -> tuple[pd.DataFrame, str | None]:
 
 def _predictions(
     collars: pd.DataFrame, run, epsg: int
-) -> tuple[dict[str, list[tuple[str, str, Any]]], pd.DataFrame]:
-    """Each hole's area and the bodies its trace crosses, and every stretch of a hole inside a
-    body with how it was read (``crossings.body_crossings``): through the body's own cells
-    where the run wrote them, else through the prism around it."""
+) -> tuple[dict[str, list[tuple[str, str, Any]]], pd.DataFrame, pd.DataFrame]:
+    """Each hole's area and the bodies its trace crosses, every stretch of a hole inside a body
+    with how it was read (``crossings.body_crossings``): through the body's own cells where the
+    run wrote them, else through the prism around it, and the holes' samples it was read on."""
 
     import shapely
 
@@ -150,7 +151,95 @@ def _predictions(
     crossings = body_crossings(samples, ground, run.bodies, run.body_cells)
     for hole, names in bodies_crossed(crossings).items():
         found[hole] += [("body", name, name) for name in names]
-    return found, crossings
+    return found, crossings, samples
+
+
+def _collar_sd(collars: pd.DataFrame) -> dict[str, tuple[float, float, bool]]:
+    """Each hole's collar uncertainty as the database records it: the standard deviation of its
+    plan position (``position_sd_m``; a historical hole's larger axis, ``sd_easting_m`` or
+    ``sd_northing_m``) and of its elevation (``elevation_sd_m``; zero where none is recorded,
+    and the third value says whether one was). A hole with no plan uncertainty is refused: it
+    cannot be placed against a body to within any allowance."""
+
+    def column(name: str) -> pd.Series:
+        if name not in collars:
+            return pd.Series(np.nan, index=collars.index)
+        return pd.to_numeric(collars[name], errors="coerce")
+
+    axes = pd.concat([column("sd_easting_m"), column("sd_northing_m")], axis=1).max(axis=1)
+    plan = column("position_sd_m").fillna(axes)
+    height = column("elevation_sd_m")
+    holes = collars["hole_id"].astype(str)
+    missing = sorted(holes[~np.isfinite(plan.to_numpy(float))])
+    if missing:
+        raise ValueError(
+            "a body checked on its own stretch needs each hole's recorded collar uncertainty "
+            f"(position_sd_m, or a historical hole's sd_easting_m and sd_northing_m); {missing} "
+            "record none"
+        )
+    return {
+        hole: (float(p), float(z) if np.isfinite(z) else 0.0, bool(np.isfinite(z)))
+        for hole, p, z in zip(holes, plan.to_numpy(float), height.to_numpy(float), strict=True)
+    }
+
+
+def _windows(
+    collars: pd.DataFrame, run, samples: pd.DataFrame, crossings: pd.DataFrame, spec
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """The stretches of each hole that could lie inside each body it crosses, and those that
+    could lie inside none (``crossings.body_windows``), under the hole's recorded collar
+    uncertainty, its unsurveyed path's spread (``trajectories.deviation_sd_m``) and the body's
+    position uncertainty (``spec.body_allowance``), with the record of how they were read."""
+
+    from mining_pipeline.core.drilling.crossings import bodies_crossed, body_windows
+    from mining_pipeline.core.drilling.trajectories import DeviationModel, deviation_sd_m
+
+    allowance = spec.body_allowance
+    if allowance is None:
+        raise ValueError("body_stretch needs a body_allowance (the processing standard's)")
+    cells = run.body_cells
+    held = set(cells["target"].astype(str)) if cells is not None else set()
+    without = sorted(set(run.bodies["target"].astype(str)) - held)
+    if without:
+        raise ValueError(
+            "a body checked on its own stretch is placed by its cells, and the out-of-body "
+            f"control must miss every body; {run.run_id}'s bodies {without} record no cells"
+        )
+    sd = _collar_sd(collars)
+    model = DeviationModel(allowance.sd_azimuth_deg_per_100m, allowance.sd_dip_deg_per_100m)
+    dips = dict(zip(collars["hole_id"].astype(str), collars["dip_deg"].astype(float), strict=True))
+    holes = samples["hole_id"].astype(str)
+    path = deviation_sd_m(
+        samples["depth_m"].to_numpy(float), holes.map(dips).to_numpy(float), model
+    )
+    collar = np.array([np.hypot(*sd[hole][:2]) for hole in holes])
+    windows = body_windows(
+        samples,
+        cells if cells is not None else pd.DataFrame(columns=["target", "cell_m"]),
+        np.hypot(collar, path),
+        bodies_crossed(crossings),
+        body_sd_cells=allowance.body_position_sd_cells,
+        coverage=allowance.coverage_factor,
+    )
+    record = {
+        "basis": (
+            "each body a hole crosses is checked on the stretches of the hole that could lie "
+            "inside it and its prediction is also set against the stretches that could lie "
+            "inside none of the run's bodies (the out-of-body control); a 2 m sample could lie "
+            "inside a body where its distance to the body's cells is at most the coverage "
+            "factor times the root sum of squares of the hole's collar uncertainty (plan and "
+            "elevation, as the database records them), its unsurveyed path's spread at that "
+            "depth and the body's position uncertainty in its cells, plus half the sample"
+        ),
+        "allowance": allowance.model_dump(mode="json"),
+        "collars": {
+            hole: {"position_sd_m": p, "elevation_sd_m": z, "elevation_sd_recorded": known}
+            for hole, (p, z, known) in sd.items()
+        },
+        "in_body_stretches": int((windows["support"] == "in body").sum()),
+        "control_stretches": int((windows["support"] == "outside bodies").sum()),
+    }
+    return windows, record
 
 
 def _crossing_record(run, crossings: pd.DataFrame) -> dict[str, Any]:
@@ -261,8 +350,9 @@ def execute(
         judged = pd.concat([judged, old_judged], ignore_index=True)
     # A run written before the review table existed holds none: every log it read is unknown.
     reviews = statuses(database.table(REVIEW_TABLE), holes)
-    evidence = {
-        hole: check.hole_evidence(
+
+    def evidence_of(hole: str, spans=None):
+        return check.hole_evidence(
             hole,
             rocks=rocks,
             features=features,
@@ -273,23 +363,56 @@ def execute(
             unusable=() if hole in old else None,
             drilled_m=depths.get(hole),
             log_review=None if hole in old else reviews[hole],
+            spans=spans,
         )
-        for hole in holes
-    }
+
+    evidence = {hole: evidence_of(hole) for hole in holes}
     sources = {
         hole: [("licence priors", "licence priors", dict(compiled.model.priors))] for hole in holes
     }
-    crossings = crossing = None
+    crossings = crossing = windows = stretched = None
     if run is not None:
-        predictions, crossings = _predictions(collars, run, spec.epsg)
+        predictions, crossings, samples = _predictions(collars, run, spec.epsg)
         crossing = _crossing_record(run, crossings)
         for hole, tested in predictions.items():
             sources[hole] += [(kind, name, run.posteriors(target)) for kind, name, target in tested]
+        if spec.body_stretch:
+            windows, stretched = _windows(collars, run, samples, crossings, spec)
+
     comparisons = []
+    supports: dict[tuple[str, str, str], tuple[str, float]] | None = None
+    stretches: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    if windows is not None:
+        supports = {}
+        stretches = {
+            (str(hole), str(target)): list(zip(part["from_m"], part["to_m"], strict=True))
+            for (hole, target), part in windows.groupby(
+                [windows["hole_id"], windows["target"].fillna("")], sort=False
+            )
+        }
+    controls: dict[str, Any] = {}
     for hole in holes:
         for kind, name, prediction in sources[hole]:
-            summary, rows = check.compare(evidence[hole], prediction, compiled, spec.verdicts)
-            comparisons.append((hole, kind, name, summary, rows))
+            if supports is None or kind != "body":
+                summary, rows = check.compare(evidence[hole], prediction, compiled, spec.verdicts)
+                comparisons.append((hole, kind, name, summary, rows))
+                if supports is not None:
+                    supports[(hole, kind, name)] = ("whole hole", depths.get(hole, np.nan))
+                continue
+            inside = stretches.get((hole, name), [])
+            outside = stretches.get((hole, ""), [])
+            if hole not in controls:
+                controls[hole] = evidence_of(hole, outside)
+            for support, found, kind_of, spans in (
+                (IN_BODY, evidence_of(hole, inside), kind, inside),
+                (OUTSIDE_BODIES, controls[hole], check.BODY_CONTROL, outside),
+            ):
+                summary, rows = check.compare(found, prediction, compiled, spec.verdicts)
+                comparisons.append((hole, kind_of, name, summary, rows))
+                supports[(hole, kind_of, name)] = (
+                    support,
+                    float(sum(base - top for top, base in spans)),
+                )
     references = check.reference_check([evidence[hole] for hole in order], compiled)
     read = [Path(database_run)] + ([Path(hypotheses_run)] if hypotheses_run is not None else [])
     own = [spec_path, *source_paths(spec.model_dump(exclude={"provenance"}), base)]
@@ -311,6 +434,11 @@ def execute(
         crossings=crossings,
         crossing=crossing,
         historical=(record, historical.holes) if historical is not None and record else None,
+        stretches=(
+            (windows, supports, stretched)
+            if windows is not None and supports is not None and stretched is not None
+            else None
+        ),
     )
     return {
         "holes": len(holes),

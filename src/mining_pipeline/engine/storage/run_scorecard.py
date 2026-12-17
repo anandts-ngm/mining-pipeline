@@ -496,6 +496,7 @@ def _check_series(
     database, collars = _database(folder)
     known = _date(database.manifest.started_at)
     starts = _starts(collars)
+    stretch = checked.facts.get("body_stretch")
     series = []
     for level in CHECK_LEVELS:
         rows = []
@@ -539,7 +540,12 @@ def _check_series(
                         ),
                         "sources": sources,
                         "mixed_sources": len(sources) > 1,
-                        "support": "the hole's whole length",
+                        "support": (
+                            "the stretches of the hole that could lie inside the body (the "
+                            "check's body_stretch), not the hole's whole length"
+                            if level == "body" and stretch
+                            else "the hole's whole length"
+                        ),
                     },
                 )
             )

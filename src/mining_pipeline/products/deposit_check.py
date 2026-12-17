@@ -24,7 +24,13 @@ Written to ``package/`` beside the operation's records, the way every package wr
   records none, through the prism of its footprint between its top and base; with historical
   holes, ``tables/historical_holes.csv``: every historical hole, whether it was tested and if
   not why, and where and by which specification it was placed. Every hole's rows and features
-  carry its ``campaign``, ``historical`` or ``recent``;
+  carry its ``campaign``, ``historical`` or ``recent``. Where each body was checked on its own
+  stretch (``body_stretch``, off by default), ``tables/body_stretches.csv``: the stretches of
+  each hole that could lie inside each body it crosses and those that could lie inside none,
+  with the allowance each was read with; the verdict tables' ``support`` and ``support_m``:
+  the stretch each row was read on (``in body``, ``outside bodies`` for a body's prediction
+  set against the hole's control, or ``whole hole``); ``tables/body_contrast.csv``: each body's
+  prediction on its stretch against the same on the control;
 - ``<stem>.xlsx``, ``<stem>_Summary.md``, ``<stem>_Facts.json``, ``<stem>_Sources.csv``,
   ``<stem>.qgz`` and ``<stem>_Index.json``.
 
@@ -97,25 +103,37 @@ def _campaigns(collars: pd.DataFrame) -> dict[str, str]:
     )
 
 
-def _tables(evidence, comparisons, compiled, judged, fences, campaigns) -> dict[str, pd.DataFrame]:
+def _tables(
+    evidence, comparisons, compiled, judged, fences, campaigns, supports=None
+) -> dict[str, pd.DataFrame]:
+    """The package's tables. ``supports`` gives each comparison's stretch, ``(support,
+    metres)`` by ``(hole, prediction kind, prediction)``, where the check read each body on its
+    own stretch; the verdict tables then say which stretch each row was read on."""
+
     model = compiled.model
     holes, rows, observations, rankings = [], [], [], []
     for hole, kind, name, summary, items in comparisons:
         counts = {
             verdict: sum(1 for item in items if item["verdict"] == verdict) for verdict in VERDICTS
         }
+        stretch = {}
+        if supports is not None:
+            support, metres = supports[(hole, kind, name)]
+            stretch = {"support": support, "support_m": metres}
         holes.append(
             {
                 "hole_id": hole,
                 "campaign": campaigns.get(hole, "recent"),
                 "prediction_kind": kind,
                 "prediction": name,
+                **stretch,
                 **{key: value for key, value in summary.items() if not isinstance(value, Mapping)},
                 **{f"{verdict}_kinds": count for verdict, count in counts.items()},
             }
         )
         rows += [
-            {"hole_id": hole, "prediction_kind": kind, "prediction": name, **item} for item in items
+            {"hole_id": hole, "prediction_kind": kind, "prediction": name, **stretch, **item}
+            for item in items
         ]
         if kind == "licence priors":
             rankings += [
@@ -160,6 +178,76 @@ def _tables(evidence, comparisons, compiled, judged, fences, campaigns) -> dict[
         "fences": fences,
         "readings_by_hole": by_hole,
     }
+
+
+#: The columns of ``body_contrast``: per hole, body and kind of evidence, what the stretch that
+#: could lie inside the body showed and the chance the body's prediction gave it, the same for
+#: the hole's out-of-body control, and the log of the ratio of the two chances.
+CONTRAST_COLUMNS = (
+    "hole_id",
+    "prediction",
+    "evidence",
+    "observed_in_body",
+    "p_observed_in_body",
+    "observed_outside_bodies",
+    "p_observed_outside_bodies",
+    "log_ratio_in_body_to_outside",
+)
+
+
+def _contrast(rows: pd.DataFrame) -> pd.DataFrame:
+    """Each body's prediction on the stretch that could lie inside it against the same
+    prediction on the hole's out-of-body control (:data:`CONTRAST_COLUMNS`). A kind one side
+    did not observe is blank there, and its ratio with it. A positive ratio says the prediction
+    fits what the body's stretch showed better than what the rest of the hole showed."""
+
+    from mining_pipeline.core.drilling.deposit_check import BODY_CONTROL
+
+    keys = ["hole_id", "prediction", "evidence"]
+    columns = [*keys, "observed", "p_observed"]
+    inside = rows[rows["prediction_kind"] == "body"][columns]
+    outside = rows[rows["prediction_kind"] == BODY_CONTROL][columns]
+    found = inside.merge(outside, on=keys, how="outer", suffixes=("_in_body", "_outside_bodies"))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        found["log_ratio_in_body_to_outside"] = np.log(
+            found["p_observed_in_body"].astype(float)
+            / found["p_observed_outside_bodies"].astype(float)
+        )
+    return found[list(CONTRAST_COLUMNS)].reset_index(drop=True)
+
+
+def _stretch_lines(record: Mapping[str, Any] | None, contrast: pd.DataFrame | None) -> list[str]:
+    if record is None or contrast is None:
+        return []
+    allowance = record["allowance"]
+    lines = [
+        "",
+        "## Each body on its own stretch",
+        "",
+        f"Each body is checked on its own stretch and against the rest of the hole: "
+        f"{record['basis']} (coverage factor {allowance['coverage_factor']:g}, body position "
+        f"{allowance['body_position_sd_cells']:g} cells, unsurveyed spread "
+        f"{allowance['sd_azimuth_deg_per_100m']:g} degrees of azimuth and "
+        f"{allowance['sd_dip_deg_per_100m']:g} of dip per 100 m). Rows marked in body read the "
+        "stretch, rows marked outside bodies the hole's control; a body whose stretch shows "
+        "what its prediction expects no better than the control does is not told apart from "
+        "the ground around it.",
+        "",
+    ]
+
+    def shown(value) -> str:
+        return value if isinstance(value, str) else "not observed"
+
+    for row in contrast.to_dict("records"):
+        ratio = float(row["log_ratio_in_body_to_outside"])
+        lines.append(
+            f"- {row['hole_id']}, {row['evidence']} against {row['prediction']}: "
+            f"{shown(row['observed_in_body'])} in the body's stretch, "
+            f"{shown(row['observed_outside_bodies'])} outside every body"
+            + (f"; log ratio {ratio:.2f}" if math.isfinite(ratio) else "")
+            + "."
+        )
+    return lines
 
 
 def _against_references(table: pd.DataFrame) -> dict[str, dict[str, Any]]:
@@ -358,7 +446,9 @@ def _historical_lines(historical: Mapping[str, Any] | None) -> list[str]:
     return lines
 
 
-def _summary(project, compiled, tables, judged, runs, reference_lines, historical=None) -> str:
+def _summary(
+    project, compiled, tables, judged, runs, reference_lines, historical=None, stretch_lines=()
+) -> str:
     model = compiled.model
     verdicts = tables["hole_verdicts"]
     rows = tables["evidence_verdicts"]
@@ -403,8 +493,9 @@ def _summary(project, compiled, tables, judged, runs, reference_lines, historica
     lines += ["", "## Predictions against the holes", ""]
     for row in verdicts.itertuples():
         label = model.hypotheses[row.predicted_top]["label"]
+        read_on = f" ({row.support}, {row.support_m:.0f} m)" if "support" in verdicts else ""
         lines.append(
-            f"- {row.hole_id} against {row.prediction}: predicted {label} "
+            f"- {row.hole_id} against {row.prediction}{read_on}: predicted {label} "
             f"(relative weight {row.predicted_weight:.2f}); {row.type_verdict} (the best other "
             f"model, {row.best_alternative}, explains the hole {row.alternative_ratio:.2g} "
             f"times as well, its support ratio against the predicted type); "
@@ -442,6 +533,7 @@ def _summary(project, compiled, tables, judged, runs, reference_lines, historica
             lines.append(
                 f"- {evidence}: " + ", ".join(f"{row.get(v, 0)} {v}" for v in VERDICTS) + "."
             )
+    lines += list(stretch_lines)
     lines += reference_lines
     return "\n".join(lines) + "\n"
 
@@ -465,6 +557,8 @@ def write_check(
     crossings: pd.DataFrame | None = None,
     crossing: Mapping[str, Any] | None = None,
     historical: tuple[Mapping[str, Any], pd.DataFrame] | None = None,
+    stretches: tuple[pd.DataFrame, Mapping[Any, tuple[str, float]], Mapping[str, Any]]
+    | None = None,
 ) -> dict[str, Any]:
     """Write every output of the check to ``output/package`` and return the facts.
 
@@ -474,7 +568,12 @@ def write_check(
     ``body_crossings``, and ``crossing`` how the bodies were read, in the facts. With historical
     holes, ``historical`` is their record (``HistoricalRead.record``), in the facts, and their
     table (``HistoricalRead.holes``), tabled as ``historical_holes``; every hole carries its
-    ``campaign`` (``collars``' column, ``recent`` where it has none)."""
+    ``campaign`` (``collars``' column, ``recent`` where it has none). Where each body was
+    checked on its own stretch (``settings.body_stretch``), ``stretches`` is the stretches read
+    (``crossings.body_windows``), tabled as ``body_stretches``, each comparison's stretch by
+    hole, prediction kind and prediction, which the verdict tables carry as ``support`` and
+    ``support_m``, and the record of how they were read, in the facts; ``body_contrast`` sets
+    each body's prediction on its stretch against the same on the hole's control."""
 
     from mining_pipeline.products.workbooks import write_workbook
     from mining_pipeline.strict_json import write_json
@@ -483,10 +582,15 @@ def write_check(
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{sheet_package.safe_name(project, 'Licence')}_Deposit_Check"
     labels = {key: item["label"] for key, item in compiled.model.hypotheses.items()}
-    tables = _tables(evidence, comparisons, compiled, judged, fences, _campaigns(collars))
+    windows, supports, stretched = stretches if stretches is not None else (None, None, None)
+    tables = _tables(evidence, comparisons, compiled, judged, fences, _campaigns(collars), supports)
     tables["models_vs_references"] = references
     if crossings is not None:
         tables["body_crossings"] = crossings
+    contrast = None
+    if windows is not None:
+        tables["body_stretches"] = windows
+        contrast = tables["body_contrast"] = _contrast(tables["evidence_verdicts"])
     record = historical[0] if historical is not None else None
     if historical is not None:
         tables["historical_holes"] = historical[1]
@@ -513,6 +617,7 @@ def write_check(
             runs,
             _reference_lines(references, against, order_basis),
             record,
+            _stretch_lines(stretched, contrast),
         ).encode("utf-8"),
     )
     verdicts = {
@@ -543,6 +648,7 @@ def write_check(
         "predictions": len(comparisons),
         "verdicts": verdicts,
         **({"body_crossings": dict(crossing)} if crossing is not None else {}),
+        **({"body_stretch": dict(stretched)} if stretched is not None else {}),
         "references": {
             "basis": REFERENCE_BASIS,
             "order": list(dict.fromkeys(references["hole_id"].astype(str))),

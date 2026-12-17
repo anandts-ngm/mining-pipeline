@@ -91,19 +91,23 @@ from mining_pipeline.core.interpretation.evidence_contract import (
 )
 
 __all__ = [
+    "BODY_CONTROL",
     "AlterationGroups",
+    "BodyAllowance",
     "CheckSettings",
     "CoreGeochemistry",
     "FeatureProxy",
     "HoleEvidence",
     "Verdicts",
     "classify_rocks",
+    "clip_spans",
     "compare",
     "drilling_order",
     "fences",
     "hole_evidence",
     "judge_readings",
     "reference_check",
+    "spans_text",
     "system_intervals",
 ]
 
@@ -174,10 +178,28 @@ class Verdicts(Contract):
     against_from_ratio: Cut
 
 
+class BodyAllowance(Contract):
+    """How far from a body's cells a stretch of a hole may lie and still be read as inside it,
+    where each body is checked on its own stretch (``CheckSettings.body_stretch``): the body's
+    position uncertainty as a standard deviation in its own cells, the unsurveyed path's
+    spread of direction per 100 m (``trajectories.DeviationModel``), and the coverage factor
+    that turns the combined standard deviation into the allowance (``crossings.body_windows``).
+    The hole's collar uncertainty is the database's own record of it."""
+
+    body_position_sd_cells: float = Field(ge=0.0)
+    sd_azimuth_deg_per_100m: float = Field(ge=0.0)
+    sd_dip_deg_per_100m: float = Field(ge=0.0)
+    coverage_factor: float = Field(gt=0.0)
+
+
+#: The prediction kind of a body's prediction set against the hole's out-of-body control.
+BODY_CONTROL = "body control"
+
+
 class CheckSettings(Contract):
     """What the check reads from the database run and how it judges it.
 
-    Four alternatives are off by default, each a change of method awaiting the owner's approval
+    Five alternatives are off by default, each a change of method awaiting the owner's approval
     (the processing standard's ``drilling.deposit-check`` gives their basis):
 
     - ``logged_rock_only`` (audit ML-02) reads a hole's host rock from its log alone: core
@@ -193,7 +215,12 @@ class CheckSettings(Contract):
     - ``checked_logs_only`` (audit VAL-13) sets aside what a log no geologist has checked says
       of the hole (``log_review``), so it neither counts nor replaces the surface's reading of
       the same evidence; the method of record reads every log, and records its status beside
-      what it read either way."""
+      what it read either way.
+    - ``body_stretch`` (audit VAL-05) checks each body a hole crosses on the stretches of the
+      hole that could lie inside it, under the hole's and the body's position uncertainty
+      (``body_allowance``), and sets the same prediction against the stretches that could lie
+      inside no body (:data:`BODY_CONTROL`); the method of record checks every body against the
+      whole hole, so the bodies one hole crosses share its observations."""
 
     rock_units: RockUnits
     magnetite: FeatureProxy
@@ -205,6 +232,8 @@ class CheckSettings(Contract):
     logged_support: bool = False
     interval_availability: bool = False
     checked_logs_only: bool = False
+    body_stretch: bool = False
+    body_allowance: BodyAllowance | None = None
 
 
 @dataclass(frozen=True)
@@ -322,7 +351,13 @@ def _outside(low: float, high: float, covered) -> list[tuple[float, float]]:
     return parts
 
 
-def _geology(rocks: pd.DataFrame, compiled: CompiledHypotheses) -> dict[str, Observation]:
+def _geology(
+    rocks: pd.DataFrame, compiled: CompiledHypotheses, whole: pd.DataFrame | None = None
+) -> dict[str, Observation]:
+    """The host rock and intrusion proximity of ``rocks``. Where ``rocks`` is a stretch of the
+    hole, ``whole`` is the hole's rock: the distance to intrusive core is measured to the
+    hole's intrusive core wherever it lies, since core just outside the stretch is as near."""
+
     if rocks.empty:
         why = "no composite of the hole has a logged code or a rock class"
         return {"host_rock": Observation(None, why), "intrusion_proximity": Observation(None, why)}
@@ -343,8 +378,12 @@ def _geology(rocks: pd.DataFrame, compiled: CompiledHypotheses) -> dict[str, Obs
         middles = ((rock["from_m"] + rock["to_m"]) / 2).to_numpy(float)
         intrusive = rock["intrusive"].to_numpy(bool)
         near = compiled.cut("intrusion_proximity", "proximal_within_m")
-        if intrusive.any():
-            gap = np.abs(middles[:, None] - middles[intrusive][None, :]).min(axis=1)
+        anchors = middles[intrusive]
+        if whole is not None:
+            hosted = whole[whole["host"].notna() & whole["intrusive"].astype(bool)]
+            anchors = ((hosted["from_m"] + hosted["to_m"]) / 2).to_numpy(float)
+        if len(anchors):
+            gap = np.abs(middles[:, None] - anchors[None, :]).min(axis=1)
         else:
             gap = np.full(len(middles), np.inf)
         weights = rock["metres"].to_numpy(float)
@@ -393,6 +432,7 @@ def _response(
     present: tuple[str, ...],
     kind: str,
     drilled_m: float | None = None,
+    stretch: bool = False,
 ) -> Observation:
     """The level the hole's logged proxy features show, judged on the metres the log rates.
 
@@ -402,7 +442,8 @@ def _response(
     ``drilled_m`` (the check's ``logged_support``) the observation counts as the share of the
     drilled hole the log rates, at most one, and the unrated rest of the hole is neutral: the
     rule by which a level read from model cells counts as the share of a target's plan the
-    cells see (``geophysical_levels``; a power prior, Ibrahim and Chen 2000)."""
+    cells see (``geophysical_levels``; a power prior, Ibrahim and Chen 2000). ``stretch`` says
+    that ``features`` and ``drilled_m`` are those of a stretch of the hole, not the whole hole."""
 
     found = _proxy(features, proxy)
     if found is None:
@@ -426,11 +467,16 @@ def _response(
     # in their last places (Nergui Undur's DTDH2605: 200.39999999999998 of 200.4 m); such a log
     # rates the whole hole.
     rated = 1.0 if logged >= drilled_m - OVERLAP_TOLERANCE_M else logged / drilled_m
+    whose, drilled, rest = (
+        ("the stretch's", "read", "the stretch")
+        if stretch
+        else ("the hole's", "drilled", "the hole")
+    )
     if rated <= 0.0 or logged <= 0.0:
-        return Observation(None, f"the log rates none of the hole's {drilled_m:.0f} m", measure)
+        return Observation(None, f"the log rates none of {whose} {drilled_m:.0f} m", measure)
     return Observation(
         levels,
-        f"{words}; the log rates {100 * rated:.1f} % of the {drilled_m:.0f} m drilled, and it "
+        f"{words}; the log rates {100 * rated:.1f} % of the {drilled_m:.0f} m {drilled}, and it "
         "counts as that share of one observation",
         {**measure, "drilled_m": drilled_m, "rated_share": rated},
         support=Support(
@@ -438,8 +484,8 @@ def _response(
             unit="logged metres",
             weight=rated,
             basis=(
-                f"the log rates {logged:.1f} of the hole's {drilled_m:.1f} m for "
-                f"{', '.join(proxy.features)}, and the rest of the hole says nothing either way"
+                f"the log rates {logged:.1f} of {whose} {drilled_m:.1f} m for "
+                f"{', '.join(proxy.features)}, and the rest of {rest} says nothing either way"
             ),
         ),
     )
@@ -486,14 +532,25 @@ def system_intervals(
 
 
 def _systems(
-    intervals: pd.DataFrame, hole: str, compiled: CompiledHypotheses, minimum: int
+    intervals: pd.DataFrame,
+    hole: str,
+    compiled: CompiledHypotheses,
+    minimum: int,
+    spans: Sequence[tuple[float, float]] | None = None,
 ) -> dict[str, Observation]:
+    """Each mineral system's level in ``hole``: its share of decided logged metres reaching the
+    system against the share over every hole of the run. With ``spans`` the hole's share is
+    that of its intervals cut to the spans (:func:`clip_spans`), and the run's stays the whole
+    run's, the population the level is judged against."""
+
     cuts = compiled.kind_cuts("mineral_system")
     found: dict[str, Observation] = {}
     for system in compiled.systems:
         mine = intervals[intervals["system"] == system]
         decided = mine[mine["reaches"].notna()]
         own = decided[decided["hole_id"] == hole]
+        if spans is not None:
+            own = clip_spans(own, spans)
         metres = own["to_m"] - own["from_m"]
         if len(own) < minimum:
             found[f"mineral_system:{system}"] = Observation(
@@ -584,6 +641,59 @@ def _reviewed(
     return out
 
 
+def clip_spans(frame: pd.DataFrame, spans: Sequence[tuple[float, float]]) -> pd.DataFrame:
+    """``frame``'s intervals (``from_m`` to ``to_m``) cut to ``spans`` (disjoint stretches
+    along one hole): the part of each interval inside a span it overlaps, as its own row with
+    the interval's other values, and nothing outside every span. An interval's values are taken
+    to hold all along it, as its log or composite states them; ``metres``, where the frame has
+    it, is measured again."""
+
+    if frame.empty:
+        return frame
+    parts = []
+    starts, stops = frame["from_m"].to_numpy(float), frame["to_m"].to_numpy(float)
+    for top, base in spans:
+        start, stop = np.maximum(starts, float(top)), np.minimum(stops, float(base))
+        keep = stop > start
+        parts.append(frame[keep].assign(from_m=start[keep], to_m=stop[keep]))
+    out = pd.concat(parts, ignore_index=True) if parts else frame.iloc[0:0]
+    if "metres" in out:
+        out = out.assign(metres=(out["to_m"] - out["from_m"]).to_numpy(float))
+    return out
+
+
+def _within(readings: pd.DataFrame, spans: Sequence[tuple[float, float]]) -> pd.DataFrame:
+    """The ``readings`` that lie in one of ``spans``: a point reading by its depth, an assay of
+    an interval (a historical hole's) by its interval's middle."""
+
+    if readings.empty:
+        return readings
+    depth = (
+        pd.to_numeric(readings["depth_m"], errors="coerce")
+        if "depth_m" in readings
+        else pd.Series(np.nan, index=readings.index)
+    )
+    if "from_m" in readings and "to_m" in readings:
+        middle = (
+            pd.to_numeric(readings["from_m"], errors="coerce")
+            + pd.to_numeric(readings["to_m"], errors="coerce")
+        ) / 2
+        depth = depth.fillna(middle)
+    where = depth.to_numpy(float)
+    inside = np.zeros(len(readings), bool)
+    for top, base in spans:
+        inside |= (where >= float(top)) & (where <= float(base))
+    return readings[inside]
+
+
+def spans_text(spans: Sequence[tuple[float, float]]) -> str:
+    """``spans`` in words: '110-160 m and 170-172 m down the hole'."""
+
+    parts = [f"{top:g}-{base:g} m" for top, base in spans]
+    joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + f" and {parts[-1]}"
+    return f"{joined} down the hole" if parts else "no stretch of the hole"
+
+
 def hole_evidence(
     hole: str,
     *,
@@ -596,6 +706,7 @@ def hole_evidence(
     unusable: Collection[str] | None = None,
     drilled_m: float | None = None,
     log_review: str | None = None,
+    spans: Sequence[tuple[float, float]] | None = None,
 ) -> HoleEvidence:
     """Every kind of evidence the compiled hypotheses score, as ``hole`` shows it.
 
@@ -605,14 +716,28 @@ def hole_evidence(
     length, which ``settings.logged_support`` weighs the logged minerals by; ``log_review`` its
     log's review status (``log_review.STATES``), recorded beside what the log shows and, under
     ``settings.checked_logs_only``, setting aside what an unchecked log shows. ``None`` for a
-    hole whose log has no review record (a historical hole)."""
+    hole whose log has no review record (a historical hole).
+
+    ``spans`` (disjoint stretches along the hole; ``None`` for the whole hole) reads the hole's
+    evidence from those stretches alone (``settings.body_stretch``): its rock, logged
+    minerals and alteration cut to them (:func:`clip_spans`) and its readings inside them
+    (:func:`_within`). What the evidence is judged against stays the run's: the pXRF fences,
+    the alteration shares of every hole and the distance to the hole's intrusive core wherever
+    it lies. The logged share then counts against the stretches' length, and every reason says
+    which stretches it was read in."""
 
     found: dict[str, Observation] = {
         kind: Observation(None, why) for kind, why in HOLE_UNSEEN.items()
     }
     mine = rocks[rocks["hole_id"] == hole]
-    found.update(_geology(mine, compiled))
+    whole = None
+    if spans is not None:
+        whole, mine = mine, clip_spans(mine, spans)
+        drilled_m = float(sum(base - top for top, base in spans))
+    found.update(_geology(mine, compiled, whole))
     own = features[features["hole_id"] == hole]
+    if spans is not None:
+        own = clip_spans(own, spans)
     length = drilled_m if settings.logged_support else None
     if own.empty:
         for kind in ("magnetic", "ip"):
@@ -627,18 +752,23 @@ def hole_evidence(
                 "cannot be measured",
             )
     else:
+        stretch = spans is not None
         found["magnetic"] = _response(
-            own, settings.magnetite, HOLE_PRESENT["magnetic"], "magnetic", length
+            own, settings.magnetite, HOLE_PRESENT["magnetic"], "magnetic", length, stretch
         )
-        found["ip"] = _response(own, settings.sulphides, HOLE_PRESENT["ip"], "ip", length)
+        found["ip"] = _response(own, settings.sulphides, HOLE_PRESENT["ip"], "ip", length, stretch)
     if own.empty:
         for system in compiled.systems:
             found[f"mineral_system:{system}"] = Observation(None, "no logged alteration")
     else:
-        found.update(_systems(intervals, hole, compiled, settings.alteration.minimum_intervals))
+        found.update(
+            _systems(intervals, hole, compiled, settings.alteration.minimum_intervals, spans)
+        )
     if log_review is not None:
         found = _reviewed(found, mine, log_review, settings.checked_logs_only)
     readings = judged[judged["hole_id"] == hole]
+    if spans is not None:
+        readings = _within(readings, spans)
     shares = readings.groupby("element")["anomalous"].agg(lambda values: values.notna().mean())
     enough = set(shares.index[shares >= settings.geochemistry.minimum_judged_share])
     mine = readings[readings["anomalous"].notna() & readings["element"].isin(enough)]
@@ -661,6 +791,11 @@ def hole_evidence(
                 else item
             )
         found[f"rock_geochemistry:{key}"] = Observation(None, "drill core is not a rock chip")
+    if spans is not None:
+        where = spans_text(spans)
+        found = {
+            name: replace(item, reason=f"in {where}: {item.reason}") for name, item in found.items()
+        }
     return HoleEvidence(hole, conditioned(found, compiled.model), mine)
 
 

@@ -136,9 +136,11 @@ LABEL_KINDS = {
         "categorical",
         "the level of one kind of evidence the deposit check reads from a hole's log and core "
         "pXRF (host rock, intrusion proximity, logged magnetite and sulphide, alteration, the "
-        "core suite): an observation, not a deposit type. It is read over the hole's whole "
-        "length, so a body's prediction is checked against the hole as a whole, not against "
-        "the stretch inside the body, and the bodies one hole crosses share its observations",
+        "core suite): an observation, not a deposit type. The method of record reads it over "
+        "the hole's whole length, so a body's prediction is checked against the hole as a "
+        "whole, not against the stretch inside the body, and the bodies one hole crosses share "
+        "its observations; a check that reads each body on its own stretch (body_stretch) says "
+        "so in its series' support",
         True,
         False,
     ),

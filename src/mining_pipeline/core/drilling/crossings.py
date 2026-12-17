@@ -8,7 +8,7 @@ same samples and the same stretches.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -18,11 +18,16 @@ from mining_pipeline.core.drilling.trajectories import trace_points
 
 __all__ = [
     "CROSSING_COLUMNS",
+    "IN_BODY",
+    "OUTSIDE_BODIES",
     "READ_BY_CELLS",
     "READ_BY_PRISM",
     "TRACE_STEP_M",
+    "WINDOW_COLUMNS",
     "bodies_crossed",
     "body_crossings",
+    "body_windows",
+    "cell_distance",
     "crossing_counts",
     "design_collars",
     "hole_samples",
@@ -122,9 +127,9 @@ def _exact_stretches(
     return _stretches(hole, target, samples, inside, READ_BY_CELLS)
 
 
-def _stretches(hole: str, target: str, samples: pd.DataFrame, inside, read_by: str) -> list[dict]:
-    """The runs of consecutive ``samples`` of one hole inside a body, each from the top of its
-    first sample to the base of its last."""
+def _runs(samples: pd.DataFrame, inside) -> list[tuple[float, float]]:
+    """The runs of consecutive ``samples`` of one hole flagged ``inside``, each from the top of
+    its first sample to the base of its last."""
 
     out, start = [], None
     flags = np.asarray(inside, bool)
@@ -133,17 +138,18 @@ def _stretches(hole: str, target: str, samples: pd.DataFrame, inside, read_by: s
         if flag and start is None:
             start = index
         elif not flag and start is not None:
-            out.append(
-                dict(
-                    zip(
-                        CROSSING_COLUMNS,
-                        (hole, target, float(tops[start]), float(bases[index - 1]), read_by),
-                        strict=True,
-                    )
-                )
-            )
+            out.append((float(tops[start]), float(bases[index - 1])))
             start = None
     return out
+
+
+def _stretches(hole: str, target: str, samples: pd.DataFrame, inside, read_by: str) -> list[dict]:
+    """The runs of consecutive ``samples`` of one hole inside a body (:func:`_runs`)."""
+
+    return [
+        dict(zip(CROSSING_COLUMNS, (hole, target, top, base, read_by), strict=True))
+        for top, base in _runs(samples, inside)
+    ]
 
 
 def body_crossings(
@@ -240,6 +246,106 @@ def crossing_counts(bodies, cells: pd.DataFrame | None, crossings: pd.DataFrame)
         "read_by_prism": int((crossings["read_by"] == READ_BY_PRISM).sum()),
         "bodies_without_cells": sorted(set(bodies["target"].astype(str)) - held),
     }
+
+
+def cell_distance(points: np.ndarray, centres: np.ndarray, cell_m: float, reach) -> np.ndarray:
+    """Each of ``points``' distance to the nearest of the cubes ``cell_m`` on a side centred at
+    ``centres`` (zero inside one), where it is at most ``reach`` (one value, or one per point);
+    ``inf`` where it is farther."""
+
+    from scipy.spatial import KDTree
+
+    found = np.full(len(points), np.inf)
+    reach = np.broadcast_to(np.asarray(reach, dtype=float), (len(points),))
+    if not len(points) or not len(centres) or not cell_m > 0:
+        return found
+    half = cell_m / 2
+    # A point within ``reach`` of a cube lies within ``reach`` plus half the cube's diagonal of
+    # its centre, so the centres that near are the only ones to measure.
+    search = reach + half * math.sqrt(3.0)
+    low, high = centres.min(axis=0), centres.max(axis=0)
+    near = np.flatnonzero(
+        np.all((points >= low - search[:, None]) & (points <= high + search[:, None]), axis=1)
+    )
+    if not len(near):
+        return found
+    tree = KDTree(centres)
+    for index, members in zip(near, tree.query_ball_point(points[near], search[near]), strict=True):
+        if members:
+            offset = np.maximum(np.abs(points[index] - centres[members]) - half, 0.0)
+            distance = float(np.sqrt((offset**2).sum(axis=1)).min())
+            if distance <= reach[index]:
+                found[index] = distance
+    return found
+
+
+#: How a stretch of a hole is read when a body is checked on its own stretch
+#: (``deposit_check.CheckSettings.body_stretch``): one that could lie inside the body, or one
+#: that could lie inside none of the run's bodies, the out-of-body control.
+IN_BODY, OUTSIDE_BODIES = "in body", "outside bodies"
+WINDOW_COLUMNS = ("hole_id", "target", "support", "from_m", "to_m", "allowance_m")
+
+
+def body_windows(
+    samples: pd.DataFrame,
+    cells: pd.DataFrame,
+    sd_m,
+    crossed: Mapping[str, Sequence[str]],
+    *,
+    body_sd_cells: float,
+    coverage: float,
+) -> pd.DataFrame:
+    """For each hole, the stretches that could lie inside each body ``crossed`` names for it,
+    and the stretches that could lie inside none of the bodies ``cells`` holds, the out-of-body
+    control (:data:`WINDOW_COLUMNS`; a control row has no target).
+
+    ``samples`` are the holes' samples (:func:`hole_samples`) and ``sd_m`` the standard deviation
+    of each one's position (its collar's and its unsurveyed path's,
+    ``trajectories.deviation_sd_m``). A sample could lie inside a body where its distance to the
+    body's cells (:func:`cell_distance`) is at most its allowance: ``coverage`` times the root
+    sum of squares of ``sd_m`` and the body's own position uncertainty, ``body_sd_cells`` of its
+    cells, plus half the sample's length, so a sample counts where any part of it could. A
+    stretch's ``allowance_m`` is the largest allowance of its samples. A sample that could lie
+    inside some body, crossed or not, is never part of the control, so a body the path passes
+    near but not through cannot leak into it. A body that records no cells cannot be placed to
+    within an allowance, and it is the caller's to refuse."""
+
+    holes = samples["hole_id"].astype(str).to_numpy()
+    xyz = samples[["easting", "northing", "elevation_m"]].to_numpy(float)
+    half = ((samples["to_m"] - samples["from_m"]) / 2).to_numpy(float)
+    spread = np.asarray(sd_m, dtype=float)
+    possible: dict[str, np.ndarray] = {}
+    allowance: dict[str, np.ndarray] = {}
+    for target, own in cells.groupby(cells["target"].astype(str)):
+        cell_m = float(own["cell_m"].iloc[0])
+        reach = coverage * np.hypot(spread, body_sd_cells * cell_m) + half
+        centres = own[["easting", "northing", "elevation_m"]].to_numpy(float)
+        possible[target] = np.isfinite(cell_distance(xyz, centres, cell_m, reach))
+        allowance[target] = reach
+    anywhere = np.zeros(len(samples), bool)
+    for flags in possible.values():
+        anywhere |= flags
+    rows: list[tuple[Any, str | None, str, float, float, float]] = []
+    for hole in dict.fromkeys(holes):
+        mine = holes == hole
+        own = samples[mine]
+        for target in crossed.get(hole, ()):
+            if target not in possible:
+                continue
+            flags = possible[target][mine]
+            reach = allowance[target][mine]
+            for top, base in _runs(own, flags):
+                within = (
+                    flags
+                    & (own["from_m"].to_numpy(float) >= top)
+                    & (own["to_m"].to_numpy(float) <= base)
+                )
+                rows.append((hole, target, IN_BODY, top, base, float(reach[within].max())))
+        rows += [
+            (hole, None, OUTSIDE_BODIES, top, base, math.nan)
+            for top, base in _runs(own, ~anywhere[mine])
+        ]
+    return pd.DataFrame(rows, columns=list(WINDOW_COLUMNS))
 
 
 def hole_samples(collars: pd.DataFrame, step_m: float) -> pd.DataFrame:
