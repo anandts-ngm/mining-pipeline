@@ -436,3 +436,122 @@ def test_each_option_keeps_the_fit_and_split_cells_and_anisotropy_lower_the_line
     )
     # The record keeps the settings the scope was inverted under.
     assert split["settings"]["inversion_surface_cell_m"] == 12.5
+
+
+def _sunk_bin(survey):
+    """``survey`` with every reading of one fitted bin recorded 20 m below the terrain, deeper
+    than half a model cell, so the bin's own mean lies in a ground cell wherever the mesh falls;
+    and that bin's readings."""
+
+    prepared = ni._prepare(survey, _settings())
+    membership = np.asarray(prepared["source_row_to_observation"])
+    sunk = survey.copy()
+    rows = membership == len(prepared["observed"]) // 2
+    sunk.loc[rows, "gps_altitude_m"] = sunk.loc[rows, "terrain_m"] - 20.0
+    return sunk, rows
+
+
+def test_an_omission_takes_out_whole_observations_and_keeps_their_readings_as_left_out(survey):
+    from mining_pipeline.core.magnetics.receiver_heights import without_observations
+
+    prepared = ni._prepare(survey, _settings())
+    count = len(prepared["observed"])
+    omit = np.zeros(count, bool)
+    omit[[3, count - 1]] = True
+    membership = np.asarray(prepared["source_row_to_observation"])
+    reduced, record = without_observations(
+        prepared, omit, lines=survey["line_id"].to_numpy(), basis="the owner's decision"
+    )
+
+    for key, value in prepared.items():
+        if isinstance(value, np.ndarray) and key not in (
+            "source_row_to_observation",
+            "source_weights",
+        ):
+            assert len(reduced[key]) == count - 2, key
+            assert reduced[key] == pytest.approx(value[~omit]), key
+    kept = reduced["source_row_to_observation"]
+    assert len(kept) == len(survey) and len(reduced["source_weights"]) == len(survey)
+    # The omitted bins' readings are left out, weight 0; the others keep their bin, renumbered.
+    held = np.isin(membership, [3, count - 1])
+    assert (kept[held] == -1).all() and (reduced["source_weights"][held] == 0).all()
+    assert (np.flatnonzero(~omit)[kept[~held]] == membership[~held]).all()
+    sums = np.bincount(kept[~held], weights=reduced["source_weights"][~held])
+    assert sums == pytest.approx(np.ones(count - 2))
+    assert record["observations_before"] == count and record["observations_omitted"] == 2
+    assert record["readings_omitted"] == int(held.sum())
+    assert [item["observation"] for item in record["omitted"]] == [3, count - 1]
+    assert record["omitted"][0]["lines"] == sorted(
+        {str(line) for line in survey["line_id"].to_numpy()[membership == 3]}
+    )
+    assert record["basis"] == "the owner's decision"
+    with pytest.raises(MagneticCampaignError, match="basis"):
+        without_observations(prepared, omit, lines=survey["line_id"].to_numpy(), basis=" ")
+    with pytest.raises(MagneticCampaignError, match="each fitted observation"):
+        without_observations(prepared, omit[1:], lines=survey["line_id"].to_numpy(), basis="b")
+
+
+def _invert_as_flown(frame, tmp_path, monkeypatch, **extra):
+    """:func:`_invert` with ``frame`` as one flown scope: a walked scope stands its readings at
+    the sensor height above the terrain, a flown one keeps the heights recorded."""
+
+    from shapely.geometry import box
+
+    monkeypatch.setattr(
+        "mining_pipeline.core.magnetics.inversion_scopes._regional_inversion_scopes",
+        lambda *_a: ([("flown", frame, 150, True, box(*frame.total_bounds))], ()),
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        outputs, _metrics = ni.run_inversions(
+            frame,
+            None,
+            tmp_path,
+            _settings(**extra),
+            mode="scalar",
+            render_products=lambda *_a, **_k: (),
+        )
+    return json.loads(next(p for p in outputs if "Inversion_Metadata" in p.name).read_text())
+
+
+def test_a_bin_below_the_ground_stops_the_fit_unless_its_omission_is_declared(
+    survey, tmp_path, monkeypatch
+):
+    """AJ-06 (Buduunkhad, 17 December 2026): three of 307 bins of a drone survey lay inside the
+    model's ground below the terrain, which no placement can stand above it. The fit stops by
+    default; under a declared omission it fits the other bins and records the one it left out,
+    the readings it held and their lines."""
+
+    sunk, rows = _sunk_bin(survey)
+    with pytest.raises(MagneticCampaignError, match="inversion_unplaceable_observations"):
+        _invert_as_flown(sunk, tmp_path / "refused", monkeypatch)
+    for wrong in (
+        {"inversion_unplaceable_observations": "dropped"},
+        {"inversion_unplaceable_observations": "omitted"},
+        {
+            "inversion_unplaceable_observations": "omitted",
+            "inversion_unplaceable_observations_basis": " ",
+        },
+    ):
+        with pytest.raises(MagneticCampaignError, match="unplaceable_observations"):
+            _settings(**wrong)
+
+    record = _invert_as_flown(
+        sunk,
+        tmp_path / "omitted",
+        monkeypatch,
+        inversion_unplaceable_observations="omitted",
+        inversion_unplaceable_observations_basis="the owner's decision of 17 December 2026",
+    )
+    clean = _invert_as_flown(survey, tmp_path / "clean", monkeypatch)
+    omission = record["receiver_heights"]["unplaceable_observations"]
+    assert omission["decision"] == "omitted" and omission["observations_omitted"] == 1
+    assert omission["readings_omitted"] == int(rows.sum())
+    assert omission["omitted"][0]["height_above_terrain_m"] == pytest.approx(-20.0)
+    assert record["observations"] == clean["observations"] - 1
+    assert clean["receiver_heights"]["unplaceable_observations"] == {"decision": "none needed"}
+    # The omitted bin's readings are left out of every fitted observation, so none of the
+    # readings behind the fit is unplaceable.
+    originals = record["receiver_heights"]["original_readings"]
+    assert originals["readings"] == len(survey) - int(rows.sum())
+    assert originals["status"] == "ALL_PLACEABLE"
+    assert 0.9 <= record["fit"]["scalar_normalized_rmse"] <= 1.1

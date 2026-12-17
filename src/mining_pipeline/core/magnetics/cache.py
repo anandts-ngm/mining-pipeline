@@ -124,7 +124,12 @@ def seal_scope(directory: Path, *, prepared_sha256: str, identity: dict) -> Path
     return path
 
 
-def prepared_digest(prepared, resolution, depth, geometry):
+def prepared_digest(prepared, resolution, depth, geometry, *, omitted_from: str | None = None):
+    """The key of a scope's prepared observations. ``omitted_from`` is the key of the
+    observations some were omitted from (``receiver_heights.without_observations``): the mesh
+    is built from those, so two scopes reduced to the same observations from different ones
+    have different keys."""
+
     digest = hashlib.sha256()
     for name in (
         "locations",
@@ -152,4 +157,7 @@ def prepared_digest(prepared, resolution, depth, geometry):
     digest.update(prepared.get("original_observation_sha256", "").encode())
     if geometry is not None:
         digest.update(geometry.normalize().wkb)
+    if omitted_from is not None:
+        digest.update(b"omitted_from")
+        digest.update(omitted_from.encode())
     return digest.hexdigest()

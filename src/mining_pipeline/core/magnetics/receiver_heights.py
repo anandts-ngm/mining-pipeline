@@ -14,6 +14,10 @@ could not be placed by this rule. :func:`original_readings` applies the rule to 
 behind the fitted observations and records those it would refuse, the readings the
 original-response check (``response_validation``) refuses, and :func:`disposed` stops a fit
 whose observations average such readings unless the scope declares what was decided about them.
+
+A bin whose own mean position lies inside the ground at or below the terrain cannot be placed
+either. :func:`stand_above_ground` refuses it, unless the scope declares such observations
+omitted, when :func:`without_observations` leaves them out of the fit and records each one.
 """
 
 from __future__ import annotations
@@ -24,6 +28,8 @@ import numpy as np
 
 from mining_pipeline.core.magnetics.contracts import MagneticCampaignError
 
+#: The entries of a prepared fit that hold one value per original reading, not per observation.
+_PER_READING = ("source_row_to_observation", "source_weights")
 #: How far past a cell's top face the search steps to land inside the cell above.
 _STEP_M = 1e-3
 #: A column holds far fewer cells than this between a receiver and the top of the mesh; the
@@ -55,7 +61,9 @@ def stand_above_ground(locations, terrain, mesh, active) -> tuple[np.ndarray, di
         raise MagneticCampaignError(
             f"{len(low)} of {len(placed)} receivers lie inside the model's ground and are "
             f"recorded {float(-height[low].max()):.1f} to {float(-height[low].min()):.1f} m below "
-            "the terrain, so they cannot be stood above it"
+            "the terrain, so they cannot be stood above it. Review the campaign's vertical "
+            "reference and declare inversion_unplaceable_observations 'omitted' with "
+            "inversion_unplaceable_observations_basis, or correct the heights"
         )
     lift = _top_of_ground(mesh, active, placed[rows]) + height[rows] - placed[rows, 2]
     placed[rows, 2] += lift
@@ -68,6 +76,82 @@ def stand_above_ground(locations, terrain, mesh, active) -> tuple[np.ndarray, di
         "raised": len(rows),
         "lift_median_m": float(np.median(lift)) if len(rows) else 0.0,
         "lift_maximum_m": float(lift.max()) if len(rows) else 0.0,
+    }
+
+
+def unplaceable_receivers(locations, terrain, mesh, active) -> np.ndarray:
+    """Whether each receiver lies inside the model's ground and is recorded at or below the
+    terrain, the receivers :func:`stand_above_ground` refuses."""
+
+    locations = np.asarray(locations, dtype=float)
+    height = locations[:, 2] - np.asarray(terrain, dtype=float)
+    return _unplaceable(inside_ground(mesh, active, locations), height)
+
+
+def without_observations(prepared: dict, omit, *, lines, basis: str) -> tuple[dict, dict]:
+    """``prepared`` without the fitted observations ``omit`` marks, and the record of them.
+
+    Every array of one entry per observation loses the omitted entries. The readings they held
+    keep their rows in the reading-to-observation map as readings left out (-1, weight 0), as an
+    evenly indexed selection leaves out the readings it does not take, and the others are
+    renumbered. ``lines`` is each reading's line. The record lists each omitted observation's
+    position, its recorded height above the terrain, the readings it held and their lines.
+    """
+
+    omit = np.asarray(omit, dtype=bool)
+    count = len(prepared["observed"])
+    if omit.shape != (count,):
+        raise MagneticCampaignError("an omission must mark each fitted observation once")
+    if not (basis and basis.strip()):
+        raise MagneticCampaignError("omitted observations need the basis of their omission")
+    membership = np.asarray(prepared["source_row_to_observation"], dtype=np.int64)
+    reduced = {
+        key: value[~omit]
+        if key not in _PER_READING
+        and isinstance(value, np.ndarray)
+        and value.ndim
+        and value.shape[0] == count
+        else value
+        for key, value in prepared.items()
+    }
+    renumber = np.full(count, -1, dtype=np.int64)
+    renumber[~omit] = np.arange(int((~omit).sum()))
+    mapped = membership >= 0
+    reduced["source_row_to_observation"] = np.where(
+        mapped, renumber[np.where(mapped, membership, 0)], -1
+    )
+    reduced["source_weights"] = np.where(
+        reduced["source_row_to_observation"] >= 0,
+        np.asarray(prepared["source_weights"], dtype=float),
+        0.0,
+    )
+    locations = np.asarray(prepared["locations"], dtype=float)
+    terrain = np.asarray(prepared["topography"], dtype=float)[:, 2]
+    lines = np.asarray(lines)
+    omitted = []
+    readings_omitted = 0
+    for ordinal in np.flatnonzero(omit):
+        held = mapped & (membership == ordinal)
+        readings_omitted += int(held.sum())
+        omitted.append(
+            {
+                "observation": int(ordinal),
+                "easting": float(locations[ordinal, 0]),
+                "northing": float(locations[ordinal, 1]),
+                "height_above_terrain_m": float(locations[ordinal, 2] - terrain[ordinal]),
+                "readings": int(held.sum()),
+                "lines": sorted({str(line) for line in lines[held]}),
+            }
+        )
+    return reduced, {
+        "decision": "omitted",
+        "basis": basis.strip(),
+        "rule": "a fitted observation inside the model's ground and at or below the terrain "
+        "cannot stand above it, so it is left out of the fit",
+        "observations_before": count,
+        "observations_omitted": len(omitted),
+        "readings_omitted": readings_omitted,
+        "omitted": omitted,
     }
 
 

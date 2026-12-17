@@ -50,7 +50,12 @@ from mining_pipeline.core.magnetics.model_quality import (
     settings_fit_quality,
 )
 from mining_pipeline.core.magnetics.observation_tables import original_support, write_residuals
-from mining_pipeline.core.magnetics.receiver_heights import disposed, stand_above_ground
+from mining_pipeline.core.magnetics.receiver_heights import (
+    disposed,
+    stand_above_ground,
+    unplaceable_receivers,
+    without_observations,
+)
 from mining_pipeline.core.magnetics.repeat_pairs import bin_planes
 from mining_pipeline.core.magnetics.response_validation import (
     off_node_planes,
@@ -264,12 +269,25 @@ def _invert_scope(
     )
     # Off the node planes first, since that settles which column each receiver stands in, and
     # again after, since a raised receiver can land on a node plane of the cells above the ground.
+    located = off_node_planes(prepared["locations"], mesh, cell)
+    unplaceable = unplaceable_receivers(located, prepared["topography"][:, 2], mesh, active)
+    omission: dict = {"decision": "none needed"}
+    if unplaceable.any() and settings.inversion_unplaceable_observations == "omitted":
+        prepared, omission = without_observations(
+            prepared,
+            unplaceable,
+            lines=frame["line_id"].to_numpy(),
+            basis=str(settings.inversion_unplaceable_observations_basis),
+        )
+        located = located[~unplaceable]
+        prepared_hash = cache.prepared_digest(
+            prepared, (cell, spacing, agl), depth, scope.geometry, omitted_from=prepared_hash
+        )
+        metrics[f"{name}_observations"] = len(prepared["observed"])
     placed, prepared["receiver_heights"] = stand_above_ground(
-        off_node_planes(prepared["locations"], mesh, cell),
-        prepared["topography"][:, 2],
-        mesh,
-        active,
+        located, prepared["topography"][:, 2], mesh, active
     )
+    prepared["receiver_heights"]["unplaceable_observations"] = omission
     prepared["locations"] = off_node_planes(placed, mesh, cell)
     outputs.append(original_support(frame, prepared, mesh, active, cell, scope_dir, name))
     prepared["receiver_heights"]["original_readings"] = disposed(

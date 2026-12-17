@@ -67,6 +67,14 @@ WALKING_FIELD_RANGES = ("fixed", "main_field")
 #: accepted them as recorded, and the scope's record carries it. Dropping such readings or
 #: correcting their heights waits on that vertical reference.
 UNPLACEABLE_DISPOSITIONS = ("refuse", "accepted")
+#: What a fit may do with a fitted observation whose own position lies inside the model's ground
+#: and at or below the terrain (``inversion_unplaceable_observations``,
+#: ``receiver_heights.without_observations``). No placement holds such a receiver: the prism
+#: response holds only outside the magnetised volume, and it has no recorded height above the
+#: terrain to stand at over the top of the ground. ``refuse``, the default: the fit stops.
+#: ``omitted``: the scope declares, with its basis, that such observations are left out of the
+#: fit; the scope's record lists each one, the readings it held and their lines.
+UNPLACEABLE_OBSERVATION_DISPOSITIONS = ("refuse", "omitted")
 #: The kinds of survey a campaign may hold, each with its own settings overlay.
 SURVEY_KINDS = ("ground", "airborne")
 #: Licence facts and the overlay machinery itself, which no kind of survey sets for itself.
@@ -303,6 +311,12 @@ class CampaignSettings:
     #: review of the campaign's vertical reference that accepted them (audit MAG-02).
     inversion_unplaceable_readings: str = "refuse"
     inversion_unplaceable_readings_basis: str | None = None
+    #: What the fit does with an observation whose own position lies inside the model's ground at
+    #: or below the terrain (``UNPLACEABLE_OBSERVATION_DISPOSITIONS``): ``refuse`` stops the fit;
+    #: ``omitted`` leaves such observations out and needs
+    #: ``inversion_unplaceable_observations_basis``.
+    inversion_unplaceable_observations: str = "refuse"
+    inversion_unplaceable_observations_basis: str | None = None
     inversion_regularization_scale: float = 1.0
     #: The smoothing lengths across (x and y) and down (z) the model where they differ, in model
     #: cells, the core cell the scope's mesh is built from; each, unset, is
@@ -662,6 +676,19 @@ class CampaignSettings:
             raise MagneticCampaignError(
                 "accepted unplaceable readings need inversion_unplaceable_readings_basis, the "
                 "review of the campaign's vertical reference that accepted them"
+            )
+        if self.inversion_unplaceable_observations not in UNPLACEABLE_OBSERVATION_DISPOSITIONS:
+            raise MagneticCampaignError(
+                "inversion_unplaceable_observations must be one of "
+                f"{', '.join(UNPLACEABLE_OBSERVATION_DISPOSITIONS)}"
+            )
+        if self.inversion_unplaceable_observations == "omitted" and not (
+            isinstance(self.inversion_unplaceable_observations_basis, str)
+            and self.inversion_unplaceable_observations_basis.strip()
+        ):
+            raise MagneticCampaignError(
+                "omitted unplaceable observations need inversion_unplaceable_observations_basis, "
+                "the decision that left them out"
             )
         if self.doi_method not in DOI_METHODS:
             raise MagneticCampaignError(f"doi_method must be one of {', '.join(DOI_METHODS)}")
