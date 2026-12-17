@@ -28,9 +28,12 @@ def test_ensemble_range_requires_every_member_and_preserves_units():
     assert metadata["accepted_members"] == 8
 
 
-def test_parallel_ensemble_members_reproduce_the_serial_members(tmp_path):
+def test_parallel_ensemble_members_reproduce_the_serial_members(tmp_path, caplog):
+    import logging
+
     import pandas as pd
 
+    from mining_pipeline.core.ip import checkpoints
     from mining_pipeline.core.ip.contracts import InversionSettings
     from mining_pipeline.core.ip.inversion_2d import invert_line
 
@@ -59,7 +62,8 @@ def test_parallel_ensemble_members_reproduce_the_serial_members(tmp_path):
     frame["reading"] = np.arange(1, len(frame) + 1)
     topography = np.column_stack((np.arange(0.0, 301.0, 50.0), np.zeros(7)))
     cells = {}
-    for workers in (1, 3):
+
+    def invert(workers, folder):
         settings = InversionSettings(
             cell_fraction=0.25,
             min_depth_m=100,
@@ -69,14 +73,12 @@ def test_parallel_ensemble_members_reproduce_the_serial_members(tmp_path):
             linear_solver="scipy",
             ensemble_workers=workers,
         )
-        result = invert_line(
-            frame,
-            topography,
-            line_id="SYN",
-            settings=settings,
-            checkpoint_dir=tmp_path / f"workers_{workers}",
-        )
-        cells[workers] = result.cells
+        return invert_line(
+            frame, topography, line_id="SYN", settings=settings, checkpoint_dir=folder
+        ).cells
+
+    for workers in (1, 3):
+        cells[workers] = invert(workers, tmp_path / f"workers_{workers}")
 
     # Two models and, because each member's Jacobian follows the conductivity it recovered, a
     # DC and an IP sensitivity DOI per member.
@@ -88,8 +90,24 @@ def test_parallel_ensemble_members_reproduce_the_serial_members(tmp_path):
         "sensitivity_doi_ip_index",
         "sensitivity_doi_dc_index",
     }
+    # Members solved side by side, each on one thread, are those solved one after another on
+    # the whole pool bit for bit, and are kept under the same keys, so a run that changes only
+    # its workers reuses every fit (PER-01).
     for column in members:
-        assert np.allclose(cells[1][column], cells[3][column], rtol=1e-10, equal_nan=True)
+        np.testing.assert_array_equal(cells[1][column], cells[3][column])
+
+    def kept(folder):
+        return {
+            path.relative_to(folder).as_posix(): np.load(path)["model"].tobytes()
+            for path in sorted(folder.rglob("*.npz"))
+        }
+
+    assert kept(tmp_path / "workers_1") == kept(tmp_path / "workers_3")
+    caplog.set_level(logging.INFO, logger=checkpoints.__name__)
+    caplog.clear()
+    resumed = invert(3, tmp_path / "workers_1")
+    assert not [record for record in caplog.records if "computing" in record.getMessage()]
+    assert resumed.equals(cells[1])
 
 
 @pytest.mark.parametrize("failed_scenario", [False, True])

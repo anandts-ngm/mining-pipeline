@@ -19,7 +19,7 @@ from mining_pipeline.core.datasets.code_identity import scoped_code_digest
 from mining_pipeline.core.datasets.directory_transaction import destination_lock
 from mining_pipeline.core.datasets.shared_results import producing
 
-from .contracts import POSTERIOR_SETTINGS, PRODUCT_ONLY_SETTINGS, SCHEDULING_SETTINGS
+from .contracts import POSTERIOR_SETTINGS, UNFITTED_SETTINGS
 from .solvers import FitResult
 
 #: The checkpoint format: each file holds what it was written for (its key, stage and kind) inside
@@ -27,15 +27,16 @@ from .solvers import FitResult
 #: recorded neither and are computed again (the audit of 13cc647d, REP-01).
 CHECKPOINT_FORMAT = "mining-pipeline/ip-checkpoint-2"
 #: The key's own format: the reading frames hashed value by value as their types hold them
-#: (REP-02), not through 15-digit JSON, which let two readings one float apart share a key.
-_KEY_FORMAT = b"mining-pipeline/ip-checkpoint-key-2"
+#: (REP-02), not through 15-digit JSON, which let two readings one float apart share a key. Since
+#: the third, a key holds only what its fits read (PER-01): no setting of ``UNFITTED_SETTINGS``,
+#: and of the readings only the columns the fits are handed (``inversion.fitted_readings``).
+_KEY_FORMAT = b"mining-pipeline/ip-checkpoint-key-3"
 #: Frame attributes that name where a table was read from on this machine, not what it holds.
 _LOCAL_ATTRIBUTES = frozenset({"normalized_dataset"})
 
 
 def fingerprint(settings, arrays, frames=()):
-    unbound = PRODUCT_ONLY_SETTINGS | SCHEDULING_SETTINGS | POSTERIOR_SETTINGS
-    fitted = {k: v for k, v in settings.record().items() if k not in unbound}
+    fitted = {k: v for k, v in settings.record().items() if k not in UNFITTED_SETTINGS}
     digest = hashlib.sha256(_KEY_FORMAT)
     digest.update(json.dumps(fitted, sort_keys=True).encode())
     digest.update(scoped_code_digest(("mining_pipeline.core.ip.inversion",)).encode())

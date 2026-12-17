@@ -43,6 +43,24 @@ IP_NOISE_FLOOR = "m_noise_floor_mv_v"
 IP_NOISE_FLOOR_BASIS = "m_noise_floor_basis"
 IP_REPEAT_PAIRS = "m_repeat_pairs"
 
+#: The columns of a line's readings the DC fit reads: its resistances and what
+#: ``dc_standard_deviation`` makes their uncertainty of. A fit is handed only those of these the
+#: readings hold, and its checkpoint is keyed on them (``inversion.fitted_readings``), so a
+#: column no fit reads, such as a note or where a reading came from, never keys a fit. A column
+#: read by the error model must be listed here, or the fit would not be handed it.
+DC_FIT_COLUMNS = ("line_id", "r_ohm", REPEAT_SPREAD_DC, "r_std_ohm")
+#: The columns the IP fit reads: the chargeabilities and what ``_ip_standard_deviation`` makes
+#: their uncertainty of.
+IP_FIT_COLUMNS = (
+    "m_mv_v",
+    IP_NOISE_FLOOR,
+    "q",
+    "q_unit",
+    "stacks",
+    REPEAT_SPREAD_IP,
+    "ip_error_factor",
+)
+
 #: Where a line's chargeability noise floor came from: its own repeat pairs, or the standard's
 #: floor because the line has too few pairs, because its pairs are as noisy as the standard's
 #: floor or noisier, or because more than half of them are identical, which leaves their median

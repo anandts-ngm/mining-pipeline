@@ -17,7 +17,12 @@ from mining_pipeline.core.sensitivity_doi import sensitivity_doi_index
 
 from .depth_of_investigation import DoiGeometry, reference_pair
 from .forward_mesh import ForwardMesh
-from .quality import _ip_standard_deviation, dc_standard_deviation
+from .quality import (
+    DC_FIT_COLUMNS,
+    IP_FIT_COLUMNS,
+    _ip_standard_deviation,
+    dc_standard_deviation,
+)
 from .resources import admit_sensitivities
 from .simulations import simulation_classes
 from .solvers import FitResult, posterior, solve
@@ -181,10 +186,16 @@ def solve_chargeability(
         solved_on=None if forward is None else forward.mesh,
     )
     _dc_cls, ip_cls, bounded, solver = _simulators(mesh, resolved)
+    ip_frame = fitted_readings(ip_frame, IP_FIT_COLUMNS)
     key = (
         fingerprint(
             resolved,
-            [*_mesh_identity(mesh, active, forward), np.asarray(fitted.dc.model, float)],
+            [
+                *_mesh_identity(mesh, active, forward),
+                *survey_identity(ip_survey),
+                np.asarray(fitted.dc.model, float),
+                *_schedule_identity(mesh, resolved, solver),
+            ],
             (ip_frame,),
         )
         if checkpoint_dir is not None
@@ -291,6 +302,72 @@ def _mesh_identity(mesh, active, forward: ForwardMesh | None) -> list[np.ndarray
     ]
 
 
+def _schedule_identity(mesh, settings, solver) -> list[np.ndarray]:
+    """The number of workers a run's ensemble members are solved on, where that has not been
+    shown to leave a fit's numbers as they are.
+
+    A member solved in a worker runs on one thread, one solved in the calling process on the
+    process's whole thread pool (``parallel_fits.solve_side_by_side``). For a 2.5-D line solved
+    by SuperLU, which factorises on one thread, a production line's base fits and its eight
+    members were the same bit for bit either way, and its base fits on a pool of one thread
+    and of 24 (Nudengiin Khar line 10, 17 December 2026; ``tests/test_ip_fit_identity.py``),
+    so the count keys none of its fits. A fit factorised by Pardiso, or on a 3-D mesh, keeps
+    the count in its key until the same is shown for it."""
+
+    from pymatsolver import SolverLU
+
+    if mesh.dim == 2 and solver is SolverLU:
+        return []
+    return [np.array([settings.ensemble_workers])]
+
+
+def fitted_readings(frame, columns):
+    """``frame`` as a fit reads it: those of ``columns`` it holds, in its rows' order, without
+    the rows' labels or the table's recorded attributes (where it was read from, its
+    provenance).
+
+    A fit is handed this table and its checkpoint is keyed on it, so what keys a fit is what the
+    fit reads of its readings: the readings' values and uncertainties
+    (``quality.DC_FIT_COLUMNS``, ``quality.IP_FIT_COLUMNS``). Where the electrodes stand is read
+    from the survey (``survey_identity``). A note, a reading's source file or a column only QC
+    reads then never makes a fit be computed again."""
+
+    kept = frame.loc[:, [name for name in columns if name in frame.columns]]
+    kept = kept.reset_index(drop=True)
+    kept.attrs = {}
+    return kept
+
+
+def survey_identity(survey) -> list[np.ndarray]:
+    """What a simulation reads of ``survey``, in its order, as arrays a checkpoint key holds: the
+    survey's kind and geometry, each source's kind, current and electrodes, and each of its
+    receivers' kind, measured quantity and electrodes. Two surveys key alike where they place
+    the same electrodes for the same quantities, whatever table they were built from."""
+
+    def kind(item, *details) -> np.ndarray:
+        name = f"{type(item).__module__}.{type(item).__qualname__}"
+        return np.frombuffer("|".join(map(str, (name, *details))).encode(), dtype=np.uint8)
+
+    identity = [kind(survey, getattr(survey, "survey_geometry", None))]
+    for source in survey.source_list:
+        identity += [
+            kind(source),
+            np.asarray(source.current, dtype=float),
+            np.asarray(source.location, dtype=float),
+        ]
+        for receiver in source.receiver_list:
+            identity += [
+                kind(
+                    receiver,
+                    receiver.data_type,
+                    getattr(receiver, "orientation", None),
+                    getattr(receiver, "projField", None),
+                ),
+                np.asarray(receiver.locations, dtype=float),
+            ]
+    return identity
+
+
 def _onto_solved(mesh, active, forward: ForwardMesh | None, value: float):
     """The mesh the potential is solved on and the map from the model's active cells onto
     every cell of it, ``value`` outside the model's ground."""
@@ -324,13 +401,18 @@ def _solve_models(
     from .checkpoints import cached_fit, cached_spread, fingerprint
 
     doi_geometry = doi_geometry or DoiGeometry.whole(mesh, active)
+    frame = fitted_readings(frame, DC_FIT_COLUMNS)
+    ip_frame = fitted_readings(ip_frame, IP_FIT_COLUMNS)
+    dc_cls, ip_cls, bounded, solver = _simulators(mesh, settings)
     key = (
         fingerprint(
             settings,
             [
                 *_mesh_identity(mesh, active, forward),
-                *[getattr(survey, f"locations_{end}") for end in "abmn"],
+                *survey_identity(survey),
+                *survey_identity(ip_survey),
                 np.array([background_rho]),
+                *_schedule_identity(mesh, settings, solver),
             ],
             (frame, ip_frame),
         )
@@ -340,7 +422,6 @@ def _solve_models(
 
     count = int(active.sum())
     solved, sigma_map = _onto_solved(mesh, active, forward, 1e-8)
-    dc_cls, ip_cls, bounded, solver = _simulators(mesh, settings)
     sim = dc_cls(
         solved,
         survey=survey,

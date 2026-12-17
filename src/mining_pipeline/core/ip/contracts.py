@@ -592,8 +592,9 @@ class InversionSettings:
         return residual**2
 
 
-#: Settings that only shape products made from a fitted section, never the fit itself. A
-#: checkpointed fit does not depend on them, so changing one reuses the fit.
+#: Settings that only shape products made from a fitted section or volume (its classes, strips,
+#: bodies and depth slices), never the fit itself. A checkpointed fit does not depend on them, so
+#: changing one reuses the fit.
 PRODUCT_ONLY_SETTINGS = frozenset(
     {
         "chargeable_min_mv_v",
@@ -601,13 +602,40 @@ PRODUCT_ONLY_SETTINGS = frozenset(
         "weakly_chargeable_fraction",
         "resistivity_split_ohm_m",
         "strip_depths_m",
+        "body_levels",
+        "body_min_sensitivity_percentile",
+        "slice_depths_m",
     }
 )
 
 
-#: Settings that say how a run's fits are scheduled, never what a fit is. A checkpointed fit
-#: does not depend on them, so a run resumed with another count reuses its fits.
-SCHEDULING_SETTINGS = frozenset({"line_workers"})
+#: Settings that say how a run's fits are scheduled, and where a 3-D fit keeps the rows of its
+#: bounded sensitivities while it runs, never what a fit is. A checkpointed fit does not depend
+#: on them, so a run resumed with another count or folder reuses its fits. The count of ensemble
+#: workers sets the thread pool a member runs on, which has been shown to change no fit only for
+#: 2.5-D lines solved by SuperLU: every other fit keeps it in its key
+#: (``inversion._schedule_identity``).
+SCHEDULING_SETTINGS = frozenset({"line_workers", "ensemble_workers", "sensitivity_directory"})
+
+
+#: Settings that say which stages run beside the base fits (the reference-pair depth of
+#: investigation, the sparse chargeability fit, the sensitivity ensemble) or how the fitted
+#: models are judged afterwards (the depth of investigation's threshold and its sensitivity
+#: index), never what a stage that runs computes. Each stage is checkpointed under its own name
+#: within its fits' key, and the settings a stage itself reads (the reference factors of the
+#: pair, the norms of the sparse fit) stay in the key, so asking for a stage, or no longer
+#: asking for it, reuses every fit already made.
+STAGE_SETTINGS = frozenset(
+    {
+        "sensitivity_ensemble",
+        "doi",
+        "doi_method",
+        "doi_threshold",
+        "doi_sensitivity_mode",
+        "doi_sensitivity_cutoff",
+        "sparse_ip",
+    }
+)
 
 
 #: Settings of the linearised posterior estimated after a fit. The fit does not depend on them,
@@ -615,6 +643,14 @@ SCHEDULING_SETTINGS = frozenset({"line_workers"})
 #: them (``checkpoints.cached_spread``).
 POSTERIOR_SETTINGS = frozenset(
     {"posterior_sd", "posterior_max_rank", "posterior_period_cells", "posterior_check_cells"}
+)
+
+
+#: Every setting no checkpointed fit reads, and which therefore keys none
+#: (``checkpoints.fingerprint``). The rest of a run's settings key its fits, including those
+#: that act only through what else is keyed (the mesh's, or which readings QC keeps).
+UNFITTED_SETTINGS = (
+    PRODUCT_ONLY_SETTINGS | SCHEDULING_SETTINGS | STAGE_SETTINGS | POSTERIOR_SETTINGS
 )
 
 
