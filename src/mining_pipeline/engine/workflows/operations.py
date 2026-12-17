@@ -24,6 +24,7 @@ from mining_pipeline.core.processing_standard import (
 )
 from mining_pipeline.core.qaqc import Decision, QAQCReport
 from mining_pipeline.engine.input_snapshot import (
+    NATIVE_SOURCE,
     InputCandidate,
     InputSnapshot,
     InputSnapshotError,
@@ -362,7 +363,7 @@ class OperationPhase:
         selected = [("invocation", self.spec_path)]
         if self.source_spec is not None:
             selected.append(("native_spec", self.source_spec))
-        selected.extend(("native_source", path) for path in self._native_paths())
+        selected.extend((NATIVE_SOURCE, path) for path in self._native_paths())
         for key, value in self.inputs.items():
             if key == "input_root":
                 continue

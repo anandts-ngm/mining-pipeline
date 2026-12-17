@@ -33,6 +33,10 @@ class InputStatus(StrEnum):
     FAILED = "failed"
 
 
+#: The source key of a file a run bound because its native specification names it.
+NATIVE_SOURCE = "native_source"
+
+
 @dataclass(frozen=True, slots=True)
 class InputCandidate:
     """One path selected, excluded, or expected by phase input resolution."""

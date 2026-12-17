@@ -50,6 +50,7 @@ from mining_pipeline.engine.chain.chain_file import (
     load_chain,
 )
 from mining_pipeline.engine.chain.run_graph import GraphStep, RunGraph, plain
+from mining_pipeline.engine.input_snapshot import NATIVE_SOURCE
 from mining_pipeline.engine.storage.run_inventory import (
     RunFolder,
     is_run_folder,
@@ -728,15 +729,39 @@ class _Binding:
         """Whether the rerun of ``step`` is given, by name, every input its last run read
         ``run`` through, and neither those inputs nor its native specification name ``run``
         any more (a view whose graph now gives ``hole_value_runs: []`` after the valuations were
-        switched off). Such a rerun cannot read ``run``. An input that is merely left out is
-        not enough, since the operation may then find the run another way."""
+        switched off), nor any run they name read it. Such a rerun cannot read ``run``. The
+        native specification is given whole, so what the last run read through it, it reads
+        again only where the specification still names it (a drill calculation's value run,
+        which the processing standard leaves unbound while economics is off). An input that is
+        merely left out is not enough, since the operation may then find the run another way;
+        and a run still named that read ``run`` may lead the operation back to it."""
 
         named = self.named_runs(step.graph)
         key = comparison_key(str(run.path))
         if key in named.invocation or key in named.native:
             return False
+        seen: set[RunFolder] = set()
+        if any(
+            self._read_by(folder, run, seen)
+            for folder in (named.invocation | named.native).values()
+        ):
+            return False
+        given = named.inputs | ({NATIVE_SOURCE} if named.native_file is not None else set())
         through = self._read_through(step, run)
-        return bool(through) and all(keys and set(keys) <= named.inputs for keys in through)
+        return bool(through) and all(keys and set(keys) <= given for keys in through)
+
+    def _read_by(self, folder: RunFolder, run: RunFolder, seen: set[RunFolder]) -> bool:
+        """Whether ``folder`` read ``run``, itself or through the runs it read; ``seen`` holds
+        the runs already followed, which did not."""
+
+        seen.add(folder)
+        manifest = self.runs.manifest(folder)
+        if manifest is None:
+            return False
+        return any(
+            read == run or (read not in seen and self._read_by(read, run, seen))
+            for read in runs_read(folder, manifest, self.runs)
+        )
 
     def _read_through(self, step: _Step, run: RunFolder) -> list[tuple[str, ...]]:
         """The inputs through which each file of ``run`` that the step's last run bound came."""

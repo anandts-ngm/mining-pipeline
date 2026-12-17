@@ -277,11 +277,13 @@ def test_a_run_from_a_copied_invocation_replaces_the_series_it_is_paired_with(li
 
 
 def _a_reader_of_a_copied_model_run(
-    licence: Licence, *, reads_copy: bool = True
+    licence: Licence, *, reads_copy: bool = True, through_specification: bool = False
 ) -> tuple[RunGraph, RunFolder]:
     """The graph with a step ``reader`` that reads, by its folder, a run of model made from a copy
     of model's invocation (as on another machine) that read survey's run, or model's own run where
-    ``reads_copy`` is false; and the copied run."""
+    ``reads_copy`` is false; and the copied run. With ``through_specification`` the folder is
+    named in reader's native specification, ``reader_targeting.json``, and reader's input reads
+    model's run, so that a change reaching model reruns reader."""
 
     graph = licence.graph()
     model = licence.run(graph, "model")
@@ -289,6 +291,11 @@ def _a_reader_of_a_copied_model_run(
     copy.parent.mkdir()
     shutil.copyfile(licence.literal, copy)
     copied = RunFolder(model.runs_root, "t-model-copy-r1")
+    read = (copied if reads_copy else model).path.as_posix()
+    if through_specification:
+        _name_in_targeting(licence, read)
+        invocation = {"source_spec": "reader_targeting.json", "inputs": {}}
+        (licence.specs / "reader.json").write_text(json.dumps(invocation), encoding="utf-8")
     steps = [
         licence.step("survey", inputs={"boundary": str(licence.raw)}),
         {
@@ -298,7 +305,8 @@ def _a_reader_of_a_copied_model_run(
             "run_id_stem": "t-model-copy",
         },
         licence.step(
-            "reader", inputs={"terrain_run": (copied if reads_copy else model).path.as_posix()}
+            "reader",
+            inputs={"terrain_run": model.path.as_posix() if through_specification else read},
         ),
     ]
     path = licence.specs / "t_copy_chain.json"
@@ -321,6 +329,11 @@ def test_a_run_no_step_makes_that_read_a_replaced_run_refuses_the_update(licence
                        "pipeline makes t-model-copy-r1's series"):  # fmt: skip
         licence.plan(["survey"], graph=graph)
     assert licence.plan(["side"], graph=graph).affected == {"side": "named as changed"}
+
+
+def _name_in_targeting(licence: Licence, folder: str) -> None:
+    targeting = {"sources": {"path": f"{folder}/phases/02"}}
+    (licence.specs / "reader_targeting.json").write_text(json.dumps(targeting), encoding="utf-8")
 
 
 def _with_reader_inputs(graph: RunGraph, inputs: dict) -> RunGraph:
@@ -349,6 +362,26 @@ def test_a_rerun_given_an_input_that_no_longer_names_a_stale_run_is_not_held_by_
     ):
         with pytest.raises(ValueError, match="step reader read t-model-copy-r1 .*, which read"):
             licence.plan(["survey"], graph=_with_reader_inputs(graph, inputs))
+
+
+def test_a_rerun_whose_specification_no_longer_names_a_stale_run_is_not_held_by_it(licence):
+    graph, copied = _a_reader_of_a_copied_model_run(licence, through_specification=True)
+    stale = "step reader read t-model-copy-r1 .*, which read"
+    # Its rerun is handed the native specification whole: still naming the copy, it reads it.
+    with pytest.raises(ValueError, match=stale):
+        licence.plan(["survey"], graph=graph)
+
+    # No longer naming it (as a drill calculation's value run once economics is off), it cannot.
+    _name_in_targeting(licence, licence.run(graph, "model").path.as_posix())
+    assert "reader" in licence.plan(["survey"], graph=graph).affected
+
+    # A run it names that read the copy may lead the operation back to it.
+    leading = licence.invocation("leading", {"terrain_run": f"{copied.path.as_posix()}/phases/02"})
+    roots = licence.work / "roots" / "leading"
+    _manifest, root = run_under(licence.monkeypatch, licence.config, roots, leading, "lead-r1")
+    _name_in_targeting(licence, (root / "lead-r1").as_posix())
+    with pytest.raises(ValueError, match=stale):
+        licence.plan(["survey"], graph=graph)
 
 
 def test_a_step_whose_run_came_from_a_copied_invocation_owns_that_copys_series(licence):
