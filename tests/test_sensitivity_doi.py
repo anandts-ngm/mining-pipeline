@@ -508,7 +508,7 @@ def test_a_magnetic_run_gives_both_models_their_own_doi(tmp_path, monkeypatch):
     monkeypatch.setattr(driver, "_mesh_resolution", lambda *a, **k: (25.0, 25.0, 30.0))
     monkeypatch.setattr(driver, "_mesh", lambda *a: (mesh, active))
     monkeypatch.setattr(driver.cache, "solver_identity", lambda *a, **k: None)
-    monkeypatch.setattr(driver.cache, "prepared_digest", lambda *a: "digest")
+    monkeypatch.setattr(driver.cache, "prepared_digest", lambda *a, **k: "digest")
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *a, **k: None)
     monkeypatch.setattr(driver, "write_residuals", lambda *a, **k: tmp_path / "residuals.parquet")
     monkeypatch.setattr(

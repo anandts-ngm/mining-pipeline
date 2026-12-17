@@ -364,6 +364,21 @@ def test_a_sealed_scope_is_rebuilt_and_forward_models_its_own_model(tmp_path):
     assert check["rms_difference_nt"] < 0.01
 
 
+def test_a_scope_fitted_with_pooled_bins_is_not_rebuilt_as_a_centre_operator(tmp_path):
+    """Its residual table holds the bins at their centres, which is not its operator
+    (``pooled_bins.py``)."""
+
+    from mining_pipeline.core.magnetics.sealed_scope import read_scope
+
+    path = _sealed_scope(tmp_path)
+    record = path.parent / "block_TEST_Inversion_Metadata_v01.json"
+    metadata = json.loads(record.read_text(encoding="utf-8"))
+    metadata["settings"]["inversion_bin_operator"] = "pooled"
+    record.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(ValueError, match="pooled operator"):
+        read_scope(path)
+
+
 def test_a_tiled_scope_forward_models_with_the_inversions_tiles(tmp_path):
     from mining_pipeline.core.magnetics.sealed_scope import read_scope, scope_response
 

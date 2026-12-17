@@ -76,6 +76,11 @@ UNPLACEABLE_DISPOSITIONS = ("refuse", "accepted")
 #: ``omitted``: the scope declares, with its basis, that such observations are left out of the
 #: fit; the scope's record lists each one, the readings it held and their lines.
 UNPLACEABLE_OBSERVATION_DISPOSITIONS = ("refuse", "omitted")
+#: The forward operator of a block-averaged bin (``inversion_bin_operator``). ``centre``, the
+#: method of record: the model's response at the bin's readings' mean position. ``pooled``: the
+#: weighted mean of the responses at the bin's own readings, the quantity its observed mean
+#: measures (``pooled_bins.py``, audit MAG-01).
+BIN_OPERATORS = ("centre", "pooled")
 #: The kinds of survey a campaign may hold, each with its own settings overlay.
 SURVEY_KINDS = ("ground", "airborne")
 #: Licence facts and the overlay machinery itself, which no kind of survey sets for itself.
@@ -325,6 +330,12 @@ class CampaignSettings:
     #: ``inversion_unplaceable_observations_basis``.
     inversion_unplaceable_observations: str = "refuse"
     inversion_unplaceable_observations_basis: str | None = None
+    #: The forward operator of a block-averaged bin (``BIN_OPERATORS``). ``pooled`` is a
+    #: numerical-method change (audit MAG-01, 17 December 2026) kept off until the owner has
+    #: compared it with ``centre`` on a licence. Under ``pooled`` a bin is placed where its
+    #: readings were taken, so a bin holding a reading recorded at or below the terrain inside
+    #: the model's ground is an unplaceable observation (``inversion_unplaceable_observations``).
+    inversion_bin_operator: str = "centre"
     inversion_regularization_scale: float = 1.0
     #: The smoothing lengths across (x and y) and down (z) the model where they differ, in model
     #: cells, the core cell the scope's mesh is built from; each, unset, is
@@ -700,6 +711,7 @@ class CampaignSettings:
                 "omitted unplaceable observations need inversion_unplaceable_observations_basis, "
                 "the decision that left them out"
             )
+        self._check_bin_operator()
         if self.doi_method not in DOI_METHODS:
             raise MagneticCampaignError(f"doi_method must be one of {', '.join(DOI_METHODS)}")
         if (
@@ -713,6 +725,30 @@ class CampaignSettings:
         except (TypeError, ValueError) as exc:
             raise MagneticCampaignError(str(exc)) from exc
         self._check_standard_settings()
+
+    def _check_bin_operator(self) -> None:
+        if self.inversion_bin_operator not in BIN_OPERATORS:
+            raise MagneticCampaignError(
+                f"inversion_bin_operator must be one of {', '.join(BIN_OPERATORS)}"
+            )
+        if self.inversion_bin_operator == "centre":
+            return
+        if self.inversion_observation_selection != "block":
+            raise MagneticCampaignError(
+                "a pooled bin operator pools block-averaged bins, so it needs "
+                "inversion_observation_selection block"
+            )
+        if self.continues_readings:
+            raise MagneticCampaignError(
+                "a continued bin is the field continued to the bin's own position, not the mean "
+                "of its readings' responses, so it cannot be pooled"
+            )
+        if self.inversion_unplaceable_readings == "accepted":
+            raise MagneticCampaignError(
+                "a pooled fit evaluates each reading where it was taken, so it cannot accept a "
+                "reading the placement rule refuses: declare the bins holding such readings "
+                "omitted (inversion_unplaceable_observations) or correct the heights"
+            )
 
     def _check_standard_settings(self) -> None:
         """The checks of the settings a licence standard declares: misfit, fit band, bounds,

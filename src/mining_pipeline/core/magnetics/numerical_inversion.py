@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from mining_pipeline.core.magnetics import base_fits, cache, units
+from mining_pipeline.core.magnetics import base_fits, cache, pooled_bins, units
 from mining_pipeline.core.magnetics import constraints as constraint_models
 from mining_pipeline.core.magnetics.contracts import (
     CampaignSettings,
@@ -114,6 +114,7 @@ class _FitDelivery:
                 centroid_predicted=predicted,
                 cell_size_m=self.cell,
                 numba_threads=self.settings.inversion_numba_threads,
+                bin_operator=self.settings.inversion_bin_operator,
             )
             checked_paths, response_validation[kind] = write_response_validation(
                 checked,
@@ -257,7 +258,10 @@ def _invert_scope(
             line_spacing_m=spacing,
             reference=lambda field: _data_reference(field, scope.level),
         )
-    prepared_hash = cache.prepared_digest(prepared, (cell, spacing, agl), depth, scope.geometry)
+    operator = settings.inversion_bin_operator
+    prepared_hash = cache.prepared_digest(
+        prepared, (cell, spacing, agl), depth, scope.geometry, bin_operator=operator
+    )
     padding = _padding(settings, depth, cell)
     mesh, active = _mesh(
         prepared["locations"],
@@ -271,17 +275,32 @@ def _invert_scope(
     # again after, since a raised receiver can land on a node plane of the cells above the ground.
     located = off_node_planes(prepared["locations"], mesh, cell)
     unplaceable = unplaceable_receivers(located, prepared["topography"][:, 2], mesh, active)
+    # A pooled bin is evaluated at each of its readings, so it cannot be placed where one of
+    # them cannot.
+    holding = (
+        pooled_bins.unplaceable_bins(frame, prepared, mesh, active, cell)
+        if operator == "pooled"
+        else np.zeros_like(unplaceable)
+    )
     omission: dict = {"decision": "none needed"}
-    if unplaceable.any() and settings.inversion_unplaceable_observations == "omitted":
+    if (unplaceable | holding).any() and settings.inversion_unplaceable_observations == "omitted":
         prepared, omission = without_observations(
             prepared,
-            unplaceable,
+            unplaceable | holding,
             lines=frame["line_id"].to_numpy(),
             basis=str(settings.inversion_unplaceable_observations_basis),
+            **({"rule": pooled_bins.OMISSION_RULE} if operator == "pooled" else {}),
         )
-        located = located[~unplaceable]
+        if operator == "pooled":
+            omission["observations_holding_unplaceable_readings"] = int(holding.sum())
+        located = located[~(unplaceable | holding)]
         prepared_hash = cache.prepared_digest(
-            prepared, (cell, spacing, agl), depth, scope.geometry, omitted_from=prepared_hash
+            prepared,
+            (cell, spacing, agl),
+            depth,
+            scope.geometry,
+            omitted_from=prepared_hash,
+            bin_operator=operator,
         )
         metrics[f"{name}_observations"] = len(prepared["observed"])
     placed, prepared["receiver_heights"] = stand_above_ground(
@@ -289,6 +308,11 @@ def _invert_scope(
     )
     prepared["receiver_heights"]["unplaceable_observations"] = omission
     prepared["locations"] = off_node_planes(placed, mesh, cell)
+    if operator == "pooled":
+        readings, prepared["receiver_heights"]["pooled_readings"] = pooled_bins.pooled_readings(
+            frame, prepared, mesh, active, cell
+        )
+        prepared.update(pooled_readings=readings, bin_operator=pooled_bins.record(readings))
     outputs.append(original_support(frame, prepared, mesh, active, cell, scope_dir, name))
     prepared["receiver_heights"]["original_readings"] = disposed(
         prepared["receiver_heights"]["original_readings"],
@@ -727,6 +751,7 @@ def _scope_record(
         "source_production_lines": int(frame["line_id"].nunique()),
         "observations": len(prepared["observed"]),
         "observation_selection": prepared["selection"],
+        **({"bin_operator": prepared["bin_operator"]} if "bin_operator" in prepared else {}),
         "observation_uncertainty_nt": _uncertainty_summary(prepared),
         "error_model": prepared.get("error_model"),
         "original_observation_sha256": prepared["original_observation_sha256"],

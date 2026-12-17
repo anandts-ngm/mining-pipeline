@@ -17,7 +17,9 @@ whose observations average such readings unless the scope declares what was deci
 
 A bin whose own mean position lies inside the ground at or below the terrain cannot be placed
 either. :func:`stand_above_ground` refuses it, unless the scope declares such observations
-omitted, when :func:`without_observations` leaves them out of the fit and records each one.
+omitted, when :func:`without_observations` leaves them out of the fit and records each one. A fit
+of pooled bins (``pooled_bins.py``) evaluates each bin at every one of its readings, so there a
+bin holding a reading the rule refuses cannot be placed either, and is omitted the same way.
 """
 
 from __future__ import annotations
@@ -88,14 +90,24 @@ def unplaceable_receivers(locations, terrain, mesh, active) -> np.ndarray:
     return _unplaceable(inside_ground(mesh, active, locations), height)
 
 
-def without_observations(prepared: dict, omit, *, lines, basis: str) -> tuple[dict, dict]:
+#: Why an omitted observation could not be placed, as the record states it.
+_OMISSION_RULE = (
+    "a fitted observation inside the model's ground and at or below the terrain cannot stand "
+    "above it, so it is left out of the fit"
+)
+
+
+def without_observations(
+    prepared: dict, omit, *, lines, basis: str, rule: str = _OMISSION_RULE
+) -> tuple[dict, dict]:
     """``prepared`` without the fitted observations ``omit`` marks, and the record of them.
 
     Every array of one entry per observation loses the omitted entries. The readings they held
     keep their rows in the reading-to-observation map as readings left out (-1, weight 0), as an
     evenly indexed selection leaves out the readings it does not take, and the others are
     renumbered. ``lines`` is each reading's line. The record lists each omitted observation's
-    position, its recorded height above the terrain, the readings it held and their lines.
+    position, its recorded height above the terrain, the readings it held and their lines, and
+    ``rule``, why such observations cannot be placed.
     """
 
     omit = np.asarray(omit, dtype=bool)
@@ -146,8 +158,7 @@ def without_observations(prepared: dict, omit, *, lines, basis: str) -> tuple[di
     return reduced, {
         "decision": "omitted",
         "basis": basis.strip(),
-        "rule": "a fitted observation inside the model's ground and at or below the terrain "
-        "cannot stand above it, so it is left out of the fit",
+        "rule": rule,
         "observations_before": count,
         "observations_omitted": len(omitted),
         "readings_omitted": readings_omitted,

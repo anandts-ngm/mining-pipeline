@@ -86,6 +86,31 @@ def walked_tmi(east, north, up):
     return sum(component * axis for component, axis in zip(field, direction, strict=True))
 
 
+def invert_as_flown(frame, output, monkeypatch, settings, *, mode="scalar"):
+    """``frame`` inverted as one flown scope (a walked scope stands its readings at the sensor
+    height above the terrain, a flown one keeps the heights recorded), with no products drawn:
+    the run's outputs and its scope record."""
+
+    import contextlib
+    import io
+    import json
+
+    from shapely.geometry import box
+
+    from mining_pipeline.core.magnetics import numerical_inversion
+
+    monkeypatch.setattr(
+        "mining_pipeline.core.magnetics.inversion_scopes._regional_inversion_scopes",
+        lambda *_a: ([("flown", frame, 150, True, box(*frame.total_bounds))], ()),
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        outputs, _metrics = numerical_inversion.run_inversions(
+            frame, None, output, settings, mode=mode, render_products=lambda *_a, **_k: ()
+        )
+    record = json.loads(next(p for p in outputs if "Inversion_Metadata" in p.name).read_text())
+    return outputs, record
+
+
 def walked_prism_survey(spacing: float = 80.0):
     """A walked block over :func:`walked_sources`: north-south lines ``spacing`` apart, a reading
     every 2 m with the sensor 2 m above the terrain and 1 nT of noise, laid out as

@@ -19,7 +19,7 @@ from mining_pipeline.core.magnetics.contracts import CampaignSettings, MagneticC
 from mining_pipeline.core.magnetics.inversion_mesh import levels_of, surface_levels
 from mining_pipeline.core.magnetics.receiver_heights import inside_ground, stand_above_ground
 from mining_pipeline.core.magnetics.smoothing import scaled, smoothing_lengths, smoothing_record
-from tests.helpers.magnetics import walked_prism_survey, walked_tmi
+from tests.helpers.magnetics import invert_as_flown, walked_prism_survey, walked_tmi
 
 EPSG = 32649
 CELL = 25.0
@@ -492,25 +492,9 @@ def test_an_omission_takes_out_whole_observations_and_keeps_their_readings_as_le
 
 
 def _invert_as_flown(frame, tmp_path, monkeypatch, **extra):
-    """:func:`_invert` with ``frame`` as one flown scope: a walked scope stands its readings at
-    the sensor height above the terrain, a flown one keeps the heights recorded."""
+    """:func:`_invert` with ``frame`` as one flown scope (``helpers.magnetics.invert_as_flown``)."""
 
-    from shapely.geometry import box
-
-    monkeypatch.setattr(
-        "mining_pipeline.core.magnetics.inversion_scopes._regional_inversion_scopes",
-        lambda *_a: ([("flown", frame, 150, True, box(*frame.total_bounds))], ()),
-    )
-    with contextlib.redirect_stdout(io.StringIO()):
-        outputs, _metrics = ni.run_inversions(
-            frame,
-            None,
-            tmp_path,
-            _settings(**extra),
-            mode="scalar",
-            render_products=lambda *_a, **_k: (),
-        )
-    return json.loads(next(p for p in outputs if "Inversion_Metadata" in p.name).read_text())
+    return invert_as_flown(frame, tmp_path, monkeypatch, _settings(**extra))[1]
 
 
 def test_a_bin_below_the_ground_stops_the_fit_unless_its_omission_is_declared(

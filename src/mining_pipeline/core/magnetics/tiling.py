@@ -440,9 +440,10 @@ def tiled_simulation(tiles: list[Tile], prepared, *, kind: str, parameters: dict
     from simpeg import data
     from simpeg.potential_fields import magnetics
 
-    from mining_pipeline.core.magnetics.sensitivity import TmiVectorSimulation
+    from mining_pipeline.core.magnetics.pooled_operator import tmi_simulation
 
     components = 3 if kind == "vector" else 1
+    readings = prepared.get("pooled_readings")
     simulations = []
     for index, tile in enumerate(tiles):
         receiver = magnetics.receivers.Point(prepared["locations"][tile.rows], components=["tmi"])
@@ -465,9 +466,7 @@ def tiled_simulation(tiles: list[Tile], prepared, *, kind: str, parameters: dict
             **local_parameters,
         }
         simulations.append(
-            TmiVectorSimulation(model_type="vector", **options)
-            if kind == "vector"
-            else magnetics.simulation.Simulation3DIntegral(**options)
+            tmi_simulation(kind, options, None if readings is None else readings.subset(tile.rows))
         )
     simulation = TiledSimulation(simulations, tiles, global_map, components=components)
     order = np.concatenate([tile.rows for tile in tiles])

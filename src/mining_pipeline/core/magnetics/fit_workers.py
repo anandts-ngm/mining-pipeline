@@ -117,9 +117,11 @@ def fit_bytes(mesh, active, prepared, settings, kinds: Iterable[str], *, posteri
     fit is tiled, and, for a kind in ``posterior``, the directions its linearised posterior keeps
     while the kernel is held: eight bytes a parameter for each, at most one a reading and the
     rank cap. A kernel too large to keep, whose fit recomputes it instead, is still counted, so
-    such a fit runs alone.
+    such a fit runs alone. A pooled fit also holds its readings, one block of their kernel and
+    that block's projection onto the bins (``pooled_bins.workspace_bytes``).
     """
 
+    from mining_pipeline.core.magnetics.pooled_bins import workspace_bytes
     from mining_pipeline.core.magnetics.solvers import _forward_plan
 
     _tiles, entries = _forward_plan(mesh, active, prepared, settings, 1)
@@ -131,4 +133,4 @@ def fit_bytes(mesh, active, prepared, settings, kinds: Iterable[str], *, posteri
         kernel = 4 * entries * components
         directions = 8 * cells * components * rank if kind in posterior else 0
         largest = max(largest, kernel + directions)
-    return largest
+    return largest + workspace_bytes(prepared)

@@ -152,6 +152,14 @@ def read_scope(model_path) -> SealedScope:
         raise ValueError(f"{readings_path.name} holds readings without a finite value")
     field = metadata["inducing_field"]
     settings = metadata.get("settings", {})
+    if settings.get("inversion_bin_operator", "centre") != "centre":
+        # The residual table holds the bins at their centres; a pooled fit's operator needs each
+        # bin's readings, which this reader does not rebuild.
+        raise ValueError(
+            f"{model_path.name}: its bins were fitted with the "
+            f"{settings['inversion_bin_operator']} operator, which is not rebuilt from a sealed "
+            "scope"
+        )
     tile = settings.get("inversion_tile_size_m")
     return SealedScope(
         model_path=model_path,

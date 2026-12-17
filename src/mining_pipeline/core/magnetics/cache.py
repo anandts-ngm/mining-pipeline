@@ -124,11 +124,22 @@ def seal_scope(directory: Path, *, prepared_sha256: str, identity: dict) -> Path
     return path
 
 
-def prepared_digest(prepared, resolution, depth, geometry, *, omitted_from: str | None = None):
+def prepared_digest(
+    prepared,
+    resolution,
+    depth,
+    geometry,
+    *,
+    omitted_from: str | None = None,
+    bin_operator: str = "centre",
+):
     """The key of a scope's prepared observations. ``omitted_from`` is the key of the
     observations some were omitted from (``receiver_heights.without_observations``): the mesh
     is built from those, so two scopes reduced to the same observations from different ones
-    have different keys."""
+    have different keys. ``bin_operator`` is the operator the bins are fitted with
+    (``inversion_bin_operator``): a pooled fit's kernel, predictions and models are not the
+    centre's, so its key differs, while the centre operator, the method of record, adds nothing
+    and keeps every key it had."""
 
     digest = hashlib.sha256()
     for name in (
@@ -160,4 +171,7 @@ def prepared_digest(prepared, resolution, depth, geometry, *, omitted_from: str 
     if omitted_from is not None:
         digest.update(b"omitted_from")
         digest.update(omitted_from.encode())
+    if bin_operator != "centre":
+        digest.update(b"bin_operator")
+        digest.update(bin_operator.encode())
     return digest.hexdigest()

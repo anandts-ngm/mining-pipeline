@@ -227,12 +227,15 @@ def validate_original_response(
     numba_threads=None,
     aggregation_tolerance_sigma=0.1,
     include_total_field_diagnostic=False,
+    bin_operator="centre",
 ):
     """Compare exact original-member means with the fitted aggregate-location response.
 
     Individual residuals and aggregate approximation errors use the fitted removed median and
     unchanged errors. Partial inspection compares only bins whose every original member was
     evaluated; it cannot qualify unevaluated records or promote acquisition/model support.
+    ``bin_operator`` is the fit's (``inversion_bin_operator``): a pooled fit's prediction is
+    already its readings' pooled response, so its centroid-minus-pooled error is rounding.
     """
     import pandas as pd
 
@@ -297,15 +300,9 @@ def validate_original_response(
             frame["gps_altitude_m"].iloc[selected],
         )
     )
-    if cell_size_m is not None:
-        locations = off_node_planes(locations, mesh, cell_size_m)
-    # The original readings are placed by the rule the fitted bins were, so the two predictions
-    # are compared above the same ground.
-    locations, _raised = stand_above_ground(
-        locations, frame["terrain_m"].iloc[selected].to_numpy(float), mesh, active
+    locations, _raised = placed_receivers(
+        locations, frame["terrain_m"].iloc[selected].to_numpy(float), mesh, active, cell_size_m
     )
-    if cell_size_m is not None:
-        locations = off_node_planes(locations, mesh, cell_size_m)
     components = ("tmi", "bx", "by", "bz") if include_total_field_diagnostic else ("tmi",)
     predictions = predict_response(
         mesh,
@@ -450,9 +447,7 @@ def validate_original_response(
         "removed_median_nt": median,
         "inducing_field_nt_inclination_declination": list(field),
         "forward_operator": "SimPEG Choclo float64 direct linear prism TMI; arithmetic original-member pooling",
-        "centroid_prediction_basis": "actual fitted prediction"
-        if centroid_predicted is not None
-        else "independently re-evaluated float64 centroid response",
+        "centroid_prediction_basis": _fitted_basis(centroid_predicted, bin_operator),
         "coordinate_axes": "grid easting, grid northing, elevation up; metres",
         "crs": str(frame.crs),
         "receiver_node_plane_cell_size_m": cell_size_m,
@@ -494,6 +489,19 @@ def validate_original_response(
     return ResponseValidation(summary, original, aggregates)
 
 
+def _fitted_basis(centroid_predicted, bin_operator: str) -> str:
+    """What the record's ``centroid_predicted_nt`` holds."""
+
+    if centroid_predicted is None:
+        return "independently re-evaluated float64 centroid response"
+    if bin_operator == "pooled":
+        return (
+            "actual fitted prediction, the pooled response of each bin's readings "
+            "(inversion_bin_operator pooled), so centroid_minus_pooled is the fit's rounding"
+        )
+    return "actual fitted prediction"
+
+
 def write_response_validation(result, prefix: Path, *, model_path: Path, prepared_sha256: str):
     paths = (
         prefix.with_name(prefix.name + "_Original_Data_Residuals_v01.parquet"),
@@ -510,6 +518,24 @@ def write_response_validation(result, prefix: Path, *, model_path: Path, prepare
     }
     atomic_bytes(paths[2], (json.dumps(summary, indent=2, allow_nan=False) + "\n").encode())
     return paths, summary
+
+
+def placed_receivers(locations, terrain, mesh, active, cell_size_m=None):
+    """Original readings placed where a model is evaluated at them, and the record of what was
+    raised (``receiver_heights.stand_above_ground``).
+
+    The readings are placed by the rule the fitted bins were, so a reading's prediction and its
+    bin's are made above the same ground: off the node planes of cells of ``cell_size_m`` where
+    one is given, raised above the ground where they lie inside a ground cell, and off the node
+    planes again, since a raised receiver can land on one.
+    """
+
+    if cell_size_m is not None:
+        locations = off_node_planes(locations, mesh, cell_size_m)
+    placed, record = stand_above_ground(locations, terrain, mesh, active)
+    if cell_size_m is not None:
+        placed = off_node_planes(placed, mesh, cell_size_m)
+    return placed, record
 
 
 def off_node_planes(locations, mesh, cell: float):

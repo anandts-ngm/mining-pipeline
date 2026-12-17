@@ -189,7 +189,7 @@ def test_auto_and_both_ask_the_inverter_for_the_same_two_models(tmp_path, monkey
     monkeypatch.setattr(driver, "_mesh_resolution", lambda *a, **k: (10.0, 20.0, 20.0))
     monkeypatch.setattr(driver, "_mesh", lambda *a: (mesh, active))
     monkeypatch.setattr(driver.cache, "solver_identity", lambda *a, **k: {})
-    monkeypatch.setattr(driver.cache, "prepared_digest", lambda *a: "digest")
+    monkeypatch.setattr(driver.cache, "prepared_digest", lambda *a, **k: "digest")
     monkeypatch.setattr(driver.constraint_models, "build_for_scope", lambda *a, **k: None)
     monkeypatch.setattr(
         base_fits, "estimate_scalar_doi", lambda *a, **k: ({}, {"status": "DISABLED"})

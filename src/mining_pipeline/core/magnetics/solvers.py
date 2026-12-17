@@ -259,7 +259,6 @@ def _scalar_fit(
         optimization,
         regularization,
     )
-    from simpeg.potential_fields import magnetics
 
     # SimPEG's problem/directive cycles can otherwise retain the previous scope's dense kernel.
     from mining_pipeline.core.inversion_directives import (
@@ -287,15 +286,21 @@ def _scalar_fit(
         for local in simulation.simulations:
             resources.track(local)
     else:
+        from mining_pipeline.core.magnetics.pooled_operator import tmi_simulation
+
         survey, observed = _survey(prepared)
         simulation = resources.track(
-            magnetics.simulation.Simulation3DIntegral(
-                survey=survey,
-                mesh=mesh,
-                chiMap=mapping,
-                active_cells=active,
-                engine="choclo",
-                **resources.parameters,
+            tmi_simulation(
+                "scalar",
+                {
+                    "survey": survey,
+                    "mesh": mesh,
+                    "chiMap": mapping,
+                    "active_cells": active,
+                    "engine": "choclo",
+                    **resources.parameters,
+                },
+                prepared.get("pooled_readings"),
             )
         )
     misfit = _data_misfit(simulation, observed, settings)
@@ -568,7 +573,7 @@ def _vector_fit(
         ObjectiveSettled,
         stop_reason,
     )
-    from mining_pipeline.core.magnetics.sensitivity import TmiVectorSimulation
+    from mining_pipeline.core.magnetics.pooled_operator import tmi_simulation
     from mining_pipeline.core.simpeg_runtime import (
         cache_constant_derivatives,
         without_evaluation_gc,
@@ -596,14 +601,17 @@ def _vector_fit(
     else:
         survey, observed = _survey(prepared)
         simulation = resources.track(
-            TmiVectorSimulation(
-                survey=survey,
-                mesh=mesh,
-                chiMap=identity,
-                active_cells=active,
-                model_type="vector",
-                engine="choclo",
-                **resources.parameters,
+            tmi_simulation(
+                "vector",
+                {
+                    "survey": survey,
+                    "mesh": mesh,
+                    "chiMap": identity,
+                    "active_cells": active,
+                    "engine": "choclo",
+                    **resources.parameters,
+                },
+                prepared.get("pooled_readings"),
             )
         )
     misfit = _data_misfit(simulation, observed, settings)
