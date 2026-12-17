@@ -48,6 +48,20 @@ def test_the_names_of_crowded_points_stand_apart_inside_their_map():
     assert not [pair for pair in itertools.combinations(boxes, 2) if pair[0].overlaps(pair[1])]
 
 
+def test_a_point_outside_the_map_is_not_named_in_the_margin():
+    """The BT-5 extension study framed the magnetics coverage sheet on one area and the names of
+    blocks beyond it printed beside the north arrow and in the page's corner (17 December 2026)."""
+
+    figure = _sheet()
+    axes = figure.add_axes((0.1, 0.1, 0.4, 0.4))
+    axes.set_xlim(0, 1000)
+    axes.set_ylim(0, 1000)
+    sheet_labels.place_labels(
+        axes, ["MAG-B01", "MAG-B03", "MAG-B05"], [500, 1400, 500], [500, 500, -300], size=6
+    )
+    assert [text.get_text() for text in axes.texts] == ["MAG-B01"]
+
+
 @pytest.mark.parametrize("below_pt", [0.5 * step for step in range(1, 25)])
 def test_a_name_by_the_maps_edge_keeps_its_white_edge_off_the_frame(below_pt):
     """Altan Jim's AJDH-EX01 section set IP3D-03 against its panels' top edge, its white edge

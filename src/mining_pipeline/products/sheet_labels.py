@@ -338,10 +338,18 @@ def drawn_marks(axes, ignore: Sequence = ()) -> list:
 
 def place_labels(axes, names, xs, ys, *, size: float = 5.0, marker_pt: float = 2.6,
                  zorder: float = 7.0) -> None:  # fmt: skip
-    """Each name beside its point (``xs``, ``ys`` in data units), placed by :func:`place`."""
+    """Each name beside its point (``xs``, ``ys`` in data units), placed by :func:`place`. A
+    point outside the map is not named, as :func:`name_areas` names no part wholly outside it:
+    its name would print in the page's margin, away from anything drawn (the magnetics
+    coverage sheet framed on one area named blocks beyond it, 17 December 2026)."""
 
+    axes.apply_aspect()
+    west, east = sorted(axes.get_xlim())
+    south, north = sorted(axes.get_ylim())
     labels = [
-        Label(float(x), float(y), str(name)) for name, x, y in zip(names, xs, ys, strict=True)
+        Label(float(x), float(y), str(name))
+        for name, x, y in zip(names, xs, ys, strict=True)
+        if west <= x <= east and south <= y <= north
     ]
     place(axes, labels, size=size, marker_pt=marker_pt, zorder=zorder)
 
